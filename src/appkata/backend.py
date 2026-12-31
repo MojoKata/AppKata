@@ -1269,6 +1269,7 @@ class Backend(QObject):
     def reload(self) -> None:
         self._apps = catalog.build(self.db, runs_sandboxed=self._runs_sandboxed)
         from appkata_core.platform import OS
+        from appkata_core.windows import msvcrt_state
         runtime = ""
         if OS == "windows" and any(a.get("msvcrt") for a in self._apps):
             from appkata_core.windows import msvcrt_installed
@@ -1277,7 +1278,10 @@ class Backend(QObject):
         for a in self._apps:
             if a["url"] in demo_rt:             # the tour (R15.18)
                 a["msvcrt"] = True
-            a["msvcrtMissing"] = bool(a.get("msvcrt") and (a["url"] in demo_rt or not runtime))
+            # missing, or older than the app needs, which counts as missing (R15.18.2; CR1, #650)
+            state = msvcrt_state(runtime, a.get("msvcrtNeeds", "")) if a.get("msvcrt") else ""
+            a["msvcrtMissing"] = bool(a.get("msvcrt") and (a["url"] in demo_rt or state))
+            a["msvcrtOlder"] = state == "older" and a["url"] not in demo_rt
             a["iconTone"] = icon_tone(a["icon"])
             if a.get("self") and getattr(self, "_demo_self_updated", False):     # the tour: just after a self-update
                 a.update(installed=a["version"], state="installed", updateTo="", restartNeeded=True, selfManaged=True)
@@ -2306,9 +2310,10 @@ class Backend(QObject):
                     if rec.get("restart"):
                         self._toast.emit("info", f"Restart Windows to finish installing {a['name']}.")
                     if rec.get("msvcrt"):
-                        from appkata_core.windows import msvcrt_installed
-                        if not msvcrt_installed():
-                            self._msvcrtNeeded.emit({"url": url, "name": a["name"]})
+                        from appkata_core.windows import msvcrt_installed, msvcrt_state
+                        state = msvcrt_state(msvcrt_installed(), rec.get("msvcrtNeeds", ""))
+                        if state:
+                            self._msvcrtNeeded.emit({"url": url, "name": a["name"], "older": state == "older"})
                 if "appMenu" in (rec.get("options") or {}):       # what install() applied (a tool's menu entry dropped)
                     port.app_menu = bool(rec["options"]["appMenu"])
                 self._save_options(url, port, {"kind": ch.kind, "file": ch.asset.name, **({"exeKind": ek} if ek else {})})

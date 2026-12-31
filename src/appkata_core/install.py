@@ -1944,6 +1944,17 @@ SETUP_STOPPED = {
 SETUP_CLOSED_APPKATA = frozenset({"failed"})
 
 
+def _note_msvcrt(rec: dict) -> None:
+    """Record with the install whether the app placed needs the Visual C++ run-time (R15.18.1), and the
+    oldest one that serves it, which the installed one is compared with (R15.18.2; CR1, #650)."""
+    from . import windows
+    needed = windows.msvcrt_needed(rec["current"]["path"])
+    rec["msvcrt"] = bool(needed)
+    rec.pop("msvcrtNeeds", None)
+    if needed:
+        rec["msvcrtNeeds"] = needed
+
+
 def _elevated_refusal(code: int) -> None:
     """Raise for what windows.run_elevated() and run_held() say of a file they didn't start (R15.7.5)."""
     from . import windows
@@ -2292,7 +2303,7 @@ def install(db: DB, app: dict, asset: Asset, kind: str, assets: list[Asset], pro
             if OS == "windows" and portable.motw:
                 windows.mark_tree(rec["current"]["path"], asset.url)
             if OS == "windows":
-                rec["msvcrt"] = windows.needs_msvcrt(rec["current"]["path"])
+                _note_msvcrt(rec)
             portable = _apply_kind(rec, app, portable, kind, target, prev)
             _activate(rec, app, replace(portable, stable_name=False, keep=0), target)
         elif portable_kind:
@@ -2316,7 +2327,7 @@ def install(db: DB, app: dict, asset: Asset, kind: str, assets: list[Asset], pro
             if OS == "windows" and portable.motw:
                 windows.mark_tree(rec["current"]["path"], asset.url)
             if OS == "windows":           # R15.18
-                rec["msvcrt"] = windows.needs_msvcrt(rec["current"]["path"])
+                _note_msvcrt(rec)
             portable = _apply_kind(rec, app, portable, kind, target, prev)
             _activate(rec, app, portable, target)
             # This very version's earlier copy, where it is at another place than the new one (the

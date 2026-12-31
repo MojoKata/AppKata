@@ -8126,3 +8126,21 @@ def test_the_link_handler_registered_for_all_users_is_shown_as_such_and_isnt_thi
     assert (be.locations["linksRegistered"], be.locations["linksEveryone"]) == (bool(state), state == "everyone")
     be.registerLinks(False)
     assert did == ([] if state == "everyone" else [False])
+
+
+# CR1, #650: what the window is given of an app that needs the Visual C++ run-time. A run-time older than the app
+# needs is missing (R15.18.2), and the row says which of the two it is. tests/test_windows.py has the reading of
+# the files and the comparison; here the catalog's row, from the install's record and the computer's run-time.
+@pytest.mark.parametrize("installed, missing, older", [("", True, False), ("v14.29.30139.00", True, True), ("v14.38.33135.00", False, False),
+                                                       ("present", False, False)])
+def test_an_app_row_says_whether_the_run_time_it_needs_is_missing_or_older_than_it_needs(be, installed, missing, older, monkeypatch):
+    from appkata_core import catalog, platform, windows
+    rows = [{"url": "https://example.org/a/tool", "icon": "", "msvcrt": True, "msvcrtNeeds": "14.38"},
+            {"url": "https://example.org/a/other", "icon": "", "msvcrt": False, "msvcrtNeeds": ""}]
+    monkeypatch.setattr(catalog, "build", lambda db, **how: [dict(r) for r in rows])
+    monkeypatch.setattr(platform, "OS", "windows")
+    monkeypatch.setattr(windows, "msvcrt_installed", lambda: installed)
+    be.reload()
+    tool, other = be._apps[0], be._apps[1]
+    assert (tool["msvcrtMissing"], tool["msvcrtOlder"]) == (missing, older)
+    assert (other["msvcrtMissing"], other["msvcrtOlder"]) == (False, False)

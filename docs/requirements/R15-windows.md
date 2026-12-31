@@ -479,10 +479,16 @@ C++ Run-time") on its Apps row and in the App Detail panel. The chip is in the w
 when the run-time is missing from this computer, and clicking it then offers to install it
 (R15.18.3). AppKata finds an installed copy from the registry
 (`HKLM\SOFTWARE\Microsoft\VisualStudio\14.0\VC\Runtimes\x64`, `Installed` and `Version`), or
-from `vcruntime140.dll` in `System32`.
+from `vcruntime140.dll` in `System32`. A run-time older than the app needs counts as missing: the
+chip warns, its tooltip says "Microsoft Visual C++ Run-time: older than this app needs", and the
+install is offered. What an app needs is the newest toolset among its files that need the run-time,
+read with the install from each file's header (the linker's version, 14.0 to 14.4x for Visual
+Studio 2015 to 2022, where Microsoft's linker made the file; a file of another linker asks for no
+more than 14.0), and it is compared with the first two numbers of the registry's `Version`. A
+copy found only in `System32` has no version AppKata reads, and serves any app.
 
 R15.18.3. **Installing it.** When an app that needs the run-time is installed and the run-time is
-missing, AppKata offers **Install the Visual C++ run-time**. It downloads Microsoft's
+missing, or older than the app needs (R15.18.2), AppKata offers **Install the Visual C++ run-time**. It downloads Microsoft's
 `vc_redist.x64.exe` (`https://aka.ms/vs/17/release/vc_redist.x64.exe`), checks its Authenticode
 signature (R15.11; the signer must be Microsoft Corporation), and runs it with
 `/install /quiet /norestart`, elevated as R15.7.5 says, from a copy held to the file whose

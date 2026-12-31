@@ -1326,6 +1326,88 @@ def test_which_apps_need_the_runtime(tmp_path):
     assert w.exit_meaning(1638) == "ok"          # vc_redist: a newer one is already installed
 
 
+def set_linker(path, major, minor):
+    """Write a linker's version into a test program's header, as a linker does."""
+    with open(path, "r+b") as f:
+        f.seek(0x40 + 24 + 2)           # make_pe's: PE at 0x40, the optional header after 24 bytes, its version after the magic
+        f.write(bytes([major, minor]))
+
+
+# CR1, #650 (the owner's decision, #100, 2026-11-23). Any installed run-time counted as present, however old: the
+# code asked only whether the registry's Version was empty. How it slipped past: "present" was a yes or no from the
+# day it was written, and R15.18's "at least as new as the app's" had no code and no test. The class is a version
+# requirement answered by presence. So what an app needs is read from its files (the fact the finding left open:
+# the linker's version is the toolset's, which is Microsoft's own floor for the run-time), recorded with the
+# install, and compared, each state sorted once (msvcrt_state).
+def test_a_run_time_older_than_the_app_needs_counts_as_missing_and_what_it_needs_is_read_from_its_files(tmp_path):
+    import reqdocs
+    app = tmp_path / "app"
+    (app / "plugins").mkdir(parents=True)
+    make_pe(app / "tool.exe", ["KERNEL32.dll", "VCRUNTIME140.dll"])
+    assert w.pe_linker(str(app / "tool.exe")) == (0, 0) and w.msvcrt_needed(str(app)) == "14.0"     # no toolset named: any run-time
+    set_linker(app / "tool.exe", 14, 29)
+    assert w.pe_linker(str(app / "tool.exe")) == (14, 29) and w.msvcrt_needed(str(app)) == "14.29"
+    make_pe(app / "plugins" / "new.dll", ["MSVCP140_ATOMIC_WAIT.dll"], pe32plus=False)
+    set_linker(app / "plugins" / "new.dll", 14, 38)             # the newest of the files that need it
+    assert w.pe_linker(str(app / "plugins" / "new.dll")) == (14, 38) and w.msvcrt_needed(str(app)) == "14.38"
+    make_pe(app / "static.exe", ["KERNEL32.dll"])
+    set_linker(app / "static.exe", 14, 44)                      # ...and of no file that doesn't
+    make_pe(app / "go.exe", ["VCRUNTIME140.dll"])
+    set_linker(app / "go.exe", 3, 0)                            # another linker's number is no toolset's
+    make_pe(app / "mingw.dll", ["vcruntime140.dll"])
+    set_linker(app / "mingw.dll", 2, 41)
+    assert w.msvcrt_needed(str(app)) == "14.38" and w.needs_msvcrt(str(app))
+    (app / "notes.dll").write_bytes(b"not a program")
+    (app / "cut.exe").write_bytes(b"MZ" + b"\0" * 0x3A + b"\x40\0\0\0")
+    assert w.pe_linker(str(app / "notes.dll")) is None and w.pe_linker(str(app / "cut.exe")) is None
+    assert w.pe_linker(str(app / "missing.exe")) is None
+    none = tmp_path / "none"
+    none.mkdir()
+    make_pe(none / "rg.exe", ["KERNEL32.dll"])
+    assert w.msvcrt_needed(str(none)) == "" and not w.needs_msvcrt(str(none))
+    # the installed one against it: as the registry writes its Version, and System32's copy with none
+    for installed, needed, state in [
+            ("", "14.38", "missing"), ("", "", "missing"),
+            ("v14.0.24215.01", "14.38", "older"), ("v14.29.30139.00", "14.38", "older"), ("14.37.32822", "14.38", "older"),
+            ("v14.38.33135.00", "14.38", ""), ("v14.40.33810.00", "14.38", ""), ("v14.44.35211.00", "14.0", ""),
+            ("v14.9.1.0", "14.10", "older"), ("v14.10.1.0", "14.9", ""),          # numbers, not text
+            ("v15.0.1.0", "14.44", ""),
+            ("present", "14.38", ""), ("v14.0.24215.01", "", ""), ("v14.29.30139.00", "what", "")]:
+        assert w.msvcrt_state(installed, needed) == state, (installed, needed)
+    rule = " ".join(reqdocs.item("R15.18.2").split())
+    assert ('A run-time older than the app needs counts as missing: the chip warns, its tooltip says "Microsoft Visual C++ Run-time: '
+            'older than this app needs", and the install is offered.') in rule
+    assert "A copy found only in `System32` has no version AppKata reads, and serves any app." in rule
+    assert "missing, or older than the app needs (R15.18.2), AppKata offers **Install the Visual C++ run-time**" in " ".join(reqdocs.item("R15.18.3").split())
+    # the chip, on the row and in the panel, and the dialog's reason
+    here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    for file, of in (("AppRow.qml", "app"), ("AppDetail.qml", "d")):
+        with open(os.path.join(here, "src", "appkata", "qml", file), encoding="utf-8") as f:
+            chip = f.read()
+        assert (f'tip: "Microsoft Visual C++ Run-time" + (root.{of}.msvcrtOlder ? ": older than this app needs" : '
+                f'root.{of}.msvcrtMissing ? ": not installed" : "")') in chip
+        assert f"backend.msvcrtNeeded({{ url: root.{of}.url, name: root.{of}.name, older: !!root.{of}.msvcrtOlder }})" in chip
+    with open(os.path.join(here, "src", "appkata", "qml", "ConfirmDialog.qml"), encoding="utf-8") as f:
+        assert '(args.older ? "and the one on this computer is older than it needs. The latest is downloaded"' in f.read()
+
+
+def test_an_install_records_the_run_time_its_app_needs(tmp_path):
+    from appkata_core import install
+    app = tmp_path / "app"
+    app.mkdir()
+    make_pe(app / "tool.exe", ["VCRUNTIME140.dll"])
+    set_linker(app / "tool.exe", 14, 36)
+    rec = {"current": {"path": str(app)}, "msvcrtNeeds": "14.44"}
+    install._note_msvcrt(rec)
+    assert (rec["msvcrt"], rec["msvcrtNeeds"]) == (True, "14.36")
+    (app / "vcruntime140.dll").write_bytes(b"MZ")               # the next version carries it: nothing is needed, and no version stays
+    install._note_msvcrt(rec)
+    assert rec["msvcrt"] is False and "msvcrtNeeds" not in rec
+    with open(install.__file__, encoding="utf-8") as f:
+        source = f.read()
+    assert source.count("_note_msvcrt(rec)") == 2 and "windows.needs_msvcrt(" not in source      # both placings of a portable app
+
+
 @on_windows
 def test_runtime_on_real_programs(tmp_path):
     import shutil
@@ -1337,6 +1419,19 @@ def test_runtime_on_real_programs(tmp_path):
     shutil.copy(os.path.join(home, dll), tmp_path / dll)  # the same library without the run-time beside it
     assert w.needs_msvcrt(str(tmp_path))
     w.msvcrt_installed()                              # reads the registry without failing
+    # CR1, #650, on real files: the library names the toolset that made it, a 14.x, and that is what the app needs
+    made = w.pe_linker(os.path.join(home, dll))
+    assert made and made[0] == 14, made
+    assert w.msvcrt_needed(str(tmp_path)) == "%d.%d" % made
+    # the run-time this Python carries is at least as new as the toolset that made it (Microsoft's own rule, which
+    # is what makes the linker's version a floor), read from the carried DLL's version resource by PowerShell
+    import subprocess
+    carried = os.path.join(home, "vcruntime140.dll")
+    if os.path.isfile(carried):
+        said = subprocess.run([os.path.join(w.system_folder(), "WindowsPowerShell", "v1.0", "powershell.exe"), "-NoProfile", "-Command",
+                               "(Get-Item -LiteralPath $env:CARRIED).VersionInfo.FileVersion"],
+                              env={**os.environ, "CARRIED": carried}, capture_output=True, text=True, timeout=120).stdout.strip()
+        assert w.msvcrt_state("v" + said, "%d.%d" % made) == "", (said, made)
 
 
 # ---------------------------------------------------------------- an installer run with administrator rights (R15.7.5; CR1, #327)

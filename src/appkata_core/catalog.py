@@ -330,6 +330,7 @@ def _build(db: DB, os_name: str, cpu: str | None, runs_sandboxed: Callable[[str,
             "updateTo": update_to["version"] if update_to else "", "held": held if state == "held" else "",
             "pinned": pinned, "minAge": pin_min["min_age"] or 0, "trackOnly": track_only,
             "msvcrt": bool(inst and inst.get("record") and json.loads(inst["record"] or "{}").get("msvcrt")),   # R15.18
+            "msvcrtNeeds": str(inst and inst.get("record") and json.loads(inst["record"] or "{}").get("msvcrtNeeds") or ""),
             "self": is_self, "selfManaged": bool(is_self and not inst.get("self_unmanaged")),
             "restartNeeded": bool(is_self and inst and not inst.get("self_unmanaged") and inst["version"] != __version__),
             "foreign": foreign.get(url, {}).get("location", ""), "foreignVersion": foreign.get(url, {}).get("version", ""),

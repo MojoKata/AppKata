@@ -2560,6 +2560,28 @@ def pe_imports(path: str) -> list[str]:
         return []
 
 
+def pe_linker(path: str) -> tuple[int, int] | None:
+    """The version of the linker that made a Windows program or library, as its header has it
+    (MajorLinkerVersion, MinorLinkerVersion), or None for anything that isn't a readable PE file.
+    Microsoft's linker writes its toolset's version there: 14.0 for Visual Studio 2015, 14.1x for
+    2017, 14.2x for 2019, 14.3x and 14.4x for 2022."""
+    import struct
+    try:
+        with open(path, "rb") as f:
+            data = f.read(4096)
+        if data[:2] != b"MZ":
+            return None
+        pe = struct.unpack_from("<I", data, 0x3C)[0]
+        if pe + 28 > len(data):         # a header past the first block: read to it
+            with open(path, "rb") as f:
+                data = f.read(pe + 28)
+        if data[pe:pe + 4] != b"PE\0\0" or struct.unpack_from("<H", data, pe + 24)[0] not in (0x10B, 0x20B):
+            return None
+        return data[pe + 26], data[pe + 27]
+    except (OSError, struct.error, IndexError):
+        return None
+
+
 def needs_msvcrt(folder: str) -> bool:
     """Whether a program or library in the folder imports a Visual C++ run-time DLL the app doesn't carry
     where Windows would find it (R15.18.1): in the importing file's own folder, and for a `.dll` also in the
@@ -2567,10 +2589,22 @@ def needs_msvcrt(folder: str) -> bool:
     program's folder first. A copy anywhere in the app's tree counted: `bin\\app.exe` with the DLLs one
     folder up, or in `redist\\`, got no chip and no offer, and didn't start on a computer without the
     run-time (CR1, #364; the owner's decision of 2026-11-24)."""
+    return bool(msvcrt_needed(folder))
+
+
+def msvcrt_needed(folder: str) -> str:
+    """The oldest Visual C++ run-time that serves the app in the folder, as "14.NN", or "" when the app
+    needs none (needs_msvcrt has which files count). It is the newest toolset among the files that need
+    the run-time, each read from its header (pe_linker): Microsoft's rule is that the installed run-time
+    is at least as new as the toolset a program was built with, and the linker's version is that toolset's
+    where Microsoft's linker made the file. A file another linker made (lld writes 14.0, MinGW's and Go's
+    write a number of their own) names no toolset, and asks for no more than any run-time: "14.0".
+    Nothing was read: any installed run-time counted, however old (CR1, #650)."""
     names: dict[str, set[str]] = {}             # each folder's own file names, lower case
     for dp, _, fs in os.walk(folder):
         names[dp] = {f.lower() for f in fs}
     programs = [dp for dp, fs in names.items() if any(f.endswith(".exe") for f in fs)]
+    floor: tuple[int, int] | None = None
     for dp, fs in names.items():
         for f in fs:
             if not f.endswith((".exe", ".dll")):
@@ -2581,12 +2615,15 @@ def needs_msvcrt(folder: str) -> bool:
                     if dp.startswith(above.rstrip("\\/") + os.sep):
                         carried |= names[above]
             if any(MSVC_DLL.match(d) and d.lower() not in carried for d in pe_imports(os.path.join(dp, f))):
-                return True
-    return False
+                made = pe_linker(os.path.join(dp, f))
+                floor = max(floor or (14, 0), made if made and made[0] == 14 else (14, 0))
+    return "%d.%d" % floor if floor else ""
 
 
 def msvcrt_installed() -> str:
-    """The installed Visual C++ 2015–2022 run-time's version (x64), or "" when it's missing."""
+    """The installed Visual C++ 2015–2022 run-time's version (x64), or "" when it's missing. From the
+    registry (as "v14.40.33810.00"), or, where the registry has none, "present" for a `vcruntime140.dll`
+    in System32: a copy another product put there, of a version nothing says."""
     if not IS_WINDOWS:
         return ""
     import winreg
@@ -2598,6 +2635,21 @@ def msvcrt_installed() -> str:
         pass
     sysdir = os.path.join(os.environ.get("SystemRoot", "C:\\Windows"), "System32")
     return "present" if os.path.isfile(os.path.join(sysdir, "vcruntime140.dll")) else ""
+
+
+def msvcrt_state(installed: str, needed: str) -> str:
+    """What the installed run-time (msvcrt_installed) is to an app that needs `needed` (msvcrt_needed, "" for
+    an app whose need was recorded without a version): "" when it serves the app, "missing" when there is
+    none, and "older" when it is older than the app needs, which counts as missing (R15.18.2, the owner's
+    decision of 2026-11-23): the chip warns and the install is offered, since such an app fails at its start
+    with a missing entry point. Only the first two numbers are compared, which is all a program's header
+    says. A run-time of no known version (System32's copy alone) serves any app: nothing says it is older."""
+    if not installed:
+        return "missing"
+    have, want = re.search(r"(\d+)\.(\d+)", installed), re.fullmatch(r"(\d+)\.(\d+)", needed or "")
+    if not have or not want:
+        return ""
+    return "older" if (int(have[1]), int(have[2])) < (int(want[1]), int(want[2])) else ""
 
 
 # ---------------------------------------------------------------- git's gpg (R15.15)

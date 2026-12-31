@@ -7,7 +7,7 @@ import "."
 //   uninstall {url} · removeVersion {url, version} · removeTrust {id} · removeAuthority {trust, fp, name}
 //   trustSigner / ignoreSigner {trust, fp, name, trustName} · removeToken {host} · removeRelay {relay} · quit {}
 //   inUse {url, name, action, version, programs}: Windows can't change a running app (R15.9)
-//   msvcrt {url, name}: install Microsoft's Visual C++ run-time (R15.18.3)
+//   msvcrt {url, name, older}: install Microsoft's Visual C++ run-time (R15.18.3); older: the one here is older than the app needs
 //   flathub {url, name, option, updates}: add the Flathub remote before the first Flatpak (R16.3.4), or for a release's
 //     Flatpak bundle that gets its runtime from it (R4.3.2), whose install ends with its error when the answer isn't Add Flathub
 //   plan {url, name, action, lines, refused, option, updates}: a package plan that changes other packages (R16.3.5, R16.4.3)
@@ -48,7 +48,9 @@ Dialog {
                 (args.name || "The app") + " is running" + ((args.programs || []).length ? " (" + args.programs.join(", ") + ")" : "")
                 + ". Windows can't replace or remove a running program's files. Close it, then try again."],
         msvcrt: ["Install the Visual C++ run-time?", "Install run-time", "download", false,
-                 (args.name || "This app") + " needs the Microsoft Visual C++ Run-time, which isn't on this computer. It is downloaded"
+                 (args.name || "This app") + " needs the Microsoft Visual C++ Run-time, "
+                 + (args.older ? "and the one on this computer is older than it needs. The latest is downloaded"
+                               : "which isn't on this computer. It is downloaded")
                  + " from Microsoft and installed for every account on this computer, so Windows asks for administrator rights once."],
         perms: ["Update " + (a.name || "") + "?", "Update", "update", false,
                 (a.name || "The app") + " " + (a.updateTo || "") + " asks for more than the version you have: "
