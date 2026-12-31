@@ -151,6 +151,25 @@ def test_settings_change_of_a_value_its_setting_refuses_changes_nothing_and_the_
     assert be.prefs["minAgeDefault"] == 14 and type(be.prefs["minAgeDefault"]) is int and be.db.get("min_age_default") == 14
 
 
+def test_a_save_of_the_settings_that_fails_is_a_line_of_the_app_log(be, app_log, monkeypatch):
+    """P1-1. `prefs.save` took the error and said nothing: on Windows a replace of the file fails while another
+    process has it open, and the setting then held until AppKata ended, and was gone."""
+    from appkata import prefs
+    be.setPref("theme", "dark")
+    assert prefs.load()["theme"] == "dark" and [words for _, logger, words in app_log() if logger == "appkata.prefs"] == []
+    replace = os.replace
+    monkeypatch.setattr(os, "replace", lambda a, b: (_ for _ in ()).throw(PermissionError(13, "Access is denied", b)) if b == prefs._path() else replace(a, b))
+    be.setPref("theme", "light")
+    # the change holds for the AppKata that runs, the file has what it had, and the log says the save failed and why
+    assert be.prefs["theme"] == "light" and prefs.load()["theme"] == "dark"
+    said = [(level, words) for level, logger, words in app_log() if logger == "appkata.prefs"]
+    assert said == [("WARNING", f"settings not saved ([Errno 13] Access is denied: {prefs._path()!r}): a change holds only until the next start")]
+    # ...and the next save that works stores it
+    monkeypatch.setattr(os, "replace", replace)
+    be.setPref("sort", "name")
+    assert prefs.load()["theme"] == "light" and prefs.load()["sort"] == "name" and len([1 for _, logger, _ in app_log() if logger == "appkata.prefs"]) == 1
+
+
 def _import(be, tmp_path, monkeypatch, found, name="theirs.json"):
     """Import a file with `found` as its settings, the real import on its own thread: the toasts it ended with."""
     monkeypatch.setattr(sync, "sync_all", lambda db, http, progress=None, **k: None)        # (the sync after it: nothing asked)

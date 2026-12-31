@@ -50,6 +50,8 @@ def load(say: bool = True) -> dict:
 
 
 def save(prefs: dict) -> None:
+    """Write the settings file, whole. A save that fails is a line of the App log: the change holds for the process
+    that runs and is gone at its end, and nothing said so (#1079's review, P1-1)."""
     p = _path()
     try:
         os.makedirs(os.path.dirname(p), exist_ok=True)
@@ -57,5 +59,5 @@ def save(prefs: dict) -> None:
         with open(tmp, "w") as f:
             json.dump(prefs, f, indent=1)
         os.replace(tmp, p)
-    except OSError:
-        pass
+    except OSError as e:
+        log.warning("settings not saved (%s): a change holds only until the next start", e)

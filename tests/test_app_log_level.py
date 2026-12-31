@@ -8,7 +8,7 @@ needed a build made for the purpose to read them.
 
 What is held here is the one fact, from each side that could let it go: the level a setting names, that Settings'
 choice is stored and holds at once for the AppKata that runs, that a start sets what is stored before its first
-line, that a message of Qt's own, through main()'s own handler, is kept at Debug and not at Info, and that Settings
+line as the one AppKata and that one that only hands over reads no setting, that a message of Qt's own, through main()'s own handler, is kept at Debug and not at Info, and that Settings
 has the control, with Info chosen until another is.
 """
 
@@ -80,7 +80,7 @@ def test_the_log_is_set_up_at_info_and_a_level_set_holds_from_the_next_line(app_
     assert applog.set_level("nothing of the kind") == "info" == applog.level() and logging.getLogger().level == logging.INFO
     made.debug("three")
     made.info("four")
-    # a level set says nothing by itself (a start's, which may only hand over): only what was written at it is there
+    # a level set says nothing by itself (a start's: `started` says it): only what was written at it is there
     assert app_log() == [("DEBUG", "appkata.made-by-this-test", "two"), ("INFO", "appkata.made-by-this-test", "four")]
 
 
@@ -235,9 +235,14 @@ import logging
 import sys
 from PySide6.QtCore import QLoggingCategory, qCDebug, qDebug, qWarning
 from appkata import app, single
+from appkata import prefs
 how, then = sys.argv[2], sys.argv[3]
-def asks(a, link):                      # in one_at_a_time's place: the start's own line from before it knows which start it is
+reads, load = [], prefs.load
+prefs.load = lambda *a, **k: reads.append(1) or load(*a, **k)
+def asks(a, link):                      # in one_at_a_time's place: the start's own lines from before it knows which start it is
     logging.getLogger("appkata").debug("a debug line of the start's own, made by this test")
+    logging.getLogger("appkata").info("a line of the start's own, made by this test")
+    print("settings read before the start knows which it is:", len(reads), flush=True)
     return 0 if how == "hands over" else None
 def listens():                          # in listen's place: the one AppKata, with main()'s handler in
     category = QLoggingCategory("made.by.this.test")
@@ -255,7 +260,7 @@ def listens():                          # in listen's place: the one AppKata, wi
 app.one_at_a_time, single.listen = asks, listens
 sys.exit(app.main(["--data-dir", sys.argv[1]]))
 '''
-_OWN = ("DEBUG", "appkata", "a debug line of the start's own, made by this test")
+_OWN = ("INFO", "appkata", "a line of the start's own, made by this test")       # ...and never its debug line
 _STORED = [("DEBUG", "appkata.qt", "a debug line of Qt's at the level stored, made by this test"),
            ("DEBUG", "appkata.qt", "a debug line of a category of Qt's at the level stored, made by this test")]
 _CHANGED = [("DEBUG", "appkata.qt", "a debug line of Qt's after the change, made by this test"),
@@ -265,19 +270,20 @@ _DEBUG, _INFO = ("INFO", "appkata", "App log level: Debug"), ("INFO", "appkata",
 
 
 @pytest.mark.parametrize("stored, how, then, lines", [
-    # Debug is stored: the start's first line is at it, it says so once it is the one AppKata, and Qt's debug lines
-    # are kept, until Info is chosen, from where they aren't
+    # Debug is stored: the level is set once the start is the one AppKata, before it says it started, it says so in
+    # the next line, and Qt's debug lines are kept, until Info is chosen, from where they aren't. What the start
+    # wrote before it knew which start it is was at Info.
     ({"appLogLevel": "debug"}, "the first", "info", [_OWN, "started", _DEBUG, *_STORED, _INFO, _WARNING]),
     # nothing is stored, as on a first start: Info, as it always was, until Debug is chosen, from where they are kept
-    (None, "the first", "debug", ["started", _DEBUG, *_CHANGED, _WARNING]),
-    ({"appLogLevel": "info"}, "the first", "", ["started", _WARNING]),
+    (None, "the first", "debug", [_OWN, "started", _DEBUG, *_CHANGED, _WARNING]),
+    ({"appLogLevel": "info"}, "the first", "", [_OWN, "started", _WARNING]),
     # a settings file written by hand: what is no level is Info
-    ({"appLogLevel": "verbose"}, "the first", "", ["started", _WARNING]),
-    ({"appLogLevel": 10}, "the first", "", ["started", _WARNING]),
-    # a start that only hands over is at the level stored too, and says nothing of a level in the running AppKata's log
+    ({"appLogLevel": "verbose"}, "the first", "", [_OWN, "started", _WARNING]),
+    ({"appLogLevel": 10}, "the first", "", [_OWN, "started", _WARNING]),
+    # a start that only hands over reads no setting: it writes at Info whatever is stored, and nothing of a level
     ({"appLogLevel": "debug"}, "hands over", "", [_OWN]),
 ], ids=["debug stored, then info", "nothing stored, then debug", "info stored", "no level stored", "a number stored", "debug stored, handed over"])
-def test_a_start_sets_the_level_stored_before_its_first_line_and_qts_debug_lines_are_kept_only_at_debug(tmp_path, stored, how, then, lines):
+def test_a_start_sets_the_level_stored_once_it_is_the_one_appkata_and_one_that_hands_over_reads_no_setting(tmp_path, stored, how, then, lines):
     home, data = tmp_path / "home", tmp_path / "data"
     home.mkdir()
     data.mkdir()
@@ -289,7 +295,9 @@ def test_a_start_sets_the_level_stored_before_its_first_line_and_qts_debug_lines
                QT_QPA_PLATFORM="offscreen")
     # (the deadline is for a busy machine: the start ends in a second or two)
     ran = subprocess.run([sys.executable, "-B", "-c", _A_START, str(data), how, then], env=env, cwd=HERE, capture_output=True, text=True, timeout=300)
-    assert ran.returncode == 0 and ran.stdout.strip().splitlines()[-1:] == ([] if how == "hands over" else ["the one AppKata"]), (ran.returncode, ran.stderr[-2000:])
+    # P1-1: no start has read the settings file by the time it asks who is there, so one that hands over never does
+    assert ran.returncode == 0 and ran.stdout.strip().splitlines() == ["settings read before the start knows which it is: 0"] + (
+        [] if how == "hands over" else ["the one AppKata"]), (ran.returncode, ran.stdout, ran.stderr[-2000:])
     logged = _lines(data / "logs")
     kept = ["started" if words.startswith("AppKata started (pid ") and (level, logger) == ("INFO", "appkata") else (level, logger, words)
             for level, logger, words in logged]
@@ -352,7 +360,9 @@ def test_the_requirements_say_the_setting_as_it_is_built():
     said = {rid: " ".join(reqdocs.item(rid).split()) for rid in ("R14.6", "R14.6.1", "R14.6.2", "R14.6.3", "R14.6.4", "R11.1.8", "R11.2")}
     assert "with two values: **Info**, the default, and **Debug**." in said["R14.6"] and prefs.DEFAULTS["appLogLevel"] == applog.INFO
     assert "as `info` or `debug`; a stored value that is neither is Info." in said["R14.6.2"] and set(applog.LEVELS) == {"info", "debug"}
-    assert "It applies at once to the AppKata that is running, and at each start before the start's first line." in said["R14.6.2"]
+    assert ("It applies at once to the AppKata that is running, and at each start once the start is the one AppKata (R1.9), before its "
+            "\"AppKata started\" (R14.2). A start that hands over to the running AppKata reads no setting, and writes what it has to say at "
+            "Info. A save of the settings that fails is a line of the log.") in said["R14.6.2"]
     assert "At Debug it also keeps the debug lines: AppKata's own, and Qt's from the moment Qt's messages go to the App log (R14.2)." in said["R14.6.1"]
     # the log's line, in the table's words
     for name in applog.LEVELS:

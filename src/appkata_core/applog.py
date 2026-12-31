@@ -297,14 +297,14 @@ def level() -> str:
 def set_level(stored: object, said: bool = False) -> str:
     """Have the App log keep what the level a setting names keeps, from this call on, and return that level.
 
-    The one place the level is set, for a start (app.main, with what is stored, before the start's first line) and
-    for a change in Settings (Backend.setPref, at once). It was Info for every process, fixed as the log was set up,
+    The one place the level is set, for a start (app.main, with what is stored, once the start is the one AppKata
+    and before its first line as that) and for a change in Settings (Backend.setPref, at once). It was Info for every process, fixed as the log was set up,
     and Qt's debug lines were written nowhere once Qt's messages came to the App log: an installed build could show
     none of what `QSG_INFO=1` says of how its window is drawn.
 
     A change in Settings is `said`: a line with the level chosen, at Info, which both levels keep, so whoever reads
-    the log later knows from where its debug lines are whole and where they stop. A start says nothing here, since
-    it may be one that only hands over to the running AppKata (`started` says it, for the start that is the one)."""
+    the log later knows from where its debug lines are whole and where they stop. A start says nothing here:
+    `started` says it, in the line after the one that says AppKata started."""
     name = level_of(stored)
     changed = name != level()
     logging.getLogger().setLevel(LEVELS[name])

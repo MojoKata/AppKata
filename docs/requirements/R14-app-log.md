@@ -85,8 +85,9 @@ has to say.
 
 R14.6.2. The level is kept with the other settings (R11.1), as `info` or `debug`; a stored value
 that is neither is Info. It applies at once to the AppKata that is running, and at each start
-before the start's first line. A start that hands over to the running AppKata (R1.9) writes at
-the stored level too. The level is this computer's own: an export holds none, and an import
+once the start is the one AppKata (R1.9), before its "AppKata started" (R14.2). A start that
+hands over to the running AppKata reads no setting, and writes what it has to say at Info. A
+save of the settings that fails is a line of the log. The level is this computer's own: an export holds none, and an import
 takes none (R11.2).
 
 R14.6.3. A change of the level is a line of the log that names the level chosen, "App log level:

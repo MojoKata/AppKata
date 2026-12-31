@@ -698,10 +698,6 @@ def main(argv: list[str] | None = None) -> int:
     from appkata_core import applog
     import logging
     applog.setup()
-    # The level Settings stores, before this start's first line (R14.6): every start's, the one that only hands over
-    # too. It is read from the settings file alone, which needs no database and no Backend.
-    from . import prefs
-    applog.set_level(prefs.load(say=False).get("appLogLevel"))      # (the Backend's read says what the file has wrong)
     from PySide6.QtCore import QtMsgType
     qtlog = logging.getLogger("appkata.qt")
     levels = {QtMsgType.QtDebugMsg: logging.DEBUG, QtMsgType.QtInfoMsg: logging.INFO, QtMsgType.QtWarningMsg: logging.WARNING,
@@ -740,7 +736,15 @@ def main(argv: list[str] | None = None) -> int:
         ended = one_at_a_time(a, link)
         if ended is not None:
             return ended
-    applog.started()        # the one AppKata from here on: a start that handed over, or ended, has said nothing of starting (R14.2)
+    # The one AppKata from here on, and only now is the level Settings stores set, before this start's own first line
+    # (R14.6.2). A start that hands over reads no setting: it writes at Info, the few lines it has. Every start read
+    # the settings file before it asked who is there, and on Windows a file that is open for reading can't be
+    # replaced, which is how the running AppKata saves a setting: a link opened, or the Start menu's entry clicked
+    # again, at that moment lost the save (#1079's review, P1-1). The file alone is read, which needs no database
+    # and no Backend, whose own read says what the file has wrong.
+    from . import prefs
+    applog.set_level(prefs.load(say=False).get("appLogLevel"))
+    applog.started()        # a start that handed over, or ended, has said nothing of starting (R14.2)
     # Qt's messages come to Python only from here on, once every hand-over of this start is over, and the handler
     # stays for the process's life: it is installed once and never taken out. A hand-over is made with none in
     # Python (single.hand_over has why, CR1 #932), and it was installed before them and taken out around each
