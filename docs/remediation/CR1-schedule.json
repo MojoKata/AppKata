@@ -1363,7 +1363,8 @@
     "tests/skips/windows.txt",
     "docs/testing.md",
     "tests/test_trust.py",
-    "scripts/test-windows-vm.sh"
+    "scripts/test-windows-vm.sh",
+    "docs/requirements/R14-app-log.md"
    ],
    "oversize": "Its last finding, #947 (the command-link tests' PATH entry on the VM), is in the same tests as its own command-link findings; a unit of one would change the same file."
   },
@@ -14416,7 +14417,8 @@
    "files": [
     "src/appkata_core/applog.py",
     "src/appkata/app.py",
-    "tests/test_core.py"
+    "tests/test_core.py",
+    "docs/requirements/R14-app-log.md"
    ],
    "size": "small",
    "proof": "A VM run: a Logs folder owned by Administrators; AppKata starts and says it can't write its log",
