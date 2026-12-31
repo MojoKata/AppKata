@@ -7,9 +7,18 @@
 # AppKata has: gpg keeps a home's sockets there, however long the home's path is. Where a user has
 # none gpg keeps them in the home, and a socket's name of 107 bytes or more is refused: a home of 87
 # bytes can start no agent, and one of 95 fails AppKata's own runs, which start none. The
-# container's user is a number, with no login, and the tests' homes are in the run's temp place,
+# container's user has no login, and the tests' homes are in the run's temp place,
 # whose path is the checkout's (tests/conftest.py, "a gpg home's sockets"; docs/testing.md, "Where
 # a run's temp content goes"). The folder is memory, gone with the container.
+#
+# And it gives that user an entry in the user database (tier1_user HERE, below, which the same two
+# scripts mount over the container's /etc/passwd), as every user of every system AppKata runs on
+# has one. The container runs as the uid that started it, so what it writes in the checkout is that
+# user's, and the image knows only its own users: Ubuntu's has an `ubuntu`, 1000, and CI's runner is
+# 1001, nobody's. OpenSSH looks its user up before anything else and stops where there is none ("No
+# user exists for uid 1001"), so no test could run the real ssh or ssh-keygen in CI (#1057's
+# review, P5-1). The entry is the same wherever tier 1 runs: the name `tier1`, in place of any the
+# image has for the uid, no real name, and the home the run is given (HOME, /tmp/home).
 tier1_setup() {
     . "$1/packaging/versions.env"
     PYT=$(sh "$1/scripts/python-standalone.sh")
@@ -43,4 +52,19 @@ RUN printf "<?xml version=\"1.0\"?><!DOCTYPE fontconfig SYSTEM \"fonts.dtd\"><fo
             "$PYT" -m pip install -q --no-deps --disable-pip-version-check --target /site "PySide6-Essentials==$PYSIDE" "shiboken6==$PYSIDE"
         rm -rf "$SITE" && mv "$SITE.part" "$SITE"
     fi
+}
+
+# tier1_user HERE -- after tier1_setup: the user database of a run's container (above), which is
+# the image's own with one line for the user the container runs as, in place of any line the image
+# has for that uid or that name. Sets PASSWD, the file, for `-v "$PASSWD:/etc/passwd:ro"`.
+tier1_user() {
+    PASSWD="$1/build/tier1.passwd"
+    _pw=$(docker run --rm "$IMG" cat /etc/passwd) && [ -n "$_pw" ] || { echo "tier1: $IMG's /etc/passwd can't be read" >&2; return 1; }
+    mkdir -p "$1/build"
+    # written beside the file, then moved over it: a run under way keeps the one it was started with
+    {
+        printf '%s\n' "$_pw" | awk -F: -v uid="$(id -u)" '$3 != uid && $1 != "tier1"'
+        echo "tier1:x:$(id -u):$(id -g)::/tmp/home:/bin/sh"
+    } > "$PASSWD.$$"
+    mv "$PASSWD.$$" "$PASSWD"
 }

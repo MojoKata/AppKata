@@ -20,6 +20,14 @@ container runs aren't made by hand before a push: the development machine has no
 test runs (the owner, 2026-12-22), and CI's run stands for them. The rest of tiers 2 and 3 needs
 KVM, a desktop or the shared Windows VM, and runs on the development machine.
 
+Tier 1's container runs as the user who started it, so what it writes in the checkout is that
+user's, and its image has no such user. So a run gives the container's user what a login gives
+every user AppKata has (`scripts/lib-tier1.sh`, for `scripts/test-tier1.sh` and
+`scripts/test-mutate.sh`): a runtime folder (`/run/user/<uid>`, where gpg keeps a home's sockets,
+below), and an entry in the user database, the same wherever tier 1 runs (the name `tier1`, and
+the home the run is given). Without the entry OpenSSH doesn't start ("No user exists for uid
+1001", on CI's runner), and no test could run the real `ssh` or `ssh-keygen` there.
+
 ### What each run may skip
 
 Every pytest run a tier makes names its list of the tests it may skip, and why:
@@ -84,7 +92,7 @@ checkout's tests left there failed another's run.
   name of 107 bytes or more: a home of 87 bytes or more can start no agent, and in one of 95 or
   more AppKata's own runs fail too, which start none. The tests' homes are in the run's place,
   and AppKata's are where `tempfile` says, so their paths are as long as the checkout's. Tier
-  1's container, whose user is a number with no login, is given that folder
+  1's container, whose user has no login, is given that folder
   (`scripts/lib-tier1.sh`, for `scripts/test-tier1.sh` and `scripts/test-mutate.sh`). On a system
   without one, a home too long fails where a test hands it to a program, naming the home and
   what the system lacks (`conftest.gpg_home_too_long`), and the run's end lists each.

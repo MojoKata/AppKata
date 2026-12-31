@@ -43,8 +43,10 @@ mkdir -p "$OUT"
 TESTS_TEMP="$HERE/temp/tests"
 mkdir -p "$TESTS_TEMP"
 [ -z "$APPKATA_COVERAGE" ] || { rm -rf "$OUT/coverage" && mkdir "$OUT/coverage"; }
-# --tmpfs: the runtime folder of the container's user, where gpg keeps a home's sockets (scripts/lib-tier1.sh).
-exec docker run --rm --user "$(id -u):$(id -g)" --tmpfs "/run/user/$(id -u):mode=700,uid=$(id -u),gid=$(id -g)" -e HOME=/tmp/home -e QT_QPA_PLATFORM=offscreen -e PYTHONDONTWRITEBYTECODE=1 \
+tier1_user "$HERE"
+# --tmpfs: the runtime folder of the container's user, where gpg keeps a home's sockets; PASSWD: the user database
+# with that user in it, whose home is the HOME given here, without which OpenSSH doesn't start (scripts/lib-tier1.sh).
+exec docker run --rm --user "$(id -u):$(id -g)" --tmpfs "/run/user/$(id -u):mode=700,uid=$(id -u),gid=$(id -g)" -v "$PASSWD:/etc/passwd:ro" -e HOME=/tmp/home -e QT_QPA_PLATFORM=offscreen -e PYTHONDONTWRITEBYTECODE=1 \
     -e APPKATA_SKIPS="${APPKATA_SKIPS-tier1}" -e PYSIDE="$PYSIDE" -e FAKETIME -e APPKATA_TZ -e APPKATA_PART -e APPKATA_COVERAGE -e APPKATA_DURATIONS \
     -e TMPDIR=/src/temp/tests \
     -v "$HERE:/src:ro" -v "$TESTS_TEMP:/src/temp/tests" -v "$SITE:/site:ro" -v "$OUT:/out" "$IMG" sh -c \

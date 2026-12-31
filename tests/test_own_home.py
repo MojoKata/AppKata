@@ -679,6 +679,63 @@ def test_gpg_works_in_a_home_longer_than_a_sockets_name_wherever_a_tier_runs(tmp
         subprocess.run(["gpgconf", "--kill", "all"], env={**os.environ, "GNUPGHOME": home}, capture_output=True)
 
 
+# ---- the user tier 1's container runs as (scripts/lib-tier1.sh; #1057's review, P5-1) ----
+# Found in CI's tier 1: the first test to run the real OpenSSH (test_trust's, of when ssh turns to the user's
+# password program) failed at its first step. The container ran as a bare uid, and OpenSSH stops where the user
+# database has no such user ("No user exists for uid 1001"). How it slipped past: the image has a user of its own
+# at 1000, a developer's usual uid, so a local run of tier 1 had an entry, and CI's, at 1001, had none. The class
+# is the one above: what a login gives every user AppKata has and the container's user lacked, first the runtime
+# folder, now the entry. Held three ways: the file the setup writes, with docker stood in for, for a uid the image
+# knows and one it doesn't; what the two runs' containers are given; and, in tier 1 itself, who the user is there
+# and that OpenSSH starts.
+@pytest.mark.skipif(os.name == "nt", reason="tier 1 runs on Linux")
+@pytest.mark.parametrize("known", [False, True], ids=["a uid the image has no user for", "a uid the image has a user for"])
+def test_tier_1s_user_database_is_the_images_with_one_entry_for_the_user_its_container_runs_as(tmp_path, known):
+    uid, gid, checkout = os.getuid(), os.getgid(), tmp_path / "checkout"
+    others = [f"root:x:{uid + 1}:0:root:/root:/bin/bash", f"nobody:x:{uid + 2}:65534:nobody:/nonexistent:/usr/sbin/nologin"]
+    # the image's: its own users, one of them with the name the run's user is given, and in one case one with its uid
+    images = [others[0], f"tier1:x:{uid + 3}:{gid}::/home/tier1:/bin/sh", *([f"ubuntu:x:{uid}:{gid}:Ubuntu:/home/ubuntu:/bin/bash"] if known else []), others[1]]
+    (tmp_path / "image").write_text("".join(line + "\n" for line in images))
+    (tmp_path / "bin").mkdir()
+    (tmp_path / "bin" / "docker").write_text('#!/bin/sh\nprintf \'%s\\n\' "$*" >> "$ASKED"\ncase $ANSWERS in fails) exit 1 ;; nothing) exit 0 ;; esac\ncat "$IMAGE"\n')
+    (tmp_path / "bin" / "docker").chmod(0o755)
+
+    def setup(answers):
+        env = {**os.environ, "PATH": f"{tmp_path / 'bin'}{os.pathsep}{os.environ['PATH']}", "ASKED": str(tmp_path / "asked"), "IMAGE": str(tmp_path / "image"),
+               "ANSWERS": answers}
+        return subprocess.run(["sh", "-c", 'set -eu; . "$1"; IMG=img; tier1_user "$2"; printf %s "$PASSWD"', "sh",
+                               os.path.join(conftest.ROOT, "scripts", "lib-tier1.sh"), str(checkout)], env=env, capture_output=True, text=True, timeout=60)
+    # an image that can't be asked, or says nothing: the setup stops and says so, and no file is left for a run to take
+    for answers in ("fails", "nothing"):
+        ran = setup(answers)
+        assert ran.returncode != 0 and ran.stdout == "" and "tier1: img's /etc/passwd can't be read" in ran.stderr, (answers, ran)
+        assert not checkout.exists() or os.listdir(checkout / "build") == []
+    ran = setup("")
+    assert (ran.returncode, ran.stdout, ran.stderr) == (0, str(checkout / "build" / "tier1.passwd"), ""), ran
+    assert (tmp_path / "asked").read_text().splitlines() == ["run --rm img cat /etc/passwd"] * 3
+    # the image's other users as they were, and one line for this uid and for the name: the run's own, last
+    assert (checkout / "build" / "tier1.passwd").read_text().splitlines() == [*others, f"tier1:x:{uid}:{gid}::/tmp/home:/bin/sh"]
+    assert os.listdir(checkout / "build") == ["tier1.passwd"]
+
+
+def test_tier_1s_container_and_a_mutation_runs_are_given_the_user_database_and_tier_1s_user_is_in_it():
+    for name in ("test-tier1.sh", "test-mutate.sh"):
+        with open(os.path.join(conftest.ROOT, "scripts", name), encoding="utf-8") as f:
+            text = f.read()
+        (run,) = [line for line in text.splitlines() if line.startswith("exec docker run ")]
+        # mounted over the container's own, read-only, and the entry's home (lib-tier1.sh's) is the HOME the run is given
+        assert ' --user "$(id -u):$(id -g)" ' in run and ' -v "$PASSWD:/etc/passwd:ro" ' in run and " -e HOME=/tmp/home " in text[text.index(run):], run
+        assert text.count('\ntier1_user "$HERE"\n') == 1 and text.index('\ntier1_setup "$HERE"\n') < text.index('\ntier1_user "$HERE"\n') < text.index(run)
+    if os.environ.get("APPKATA_SKIPS") != "tier1":           # tier 1's container (scripts/test-tier1.sh): who its user is
+        return
+    import pwd
+    me = pwd.getpwuid(os.getuid())                           # (a KeyError where the user has no entry)
+    assert (me.pw_name, me.pw_gid, me.pw_gecos, me.pw_dir) == ("tier1", os.getgid(), "", "/tmp/home"), me
+    assert [user.pw_name for user in pwd.getpwall() if user.pw_uid == os.getuid() or user.pw_name == "tier1"] == ["tier1"]
+    ran = subprocess.run(["ssh", "-V"], capture_output=True, text=True, timeout=60)
+    assert ran.returncode == 0 and "OpenSSH" in ran.stderr, ran      # it was "No user exists for uid 1001", and 255
+
+
 # ---- the real system, read before any test stands in for another (#1057's round 3; the owner's decision of Dec 30) ----
 # How it slipped past, and the class: conftest.READS_THE_SYSTEM's comment. Held three ways: a reading of the source
 # for every module that reads the system as it loads, each of which conftest loads; what each of them says in this

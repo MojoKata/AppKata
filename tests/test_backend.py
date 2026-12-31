@@ -2478,7 +2478,8 @@ def test_a_quit_that_waited_for_appkatas_setup_leaves_what_the_setup_was_stopped
 # they didn't ask for, so both sides are asked: what the quitting AppKata leaves, and what each kind of start does
 # with it, the setup's own run as a process.
 # A user the system has no name for: no entry in the password database, and no name in the environment (a
-# container run as a bare uid, as CI's is). The start is made in a process whose `pwd` answers as it does there.
+# container run as a bare uid, as CI's was until scripts/lib-tier1.sh gave tier 1's user an entry). The start is
+# made in a process whose `pwd` answers as it does there.
 _NO_NAME = ("import pwd, runpy, sys\n"
             "def none(uid): raise KeyError(f'getpwuid(): uid not found: {uid}')\n"
             "pwd.getpwuid = none\n"
@@ -4269,7 +4270,7 @@ def test_tier_1_tells_its_container_the_pyside6_it_installed(tmp_path, named):
         os.makedirs(tmp_path / os.path.dirname(rel), exist_ok=True)
         shutil.copy(os.path.join(here, rel), tmp_path / rel)
     (tmp_path / "scripts" / "lib-tier1.sh").write_text(
-        'tier1_setup() { . "$1/packaging/versions.env"; PYT="$1/py"; IMG=img; SITE="$1/site"; }\n')
+        'tier1_setup() { . "$1/packaging/versions.env"; PYT="$1/py"; IMG=img; SITE="$1/site"; }\ntier1_user() { PASSWD="$1/passwd"; }\n')
     stubs = {"coworker/bin/deps": "exit 0\n",
              # docker: what the container would be given as PYSIDE, by `-e NAME=value` or by `-e NAME` from its own
              "bin/docker": 'while [ $# -gt 0 ]; do\n  if [ "$1" = -e ]; then\n'
