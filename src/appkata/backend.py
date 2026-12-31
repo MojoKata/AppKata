@@ -4140,7 +4140,17 @@ class Backend(QObject):
         if not on and desktop.scheme_state() == "everyone":     # all users' (R15.14): not this user's to remove, and Settings' toggle is off for it
             self.prefsChanged.emit()
             return
-        ok = desktop.register_scheme(on)
+        # An entry that can't be written (a full disk, or an AppKata at a path no entry can hold: a quote, a line break)
+        # is said, as start at login's is, and Settings is told to read again what is registered: the error left the
+        # slot, so the switch stayed as it was clicked, on with no handler, and nothing was said. Nothing changed, so
+        # the Audit gets no line (PR #1085's review, P1-2).
+        try:
+            ok = desktop.register_scheme(on)
+        except OSError as e:
+            log.warning("couldn't %s appkata:// links: %s", "register" if on else "unregister", e)
+            self._toast.emit("error", f"appkata:// links not changed: {e.strerror or e}")
+            self.prefsChanged.emit()
+            return
         self._audit("you", "setting", "registered appkata:// links" if ok else "unregistered appkata:// links", "appkata://")
         self.prefsChanged.emit()
 

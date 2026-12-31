@@ -8182,6 +8182,34 @@ def test_the_link_handler_registered_for_all_users_is_shown_as_such_and_isnt_thi
     assert did == ([] if state == "everyone" else [False])
 
 
+# PR #1085's review, P1-2. The handler's entry is written whole or refused since #723 and #686 (a full disk; an
+# AppKata at a path no entry can hold), each an OSError, and Settings' switch was the one caller that caught none:
+# the error left the slot, the switch stayed as it was clicked with no handler registered, and nothing was said or
+# audited. How it slipped past: the slot's tests gave it a register_scheme that answers. The class is a slot that
+# lets an error out, which in Qt is nothing said. So it is caught and said, as start at login's is, the Audit gets
+# no line for a change that didn't happen, and Settings reads again what is registered.
+@pytest.mark.parametrize("on", [True, False])
+@pytest.mark.parametrize("error, said", [(OSError(28, "No space left on device"), "No space left on device"),
+                                         (OSError("'/opt/a\"b' has a quote or a line break in it, which a menu entry can't start"),
+                                          "'/opt/a\"b' has a quote or a line break in it, which a menu entry can't start")])
+def test_settings_switch_for_links_says_an_entry_it_couldnt_write_and_shows_what_is_registered(be, on, error, said, monkeypatch):
+    from appkata_core import desktop
+    toasts, read_again = [], []
+    be.toast.connect(lambda kind, text: toasts.append((kind, text)))
+    be.prefsChanged.connect(lambda: read_again.append(be.locations["linksRegistered"]))
+
+    def refuses(want):
+        raise error
+    monkeypatch.setattr(desktop, "scheme_state", lambda: "" if on else "me")
+    monkeypatch.setattr(desktop, "scheme_registered", lambda: not on)       # as it was before the click, and still is
+    monkeypatch.setattr(desktop, "register_scheme", refuses)
+    lines = be.db.one("SELECT COUNT(*) AS n FROM audit")["n"]
+    be.registerLinks(on)                                        # it raised from here
+    assert wait(lambda: toasts), "the switch said nothing of the entry it couldn't write"
+    assert toasts == [("error", f"appkata:// links not changed: {said}")]
+    assert read_again == [not on] and be.db.one("SELECT COUNT(*) AS n FROM audit")["n"] == lines
+
+
 # CR1, #650: what the window is given of an app that needs the Visual C++ run-time. A run-time older than the app
 # needs is missing (R15.18.2), and the row says which of the two it is. tests/test_windows.py has the reading of
 # the files and the comparison; here the catalog's row, from the install's record and the computer's run-time.
