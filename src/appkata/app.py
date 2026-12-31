@@ -67,6 +67,25 @@ def qt_options(argv: list[str]) -> tuple[list[str], list[str]]:
     return ours, qts
 
 
+def arguments(argv: list[str]) -> tuple[argparse.Namespace, list[str]]:
+    """AppKata's own arguments, read, and the ones that are Qt's, as main() takes them.
+
+    A link is handed over by the program that was clicked in: the registered command is `appkata -- "<link>"`
+    (R11.3, R15.14), and Windows' shell writes the link into it as it gets it. So after `--` there is exactly one
+    argument, the link, and anything else is refused, with nothing started: a link with a `"` in it ended its
+    own argument, and what followed was read as options, AppKata's (`--data-dir \\\\host\\share`, `--tour`,
+    `--install-self`) and, each one AppKata doesn't know, Qt's, among them `-platformpluginpath`, which loads
+    libraries from the folder it names (CR1, #376). And with a link, however it came, Qt is given nothing from
+    the command line: its options there are left out."""
+    ap = parser()
+    argv = list(argv)
+    if "--" in argv and len(argv) - argv.index("--") != 2:
+        ap.error("after -- goes exactly one argument, the link")
+    ours, with_values = qt_options(argv)
+    a, rest = ap.parse_known_args(ours)
+    return a, ([] if a.link else with_values + rest)
+
+
 def brought(msg: dict) -> str:
     """What a start handed over, for the App log's line of it (from_other): what kind of thing,
     never the thing itself. A link names a Source the user may not want in a log, and what the
@@ -667,10 +686,7 @@ def qt_cache_in_the_data_folder() -> str:
 def main(argv: list[str] | None = None) -> int:
     if os.name == "nt":
         use_the_console()
-    ap = parser()
-    ours, with_values = qt_options(sys.argv[1:] if argv is None else list(argv))
-    a, qt_args = ap.parse_known_args(ours)
-    qt_args = with_values + qt_args
+    a, qt_args = arguments(sys.argv[1:] if argv is None else list(argv))
     from appkata_core.platform import set_own, start_programs_as_the_users
     start_programs_as_the_users()       # before anything is started: every program, a command run to its end too (R1.3)
     if a.data_dir:              # this process's own, as each name set here is: no app it starts is given it (platform.child_env)

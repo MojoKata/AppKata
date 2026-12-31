@@ -220,8 +220,60 @@ def test_autostart_and_links(tmp_path, monkeypatch):
     desktop.set_autostart(False)
     assert not os.path.exists(p)
     assert desktop.register_scheme(True) and "x-scheme-handler/appkata" in open(desktop.scheme_entry_path()).read()
+    assert open(desktop.scheme_entry_path()).read().split("Exec=")[1].split("\n")[0].endswith(" -- %u")    # (CR1, #376)
     assert desktop.parse_link("appkata://add/https%3A%2F%2Fgithub.com%2Flocalsend%2Flocalsend") == "https://github.com/localsend/localsend"
     assert desktop.parse_link("https://x") == ""
+
+
+# CR1, #376: the appkata:// handler was registered as `"appkata.exe" "%1"`, and Windows' shell writes a clicked
+# link into that command as the program it was clicked in hands it over. A link with a `"` in it ended its own
+# argument, and what followed was read as options: AppKata's own (`--data-dir` on a share, `--tour`,
+# `--install-self`), and every one AppKata doesn't know was handed to Qt, whose `-platformpluginpath` loads
+# libraries from the folder it names. How it slipped past: every test of the arguments wrote a command line a
+# person types. The class is text of someone else's in a command line. So the command is registered with `--`
+# before the link, on every system, exactly one argument is taken after it, and Qt is given nothing with a link.
+@pytest.mark.parametrize("more", [["-platformpluginpath", "\\\\host\\share"], ["--data-dir", "\\\\host\\share"], ["--tour", "C:\\x"],
+                                  ["--install-self"], ["-platformpluginpath=\\\\host\\share"], ["appkata://add/y"], ["--"]])
+def test_after_the_two_dashes_goes_exactly_one_argument_the_link_and_anything_more_starts_nothing(more, capsys):
+    from appkata import app
+    with pytest.raises(SystemExit) as e:
+        app.arguments(["--", "appkata://add/x", *more])
+    assert e.value.code == 2 and "after -- goes exactly one argument, the link" in capsys.readouterr().err
+    with pytest.raises(SystemExit):
+        app.arguments(["--tray", "--"])                                 # ...and none is no link either
+    if os.name != "nt":                                                 # (on Windows main() first takes the console)
+        with pytest.raises(SystemExit):
+            app.main(["--", "appkata://add/x", *more])                  # main() reads them so, before anything else
+
+
+def test_with_a_link_qt_is_given_nothing_from_the_command_line_and_the_registered_command_has_the_two_dashes(tmp_path, monkeypatch):
+    import sys
+    import types
+    from appkata import app
+    from appkata_core import desktop
+    a, qt_args = app.arguments(["--", "appkata://add/https%3A%2F%2Fexample.org%2Fa"])
+    assert (a.link, a.data_dir, a.tour, a.install_self, qt_args) == ("appkata://add/https%3A%2F%2Fexample.org%2Fa", None, None, False, [])
+    a, qt_args = app.arguments(["--", "--install-self"])                # what follows `--` is the link, whatever it looks like
+    assert (a.link, a.install_self, qt_args) == ("--install-self", False, []) and desktop.parse_link(a.link) == ""
+    # a link typed without the dashes: AppKata's own options beside it are read, Qt's are left out, each form of them
+    for argv in (["appkata://add/x", "-platformpluginpath", "/tmp/x", "-reverse"], ["-platformpluginpath=/tmp/x", "appkata://add/x"],
+                 ["--platformpluginpath", "/tmp/x", "--tray", "appkata://add/x", "-unknown"]):
+        a, qt_args = app.arguments(argv)
+        assert (a.link, qt_args) == ("appkata://add/x", []), argv
+    assert app.arguments(["-platform", "offscreen", "--tray"])[1] == ["-platform", "offscreen"]      # with no link, Qt's are Qt's
+    # what is registered: Windows' command, and (below, in test_autostart_and_links) Linux's entry
+    said = []
+    monkeypatch.setattr(desktop, "OS", "windows")
+    monkeypatch.setattr(desktop, "launch_command", lambda: ["C:\\Program Files\\AppKata\\appkata.exe"])
+    monkeypatch.setitem(sys.modules, "appkata_core.windows", types.SimpleNamespace(scheme_set=said.append))
+    import appkata_core
+    monkeypatch.setattr(appkata_core, "windows", sys.modules["appkata_core.windows"], raising=False)
+    assert desktop.register_scheme(True) and said == ['"C:\\Program Files\\AppKata\\appkata.exe" -- "%1"']
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    with open(os.path.join(root, "packaging", "windows", "appkata.iss"), encoding="utf-8") as f:
+        assert 'ValueData: """{app}\\appkata.exe"" -- ""%1"""' in f.read()
+    import reqdocs
+    assert '`"…\\appkata.exe" -- "%1"`' in reqdocs.item("R15.14") and "exactly one argument after `--`" in " ".join(reqdocs.item("R15.14").split())
 
 
 def test_export_import_roundtrip(tmp_path, monkeypatch, tmp_path_factory, request):

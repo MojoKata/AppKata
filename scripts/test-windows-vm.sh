@@ -179,7 +179,7 @@ expect "$OUT" "qml: True"
 expect "$OUT" "licenses: True True"
 expect "$OUT" "uninstall entry: True"
 expect "$OUT" "machine entry: False"
-expect "$OUT" "appkata.exe\" \"%1\""
+expect "$OUT" "appkata.exe\" -- \"%1\""
 expect "$OUT" "shortcut: True"
 
 echo "== it starts"

@@ -405,8 +405,11 @@ R15.14. **Registering with Windows.** All of this is under HKCU and needs no UAC
   `Software\Microsoft\Windows\CurrentVersion\Run` that runs `"…\appkata.exe" --tray`. Settings
   shows the value's real state, because Task Manager can also turn it off.
 - **Open appkata:// links** (R11.3): `Software\Classes\appkata`, with `URL Protocol` and
-  `shell\open\command` set to `"…\appkata.exe" "%1"`. The setup registers it (R15.10); the
-  setting does it for other builds.
+  `shell\open\command` set to `"…\appkata.exe" -- "%1"`. The setup registers it (R15.10); the
+  setting does it for other builds. AppKata takes exactly one argument after `--`, the link, and
+  starts nothing when there is any other: Windows writes a link into the command as the program
+  it was clicked in hands it over, and a `"` in one would end the link and add options of its
+  own. With a link, Qt is given nothing from the command line.
 - **Notifications** (R9.3): AppKata sets its AppUserModelID, `AppKata.AppKata`, at startup, the
   same as on its Start-menu shortcut, so its toasts are shown as AppKata's. Clicking an update
   toast, including one in the Action Center, opens the Apps perspective.

@@ -820,7 +820,7 @@ def test_registering_with_windows():
         assert desktop.autostart_on() and "--tray" in w.autostart_get()
         desktop.set_autostart(False)
         assert not desktop.autostart_on()
-        assert desktop.register_scheme(True) and desktop.scheme_registered() and w.scheme_get().endswith('"%1"')
+        assert desktop.register_scheme(True) and desktop.scheme_registered() and w.scheme_get().endswith('" -- "%1"')          # (CR1, #376)
         desktop.register_scheme(False)
         assert not desktop.scheme_registered()
     finally:

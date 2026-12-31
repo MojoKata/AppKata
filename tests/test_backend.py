@@ -4343,22 +4343,22 @@ def test_qts_own_options_keep_their_values_and_only_a_link_is_the_link():
     from appkata import app
 
     def read(*argv):
-        ours, with_values = app.qt_options(list(argv))
-        a, rest = app.parser().parse_known_args(ours)
-        return a.link, a.tray, with_values + rest
+        a, qt_args = app.arguments(list(argv))
+        return a.link, a.tray, qt_args
     assert read("-style", "fusion") == ("", False, ["-style", "fusion"])
     assert read("-style=fusion") == ("", False, ["-style=fusion"])
-    assert read("--style", "fusion", "--tray", "appkata://add/x") == ("appkata://add/x", True, ["--style", "fusion"])
-    assert read("appkata://add/x", "-platform", "offscreen", "-qwindowtitle", "a b") == ("appkata://add/x", False, ["-platform", "offscreen", "-qwindowtitle", "a b"])
+    # (with a link Qt is given nothing from the command line: CR1, #376, tests/test_audit_log_explore.py)
+    assert read("--style", "fusion", "--tray", "appkata://add/x") == ("appkata://add/x", True, [])
+    assert read("appkata://add/x", "-platform", "offscreen", "-qwindowtitle", "a b") == ("appkata://add/x", False, [])
     for name in sorted(app.QT_TAKES_A_VALUE):
         assert read(f"-{name}", "value") == ("", False, [f"-{name}", "value"]), name
         assert read(f"-{name}=value") == ("", False, [f"-{name}=value"]), name
-    assert read("-reverse", "appkata://add/x") == ("appkata://add/x", False, ["-reverse"])      # an option of Qt's with no value takes none
+    assert read("-reverse", "--tray") == ("", True, ["-reverse"])                                # an option of Qt's with no value takes none
     assert read("-style") == ("", False, ["-style"])                                            # ...and one with none given is Qt's to refuse
     assert read("--", "-style") [0:2] == ("-style", False)                                      # after `--` everything is AppKata's own
     assert app.names_a_style(["-style", "fusion"]) and app.names_a_style(["--style=fusion"]) and not app.names_a_style(["-stylesheet", "x.qss", "style"])
     main = open(app.__file__, encoding="utf-8").read().split("\ndef main(")[1]
-    assert main.index("qt_options(") < main.index("parse_known_args(ours)") < main.index("basic_style(qt_args)") < main.index("QApplication([sys.argv[0]] + qt_args)")
+    assert main.index("a, qt_args = arguments(") < main.index("basic_style(qt_args)") < main.index("QApplication([sys.argv[0]] + qt_args)")
 
 
 # PR #1018's review, P1-11: #1004's list of the options whose value is the next argument was written from Qt's

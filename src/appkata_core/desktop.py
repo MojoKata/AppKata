@@ -100,7 +100,7 @@ def register_scheme(on: bool) -> bool:
     """appkata://add/<url> opens Add source (R11.3). Returns whether it's registered."""
     if OS == "windows":
         from . import windows
-        windows.scheme_set(_win_command([]) + ' "%1"' if on else "")
+        windows.scheme_set(_win_command(["--"]) + ' "%1"' if on else "")      # exactly one argument after `--`, the link (app.arguments; CR1, #376)
         return on
     if OS != "linux":
         return False
@@ -112,7 +112,7 @@ def register_scheme(on: bool) -> bool:
     os.makedirs(os.path.dirname(p), exist_ok=True)
     cmd = " ".join(shlex.quote(c) for c in launch_command())
     with open(p, "w") as f:
-        f.write("[Desktop Entry]\nType=Application\nName=AppKata\nExec=" + cmd + " %u\nIcon=appkata\n"
+        f.write("[Desktop Entry]\nType=Application\nName=AppKata\nExec=" + cmd + " -- %u\nIcon=appkata\n"
                 "NoDisplay=true\nMimeType=x-scheme-handler/appkata;\n")
     if shutil.which("xdg-mime"):
         subprocess.run(["xdg-mime", "default", os.path.basename(p), "x-scheme-handler/appkata"], capture_output=True)
