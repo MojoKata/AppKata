@@ -5483,6 +5483,15 @@ def test_an_app_that_updates_itself_has_its_command_link_and_its_shortcut_remove
     rec = install.install(env, {**app, "installVersion": "1.0"}, a1, "zip", [a1], portable=on)
     (shim,), (lnk,) = rec["shims"], [x["path"] for x in rec["shortcuts"]]
     assert rec["selfUpdating"] and os.path.exists(shim) and os.path.exists(lnk) and windows_road["made"] == [lnk]
+    # CR1, #176: R15.6 gave the command link's target only through `current`, which such an app doesn't have. It is
+    # the program its shortcut starts, in the `app` folder, and R15.5 and R15.6 say so now.
+    import reqdocs
+    program = os.path.join(rec["target"], "app") + os.sep
+    with open(shim, "rb") as f, open(lnk) as shortcut:
+        assert f.read().decode().split("\r\n")[1].startswith(f'@"{program}') and shortcut.read().startswith(program)
+    assert not os.path.lexists(os.path.join(rec["target"], "current"))
+    assert '`@"<install folder>\\<app>\\app\\<Program>.exe" %*`' in reqdocs.item("R15.6")
+    assert "every other portable app on Windows has a `current`" in " ".join(reqdocs.item("R15.5").split())
     a2 = Asset(_plain_zip(root, "2.0"), f"{base}/tool-2.0-win-x64.zip")
     rec = install.install(env, {**app, "installVersion": "2.0"}, a2, "zip", [a2], portable=off)
     assert rec["shims"] == [] and rec["shortcuts"] == [] and not os.path.exists(shim) and not os.path.exists(lnk)

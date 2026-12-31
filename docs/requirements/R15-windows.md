@@ -142,8 +142,8 @@ AppKata** (R4.5), through its all-users Start-menu shortcut.
 R15.5. **Shortcuts and the stable name** (R4.3.1.1, R4.3.1.2).
 
 - `current` is a directory junction to the current version's folder; junctions need no extra
-  rights. A portable `.exe` is placed in its own version folder, so every portable app on
-  Windows has a `current`.
+  rights. A portable `.exe` is placed in its own version folder, so every other portable app on
+  Windows has a `current` (one that updates itself has none, below).
 - The Start-menu shortcut is a `.lnk` directly in the Start menu's `Programs` folder (Windows
   11 shows only one level of folders), named after the app. It points at the program inside
   `current` (the all-users one through `run`, below), with the program's own icon and its
@@ -201,8 +201,10 @@ R15.5. **Shortcuts and the stable name** (R4.3.1.1, R4.3.1.2).
   shortcut Windows wouldn't delete, leaves the app installed as it was.
 
 R15.6. **Command links** (R4.3.1.3) are `<app>.cmd` files: a first line `@rem made by AppKata`, then
-`@"<install folder>\<app>\current\<Program>.exe" %*`. The default command links folder is
-`%LOCALAPPDATA%\AppKata\bin`.
+`@"<install folder>\<app>\current\<Program>.exe" %*`. It starts the program the app's own
+Start-menu shortcut starts (R15.5): for an app that updates itself (R4.10.2), which has an `app`
+folder and no `current`, the second line is `@"<install folder>\<app>\app\<Program>.exe" %*`.
+The default command links folder is `%LOCALAPPDATA%\AppKata\bin`.
 
 - When AppKata writes the first one, it adds the folder to the user's PATH (`HKCU\Environment`,
   then a `WM_SETTINGCHANGE` broadcast; terminals opened afterward see it), and records that it
