@@ -4270,7 +4270,7 @@ def test_tier_1_tells_its_container_the_pyside6_it_installed(tmp_path, named):
         os.makedirs(tmp_path / os.path.dirname(rel), exist_ok=True)
         shutil.copy(os.path.join(here, rel), tmp_path / rel)
     (tmp_path / "scripts" / "lib-tier1.sh").write_text(
-        'tier1_setup() { . "$1/packaging/versions.env"; PYT="$1/py"; IMG=img; SITE="$1/site"; }\ntier1_user() { PASSWD="$1/passwd"; }\n')
+        'tier1_setup() { . "$1/packaging/versions.env"; PYT="$1/py"; IMG=img; SITE="$1/site"; }\ntier1_user() { PASSWD="$1/passwd"; GROUP="$1/group"; }\n')
     stubs = {"coworker/bin/deps": "exit 0\n",
              # docker: what the container would be given as PYSIDE, by `-e NAME=value` or by `-e NAME` from its own
              "bin/docker": 'while [ $# -gt 0 ]; do\n  if [ "$1" = -e ]; then\n'
