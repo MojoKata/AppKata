@@ -486,7 +486,7 @@ signature (R15.11; the signer must be Microsoft Corporation), and runs it with
 signature was read; exit code 1638 (a newer copy is already installed) counts
 as done. Installing it is recorded in the Audit (R13.3). The run-time installs only for everyone, so this one step
 asks for administrator rights even for an app that is Just me (R15.4). The dialog says why. Exit
-codes are read as for other installers (R15.7.3). This normally happens once per computer.
+codes are read as for other installers (R15.7.3). This normally happens once per computer. After it AppKata reads the installed version again: where it is still older than an app needs (Microsoft's download has none newer for that app's toolset), it says so once, "Visual C++ run-time still older than <App> needs: Microsoft's download has no newer one", and the install is no longer offered for that app, whose chip keeps its tooltip without the warning color, until the computer's run-time is another version.
 
 R15.18.4. **Never removed.** Other software shares the run-time, so AppKata doesn't track it as an
 app, never uninstalls it, and doesn't copy its DLLs into app folders.

@@ -6448,6 +6448,7 @@ _TOASTS = [
     ("_install", '{}: {}'),
     ("_install", '{}: {}'),
     ("installMsvcrt", 'Microsoft Visual C++ Run-time installed.{ Restart Windows to finish.|}'),
+    ("installMsvcrt", "Visual C++ run-time still older than {} {}: Microsoft's download has no newer one"),
     ("installMsvcrt", 'Visual C++ run-time: cancelled.'),
     ("installMsvcrt", 'Visual C++ run-time: {}'),
     ("update", '{} updates itself.'),
@@ -8246,6 +8247,74 @@ def test_what_is_learned_of_an_installer_that_installs_for_everyone_outlives_an_
         assert wait(lambda: not be.busy and not be._install_lock.locked() and toasts), toasts
         toasts.clear()
     assert told == ["", "everyone"] and be._install_settings(URL)["installerScope"] == "everyone"
+
+
+# PR #1085's review, P1-18 (the owner's away decision 44). The offered install downloads Microsoft's newest run-time of
+# the 2015 to 2022 line. For an app built with a later toolset that run-time stays older, so the chip warned and the
+# install was offered at every install of the app, changing nothing. How it slipped past: #650's tests compared
+# versions, and none ran the offered install and looked again. The class is an offer whose own result is never read.
+# So the version is read again after it: still older, that is said once, and the offer stops for that app until the
+# computer's run-time is another. Nothing here depends on what Microsoft's download serves.
+def test_a_run_time_the_offered_install_left_older_is_said_once_and_no_longer_offered_for_that_app(be, monkeypatch):
+    import reqdocs
+    from appkata_core import catalog, install, platform, windows
+    new, old, none = "https://example.org/a/new", "https://example.org/a/old", "https://example.org/a/none"
+    rows = [{"url": new, "name": "Newer", "icon": "", "msvcrt": True, "msvcrtNeeds": "14.50"},
+            {"url": old, "name": "Older", "icon": "", "msvcrt": True, "msvcrtNeeds": "14.38"},
+            {"url": none, "name": "None", "icon": "", "msvcrt": False, "msvcrtNeeds": ""}]
+    here = {"runtime": "v14.29.30139.00", "serves": "v14.44.35211.00", "runs": 0}
+
+    def install_msvcrt():                   # Microsoft's download, as it is today: it leaves its own version, and no newer
+        here["runs"] += 1
+        here["runtime"] = max(here["runtime"], here["serves"])
+        return "ok"
+    monkeypatch.setattr(catalog, "build", lambda db, **how: [dict(r) for r in rows])
+    monkeypatch.setattr(platform, "OS", "windows")
+    monkeypatch.setattr(windows, "msvcrt_installed", lambda: here["runtime"])
+    monkeypatch.setattr(install, "install_msvcrt", install_msvcrt)
+    toasts, ended = [], []
+    be.toast.connect(lambda kind, text: toasts.append((kind, text)))
+    be._refresh.connect(lambda: ended.append(len(toasts)))       # the install's last word, after everything it says
+
+    def chips():
+        be.reload()
+        return {a["name"]: (a["msvcrtMissing"], a["msvcrtOlder"]) for a in be._apps}
+
+    def offered():
+        ended.clear()
+        be.installMsvcrt()
+        assert wait(lambda: ended, 60), "waited for the run-time's install to end"
+        said, toasts[:] = list(toasts), []
+        return said
+    assert chips() == {"Newer": (True, True), "Older": (True, True), "None": (False, False)}       # older than both: offered for both
+    installed = ("info", "Microsoft Visual C++ Run-time installed.")
+    still = ("error", "Visual C++ run-time still older than Newer needs: Microsoft's download has no newer one")
+    assert offered() == [installed, still]
+    # the app it serves now is as any other; the one it is still older than keeps its tooltip, and is offered nothing more
+    assert chips() == {"Newer": (False, True), "Older": (False, False), "None": (False, False)}
+    assert be._msvcrt_state(new, here["runtime"], "14.50") == "still-older" and be._msvcrt_state(old, here["runtime"], "14.38") == ""
+    assert be._install_settings(new)["msvcrtStillOlder"] == "v14.44.35211.00" and "msvcrtStillOlder" not in be._install_settings(old)
+    assert offered() == [installed] and here["runs"] == 2       # (asked for all the same, by another app's offer): said once
+    # another app of that toolset, installed since, is offered it once and told the same
+    rows.append({"url": new + "2", "name": "Newest", "icon": "", "msvcrt": True, "msvcrtNeeds": "14.51"})
+    assert chips()["Newest"] == (True, True)
+    assert offered() == [installed, ("error", still[1].replace("Newer", "Newest"))] and chips()["Newest"] == (False, True)
+    # the computer's run-time is another version, still older: the offer is back, and once more it is said once
+    here["runtime"] = here["serves"] = "v14.46.10000.00"
+    assert chips() == {"Newer": (True, True), "Older": (False, False), "None": (False, False), "Newest": (True, True)}
+    assert offered() == [installed, ("error", "Visual C++ run-time still older than Newer and Newest need: Microsoft's download has no newer one")]
+    assert chips()["Newer"] == (False, True)
+    # ...and one that serves the app ends it
+    here["runtime"] = "v14.51.1.00"
+    assert chips() == {"Newer": (False, False), "Older": (False, False), "None": (False, False), "Newest": (False, False)}
+    assert offered() == [installed]
+    # a run-time that is missing is offered whatever was kept
+    here["runtime"] = ""
+    assert chips()["Newer"] == (True, False)
+    assert ('After it AppKata reads the installed version again: where it is still older than an app needs (Microsoft\'s download has none '
+            'newer for that app\'s toolset), it says so once, "Visual C++ run-time still older than <App> needs: Microsoft\'s download has no '
+            "newer one\", and the install is no longer offered for that app, whose chip keeps its tooltip without the warning color, until "
+            "the computer's run-time is another version.") in " ".join(reqdocs.item("R15.18.3").split())
 
 
 # CR1, #650: what the window is given of an app that needs the Visual C++ run-time. A run-time older than the app

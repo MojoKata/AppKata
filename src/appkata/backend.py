@@ -1269,7 +1269,6 @@ class Backend(QObject):
     def reload(self) -> None:
         self._apps = catalog.build(self.db, runs_sandboxed=self._runs_sandboxed)
         from appkata_core.platform import OS
-        from appkata_core.windows import msvcrt_state
         runtime = ""
         if OS == "windows" and any(a.get("msvcrt") for a in self._apps):
             from appkata_core.windows import msvcrt_installed
@@ -1278,10 +1277,11 @@ class Backend(QObject):
         for a in self._apps:
             if a["url"] in demo_rt:             # the tour (R15.18)
                 a["msvcrt"] = True
-            # missing, or older than the app needs, which counts as missing (R15.18.2; CR1, #650)
-            state = msvcrt_state(runtime, a.get("msvcrtNeeds", "")) if a.get("msvcrt") else ""
-            a["msvcrtMissing"] = bool(a.get("msvcrt") and (a["url"] in demo_rt or state))
-            a["msvcrtOlder"] = state == "older" and a["url"] not in demo_rt
+            # missing, or older than the app needs, which counts as missing (R15.18.2; CR1, #650), unless the offered
+            # install has already left it older for this app: then the chip still says older, and offers nothing
+            state = self._msvcrt_state(a["url"], runtime, a.get("msvcrtNeeds", "")) if a.get("msvcrt") else ""
+            a["msvcrtMissing"] = bool(a.get("msvcrt") and (a["url"] in demo_rt or state in ("missing", "older")))
+            a["msvcrtOlder"] = state in ("older", "still-older") and a["url"] not in demo_rt
             a["iconTone"] = icon_tone(a["icon"])
             if a.get("self") and getattr(self, "_demo_self_updated", False):     # the tour: just after a self-update
                 a.update(installed=a["version"], state="installed", updateTo="", restartNeeded=True, selfManaged=True)
@@ -2335,9 +2335,9 @@ class Backend(QObject):
                         import dataclasses
                         port = dataclasses.replace(port, scope="everyone")
                     if rec.get("msvcrt"):
-                        from appkata_core.windows import msvcrt_installed, msvcrt_state
-                        state = msvcrt_state(msvcrt_installed(), rec.get("msvcrtNeeds", ""))
-                        if state:
+                        from appkata_core.windows import msvcrt_installed
+                        state = self._msvcrt_state(url, msvcrt_installed(), rec.get("msvcrtNeeds", ""))
+                        if state in ("missing", "older"):
                             self._msvcrtNeeded.emit({"url": url, "name": a["name"], "older": state == "older"})
                 if "appMenu" in (rec.get("options") or {}):       # what install() applied (a tool's menu entry dropped)
                     port.app_menu = bool(rec["options"]["appMenu"])
@@ -2406,6 +2406,39 @@ class Backend(QObject):
                 self._refresh.emit()
         threading.Thread(target=work, daemon=True).start()
 
+    def _msvcrt_state(self, url: str, runtime: str, needs: str) -> str:
+        """What the installed run-time is to the app at `url` (windows.msvcrt_state: "", "missing" or "older"),
+        and one more: "still-older", for a run-time older than the app needs that the offered install has already
+        left so (_msvcrt_left_older). The install is offered for "missing" and "older" alone (R15.18.3)."""
+        from appkata_core.windows import msvcrt_state
+        state = msvcrt_state(runtime, needs)
+        if state == "older" and self._install_settings(url).get("msvcrtStillOlder") == runtime:
+            return "still-older"
+        return state
+
+    def _msvcrt_left_older(self) -> list[str]:
+        """After the offered install of the run-time: the names of the apps it is still older than, each kept with
+        the run-time's version in the options AppKata keeps for the app, so the install is offered for that app
+        again only once the computer's run-time is another (R15.18.3). An app named here before, for the same
+        run-time, is not named again: it is said once.
+
+        The download is Microsoft's newest for Visual Studio 2015 to 2022. An app built with a later toolset
+        (linker 14.5x) counts a run-time of that line as older for good: the chip warned and the install was
+        offered at every install of the app, changing nothing (PR #1085's review, P1-18)."""
+        from appkata_core.windows import msvcrt_installed, msvcrt_state
+        runtime, names = msvcrt_installed(), []
+        for a in list(self._apps):
+            if not a.get("msvcrt") or msvcrt_state(runtime, a.get("msvcrtNeeds", "")) != "older":
+                continue
+            saved = self._install_settings(a["url"])
+            if saved.get("msvcrtStillOlder") != runtime:
+                saved["msvcrtStillOlder"] = runtime
+                self._set_install_settings(a["url"], saved)
+                names.append(a.get("name") or a["url"])
+        if names:
+            log.warning("the Visual C++ run-time is %s after its install, still older than %s need", runtime, ", ".join(names))
+        return names
+
     @Slot()
     def installMsvcrt(self) -> None:
         """Microsoft's Visual C++ run-time, for every app that needs it (R15.18.3)."""
@@ -2415,6 +2448,11 @@ class Backend(QObject):
                 self._audit("you", "app", "installed", "Microsoft Visual C++ Run-time", "", {"from": "Microsoft"})
                 self._toast.emit("info", "Microsoft Visual C++ Run-time installed." +
                                  (" Restart Windows to finish." if meaning == "restart" else ""))
+                still = self._msvcrt_left_older()
+                if still:
+                    who = still[0] if len(still) == 1 else f"{still[0]} and {still[1]}" if len(still) == 2 else f"{len(still)} apps"
+                    need = "needs" if len(still) == 1 else "need"
+                    self._toast.emit("error", f"Visual C++ run-time still older than {who} {need}: Microsoft's download has no newer one")
             except install.Cancelled:
                 self._toast.emit("info", "Visual C++ run-time: cancelled.")
             except install.InstallError as e:
