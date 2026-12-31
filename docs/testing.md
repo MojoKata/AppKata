@@ -283,6 +283,18 @@ again, `--debug` puts each of mutmut's pytest runs in its log (a run that fails 
 pass names the test there), and `--resume DIR` goes on from an earlier run's `export` folder. Each
 survivor's change is written to `survivors.txt` in the work folder.
 
+A change whose test run couldn't start is **not run**, never a timeout. mutmut's worker exits 255
+when its pytest run raised rather than ran, as when pytest refuses its arguments: a test id it
+can't find again, one that isn't the same in every process (it holds a process id, a temporary
+path, a time, an object's address). mutmut's own table calls that a timeout, and a timeout counts
+as caught; but no test ran, so nothing caught the change. mutmut's timeouts have their own exit
+codes (36, and the signal that ends a change run too long as 24, -24 or 152). One such change may
+be the change's own doing, where it breaks pytest's start; a test that can't be started hides every
+change of every function it reaches. So a run that ends with 20 or more of them ends failed (exit
+4), after its summary: it names their functions, each with how many of its changes couldn't start,
+and what pytest says when it is given the tests of the first by the ids the first pass noted.
+Once the test is fixed, `--resume` runs those changes again: they have no outcome to carry.
+
 ### The baseline
 
 The `mutate` workflow ([`.github/workflows/mutate.yml`](../.github/workflows/mutate.yml)) runs every
@@ -293,7 +305,8 @@ area at once on GitHub's runners, started by hand (Actions, `mutate`, Run workfl
   named by area (`store-1`, `scripts-3`), the same for the same tree, so `jobs` runs chosen ones again.
 - **Each job** is a `run` of its modules with 4 workers, stopped at 5½ hours so what finished is
   kept (mutmut saves each outcome as it comes), and `export`, kept as its `mutation-<job>` artifact
-  for 90 days. At most `parallel` (14) run at once, leaving room for pull requests' checks.
+  for 90 days. At most `parallel` (14) run at once, leaving room for pull requests' checks. A job
+  whose run ends failed, as on changes whose test runs couldn't start, fails with its artifact kept.
 - **`resume`**, an earlier run's id: each job takes its artifact from that run and runs only the
   changes it left without an outcome (`run --resume`; mutmut keeps an outcome while its function's
   code is the same), so a job out of time goes on where it stopped. Its artifact holds every
@@ -325,7 +338,8 @@ Each area has two files in `docs/hardening/mutation/`. `baseline-<area>.json` ho
 - **`made`**: the repository, the workflow runs and the commit it was made from, and mutmut's version.
 - **The counts**: `mutants` (the changes), `killed`, `timeout` (a change that made the tests run past
   mutmut's limit, counted as caught), `survived`, `no tests` (no test reached its function), `other`
-  (mutmut's "suspicious", a crash) and `not run` (a job stopped first).
+  (mutmut's "suspicious", a crash) and `not run` (a job stopped first, or the change's test run
+  couldn't start).
 - **`files`**: the same counts by file, and each file's `content`, its git blob at that commit:
   a file whose blob differs from the checkout's has changed since, and its counts are out of date.
 - **`dropped`**: the tests left out of the area's runs, each with its traceback and kind; none, once settled.

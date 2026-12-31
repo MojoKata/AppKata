@@ -18,10 +18,13 @@ tier 1's tests, less those a mutation run can't use (UNFIT); mutmut runs each ch
 tests that reached its function when it ran them once first. The run is stopped past --limit GB
 (PSS) of memory, and a change's worker past --worker-limit GB of its own, that change counted
 killed. At the end, and with `summary`, it prints the outcomes by file and the survivors by
-function, and writes each survivor's change to survivors.txt.
+function, and writes each survivor's change to survivors.txt. A change whose test run couldn't
+start (mutmut's exit 255: pytest refused its tests) is not run, never a timeout; a run with
+MANY_UNSTARTED of them or more ends failed (4), naming their functions and what pytest says.
 
 `--resume DIR` goes on from an earlier run of the same modules (its `export` folder): mutmut runs
-only the changes it left without an outcome, such as a job out of time.
+only the changes it left without an outcome, such as a job out of time, and those whose test run
+couldn't start.
 
 `check` runs one change against one test file by hand, the changed code ahead of the original.
 
@@ -98,10 +101,26 @@ UNFIT = {
         "asks git whether it ignores files under docs/, which the copy links, and git won't look past a link",
 }
 
-# mutmut's exit codes as outcomes (mutmut.stats.status_by_exit_code), the run's own stop as killed.
+# What a change's worker exits with when its pytest run raised rather than ran (mutmut's fork server:
+# `except Exception: exit_code = -1`, which the system reads as 255): pytest refused its arguments
+# (its exit 4, as for a test id it can't find again, one that isn't the same in every process) or
+# failed some other way before a test's result. mutmut's own table calls it a timeout, and a timeout
+# counts as caught; but no test ran, so nothing caught the change (issue #1072). mutmut's timeouts
+# have their own codes: 36, and the signal that ends a change run too long (SIGXCPU) as 24, -24 or 152.
+UNSTARTED = 255
+# A run with this many such changes ends failed (run's exit UNSTARTED_EXIT) and says which functions'
+# test runs couldn't start: a test that can't be started hides every change of every function it
+# reaches, hundreds at once, where a change that itself breaks pytest's start hides only itself. The
+# baseline of 2026-11-21 held both: 1 to 12 in an area, a few changes of a function each, and 124 and
+# 1,293 in two areas, every change of 3 and of 16 functions.
+MANY_UNSTARTED = 20
+UNSTARTED_EXIT = 4
+
+# mutmut's exit codes as outcomes (mutmut.stats.status_by_exit_code, but UNSTARTED), the run's own
+# stop as killed.
 OUTCOME = {1: "killed", 3: "killed", OUT_OF_MEMORY: "killed", 0: "survived", 5: "no tests",
            33: "no tests", 36: "timeout", 24: "timeout", -24: "timeout", 152: "timeout",
-           255: "timeout", None: "not run"}  # fmt: skip
+           UNSTARTED: "not run", None: "not run"}  # fmt: skip
 COUNTED = ("killed", "timeout", "survived", "no tests", "other", "not run")
 
 # Each change's tests run in one session; a test's temporary folder goes when it passes, and the
@@ -241,12 +260,15 @@ if os.environ.get("MUTANT_UNDER_TEST") == "stats":
 def resume(earlier: Path) -> int:
     """An earlier run's outcomes (an `export` folder's .meta files) put where mutmut keeps them, so
     it runs only the changes they leave without one: mutmut keeps an outcome while its function's
-    code is the same. Returns the outcomes carried."""
+    code is the same. A change whose test run couldn't start (UNSTARTED) has none, and runs again.
+    Returns the outcomes carried."""
     carried = 0
     for rel, keys in codes(earlier).items():
         (MUTANTS / rel).parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(earlier / f"{rel}.meta", MUTANTS / f"{rel}.meta")
-        carried += sum(c is not None for c in keys.values())
+        meta = json.loads((earlier / f"{rel}.meta").read_text())
+        meta["exit_code_by_key"] = {name: c if has_outcome(c) else None for name, c in keys.items()}
+        (MUTANTS / f"{rel}.meta").write_text(json.dumps(meta, indent=4))
+        carried += sum(has_outcome(c) for c in keys.values())
     return carried
 
 
@@ -398,7 +420,15 @@ def run(args) -> int:
     if dropped:
         print(f"{len(dropped)} tests left out, failing in the copy: {' '.join(dropped)}")
     summary(None)
-    return 1 if stopped else rc
+    if stopped:
+        return 1
+    # Many changes whose test run couldn't start: the run stops here, failed, and says so, rather
+    # than end as a run whose changes were all tried (issue #1072).
+    lost = unstarted(codes(MUTANTS))
+    if sum(n for n, _ in lost.values()) >= MANY_UNSTARTED:
+        print(unstarted_report(lost, why_unstarted(next(iter(lost)))))
+        return UNSTARTED_EXIT
+    return rc
 
 
 DROPPED_FILE = "dropped.json"
@@ -580,6 +610,66 @@ def outcome(code: int | None) -> str:
     return OUTCOME.get(code, "other")
 
 
+def has_outcome(code: int | None) -> bool:
+    """Whether a change has an outcome: its tests ran, or it had none to run."""
+    return outcome(code) != "not run"
+
+
+def unstarted(by_file_codes: dict[str, dict[str, int | None]]) -> dict[str, tuple[int, int]]:
+    """The functions with changes whose test run couldn't start (UNSTARTED): for each, how many of
+    its changes, and of how many; the most first."""
+    lost: Counter = Counter()
+    of: Counter = Counter()
+    for keys in by_file_codes.values():
+        for name, code in keys.items():
+            fn = name.rsplit("__mutmut_", 1)[0]
+            of[fn] += 1
+            lost[fn] += code == UNSTARTED
+    return {fn: (n, of[fn]) for fn, n in sorted(lost.items(), key=lambda kv: (-kv[1], kv[0])) if n}
+
+
+SHOWN_UNSTARTED = 12  # of the functions a run names as unstarted, the most
+
+
+def unstarted_report(lost: dict[str, tuple[int, int]], why: str) -> str:
+    """What a run that stops on its unstarted changes says: how many, in which functions, what pytest
+    says of the tests of the first (`why`), and what to do."""
+    total = sum(n for n, _ in lost.values())
+    lines = [f"\n{total} changes' test runs couldn't start (mutmut's exit {UNSTARTED}): they are not run, "
+             f"and none of them counts as caught. By function, of its changes:"]  # fmt: skip
+    lines += [f"  {n:5} of {of:5}  {fn}" for fn, (n, of) in list(lost.items())[:SHOWN_UNSTARTED]]
+    if len(lost) > SHOWN_UNSTARTED:
+        lines.append(f"  and {len(lost) - SHOWN_UNSTARTED} more functions")
+    lines += [why, "A function with every change unstarted has a test pytest can't start: fix the test, then run "
+                   "these changes again (--resume, or the workflow's `resume`, runs the changes not run)."]  # fmt: skip
+    return "\n".join(lines)
+
+
+def why_unstarted(function: str) -> str:
+    """What pytest says when it is given a function's tests as mutmut gives them to a change's run,
+    by their ids as its first pass noted them: the ids it can't find (its exit 4, which is a
+    worker's UNSTARTED), or that it finds them all when asked afresh."""
+    try:
+        stats = json.loads((MUTANTS / "mutmut-stats.json").read_text())
+        ids = sorted(stats["tests_by_mangled_function_name"][function])
+    except (OSError, ValueError, KeyError):
+        return f"The tests of {function} aren't in mutmut's notes of its first pass, so pytest wasn't asked why."
+    listed = WORK / "unstarted-tests.txt"       # given as a file: a function's tests can be thousands
+    listed.write_text("".join(f"{i}\n" for i in ids), encoding="utf-8")
+    env = {**copy_env(), "MUTANT_UNDER_TEST": ""}
+    cmd = [sys.executable, "-m", "pytest", "--collect-only", "-q", "--rootdir=.", *PYTEST_ARGS, f"@{listed}"]
+    r = subprocess.run(cmd, cwd=MUTANTS, env=env, capture_output=True, text=True)  # noqa: S603
+    said = [x.strip() for x in (r.stdout + r.stderr).splitlines() if x.startswith("ERROR")]
+    if r.returncode == 4 and said:
+        return (f"pytest, given the {len(ids)} tests of {function} by the ids the first pass noted, refuses them "
+                f"(its exit 4):\n" + "\n".join(f"  {x}" for x in said[:10])
+                + "\nAn id pytest can't find again isn't the same in every process (it holds a process id, a "
+                  "temporary path, a time, an object's address).")  # fmt: skip
+    return (f"pytest, given the {len(ids)} tests of {function} by the ids the first pass noted, finds them when "
+            f"asked afresh (its exit {r.returncode}): the cause is in the run's own sessions; see {WORK / 'mutmut.log'} "
+            f"(--debug puts each pytest run in it).")  # fmt: skip
+
+
 def counted(by_file_codes: dict[str, dict[str, int | None]]):
     """Exit codes by file as outcomes: by file, by function, and the survivors' names."""
     by_file: dict[str, Counter] = defaultdict(Counter)
@@ -705,12 +795,13 @@ def export(args) -> int:
 
 def merged(dirs: list[Path]) -> dict[str, dict[str, int | None]]:
     """The exit codes of the directories `export` wrote, change by change: a later directory's
-    outcome over an earlier one's, and an outcome over none."""
+    outcome over an earlier one's, and an outcome over none (a change not run, or one whose test
+    run couldn't start)."""
     out: dict[str, dict[str, int | None]] = defaultdict(dict)
     for d in dirs:
         for rel, keys in codes(d).items():
             for name, code in keys.items():
-                if code is not None or name not in out[rel]:
+                if has_outcome(code) or not has_outcome(out[rel].get(name)):
                     out[rel][name] = code
     return dict(out)
 
@@ -904,7 +995,7 @@ def write_baselines(dirs: list[Path], made: dict, commit: str, repo: str, record
         by_name: dict[str, list[Path]] = defaultdict(list)
         for d in ds:
             by_name[json.loads((d / "job.json").read_text())["name"]].append(d)
-        ran = [n for n, jd in by_name.items() if any(c is not None for k in merged(jd).values() for c in k.values())]
+        ran = [n for n, jd in by_name.items() if any(has_outcome(c) for k in merged(jd).values() for c in k.values())]
         if len(ran) < len(by_name):
             empty += sorted(set(by_name) - set(ran))
             continue

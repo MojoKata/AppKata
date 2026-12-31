@@ -153,14 +153,47 @@ def test_a_worker_past_its_share_is_a_runaway():
 
 
 def test_outcomes_are_counted_by_file_and_the_odd_ones_as_other(tmp_path):
-    # killed (1, 3, the watcher's stop), survived (0), no tests (33), timeout (36), not run, segfault (-11)
-    meta(tmp_path, "src/appkata_core/urls.py", [1, 3, mutate.OUT_OF_MEMORY, 0, 33, 36, None, -11])
+    # killed (1, 3, the watcher's stop), survived (0), no tests (33), timeout (36), not run (none, and a test run
+    # that couldn't start, 255), segfault (-11)
+    meta(tmp_path, "src/appkata_core/urls.py", [1, 3, mutate.OUT_OF_MEMORY, 0, 33, 36, None, -11, 255])
     meta(tmp_path, "scripts/areas.py", [0])
     by_file, by_fn, survivors = mutate.counted(mutate.codes(tmp_path))
     assert survivors == ["appkata_core.urls.x_f__mutmut_4", "scripts.areas.x_f__mutmut_1"]
-    assert mutate.counts(by_file) == {"mutants": 9, "killed": 3, "timeout": 1, "survived": 2, "no tests": 1,
-                                      "other": 1, "not run": 1}  # fmt: skip
+    assert mutate.counts(by_file) == {"mutants": 10, "killed": 3, "timeout": 1, "survived": 2, "no tests": 1,
+                                      "other": 1, "not run": 2}  # fmt: skip
     assert by_fn["appkata_core.urls.x_f"]["killed"] == 3
+
+
+# CR1 #1072 (CR1.12-56): mutmut's exit 255 was read as a timeout, and a timeout counts as caught. 255 is what a
+# change's worker exits with when its pytest run raised rather than ran (pytest's exit 4: a test id it can't find
+# again), so no test ran and nothing caught the change. How it slipped past: the table was copied from mutmut's
+# own, which calls 255 a timeout, and the only test of a timeout gave it 36; the baseline of 2026-11-21 then
+# counted 1,450 such changes as caught, 1,293 of them the sandbox's, each every change of its function. The class
+# is an exit code read as an outcome its run didn't have: so each code mutmut's table gives a timeout is held to
+# what makes it one, and a run that holds many such changes ends failed rather than as a run that tried them all.
+def test_mutmuts_exit_255_is_a_test_run_that_couldnt_start_and_never_a_timeout():
+    assert mutate.UNSTARTED == 255 and mutate.outcome(255) == "not run"
+    # mutmut's own timeouts keep their codes: its own (36), and the signal that ends a change run too long
+    # (SIGXCPU, 24: as a shell reads it, as Python reads it, and 128 + 24)
+    assert {c for c, what in mutate.OUTCOME.items() if what == "timeout"} == {36, 24, -24, 152}
+    # not run is no outcome: it isn't caught, and it doesn't count as tried
+    assert not mutate.has_outcome(255) and not mutate.has_outcome(None)
+    assert all(mutate.has_outcome(c) for c in (0, 1, 3, 33, 36, -24, -11, mutate.OUT_OF_MEMORY))
+
+
+def test_the_functions_whose_test_runs_couldnt_start_are_named_the_most_first(tmp_path):
+    meta(tmp_path, "src/appkata_core/sandbox.py", [255] * 5, name="build_launcher")
+    meta(tmp_path, "src/appkata_core/applog.py", [255, 1, 0, 255, 36, None], name="rotate")
+    meta(tmp_path, "src/appkata_core/urls.py", [1, 0, 36, None, -24])
+    lost = mutate.unstarted(mutate.codes(tmp_path))
+    assert lost == {"appkata_core.sandbox.x_build_launcher": (5, 5), "appkata_core.applog.x_rotate": (2, 6)}
+    assert list(lost) == ["appkata_core.sandbox.x_build_launcher", "appkata_core.applog.x_rotate"]
+    said = mutate.unstarted_report(lost, "pytest says why")
+    assert "7 changes' test runs couldn't start (mutmut's exit 255)" in said and "none of them counts as caught" in said
+    assert "      5 of     5  appkata_core.sandbox.x_build_launcher" in said and "pytest says why" in said
+    assert "--resume" in said
+    many = {f"m.x_f{i}": (1, 1) for i in range(mutate.SHOWN_UNSTARTED + 3)}
+    assert "and 3 more functions" in mutate.unstarted_report(many, "")
 
 
 def test_a_stopped_workers_exit_code_is_read_where_the_signal_doesnt_exist(monkeypatch):
@@ -183,6 +216,10 @@ def test_a_later_directorys_outcome_wins_and_an_outcome_beats_none(tmp_path):
     meta(b, "src/appkata_core/urls.py", [1, 0, None])
     codes = mutate.merged([a, b])["src/appkata_core/urls.py"]
     assert list(codes.values()) == [1, 0, 1]
+    # a test run that couldn't start is no outcome either (#1072): it replaces none, and an outcome replaces it
+    meta(a, "src/appkata_core/urls.py", [0, 255, 1, None])
+    meta(b, "src/appkata_core/urls.py", [255, 0, None, 255])
+    assert list(mutate.merged([a, b])["src/appkata_core/urls.py"].values()) == [0, 0, 1, 255]
 
 
 def test_a_diff_is_its_lines_without_headers():
@@ -263,6 +300,10 @@ def test_an_area_whose_job_ran_nothing_isnt_written(tmp_path, monkeypatch, capsy
     assert mutate.write_baselines([d1], {}, "c", "o/r", records) == 1
     assert not (records / "baseline-store.json").exists()
     assert "store-1" in capsys.readouterr().out
+    # nor one whose every test run couldn't start (#1072): it ran no test
+    d2, _ = job(tmp_path, "trust-1", "trust", ["src/appkata_core/review.py"], {"src/appkata_core/review.py": [255, None, 255]})
+    assert mutate.write_baselines([d2], {}, "c", "o/r", records) == 1
+    assert not (records / "baseline-trust.json").exists() and "trust-1" in capsys.readouterr().out
 
 
 def kept():
@@ -489,6 +530,15 @@ def test_a_run_goes_on_from_an_earlier_ones_outcomes(work, tmp_path):
     meta(earlier, "scripts/areas.py", [None])
     assert mutate.resume(earlier) == 2
     assert mutate.codes(work / "copy" / "mutants") == mutate.codes(earlier)
+    # a change whose test run couldn't start has no outcome to carry (#1072): mutmut runs it again, and the rest of
+    # what mutmut keeps of a file (each function's hash, by which it keeps an outcome) is carried as it was
+    names = meta(earlier, "src/appkata_core/urls.py", [1, 255, 0, 255])
+    path = earlier / "src/appkata_core/urls.py.meta"
+    path.write_text(json.dumps({**json.loads(path.read_text()), "hash_by_function_name": {"x_f": "h"}}))
+    assert mutate.resume(earlier) == 2
+    carried = json.loads((work / "copy" / "mutants" / "src/appkata_core/urls.py.meta").read_text())
+    assert carried["exit_code_by_key"] == dict(zip(names, [1, None, 0, None])) and carried["hash_by_function_name"] == {"x_f": "h"}
+    assert carried["estimated_durations_by_key"] == {}
 
 
 def test_a_test_failing_in_the_copy_is_named_with_its_traceback_and_kind():
@@ -547,6 +597,69 @@ def test_a_test_failing_on_the_checkout_too_stops_the_run_and_one_failing_in_the
     kept = json.loads((work / mutate.DROPPED_FILE).read_text())
     assert kept == {"tests/test_a.py::test_copy": {"kind": "reads the mutated source",
                                                   "trace": "E   AttributeError: 'Constant' object has no attribute 'elts'"}}
+
+
+def a_run(work, monkeypatch, codes):
+    """`run` over a made-up module whose mutmut ends well, leaving these exit codes."""
+    monkeypatch.setattr(mutate, "modules", lambda: {"src/appkata_core/urls.py": ("sources", 10)})
+    for name in ("make_copy", "link_mutmut", "configure"):
+        monkeypatch.setattr(mutate, name, lambda *a, **k: None)
+    monkeypatch.setattr(mutate, "tests", lambda: ["tests/test_a.py"])
+    monkeypatch.setattr(mutate, "shown", lambda n, generate=False: dict.fromkeys(n, ""))
+
+    def mutmut_ends_well(args):
+        (work / "mutmut.log").write_text("Running mutation testing\n")
+        for fn, cs in codes.items():
+            meta(work / "copy" / "mutants", f"src/appkata_core/{fn}.py", cs, name=fn)
+        return 0, False
+
+    monkeypatch.setattr(mutate, "mutmut", mutmut_ends_well)
+    return mutate.main(["run", "src/appkata_core/urls.py"])
+
+
+def test_a_run_with_many_changes_whose_test_runs_couldnt_start_ends_failed_and_says_so(work, monkeypatch, capsys):
+    asked = []
+    monkeypatch.setattr(mutate, "why_unstarted", lambda fn: asked.append(fn) or "pytest refuses them: ERROR: not found")
+    many = mutate.MANY_UNSTARTED
+    assert a_run(work, monkeypatch, {"urls": [255] * many, "http": [1, 0, 36, 255]}) == mutate.UNSTARTED_EXIT == 4
+    out = capsys.readouterr().out
+    assert f"{many + 1} changes' test runs couldn't start (mutmut's exit 255)" in out
+    assert f"{many:5} of {many:5}  appkata_core.urls.x_urls" in out and "    1 of     4  appkata_core.http.x_http" in out
+    assert asked == ["appkata_core.urls.x_urls"] and "pytest refuses them: ERROR: not found" in out     # of the function with the most
+    assert out.index("survivors by function") < out.index("couldn't start")           # after the summary: the log's last lines
+    # they aren't in the summary's timeouts, nor caught: the table's columns are killed, timeout, ..., not run
+    assert re.search(rf"src/appkata_core/urls\.py\s+0\s+0\s+0\s+0\s+0\s+{many}\n", out)
+    # fewer than many: a change that broke pytest's own start hides itself alone, and the run ends as it did
+    assert a_run(work, monkeypatch, {"urls": [255] * (many - 1), "http": [1, 0, 36]}) == 0
+    assert "couldn't start" not in capsys.readouterr().out and len(asked) == 1
+    # a run its watcher stopped is that, whatever it left
+    monkeypatch.setattr(mutate, "mutmut", lambda args: (-15, True))
+    assert mutate.main(["run", "src/appkata_core/urls.py"]) == 1
+
+
+def test_pytest_is_asked_why_a_functions_tests_cant_start_by_the_ids_the_first_pass_noted(work, monkeypatch):
+    fn = "appkata_core.urls.x_parse"
+    assert "aren't in mutmut's notes" in mutate.why_unstarted(fn)               # no first pass kept
+    ids = ["tests/test_core.py::test_b[4242]", "tests/test_core.py::test_a"]
+    (work / "copy" / "mutants" / "mutmut-stats.json").write_text(json.dumps({"tests_by_mangled_function_name": {fn: ids}}))
+    seen = {}
+
+    def pytest_says(code, text):
+        def run(cmd, cwd, env, **k):
+            seen.update(cmd=cmd, cwd=cwd, env=env, listed=(work / "unstarted-tests.txt").read_text())
+            return subprocess.CompletedProcess(cmd, code, stdout=text, stderr="")
+        monkeypatch.setattr(mutate.subprocess, "run", run)
+
+    pytest_says(4, "\nno tests collected in 0.01s\nERROR: not found: /w/tests/test_core.py::test_b[4242]\n(no match in any of [<Module test_core.py>])\n")
+    why = mutate.why_unstarted(fn)
+    assert "given the 2 tests of appkata_core.urls.x_parse" in why and "refuses them (its exit 4)" in why
+    assert "  ERROR: not found: /w/tests/test_core.py::test_b[4242]" in why and "isn't the same in every process" in why
+    # asked as a change's run asks: in the copy, with the plugin, no change in effect, the ids from a file
+    assert seen["cwd"] == work / "copy" / "mutants" and seen["env"]["MUTANT_UNDER_TEST"] == ""
+    assert seen["listed"] == "tests/test_core.py::test_a\ntests/test_core.py::test_b[4242]\n"
+    assert seen["cmd"][-1] == f"@{work / 'unstarted-tests.txt'}" and "scripts.mutate_plugin" in seen["cmd"] and "--collect-only" in seen["cmd"]
+    pytest_says(0, "2 tests collected\n")
+    assert "finds them when asked afresh (its exit 0)" in mutate.why_unstarted(fn)
 
 
 def test_passes_as_written_runs_the_test_on_the_checkout(monkeypatch):
