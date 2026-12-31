@@ -2700,6 +2700,15 @@ def test_r2_7_1_says_a_manifests_id_matches_any_install_known_by_it():
     assert "A manifest's ID matches any install known by it (R4.5), whatever that install's name" in said and "and adopts nothing by it" in said
 
 
+def test_r2_7_1_says_a_manifests_silent_arguments_are_for_installing_only():
+    """The owner's answer to pass 1's question 7 on PR #1096 (B): said in R2.7.1, as a limit."""
+    import reqdocs
+    from appkata_core import manifest
+    said = " ".join(reqdocs.item("R2.7.1").split())
+    assert "The arguments are for installing only: the manifest has none for an uninstall" in said
+    assert manifest.parse("[install]\nuninstall = ['/S']\nsilent = ['/S']") == {"install": {"silent": ["/S"]}}
+
+
 def test_a_manifest_says_what_an_exe_is_and_how_its_installer_runs_silently(tmp_path, monkeypatch):
     """R4.2.1, R15.7.2: the install dialog's saved answer, then the manifest, then what AppKata finds."""
     import json

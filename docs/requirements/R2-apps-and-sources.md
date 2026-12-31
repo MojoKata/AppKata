@@ -231,7 +231,9 @@ none of them is read by a shell. The scope's argument (R15.7.2) follows them. An
 reads `/D=`, the folder to install to, to the end of its line: for one (electron-builder's too,
 and an installer AppKata doesn't recognize) a `/D=` argument is written last, after the scope's
 argument, and as it stands, with no quotes though its path has a space. An `.msi`, which
-Windows' own msiexec installs, takes none. An installer that AppKata itself starts with
+Windows' own msiexec installs, takes none. The arguments are for installing only: the manifest
+has none for an uninstall, so an installer that isn't recognized opens its own windows when its
+app is uninstalled (R15.8). An installer that AppKata itself starts with
 administrator rights (R15.7.5) takes the manifest's arguments only where each of them is a bare
 switch, one with no value (`/SILENT`, `--silent`): an argument with a value could name a file or
 a folder for the installer to write as an administrator (`/LOG=`, `/DIR=`, `/D=`), at a path
