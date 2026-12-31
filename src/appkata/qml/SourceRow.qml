@@ -57,7 +57,17 @@ Rectangle {
         visible: !!root.src.errorText
         x: 70; y: 60; spacing: 6
         Icon { name: "clock"; size: 13; color: Theme.warn; anchors.verticalCenter: parent.verticalCenter }
-        Text { text: root.src.errorText || ""; color: Theme.warn; font.bold: true; font.pixelSize: 12 }
+        Text { text: root.src.errorText || ""; color: Theme.warn; font.bold: true; font.pixelSize: 12; anchors.verticalCenter: parent.verticalCenter
+               textFormat: Text.PlainText; width: Math.min(implicitWidth, root.width - 70 - 60 - 130); elide: Text.ElideMiddle }
+        Rectangle {     // "Moved to …" has an Update URL button (R2.10)
+            id: updateUrlButton
+            objectName: "updateUrl"
+            visible: !!root.src.newUrl
+            height: 20; width: uu.implicitWidth + 16; radius: 10; anchors.verticalCenter: parent.verticalCenter
+            color: uuArea.containsMouse ? Theme.accent : Theme.accentSoft
+            Text { id: uu; anchors.centerIn: parent; text: "Update URL"; color: uuArea.containsMouse ? Theme.surface : Theme.accent; font.bold: true; font.pixelSize: 11 }
+            MouseArea { id: uuArea; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: backend.updateSourceUrl(root.src.url) }
+        }
     }
     Column {
         anchors.right: parent.right; anchors.rightMargin: 60; y: 15; spacing: 4

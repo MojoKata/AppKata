@@ -1408,9 +1408,23 @@ class Backend(QObject):
                 continue
             st = json.loads(s["settings"] or "{}")
             meta = self.db.one("SELECT error, error_code, error_extra FROM apps WHERE url=?", (s["url"],)) or {}
+            builtin = bool(st.get("builtin")) or s["url"] == APPKATA_REPO
             out.append({**a, "trackOnly": bool(st.get("track_only")), "inputUrl": s["input_url"],
-                        "errorText": self._error_text(meta), "builtin": bool(st.get("builtin")) or s["url"] == APPKATA_REPO})
+                        "errorText": self._error_text(meta), "builtin": builtin,
+                        # a project that moved: where to, for the row's Update URL (R2.10); the built-in Source's is the code's own
+                        "newUrl": "" if builtin else self._moved_to(meta)})
         return out
+
+    @staticmethod
+    def _moved_to(meta: dict) -> str:
+        """The address a `Renamed` error names, as a Source's own (urls.parse); "" for any other error, or
+        an address that is none."""
+        if (meta.get("error_code") or "") != "Renamed":
+            return ""
+        try:
+            return urls.parse(str(json.loads(meta.get("error_extra") or "{}").get("new_url") or "")).url
+        except ValueError:
+            return ""
 
     def _error_text(self, meta: dict) -> str:
         code = meta.get("error_code") or ""
@@ -2772,6 +2786,35 @@ class Backend(QObject):
         if and_uninstall:
             self._audit("you", "app", "uninstalled", a["name"] if a else url, url)
         self.reload()
+
+    @Slot(str)
+    def updateSourceUrl(self, url: str) -> None:
+        """A Source row's Update URL (R2.10): the Source of a project that moved takes the address its forge
+        gave (the `Renamed` error's), with its settings, its pins and its install, and is synced there. The
+        address is the one the last Sync stored, never one the window hands in."""
+        from appkata_core import wording
+        src = self.db.one("SELECT settings FROM sources WHERE url=?", (url,))
+        new = self._moved_to(self.db.one("SELECT error_code, error_extra FROM apps WHERE url=?", (url,)) or {})
+        if not src or not new or new == url:
+            return
+        if url == APPKATA_REPO or json.loads(src["settings"] or "{}").get("builtin"):
+            self._toast.emit("error", wording.say(sync.URL_BUILT_IN, url=new))
+            return
+        if self._taken(url) or self._taken(new):
+            return
+        a = self._app(url)
+        try:
+            sync.move_source(self.db, url, new)
+        except sync.SourceNotMoved as e:
+            self._toast.emit("error", wording.say(str(e), url=new))
+            return
+        self._audit("you", "source", "updated the URL of", a["name"] if a else url, new, {"from": url, "to": new})
+        self.reload()
+        def work():
+            sync.sync_app(self.db, self.http, new)
+            foreign.scan(self.db)
+            self._refresh.emit()
+        threading.Thread(target=work, daemon=True).start()
 
     @Slot(str, result="QVariant")
     def trustsListing(self, url: str):

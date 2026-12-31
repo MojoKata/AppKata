@@ -244,6 +244,17 @@ R2.10. **Errors.** Each Source records its last error, which is shown on its row
 | `Renamed` | "Moved to …", with an **Update URL** button |
 | `Unreachable` | "Couldn't reach the host" |
 
+R2.10.1. **Update URL.** A project that moved is found by its forge's answer, which names it at
+another address. **Update URL** gives the Source that address: the Source keeps its settings
+(R2.6), the app its pins and the install dialog's answer (R4.9.3), and an installed app stays
+installed and is updated from the new address. The change is recorded in the Audit, with both
+addresses, and the Source is synced again. The built-in Source (R2.11.1) has no such button.
+Nothing is changed where a Source or an install would be lost, and a message says why: "Source URL
+not updated: <new URL> is a Source already (remove this one)", and, where the app at the new
+address (one a Trust lists) and this one are both installed, "Source URL not updated: the app at
+<new URL> is installed too (uninstall one of them)". Where only the app at the new address is
+installed, it stays as it is, and the Source becomes its Source.
+
 R2.11. **AppKata itself.** AppKata updates itself like any other app.
 
 R2.11.1. Its own repository (`github.com/MojoKata/AppKata`, kept in one place in the code:

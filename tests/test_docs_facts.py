@@ -77,7 +77,7 @@ AUDIT_WORDS = {
     "installed": "installed", "updated": "updated", "uninstalled": "uninstalled", "chose how to install": "how to install",
     "pinned": "pinned", "adopted": "adopted", "removed a kept version of": "kept version",
     "set the sandbox of": "sandbox", "kept the sandbox of": "sandbox", "added": "added", "removed": "removed",
-    "changed the settings of": "settings changed", "set the Score of": "Score changed", "reviewed": "saved",
+    "changed the settings of": "settings changed", "updated the URL of": "URL updated", "set the Score of": "Score changed", "reviewed": "saved",
     "re-signed the last commit": "re-signed", "set an API token for": "API tokens", "chose the review file": "review file",
     "registered appkata:// links": "appkata://", "imported settings from": "imported", "exported settings to": "exported",
     "enabled system sandbox support": "sandbox support", "removed AppKata's AppArmor profile": "AppArmor",

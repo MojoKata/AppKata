@@ -185,6 +185,67 @@ def sync_app(db: DB, http: Http, url: str, root: str | None = None) -> None:
         _failed(db, url, repo, said, Unreachable.code, {"unexpected": type(e).__name__})
 
 
+# Everything AppKata keeps of an app by its URL, but its `apps` row and its Source. A Trust's
+# reviews are the Trust's own, and name the address its file names; the Audit is never rewritten.
+KEPT_BY_URL = ("app_settings", "installs", "app_meta", "foreign_installs", "channel_checks", "forge_answers")
+
+
+# Why a Source doesn't take its project's new URL, each by its code (wording.TABLE has the words)
+URL_BUILT_IN = "source-url-built-in"
+URL_TAKEN = "source-url-taken"
+URL_BOTH_INSTALLED = "source-url-both-installed"
+
+
+class SourceNotMoved(ValueError):
+    """Why a Source can't take a new URL (:func:`move_source`), as the code of its message."""
+
+
+def move_source(db: DB, old: str, new: str) -> None:
+    """Give a Source its project's new URL (R2.10's Update URL), as one transaction: the Source
+    itself with its settings, and everything kept of the app by its URL (its pins and install
+    choice, its install, its package links), so the app that was at `old` is the app at `new`.
+    What was synced of it goes with it, less its error, until the Sync that follows reads the
+    new address. SourceNotMoved, and nothing changed, when `new` is a Source already, or both
+    addresses have an install: one of the two would be lost.
+
+    Where the new address already has something of its own and no install (a Trust lists it, so
+    it was synced, or has a pin), the Source's own is what is kept: it is the app the user has."""
+    with db.tx():
+        if db.one("SELECT 1 FROM sources WHERE url=?", (new,)):
+            raise SourceNotMoved(URL_TAKEN)
+        installed = db.one("SELECT 1 FROM installs WHERE url=?", (old,))
+        if installed and db.one("SELECT 1 FROM installs WHERE url=?", (new,)):
+            raise SourceNotMoved(URL_BOTH_INSTALLED)
+        theirs = not installed and bool(db.one("SELECT 1 FROM installs WHERE url=?", (new,)))
+        for table in KEPT_BY_URL:
+            if theirs:      # the app at the new address is installed: it stays as it is, with what is kept of it
+                db.x(f"DELETE FROM {table} WHERE url=?", (old,))
+            elif db.one(f"SELECT 1 FROM {table} WHERE url=?", (old,)):
+                db.x(f"DELETE FROM {table} WHERE url=?", (new,))
+                db.x(f"UPDATE {table} SET url=? WHERE url=?", (new, old))
+        if db.one("SELECT 1 FROM apps WHERE url=?", (new,)):        # synced at its new address already
+            db.x("DELETE FROM apps WHERE url=?", (old,))
+        else:
+            db.x("UPDATE apps SET url=?, error=NULL, error_code=NULL, error_extra='{}' WHERE url=?", (new, old))
+        db.x("UPDATE sources SET url=?, input_url=? WHERE url=?", (new, new, old))
+    # A sandboxed app's private home is its app's, by its URL (R17.6), and outlives an uninstall
+    # that keeps it: each home that was this app's stays this app's, at its new address.
+    from . import sandbox
+    owners = os.path.dirname(sandbox.home_owner_path("x"))
+    try:
+        names = os.listdir(owners)
+    except OSError:
+        names = []
+    for app_id in names:
+        try:
+            with open(os.path.join(owners, app_id)) as f:
+                theirs = f.read().strip() != old
+        except OSError:
+            continue
+        if not theirs:
+            sandbox.record_home_owner(app_id, new)
+
+
 def _failed(db: DB, url: str, repo: urls.Repo, error: str, code: str, extra: dict) -> None:
     """An app's last error, on its row (R2.10). What an earlier sync stored stays."""
     db.x("""INSERT INTO apps(url, name, host, repo, fetched_at, error, error_code, error_extra) VALUES(?,?,?,?,?,?,?,?)

@@ -11,8 +11,9 @@ app, Source, Trust, Authority or file), the URL when there is one, and details.
 - The actor is **You** for what the user does, **Sync** for what AppKata does on its own, or
   **System** for changes AppKata found made by something else (R16.9).
 - **Apps**: installed, updated, uninstalled (with the version and file), how to install chosen (R4.9), pinned, unpinned, and installs of older versions (pinned); a kept version removed; AppKata's own AppImage adopted as installed (R2.11); a package channel's copy adopted (R16.4.2), removed outside AppKata (R16.4.1) or updated outside it (R16.5.4), the last two with the actor **System**; the Visual C++ run-time installed (R15.18.3); the sandbox set or kept, with the template and level (R17.16); an app sandboxed by a setup, an update or AppKata's start once the system can (R17.13); a launcher rewritten at AppKata's start, with a hash of its text (R17.4).
-- **Sources**: added, removed (and whether the app was uninstalled too), settings changed; Sources
-  kept from a removed Trust.
+- **Sources**: added, removed (and whether the app was uninstalled too), settings changed,
+  URL updated to a moved project's new one (R2.10.1, with both addresses); Sources kept from a
+  removed Trust.
 - **Trusts**: added (with their Score), removed, Score changed; Sync applying newly verified changes (commit, app count) and
   refusing a change (unsigned, disabled authority, bad signature, an OpenPGP key that can't be found, the keys folder
   over a limit, rewritten history; R10.8).

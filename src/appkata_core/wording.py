@@ -75,6 +75,11 @@ TABLE = {
     "link-escape": '{label} must have two hex digits after each "%"',
     "link-half-a-character": "{label} must have whole characters only",
 
+    # (a Source row's Update URL, R2.10: why the Source didn't take its project's new address)
+    "source-url-built-in": "Source URL not updated: built in",
+    "source-url-taken": "Source URL not updated: {url} is a Source already (remove this one)",
+    "source-url-both-installed": "Source URL not updated: the app at {url} is installed too (uninstall one of them)",
+
     # (a line of the App log, which names a level as Settings' control does)
     "app-log-level": "App log level: {level, select, debug {Debug} other {Info}}",
 }
