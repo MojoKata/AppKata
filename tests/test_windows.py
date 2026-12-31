@@ -12,6 +12,32 @@ from appkata_core.forges import Asset
 from test_install_review import APP, env, server  # noqa: F401  (fixtures)
 
 
+def _the_users_real_path():
+    """The tester's own user PATH on Windows (`HKCU\\Environment`), or None where it has none."""
+    import winreg
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, "Environment") as k:
+            return winreg.QueryValueEx(k, "Path")[0]
+    except OSError:
+        return None
+
+
+# CR1, #947: each Windows run of these tests left a `...\pytest-N\test_command_links0` on the tester's real user
+# PATH: test_command_links wrote a command link with nothing standing in for the PATH, and took nothing out (54
+# entries on the VM). How it slipped past: nothing looked at the PATH after a test. The class is a test that changes
+# the tester's own account, so on Windows every test of this file is held to leaving the user PATH as it found it,
+# and the one that failed says so by its name.
+@pytest.fixture(autouse=True)
+def the_users_path_is_left_as_it_was():
+    if os.name != "nt":
+        yield
+        return
+    before = _the_users_real_path()
+    yield
+    after = _the_users_real_path()
+    assert after == before, f"this test changed the tester's own user PATH: {before!r} became {after!r}"
+
+
 def test_safe_names():
     assert w.safe_name("con") == "_con" and w.safe_name("NUL.txt") == "_NUL.txt" and w.safe_name("com1") == "_com1"
     assert w.safe_name("console") == "console"
@@ -340,7 +366,8 @@ def test_path_edits():
     assert w.path_without("C:\\a;C:\\x;C:\\b", "C:\\x") == "C:\\a;C:\\b"
 
 
-def test_command_links(tmp_path):
+def test_command_links(tmp_path, monkeypatch):
+    _UserPath(monkeypatch)                                          # never the tester's own PATH (CR1, #947)
     text = w.shim_text("C:\\Programs\\localsend\\current\\localsend.exe")
     assert text.startswith(w.SHIM_MARK) and '@"C:\\Programs\\localsend\\current\\localsend.exe" %*' in text
     p = w.write_shim(str(tmp_path), "localsend", "C:\\x.exe")
