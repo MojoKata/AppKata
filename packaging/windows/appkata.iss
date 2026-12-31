@@ -112,8 +112,9 @@ end;
 { Whether an appkata.exe of the folder Setup installs to is running: anywhere, or (Elsewhere) only
   in a session that isn't Setup's. Without administrator rights Windows names no other account's
   program, and none is counted. Where Windows can't be asked (its WMI service stopped or broken)
-  the answer is False with CouldNotList set: "can't tell", which its callers don't take for "not
-  open". It was plain False, and Setup went on as if no AppKata were open (CR1, #901). }
+  the answer is False with CouldNotList set: "can't tell", which no caller takes for "not open":
+  each then leaves the question to appkata.exe's own file. It was plain False, read as "no AppKata
+  is open" (CR1, #901). }
 function Open(Elsewhere: Boolean): Boolean;
 var
   Mine: DWORD;
@@ -155,7 +156,10 @@ end;
 
 { Whether no program runs from the installed appkata.exe, in any session, asked of the file itself
   and of nothing that lists programs: Windows lets nobody open a running program's file for
-  writing. True too when there is no such file, which is a first install. }
+  writing. True too when there is no such file, which is a first install. Write access alone is the
+  question, so the open shares everything (fmShareDenyNone): one that shared nothing failed for any
+  program that merely had the file open (Explorer reading its icon, the indexer, an antivirus
+  scan), and read it as an open AppKata (PR #1085's review, P1-13). }
 function NotRunning: Boolean;
 var
   Exe: String;
@@ -165,7 +169,7 @@ begin
   Result := not FileExists(Exe);
   if not Result then
     try
-      Opened := TFileStream.Create(Exe, fmOpenReadWrite or fmShareExclusive);
+      Opened := TFileStream.Create(Exe, fmOpenReadWrite or fmShareDenyNone);
       Opened.Free;
       Result := True;
     except
@@ -187,11 +191,13 @@ end;
 { appkata.exe's AfterInstall: the files of an older version that this one doesn't have go, now
   that appkata.exe is replaced and so no AppKata of this folder runs. Asked all the same: Setup
   run by hand lets the user skip a file it can't replace (Ignore), and comes here with that
-  AppKata still open. }
+  AppKata still open. Where Windows can't list the running programs, the file answers (NotRunning):
+  the files were left then at every update, though appkata.exe had just been replaced (PR #1085's
+  review, P1-12). }
 procedure DeleteOlder;
 begin
-  if Open(False) or CouldNotList then
-    Log('AppKata is still open, or Windows can''t say: the older version''s files are left.')
+  if Open(False) or (CouldNotList and not NotRunning) then
+    Log('AppKata is still open: the older version''s files are left.')
   else
     DelTree(ExpandConstant('{app}\_internal'), True, True, True);
 end;
@@ -213,18 +219,16 @@ begin
     if WantRelaunch then
       ExecAsOriginalUser(ExpandConstant('{app}\appkata.exe'), '--setup-stopped=other-account' + DataDirArgument(''), '',
                          SW_SHOWNORMAL, ewNoWait, Code);
-  end
-  { Windows couldn't list the running programs, so whether an AppKata is open in another account
-    isn't known. The file itself is asked: with no AppKata of this folder open anywhere, Setup goes
-    on; with one open, which may be another account's, it changes nothing, as above (CR1, #901). }
-  else if CouldNotList and not NotRunning then
-  begin
-    Result := 'Windows didn''t say which programs are running, so this setup can''t tell whether AppKata is open in another ' +
-              'account on this computer. Quit AppKata in every account, yours too, then run this setup again.';
-    if WantRelaunch then
-      ExecAsOriginalUser(ExpandConstant('{app}\appkata.exe'), '--setup-stopped=not-listed' + DataDirArgument(''), '',
-                         SW_SHOWNORMAL, ewNoWait, Code);
   end;
+  { Windows couldn't list the running programs, so whether an AppKata is open in another account
+    isn't known, and Setup goes on: appkata.exe is the first file it replaces ([Files]), which
+    Windows refuses while an AppKata of this folder runs in any account, so one that is open stops
+    Setup there with nothing changed (exit code 5), and AppKata's own update says so
+    (DeinitializeSetup). Setup stopped here instead when the file was held, before Restart Manager
+    had closed the AppKata that waits for it, so AppKata's own update never installed on such a
+    computer (CR1, #901; PR #1085's review, P1-12). }
+  if CouldNotList then
+    Log('Windows didn''t say which programs are running: an AppKata open in another account stops Setup at appkata.exe.');
 end;
 
 procedure CurStepChanged(CurStep: TSetupStep);
