@@ -3234,12 +3234,22 @@ def launch(db: DB, url: str, on_failed=None, grace: float = applog.GRACE):
     if OS == "windows":
         return _launch_windows(row["name"], rec)
     if rec.get("exec"):
-        logfile, out = applog.open_app_log(app_id_of(rec, {"name": row["name"]}), row["name"])
+        app_id, marked = app_id_of(rec, {"name": row["name"]}), bool(rec.get("launcher"))
+        try:
+            logfile, out = applog.open_app_log(app_id, row["name"])
+        except OSError as e:
+            # The app's log can't be had (the log folder is one this account can't write, or a file is in its way): the
+            # app is started all the same, its output discarded, and the App log says why (R14.2.1). Since a start goes
+            # on without a log folder it can't write (R14.4; CR1, #886), this is reachable, and the error left Open's
+            # slot: the app didn't start and nothing was said (PR #1085's review, P1-5). With no file to find the
+            # launcher's mark in, a launch that fails is told by its time alone.
+            log.warning("%s's output isn't kept: %s (%s)", row["name"], e.strerror or e, applog.app_log_path(app_id))
+            logfile, out, marked = os.devnull, open(os.devnull, "ab"), False
         with out:
             since = out.tell()
             p = subprocess.Popen([rec["exec"]], start_new_session=True, stdin=subprocess.DEVNULL,
                                  stdout=out, stderr=subprocess.STDOUT, env=child_env())
-        return applog.watch(p, row["name"], logfile, on_failed, grace, since=since, launcher=bool(rec.get("launcher")))
+        return applog.watch(p, row["name"], logfile, on_failed, grace, since=since, launcher=marked)
     elif rec.get("flatpak"):
         subprocess.Popen(["flatpak", "run", rec["flatpak"]], start_new_session=True, env=child_env())
     elif rec.get("package"):

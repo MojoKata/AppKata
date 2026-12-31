@@ -34,7 +34,8 @@ refused launch leaves the same trace whichever way it was started. If it fails t
 launcher's own refusal (a sandbox that couldn't start, an AppImage that didn't unpack, a command-line
 tool refusing its folder, R17.3.3) however long the unpacking took, or the program exiting non-zero
 within seconds of the launcher starting it — the user is told so, with the last line of output,
-instead of nothing happening.
+instead of nothing happening. An app whose log can't be written (R14.4) is started all the same,
+with its output kept nowhere and a line in the App log that says why.
 
 R14.3. The files are in the platform's log folder (R1.8): `~/.local/state/appkata` on Linux
 (`$XDG_STATE_HOME`), and `%LOCALAPPDATA%\AppKata\Logs` on Windows.

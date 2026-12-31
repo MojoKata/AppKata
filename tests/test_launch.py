@@ -55,6 +55,48 @@ def test_a_launch_that_runs_is_not_reported(db, tmp_path):
     assert "hello from the app" in open(applog.app_log_path("demo-app")).read()      # kept, not discarded
 
 
+# PR #1085's review, P1-5. Since #886 a start goes on with a log folder it can't write, which makes every later use of
+# that folder reachable. Open's was the first: the app's own log is opened in it, the error left Backend.openApp's
+# slot, and the app didn't start with nothing said. How it slipped past: #886's test stopped at the start's own log.
+# The class is whatever else is made in a folder the start now tolerates. R14.4's rule is that AppKata goes on
+# without the log, so the app is started with its output kept nowhere, and the App log says why.
+@pytest.mark.skipif(install.OS == "windows", reason="portable launch on Linux/macOS")
+@pytest.mark.parametrize("launcher", [False, True], ids=["a plain app", "a launcher's"])
+def test_an_app_whose_log_cant_be_written_is_started_all_the_same(db, tmp_path, monkeypatch, caplog, launcher):
+    import logging
+    import reqdocs
+    (tmp_path / "a file").write_bytes(b"")
+    monkeypatch.setenv("APPKATA_LOG_DIR", str(tmp_path / "a file" / "Logs"))       # no folder can be made there
+    with pytest.raises(OSError):
+        applog.open_app_log("demo-app", "Demo App")
+    ran = tmp_path / "ran"
+    exe = _installed(db, tmp_path, f'echo "it ran" > "{ran}"; echo "lost"; exit 0\n')
+    if launcher:
+        db.x("UPDATE installs SET record=? WHERE url=?", (json.dumps({"exec": exe, "launcher": exe}), URL))
+    caplog.set_level(logging.WARNING, logger="appkata.install")
+    seen = []
+    t = install.launch(db, URL, on_failed=lambda code, tail: seen.append((code, tail)))     # it raised from here
+    t.join(timeout=60)
+    assert not t.is_alive() and ran.read_text() == "it ran\n" and seen == []
+    said = [r.getMessage() for r in caplog.records if r.name == "appkata.install"]
+    assert said == [f"Demo App's output isn't kept: Not a directory ({applog.app_log_path('demo-app')})"], said
+    # one that fails at its start is still said, by its time alone: there is no file to find a launcher's mark in
+    db.x("UPDATE installs SET record=? WHERE url=?",
+         (json.dumps({"exec": _again(tmp_path, "exit 3\n"), **({"launcher": "x"} if launcher else {})}), URL))
+    t = install.launch(db, URL, on_failed=lambda code, tail: seen.append((code, tail)))
+    t.join(timeout=60)
+    assert seen == [(3, [])]
+    assert ("An app whose log can't be written (R14.4) is started all the same, with its output kept nowhere and a line in the App "
+            "log that says why.") in " ".join(reqdocs.item("R14.2.1").split())
+
+
+def _again(tmp_path, script: str) -> str:
+    exe = tmp_path / "apps" / "demo" / "run again"
+    exe.write_text("#!/bin/sh\n" + script)
+    exe.chmod(0o755)
+    return str(exe)
+
+
 def test_launching_something_not_installed_still_raises(db):
     with pytest.raises(install.InstallError):
         install.launch(db, URL)
