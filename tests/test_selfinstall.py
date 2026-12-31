@@ -339,7 +339,10 @@ def test_appkatas_start_removes_what_a_stopped_write_of_its_own_install_left(env
     gone = 4194305                                                      # no process has it: Linux's pids are below 2**22
     running = subprocess.Popen(["sleep", "120"])
     try:
-        mine = [selfinstall.desktop_entry_path(), *selfinstall.icon_paths().values()]
+        # (PR #1085's review, P1-7: and the two entries Settings writes beside their place too, since #723. No sweep
+        # looked beside them: the list of places was the self-install's own files, and these two are desktop.py's)
+        mine = [selfinstall.desktop_entry_path(), *selfinstall.icon_paths().values(), desktop.autostart_path(), desktop.scheme_entry_path()]
+        assert len(mine) == len(set(mine)) and all(os.path.dirname(f).startswith(str(env["home"])) for f in mine[-2:])
         copies = [os.path.join(rec["target"], "AppKata-0.2.0-x86_64.AppImage"),
                   os.path.join(selfinstall.target(str(elsewhere)), "AppKata-0.2.0-x86_64.AppImage")]
         stopped = [f"{f}.{gone}.tmp" for f in mine + copies]

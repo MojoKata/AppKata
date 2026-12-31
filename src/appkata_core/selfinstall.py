@@ -227,7 +227,10 @@ def install_self(db: DB, root: str, image: str | None = None, delete_download: b
 
 def sweep_left_beside(db: DB, root: str) -> list[str]:
     """AppKata's start: remove what a write of AppKata's own install stopped part-way (killed, the
-    power gone) left beside its files: `<file>.<pid>.tmp` beside its menu entry and its icons, and
+    power gone) left beside its files: `<file>.<pid>.tmp` beside its menu entry, its icons and the
+    two entries Settings writes the same way, for start at login and for appkata:// links
+    (desktop._write_entry: written in place until CR1's #723, so nothing was left beside them, and
+    no sweep looked there once they were; PR #1085's review, P1-7), and
     `AppKata-<version>-<arch>.AppImage.<pid>.tmp`, a copy, in its install folder (the one its record
     names, and `root`'s, where a first install may have stopped). Only one whose process is gone:
     `appkata --install-self` runs beside a running AppKata, and may be writing it. Returns what it
@@ -236,7 +239,7 @@ def sweep_left_beside(db: DB, root: str) -> list[str]:
     if OS != "linux":
         return []
     rec = _record(db)
-    found = [(f, f[len(p) + 1:-4]) for p in (desktop_entry_path(), *icon_paths().values())
+    found = [(f, f[len(p) + 1:-4]) for p in (desktop_entry_path(), *icon_paths().values(), desktop.autostart_path(), desktop.scheme_entry_path())
              for f in glob.glob(glob.escape(p) + ".*.tmp")]
     for folder in dict.fromkeys(f for f in (rec.get("target") if rec.get("selfInstalled") else "", target(root)) if f):
         for f in glob.glob(os.path.join(glob.escape(folder), "AppKata-*.AppImage.*.tmp")):
