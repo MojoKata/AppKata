@@ -209,10 +209,15 @@ couldn't list the repository's files likewise keeps all that the last one read f
 manifest, the AppStream ID (R3.2.1), the icon, the hero image, the README, and the project's own
 name and summary. A file that
 isn't TOML, or is longer than 64 KB, is no manifest: TOML is UTF-8, so a file in another
-encoding is none, and a byte-order mark at its start is passed over. A value of another type or form than the
+encoding is none, and a byte-order mark at its start is passed over. The manifest read is the default
+branch's, and it speaks for every release, older and pinned ones too: its `[assets]` pattern
+chooses each release's file, and its `[install]` is said of the one file it describes in each. A value of another type or form than the
 table gives is left out alone, and the rest of the file still counts: text with a line break or
 a control character in it, an image that is an address, that leaves the repository (`..`) or
-that the repository doesn't have, a platform that is none of these. An image is a path and never
+that the repository doesn't have, a platform that is none of these. Of `ids`, the first 8 count
+and an entry that isn't text is passed over; a `silent` list of more than 16, or with an entry
+that isn't one argument, is left out whole, since an installer run with some of its arguments
+isn't the silent run. An image is a path and never
 an address, so a manifest sends no request anywhere but the Source's own repository.
 
 A manifest's ID matches any install known by it (R4.5), whatever that install's name: a project

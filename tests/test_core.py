@@ -2709,6 +2709,33 @@ def test_r2_7_1_says_a_manifests_silent_arguments_are_for_installing_only():
     assert manifest.parse("[install]\nuninstall = ['/S']\nsilent = ['/S']") == {"install": {"silent": ["/S"]}}
 
 
+def test_r2_7_1_says_how_each_list_is_cut_and_that_the_default_branchs_manifest_speaks_for_every_release(tmp_path):
+    """The owner's answers to pass 1's questions 2 and 5 on PR #1096 (A, A): the code stays, and R2.7.1 says it."""
+    import json
+    import reqdocs
+    from appkata_core import catalog, manifest
+    from appkata_core.db import DB
+    said = " ".join(reqdocs.item("R2.7.1").split())
+    assert "Of `ids`, the first 8 count and an entry that isn't text is passed over" in said
+    assert "a `silent` list of more than 16, or with an entry that isn't one argument, is left out whole" in said
+    assert "The manifest read is the default branch's, and it speaks for every release, older and pinned ones too" in said
+    ids = ", ".join(f"'id{n}'" for n in range(12))
+    assert manifest.parse(f"ids = [5, {ids}]")["ids"] == [f"id{n}" for n in range(7)]       # the first 8 entries, the one that isn't text passed over
+    assert manifest.parse("[install]\nsilent = [" + ", ".join(["'/x'"] * 17) + "]") == {} == manifest.parse("[install]\nsilent = ['/S', 5]")
+    # one stored manifest, whichever release is the one to install: its file is the pattern's, its .exe what the manifest says
+    db = DB(str(tmp_path / "a.db"))
+    url = "https://github.com/acme/widget"
+    rels = [{"version": v, "date": d, "assets": [{"name": f"Widget-{v}{end}", "url": "https://x/" + v + end, "size": 1, "digest": ""}
+                                                  for end in (".exe", "-x64.msi")]} for v, d in (("2.0", "2026-02-01"), ("1.0", "2026-01-01"))]
+    db.x("INSERT INTO sources(url, settings, added_at) VALUES(?,?,?)", (url, "{}", "2026-01-01"))
+    db.x("INSERT INTO apps(url, name, releases) VALUES(?,?,?)", (url, "Widget", json.dumps(rels)))
+    db.x("INSERT INTO app_meta(url, manifest) VALUES(?,?)", (url, json.dumps({"assets": {"windows": r"\.exe$"}, "install": {"type": "portable"}})))
+    for offered, name in ((rels, "Widget-2.0.exe"), (rels[1:], "Widget-1.0.exe")):
+        db.x("UPDATE apps SET releases=? WHERE url=?", (json.dumps(offered), url))
+        (app,) = catalog.build(db, "windows", "x86_64")
+        assert (app["asset"]["name"], app["asset"]["exeKind"]) == (name, "portable")
+
+
 def test_a_manifest_says_what_an_exe_is_and_how_its_installer_runs_silently(tmp_path, monkeypatch):
     """R4.2.1, R15.7.2: the install dialog's saved answer, then the manifest, then what AppKata finds."""
     import json
