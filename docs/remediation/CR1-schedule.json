@@ -1414,6 +1414,7 @@
     "src/appkata_core/db.py",
     "src/appkata_core/foreign.py",
     "src/appkata_core/forges.py",
+    "src/appkata_core/http.py",
     "src/appkata_core/install.py",
     "src/appkata_core/manifest.py",
     "src/appkata_core/metadata.py",
