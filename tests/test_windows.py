@@ -188,6 +188,50 @@ def _installer_ran(monkeypatch, tmp_path, entries, prev, app=None):
                                   types.SimpleNamespace(scope="me"), prev, str(tmp_path))
 
 
+# CR1, #977 (seen on the Windows VM: WinMerge chosen "Just me" went to Program Files, after the dialog had said no
+# administrator rights are needed). An Inno Setup whose script allows no other scope takes /CURRENTUSER and
+# installs for everyone all the same. How it slipped past: the scope was tested by the switch AppKata passes, and
+# what the installer did with it was read only for the card. The class is a request taken for its result. AppKata
+# can't read the installer's own rule from the file, so it is learned from the result, kept with the install, and
+# asked for outright from then on.
+def test_an_installer_that_installs_for_everyone_when_asked_for_just_me_is_remembered_and_asked_for_everyone_after(monkeypatch, tmp_path):
+    import reqdocs
+    from appkata_core import install
+    machine, mine = entry("HKLM", "Foo_is1", "Foo", "1.0"), entry("HKCU", "Foo_is1", "Foo", "1.0")
+    ran = []
+    monkeypatch.setattr(w, "run_elevated", lambda file, sha256, args, **how: ran.append(("elevated", args)) or 0)
+    held = w.run_held
+    rec = _installer_ran(monkeypatch, tmp_path, {"HKLM\\Foo_is1": machine}, {})         # asked for Just me, installed for everyone
+    assert rec["scope"] == "everyone" and rec["installerScope"] == "everyone" and ran == []
+    # the next install of that app: asked for everyone, with administrator rights, from AppKata's own copy
+    rec = _installer_ran(monkeypatch, tmp_path, {"HKLM\\Foo_is1": machine}, rec)
+    assert ran == [("elevated", "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /ALLUSERS")]
+    assert rec["scope"] == "everyone" and rec["installerScope"] == "everyone"            # ...and kept with each install after
+    # an installer that did as it was asked is not marked, and neither is a kind that can't be asked
+    assert "installerScope" not in _installer_ran(monkeypatch, tmp_path, {"HKCU\\Foo_is1": mine}, {})
+    monkeypatch.setattr(w, "uninstall_entries", lambda: {"HKLM\\Foo_is1": dict(machine)})
+    import types
+    nsis = install._run_installer({"name": "Foo", "repo": "x/foo"}, str(tmp_path / "Foo-Setup.exe"), "0" * 64, "exe", "nsis",
+                                  types.SimpleNamespace(scope="me"), {}, str(tmp_path))
+    assert nsis["scope"] == "everyone" and "installerScope" not in nsis and len(ran) == 1
+    monkeypatch.setattr(w, "run_held", held)
+    # what the dialog says before it runs, and after
+    here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    with open(os.path.join(here, "src", "appkata", "qml", "InstallDialog.qml"), encoding="utf-8") as f:
+        dialog = f.read()
+    assert 'root.scopes[0] === "everyone" ? "Everyone: this installer installs for everyone"' in dialog
+    assert '(root.portableChoice || root.scopes.length <= 1 ? "" : " An installer that installs only for everyone still asks for them.")' in dialog
+    assert 'root.scopes.length === 1 ? root.scopes[0] : root.scope) : undefined,' in dialog and 'root.scopes.length === 1 ? "me"' not in dialog
+    with open(os.path.join(here, "src", "appkata", "backend.py"), encoding="utf-8") as f:
+        backend = f.read()
+    assert 'if "everyone" in offered and cat == "system" and self._installer_scope(url) == "everyone":\n                offered = ["everyone"]' in backend
+    assert """self._toast.emit("info", f"{a['name']} installed for everyone: its installer installs for no single account")""" in backend
+    rule = " ".join(reqdocs.item("R15.7.2").split())
+    assert ('When that happens the install says "<App> installed for everyone: its installer installs for no single account", the app is '
+            "recorded as for everyone, and from then on the dialog offers that app's installer for everyone alone and AppKata starts it "
+            "with administrator rights itself (R15.7.5)") in rule
+
+
 # CR1, #1003 (seen on the Windows VM). WinMerge's portable zip was recorded with WinMerge32BitPluginProxy.exe as its
 # program: every .exe whose name holds the app's counted alike, and the first one the folder listed was taken.
 # How it slipped past: the tests' archives have one program. The class is a pick among equals left to the order

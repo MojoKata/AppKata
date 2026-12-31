@@ -237,8 +237,8 @@ link), and the release's other files: `latest.yml` marks electron-builder's NSIS
 as updating itself (R4.10) unless the user unticks it.
 
 R15.7.2. **Arguments for each scope** (R15.4). Where the installer can't choose, the dialog's
-**Install for** row says what it does ("This installer installs for everyone") instead of
-offering a choice:
+**Install for** row says what it does ("Everyone: this installer installs for everyone") instead of
+offering a choice. An installer of a kind that can be asked may still install for everyone when asked for Just me (an Inno Setup whose script allows no other scope, as WinMerge's, asks Windows for administrator rights itself): AppKata can't read that from the file, so under Just me the dialog says "Only you can use it. No administrator rights are needed. An installer that installs only for everyone still asks for them." When that happens the install says "<App> installed for everyone: its installer installs for no single account", the app is recorded as for everyone, and from then on the dialog offers that app's installer for everyone alone and AppKata starts it with administrator rights itself (R15.7.5):
 
 | Installer | Silent | Just me | Everyone |
 |---|---|---|---|

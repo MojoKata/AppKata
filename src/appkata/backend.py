@@ -1859,6 +1859,15 @@ class Backend(QObject):
         a = self._app(url)
         return self._plan(url, a["updateTo"] or a["version"]) if a else {}
 
+    def _installer_scope(self, url: str) -> str:
+        """"everyone" for an installed app whose installer installed for everyone when it was asked for Just me
+        (install._run_installer keeps it with the install), else ""."""
+        row = self.db.one("SELECT record FROM installs WHERE url=?", (url,))
+        try:
+            return str((json.loads(row["record"] or "{}") if row else {}).get("installerScope") or "")
+        except ValueError:
+            return ""
+
     def _plan(self, url: str, version: str) -> dict:
         from appkata_core.assets import category, exe_type, same_card
         from appkata_core.platform import OS, arch, linux_family
@@ -1879,7 +1888,10 @@ class Backend(QObject):
                 ek = exe_type(ch.asset.name, install.head_bytes(ch.asset.url), [x.name for x in assets])
             cat = category(ch.kind, ek)
             from appkata_core.windows import scopes
-            out["candidates"].append({"scopes": scopes(ch.kind, ek) if OS == "windows" else [],
+            offered = scopes(ch.kind, ek) if OS == "windows" else []
+            if "everyone" in offered and cat == "system" and self._installer_scope(url) == "everyone":
+                offered = ["everyone"]      # its installer installed for everyone when asked for Just me (R15.7.2; CR1, #977)
+            out["candidates"].append({"scopes": offered,
                 "name": ch.asset.name, "kind": ch.kind, "exeKind": ek, "category": cat, "size": ch.asset.size,
                 "label": {"appimage": "AppImage", "tarball": "tar archive", "zip": "zip archive", "flatpak": "Flatpak bundle",
                           "exe": ".exe", "deb": ".deb package", "rpm": ".rpm package", "msi": ".msi installer", "msix": ".msix package",
@@ -2309,6 +2321,12 @@ class Backend(QObject):
                                           phase=phase)
                     if rec.get("restart"):
                         self._toast.emit("info", f"Restart Windows to finish installing {a['name']}.")
+                    if rec.get("installerScope") == "everyone" and port.scope != "everyone":
+                        # asked for Just me, and its installer installed for everyone: said, and the app's option
+                        # follows what is installed, so the next install asks for what it will get (CR1, #977)
+                        self._toast.emit("info", f"{a['name']} installed for everyone: its installer installs for no single account")
+                        import dataclasses
+                        port = dataclasses.replace(port, scope="everyone")
                     if rec.get("msvcrt"):
                         from appkata_core.windows import msvcrt_installed, msvcrt_state
                         state = msvcrt_state(msvcrt_installed(), rec.get("msvcrtNeeds", ""))

@@ -1838,6 +1838,14 @@ def _run_installer(app: dict, file: str, sha256: str, kind: str, exe_kind: str, 
     open and read against it once more, until the installer exits (R15.7.5)."""
     from . import windows
     scope = portable.scope if portable.scope in windows.scopes(kind, exe_kind) else "me"
+    # An installer that was asked for Just me and installed for everyone decides for itself, whatever its kind
+    # offers: WinMerge's Inno Setup takes `/CURRENTUSER` and asks Windows for administrator rights all the same
+    # (its script allows no other scope). AppKata can't read that from the file, so it is learned from what the
+    # installer did and kept with the install: from then on the app is asked for everyone, which is started with
+    # administrator rights from AppKata's own copy (R15.7.5), and the dialog says so before it runs (CR1, #977).
+    decides = prev.get("installerScope") == "everyone" and "everyone" in windows.scopes(kind, exe_kind)
+    if decides:
+        scope = "everyone"
     msi_log = os.path.join(tmpdir, "msi.log") if kind == "msi" else ""
     prog, args, elevate = windows.installer_command(kind, exe_kind, file, scope, msi_log)
     before = windows.uninstall_entries()
@@ -1876,6 +1884,8 @@ def _run_installer(app: dict, file: str, sha256: str, kind: str, exe_kind: str, 
     if entry:
         rec["scope"] = "everyone" if entry["hive"] == "HKLM" else "me"
         rec["reported"] = str(entry.get("DisplayVersion") or "")
+        if decides or (scope == "me" and rec["scope"] == "everyone" and "everyone" in windows.scopes(kind, exe_kind)):
+            rec["installerScope"] = "everyone"
     else:
         log.warning("%s can't be uninstalled here: no Uninstall entry found (uninstall it from Windows Settings → Apps)", app["name"])
     return rec

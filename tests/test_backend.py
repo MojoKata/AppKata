@@ -6428,6 +6428,7 @@ _TOASTS = [
     ("adopt", '{} is now tracked.'),
     ("_install", '{} is installed another way (uninstall that copy first).'),
     ("_install", 'Restart Windows to finish installing {}.'),
+    ("_install", '{} installed for everyone: its installer installs for no single account'),
     ("_install", 'AppKata {} installed. Restart to use it.'),
     ("_install", '{} {} installed{ and pinned.|.}{}{ {}.|}'),
     ("_install", '{}: {}'),
