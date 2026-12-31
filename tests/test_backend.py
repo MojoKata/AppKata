@@ -3200,34 +3200,36 @@ def test_a_setups_reason_that_finds_no_appkata_running_opens_no_window_and_is_ke
 # program it ended. So each of the setup's reasons is sorted once (install.SETUP_CLOSED_APPKATA): one that comes
 # from a setup that had closed AppKata opens it again, unless the user's last word was Quit; every other opens
 # nothing. Here the start itself runs, as its own process, for each; the setup's half is read from its script.
+@pytest.mark.parametrize("why", ["failed", "held-by-another-account"])
 @pytest.mark.parametrize("quit_waited", [False, True], ids=["AppKata was closed by the setup", "a confirmed Quit waited for the setup"])
-def test_a_setup_that_failed_after_it_closed_appkata_starts_it_again_and_its_window_says_why_unless_a_quit_waited(be, pending, tmp_path, monkeypatch, quit_waited):
+def test_a_setup_that_failed_after_it_closed_appkata_starts_it_again_and_its_window_says_why_unless_a_quit_waited(be, pending, tmp_path, monkeypatch, quit_waited,
+                                                                                                                  why):
     import reqdocs
     from appkata import backend, single
     from appkata_core import install
     did = pending("everyone")
     monkeypatch.setenv("APPKATA_DATA", str(tmp_path))
-    reason = install.SETUP_STOPPED["failed"]
-    assert reason == "Update not installed: setup failed. Restart to try again"
-    assert install.SETUP_CLOSED_APPKATA == {"failed"} and install.SETUP_CLOSED_APPKATA < set(install.SETUP_STOPPED)
+    reason = install.SETUP_STOPPED[why]
+    assert install.SETUP_STOPPED["failed"] == "Update not installed: setup failed. Restart to try again"
+    assert install.SETUP_CLOSED_APPKATA == {"failed", "held-by-another-account"} and install.SETUP_CLOSED_APPKATA < set(install.SETUP_STOPPED)
     if quit_waited:
         backend.note_quit_waited(be.db, True)
-        ran = _starts(tmp_path, "--setup-stopped=failed")
+        ran = _starts(tmp_path, f"--setup-stopped={why}")
         assert ran is not None, "the setup's start opened an AppKata after a Quit the user confirmed, which was still running after 30 s"
         assert ran.returncode == 0, ran.stderr
         version, rec = own_install(be)
         assert rec["setupNote"] == reason and "quitWaited" not in rec and (version, rec["pendingSetup"]) == ("9.9.9", did.file)
-        assert ("AppKata's setup installed nothing: failed. It had closed AppKata: a Quit waited for it, so this start opens nothing "
+        assert (f"AppKata's setup installed nothing: {why}. It had closed AppKata: a Quit waited for it, so this start opens nothing "
                 "and it is said at the next start") in _app_log(tmp_path)
         assert single.be_first() and single.let_go() is None    # its lock went with it
         return
-    ran = _a_start(tmp_path, "--setup-stopped=failed")
+    ran = _a_start(tmp_path, f"--setup-stopped={why}")
     try:
         msg = {"link": "", "tray": True, "setupStopped": ""}    # it is an AppKata now, and takes a start
         assert wait(lambda: ran.poll() is not None or single.hand_over(msg, timeout_ms=200, answer_ms=1000) == single.TAKEN, 60)
         assert ran.poll() is None, ran.communicate()
         said = _app_log(tmp_path)
-        assert "AppKata's setup installed nothing: failed. It had closed AppKata: this start opens it again, and its window says so" in said
+        assert f"AppKata's setup installed nothing: {why}. It had closed AppKata: this start opens it again, and its window says so" in said
         # kept for its window to say when it opens, which with no tray to start in (this test's platform) is at once
         version, rec = own_install(be)
         assert rec.get("setupNote") == reason or f"said as the window opens, why AppKata's setup installed nothing: {reason}" in said
@@ -3254,11 +3256,15 @@ def test_the_setup_says_that_it_failed_only_once_it_has_begun_to_install_and_to_
     assert re.search(r"if CurStep = ssInstall then\s+Installing := True;", steps) and re.search(r"if CurStep = ssPostInstall then\s+Installed := True;", steps)
     assert iss.count("Installing := ") == 1 and iss.count("Installed := ") == 1
     end = re.search(r"^procedure DeinitializeSetup;.*?^end;", iss, re.M | re.S).group(0)
-    again = re.search(r"if WantRelaunch and Installing and not Installed then\s+ExecAsOriginalUser\(ExpandConstant\('\{app\}\\appkata\.exe'\), "
-                      r"'([^']*)' \+ DataDirArgument\(''\)", end)
+    # whichever of its two reasons it gives (the other is test_a_setup_stopped_by_another_accounts_appkata_says_so...'s)
+    again = re.search(r"if WantRelaunch and Installing and not Installed then\s+if [^\n]+ then\s+"
+                      r"ExecAsOriginalUser\(ExpandConstant\('\{app\}\\appkata\.exe'\), '([^']*)' \+ DataDirArgument\(''\)[^;]*?\)\s+else\s+"
+                      r"ExecAsOriginalUser\(ExpandConstant\('\{app\}\\appkata\.exe'\), '([^']*)' \+ DataDirArgument\(''\)[^;]*?\);\s+end;\Z", end)
     assert again, "a setup that failed after it began to install doesn't start AppKata again"
-    a, rest = app.parser().parse_known_args([again.group(1)])
-    assert rest == [] and a.setup_stopped in install.SETUP_CLOSED_APPKATA and not a.after_update and not a.tray
+    assert again.group(2) == "--setup-stopped=failed" and end.count("ExecAsOriginalUser(") == 2
+    for said in again.groups():
+        a, rest = app.parser().parse_known_args([said])
+        assert rest == [] and a.setup_stopped in install.SETUP_CLOSED_APPKATA and not a.after_update and not a.tray
     # the refusal before anything is changed is no such reason: AppKata is open then (PrepareToInstall)
     assert "other-account" not in install.SETUP_CLOSED_APPKATA and "--setup-stopped=other-account" in iss
 
@@ -3305,7 +3311,7 @@ def test_the_setup_doesnt_take_a_list_of_programs_it_couldnt_read_for_no_appkata
     assert asks.index("Opened.Free;") < asks.index("Result := True;") < asks.index("except")
     # every reason the setup sends is one AppKata has a sentence for, and AppKata keeps none that nothing sends
     sent = set(re.findall(r"'--setup-stopped=([a-z-]+)'", iss))
-    assert sent == set(install.SETUP_STOPPED) == {"other-account", "failed"}
+    assert sent == set(install.SETUP_STOPPED) == {"other-account", "failed", "held-by-another-account"}
     for why in sent:
         a, rest = app.parser().parse_known_args([f"--setup-stopped={why}"])
         assert rest == [] and a.setup_stopped == why
@@ -3314,6 +3320,85 @@ def test_the_setup_doesnt_take_a_list_of_programs_it_couldnt_read_for_no_appkata
             "open in another account, and goes on: one that is open stops it at `appkata.exe` as above, with nothing changed, and the "
             "older version's files are deleted once that file is replaced, as where the programs were listed.") in rule
     assert "not-listed" not in rule and "Windows didn't say" not in rule
+
+
+# The walk thru of Dec 31, item 44 (B), a cost of decision 45 above. Where Windows can't list the running programs
+# the setup goes on, and an AppKata open in another account stops it at appkata.exe: the update then said "setup
+# failed. Restart to try again", which names no cause, for a restart that can't help until the other account quits.
+# How it slipped past: decision 45 took away the one stop that had a sentence of its own, and its test held only
+# that every reason sent has a sentence, not that every cause has a reason. The class is two causes behind one
+# message. So the setup, once it has stopped, looks for an AppKata of its folder in another session itself, without
+# WMI, and gives that cause its own reason, whose sentence is the one of an AppKata open in another account.
+#
+# The decision's words are "appkata.exe held while no AppKata of this account is open". That is never so in
+# AppKata's own update: Restart Manager closes nobody when a program of another session uses the files, so this
+# account's AppKata is still open, waiting, when the setup stops. So the other session's AppKata is what is looked
+# for. It is a reason of its own because of when it is found, after Restart Manager's pass: where the setup had
+# closed AppKata, its start opens AppKata again, which "other-account" (found before the pass) never does.
+def test_a_setup_stopped_by_another_accounts_appkata_says_so_also_when_windows_cant_list_programs(be, pending, monkeypatch):
+    import re
+    import reqdocs
+    from appkata import app
+    from appkata_core import install
+    iss = _setup_script()
+    why = "held-by-another-account"
+    assert install.SETUP_STOPPED[why] == install.SETUP_STOPPED["other-account"] == \
+        "Update not installed: open in another account. Quit it there, then Restart to try again"
+    assert why in install.SETUP_CLOSED_APPKATA and "other-account" not in install.SETUP_CLOSED_APPKATA
+    # the setup: once it has stopped after it began to install, the reason is the other account's AppKata where one
+    # is found, by WMI where that answers and by Windows' own list of programs either way; "failed" otherwise
+    end = re.search(r"^procedure DeinitializeSetup;.*?^end;", iss, re.M | re.S).group(0)
+    assert re.search(r"if WantRelaunch and Installing and not Installed then\s+if Open\(True\) or ListedElsewhere then\s+"
+                     r"ExecAsOriginalUser\(ExpandConstant\('\{app\}\\appkata\.exe'\), '--setup-stopped=held-by-another-account' \+ DataDirArgument\(''\)", end)
+    assert end.index(f"'--setup-stopped={why}'") < end.index("else") < end.index("'--setup-stopped=failed'")
+    assert iss.count(f"--setup-stopped={why}'") == 1            # nothing before the pass sends it (PrepareToInstall has its own)
+    step = re.search(r"^function PrepareToInstall\(var NeedsRestart: Boolean\): String;.*?^end;", iss, re.M | re.S).group(0)
+    assert "ListedElsewhere" not in step and "'--setup-stopped=other-account'" in step
+    # the list: Windows' own, with no WMI in it; a program counts by its file's path and its session, as Open counts
+    # one, and one that can't be opened or read counts for nothing
+    listed = re.search(r"^function ListedElsewhere: Boolean;.*?^end;", iss, re.M | re.S).group(0)
+    assert "CreateOleObject" not in listed and "ExecQuery" not in listed and "CouldNotList" not in listed
+    assert listed.index("Result := False;") < listed.index("try") < listed.index("EnumProcesses(Ids, 32768, Needed)")
+    assert "array[0..8191] of DWORD" in iss and 8192 * 4 == 32768
+    assert re.search(r"Process := OpenProcess\(\$1000, False, Ids\[I\]\);\s+if Process <> 0 then", listed)      # PROCESS_QUERY_LIMITED_INFORMATION
+    assert re.search(r"if QueryFullProcessImageName\(Process, 0, Path, Size\) then\s+if CompareText\(Copy\(Path, 1, Pos\(#0, Path\) - 1\), Exe\) = 0 then\s+"
+                     r"if ProcessIdToSessionId\(Ids\[I\], Session\) then\s+if Session <> Mine then\s+begin\s+Log\([^;]*\);\s+Result := True;", listed)
+    assert listed.count("Result := True;") == 1 and re.search(r"finally\s+CloseHandle\(Process\);", listed)
+    assert re.search(r"except\s+Log\('Could not read the running programs: ' \+ GetExceptionMessage\);\s+end;\s+end;\Z", listed)
+    # another account's program is opened by the right an administrator holds and turns on, for this Setup alone; a
+    # Setup without administrator rights holds none, and counts its own account's programs
+    assert listed.index("MayOpenOtherAccounts;") < listed.index("try")
+    asks = re.search(r"^procedure MayOpenOtherAccounts;.*?^end;", iss, re.M | re.S).group(0)
+    assert "LookupPrivilegeValue('', 'SeDebugPrivilege', Rights.Luid)" in asks and "AdjustTokenPrivileges(Token, False, Rights, 0, 0, 0);" in asks
+    assert re.search(r"finally\s+CloseHandle\(Token\);", asks) and re.search(r"except\s+Log\(", asks)
+    for function in ("EnumProcesses@psapi.dll", "OpenProcess@kernel32.dll", "QueryFullProcessImageNameW@kernel32.dll", "CloseHandle@kernel32.dll",
+                     "GetCurrentProcess@kernel32.dll", "OpenProcessToken@advapi32.dll", "LookupPrivilegeValueW@advapi32.dll",
+                     "AdjustTokenPrivileges@advapi32.dll"):
+        assert f"external '{function} stdcall delayload';" in iss, function      # a Windows without one still runs the setup
+    # AppKata: the start takes the reason, and the AppKata that is open says the cause
+    a, rest = app.parser().parse_known_args([f"--setup-stopped={why}"])
+    assert rest == [] and a.setup_stopped == why and app.brought({"setupStopped": why}) == f"the setup's reason ({why})"
+    # (the setup ends with exit code 5, stopped at appkata.exe, and its reason comes after: it is waited for, and said
+    # in place of "setup failed")
+    monkeypatch.setattr(be, "SETUP_REASON_WAIT", 0.05), monkeypatch.setattr(be, "SETUP_REFUSAL_WAIT", 20)
+    did = pending("everyone")
+    did.answer = 5
+    be.restartSelf()
+    assert wait(lambda: did.started)
+    assert not wait(lambda: len(did.toasts) > 1, 0.6)           # (nothing is said meanwhile; the sleep checks that)
+    be.setupStopped(why)
+    assert wait(lambda: not be._closing)
+    assert did.toasts[1:] == [("error", "Update not installed: open in another account. Quit it there, then Restart to try again")]
+    assert did.quits == []
+    rule = " ".join(reqdocs.item("R15.10").split())
+    assert ("A setup that stopped there looks for the cause among the running programs it may open (this account's, and every account's "
+            "where it has administrator rights), without WMI: where an AppKata of that folder runs in another session, AppKata's own "
+            "update says that it is open in another account, and not that the setup failed (R2.11.5).") in rule
+    update = " ".join(reqdocs.item("R2.11.5").split())
+    assert ("Where the setup stopped there under an AppKata that is open in another account (R15.10), which it finds itself also where "
+            "Windows couldn't list the running programs before, the reason is `--setup-stopped=held-by-another-account`: AppKata says "
+            '"Update not installed: open in another account. Quit it there, then Restart to try again", and with no AppKata open that '
+            "start opens AppKata as a failure's does.") in update
 
 
 # The setup's reason for a failure comes to an AppKata it left open as PrepareToInstall's does, by a whole start of

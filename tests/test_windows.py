@@ -7327,15 +7327,16 @@ def test_appkatas_own_setup_is_told_data_dirs_folder_and_gives_it_to_each_appkat
     monkeypatch.setattr(platform, "_own", {})                           # ...and with none: nothing is added
     assert platform.own_data_dir() == "" and install.start_own_setup(rec, "/VERYSILENT /RELAUNCH=1") == 0
     assert started == [f'/VERYSILENT /RELAUNCH=1 /DATADIR="{folder}"', "/VERYSILENT /RELAUNCH=1"]
-    # the setup's half: the name it reads is the one AppKata writes, and both of its starts of AppKata take the argument
+    # the setup's half: the name it reads is the one AppKata writes, and every start it makes of AppKata takes the argument
     with open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "packaging", "windows", "appkata.iss"), encoding="utf-8") as f:
         iss = f.read()
     assert "ExpandConstant('{param:DATADIR|}')" in iss and "Result := ' --data-dir \"' + Folder + '\"';" in iss
     starts = [line.strip() for line in iss.splitlines() if re.search(r"^Filename:.*Check: WantRelaunch|ExecAsOriginalUser\(", line.strip())]
-    assert len(starts) == 3 and "--after-update{code:DataDirArgument}" in starts[0] and "'--setup-stopped=other-account' + DataDirArgument('')" in starts[1]
-    assert "'--setup-stopped=failed' + DataDirArgument('')" in starts[2]        # (CR1, #869)
+    assert len(starts) == 4 and "--after-update{code:DataDirArgument}" in starts[0] and "'--setup-stopped=other-account' + DataDirArgument('')" in starts[1]
+    assert "'--setup-stopped=held-by-another-account' + DataDirArgument('')" in starts[2]       # (the walk thru of Dec 31, item 44)
+    assert "'--setup-stopped=failed' + DataDirArgument('')" in starts[3]        # (CR1, #869)
     # ...which is one AppKata's own start knows beside each of the setup's words
-    for word in ("--after-update", "--setup-stopped=other-account", "--setup-stopped=failed"):
+    for word in ("--after-update", "--setup-stopped=other-account", "--setup-stopped=held-by-another-account", "--setup-stopped=failed"):
         assert app.parser().parse_args([word, "--data-dir", folder]).data_dir == folder
     assert ("AppKata's own setup is such a program too: an AppKata it starts is given `--data-dir`'s folder as that argument (R2.11.5)."
             ) in " ".join(reqdocs.item("R1.3").split())

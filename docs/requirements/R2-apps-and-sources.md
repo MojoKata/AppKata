@@ -321,7 +321,7 @@ AppKata open, that start opens AppKata, whose window says "Update not installed:
 as a message that stays, and the setup waits for the next restart; when a Quit the user confirmed
 waited for that setup, the start opens nothing and the next start says it. An AppKata the setup left
 open takes that reason as it takes the one above, and gives it the same half a minute after exit
-code 4 or 5, which are the setup's for stopping while it installs. A downloaded setup that hasn't been run waits for **Restart AppKata** over a quit
+code 4 or 5, which are the setup's for stopping while it installs. Where the setup stopped there under an AppKata that is open in another account (R15.10), which it finds itself also where Windows couldn't list the running programs before, the reason is `--setup-stopped=held-by-another-account`: AppKata says "Update not installed: open in another account. Quit it there, then Restart to try again", and with no AppKata open that start opens AppKata as a failure's does. A downloaded setup that hasn't been run waits for **Restart AppKata** over a quit
 and the next start of AppKata; once the version it installs is the one running, AppKata deletes
 the setup and keeps nothing of it. A setup it can't delete just then (Windows refuses while a
 program has the file open) stays named, by its path alone, and is deleted at the next start.

@@ -2062,13 +2062,18 @@ def own_setup_arguments(args: str) -> str:
 SETUP_STOPPED = {
     "other-account": "Update not installed: open in another account. Quit it there, then Restart to try again",
     "failed": "Update not installed: setup failed. Restart to try again",
+    # the same cause, found once the setup had stopped at appkata.exe: where Windows couldn't list the running programs
+    # before anything was changed, the setup went on, and "setup failed" named no cause, for a restart that can't help
+    # until the other account quits (the walk thru of Dec 31, item 44). The user is told what "other-account" tells
+    "held-by-another-account": "Update not installed: open in another account. Quit it there, then Restart to try again",
 }
 # The reasons of a setup that stopped after it had closed AppKata (Restart Manager's pass comes before the first
 # file): the AppKata that waited for it is gone, so the start that brings such a reason is the one that opens
 # AppKata again, and says it, where every other reason's start opens nothing (app.one_at_a_time). The setup
 # started AppKata again only from [Run], which runs only when it installed: one that failed after the pass (a file
-# it can't replace, a full disk) left AppKata closed with nothing said (CR1, #869).
-SETUP_CLOSED_APPKATA = frozenset({"failed"})
+# it can't replace, a full disk) left AppKata closed with nothing said (CR1, #869). "held-by-another-account" is such
+# a reason, and "other-account" isn't, which is why they are two: the one is found after the pass, the other before it.
+SETUP_CLOSED_APPKATA = frozenset({"failed", "held-by-another-account"})
 
 
 def _note_msvcrt(rec: dict) -> None:

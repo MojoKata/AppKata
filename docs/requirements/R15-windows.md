@@ -361,7 +361,7 @@ overrides allowed:
   file it replaces, which Windows refuses while an AppKata of that folder runs, and the older
   version's files it no longer has are deleted only after that: where an AppKata is still open, a
   silent setup ends with the installed version as it was (exit code 5), and one run by hand says
-  the file is in use and offers to try again (R2.11.5). Where Windows can't list the running programs (its WMI service stopped or broken), the setup can't tell whether an AppKata is open in another account, and goes on: one that is open stops it at `appkata.exe` as above, with nothing changed, and the older version's files are deleted once that file is replaced, as where the programs were listed.
+  the file is in use and offers to try again (R2.11.5). Where Windows can't list the running programs (its WMI service stopped or broken), the setup can't tell whether an AppKata is open in another account, and goes on: one that is open stops it at `appkata.exe` as above, with nothing changed, and the older version's files are deleted once that file is replaced, as where the programs were listed. A setup that stopped there looks for the cause among the running programs it may open (this account's, and every account's where it has administrator rights), without WMI: where an AppKata of that folder runs in another session, AppKata's own update says that it is open in another account, and not that the setup failed (R2.11.5).
 - Updates: R2.11.5.
 
 R15.11. **Authenticode** (R4.4). AppKata checks `.exe`, `.msi` and `.msix` downloads with

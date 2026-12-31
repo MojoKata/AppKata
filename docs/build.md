@@ -420,7 +420,12 @@ scripts/build-windows.sh     # → releases/AppKata-<version>-setup.exe + .sha25
      has no step of `[Code]` that can stop it there: an exception in a `Check:` or a
      `BeforeInstall:` is logged and Setup goes on (tried in the VM). An AppKata that Restart
      Manager fails to close ends a `/SUPPRESSMSGBOXES` Setup before that, by Inno Setup's own
-     default (Abort, exit code 5, nothing changed).
+     default (Abort, exit code 5, nothing changed). With `/RELAUNCH=1`, a Setup that stopped
+     once it began to install starts the installed AppKata again to say why (`DeinitializeSetup`):
+     with `--setup-stopped=held-by-another-account` where an `appkata.exe` of that folder runs in
+     another session, which it looks for in Windows' own list of programs too (`ListedElsewhere`,
+     no WMI: the case where `PrepareToInstall` couldn't list them and went on), and with
+     `--setup-stopped=failed` otherwise (R2.11.5).
    - The uninstaller removes the start-at-login entry, offers to delete `%LOCALAPPDATA%\AppKata`
      (No by default, and kept when silent), and says the apps AppKata installed stay installed.
      The entry and the folder are those of the account the uninstaller runs as: for an Everyone
