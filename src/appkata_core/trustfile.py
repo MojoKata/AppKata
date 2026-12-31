@@ -36,19 +36,23 @@ TAG_MEANINGS = {
 # app rather than the user (forge and download filter, R2.6), and its package channels (R16.1.3); Track only
 # and pre-releases are personal, so not here. Each line is "- <Option>: <value>" or
 # "- <Option> (<platform>): <value>"; a platform line overrides the line without one there.
+# "Installs for" is no recommendation but a fact of the app's Windows installer, which installs only for
+# everyone (R15.7.2): its one value is "everyone" (the walk thru of Dec 31, item 43).
 SETTINGS_KEYS = {"app menu": "appMenu", "command link": "commandLink", "stable name link": "stableName",
                  "forge": "forge", "download filter": "assetFilter", "auto update": "autoUpdate", "auto updates": "autoUpdate",
+                 "installs for": "installsFor",
                  "flatpak": "flatpak", "debian package": "debianPackage", "fedora package": "fedoraPackage", "channel": "channel",
                  "sandbox": "sandbox", "sandbox folders": "sandboxFolders", "sandbox network": "sandboxNetwork",
                  "sandbox sound": "sandboxSound", "sandbox devices": "sandboxDevices", "sandbox services": "sandboxServices",
                  "sandbox mpris name": "sandboxMprisName", "sandbox app folder": "sandboxAppFolder"}
 SETTINGS_LABELS = {"appMenu": "App menu", "commandLink": "Command link", "stableName": "Stable name link",
                    "forge": "Forge", "assetFilter": "Download filter", "autoUpdate": "Auto update",
+                   "installsFor": "Installs for",
                    "flatpak": "Flatpak", "debianPackage": "Debian package", "fedoraPackage": "Fedora package", "channel": "Channel",
                    "sandbox": "Sandbox", "sandboxFolders": "Sandbox folders", "sandboxNetwork": "Sandbox network",
                    "sandboxSound": "Sandbox sound", "sandboxDevices": "Sandbox devices", "sandboxServices": "Sandbox services",
                    "sandboxMprisName": "Sandbox MPRIS name", "sandboxAppFolder": "Sandbox app folder"}
-SETTINGS_ORDER = ("appMenu", "commandLink", "stableName", "forge", "assetFilter", "autoUpdate",
+SETTINGS_ORDER = ("appMenu", "commandLink", "stableName", "forge", "assetFilter", "autoUpdate", "installsFor",
                   "flatpak", "debianPackage", "fedoraPackage", "channel",
                   "sandbox", "sandboxFolders", "sandboxNetwork", "sandboxSound", "sandboxDevices", "sandboxServices",
                   "sandboxMprisName", "sandboxAppFolder")
@@ -134,6 +138,8 @@ def _setting_value(key: str, raw: str):
     if key == "channel":
         v = raw.strip("`").strip().lower()
         return v if v in CHANNELS else None
+    if key == "installsFor":             # only what an installer can decide for itself: everyone (R15.7.2)
+        return "everyone" if raw.strip("`").strip().lower() == "everyone" else None
     if key == "sandbox":                 # a template name or "off" (R17.3)
         v = raw.strip("`").strip().lower()
         return v if v in SANDBOX_TEMPLATES or v == "off" else None
@@ -216,6 +222,10 @@ def _parse_block(lines: list[str], where: str = "", room: _FilterRoom | None = N
         else:
             value = _setting_value(key, m.group(3))
             if value is None:
+                if key == "installsFor":         # said: "me" reads as a choice a review could make, and is none
+                    shown = m.group(3) if len(m.group(3)) <= 80 else m.group(3)[:80] + "…"
+                    on = f" ({m.group(2)})" if m.group(2) else ""
+                    warns.append(f"{where}: the Installs for{on} value “{shown}” isn't “everyone”, the one it takes; it's ignored.")
                 continue
         if m.group(2):
             plat = PLATFORM_NAMES.get(m.group(2).lower())
@@ -429,7 +439,7 @@ def verdict_lines(trust: int | None, rating: int | None, tags: list[str]) -> lis
 # The Sandbox* lines are Linux-only (R10.3.1), so they're written as this platform's lines too.
 SANDBOX_KEYS = ("sandbox", "sandboxFolders", "sandboxNetwork", "sandboxSound", "sandboxDevices", "sandboxServices",
                 "sandboxMprisName", "sandboxAppFolder")
-PLATFORM_SPECIFIC = {"autoUpdate", "assetFilter", *SANDBOX_KEYS}
+PLATFORM_SPECIFIC = {"autoUpdate", "assetFilter", "installsFor", *SANDBOX_KEYS}
 
 
 def merge_settings(old: dict, new: dict, os_name: str) -> dict:
@@ -475,7 +485,8 @@ def _format_value(key: str, v) -> str:
         return f"`{v}`"
     if key == "forge":
         return FORGE_WRITE.get(v, v)
-    if key in ("flatpak", "debianPackage", "fedoraPackage", "channel", "sandbox", "sandboxFolders", "sandboxMprisName", *SANDBOX_SETS):
+    if key in ("flatpak", "debianPackage", "fedoraPackage", "channel", "installsFor", "sandbox", "sandboxFolders", "sandboxMprisName",
+               *SANDBOX_SETS):
         return str(v)
     return "yes" if v else "no"
 

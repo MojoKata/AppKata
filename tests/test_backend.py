@@ -8249,6 +8249,90 @@ def test_what_is_learned_of_an_installer_that_installs_for_everyone_outlives_an_
     assert told == ["", "everyone"] and be._install_settings(URL)["installerScope"] == "everyone"
 
 
+# The walk thru of Dec 31, item 43 (C). What is learned of an installer that installs only for everyone stayed on the
+# computer that learned it, so each reader of a review met it anew: Just me offered, "No administrator rights are
+# needed", and then Windows' prompt from the installer itself. How it slipped past: #977 and P1-8 asked how long the
+# fact lasts on one computer, and nothing asked who else needs it. The class is a fact about the app kept as a fact
+# about this computer. So the user's review carries it, written from what this computer saw the installer do (never
+# from another review's line, which would pass on what nobody here saw), and a followed Trust's line narrows the
+# choice to everyone at a first install. tests/test_core.py has the line's reading and writing.
+@linux_files
+def test_an_installers_scope_travels_in_the_users_review_and_a_trusts_line_narrows_the_choice_to_everyone(be, windows, tmp_path, monkeypatch):
+    import appkata_core.platform as platform
+    import reqdocs
+    from appkata_core import install, trustfile
+    setup, archive = "tool-1.0-setup.exe", "tool-1.0-win-x64.zip"
+    source(be, release("1.0", setup, archive))
+
+    def offered():
+        return {c["name"]: c["scopes"] for c in be._plan(URL, "1.0")["candidates"]}
+    assert offered() == {setup: ["me", "everyone"], archive: ["me", "everyone"]} and be._installer_scope(URL) == ""
+    assert "installsFor" not in be.reviewData(URL)["installSettings"]
+    # a Trust the user follows says it: the installer's card offers everyone alone, at a first install; the portable
+    # archive, which AppKata places itself, is for whoever the user chooses
+    a_sandbox_review(be, "- Installs for (windows): everyone\n")
+    assert (be._installer_scope_told(URL), be._installer_scope_learned(URL), be._installer_scope(URL)) == ("everyone", "", "everyone")
+    assert offered() == {setup: ["everyone"], archive: ["me", "everyone"]}
+    assert be._recommended(URL) == {}                           # (it is no option the dialog says a Trust recommended)
+    # ...and nothing a line can say widens the choice, or means anything for another platform or from a Trust that is off
+    for line in ("- Installs for (windows): me\n", "- Installs for (linux): everyone\n", "- Installs for (macos): everyone\n"):
+        a_sandbox_review(be, line)
+        assert be._installer_scope(URL) == "" and offered()[setup] == ["me", "everyone"], line
+    a_sandbox_review(be, "- Installs for (windows): everyone\n")
+    be.db.x("UPDATE trusts SET enabled=0")
+    be.reload()
+    assert be._installer_scope(URL) == ""
+    be.db.x("UPDATE trusts SET enabled=1")
+    be.reload()
+    with monkeypatch.context() as elsewhere:
+        elsewhere.setattr(platform, "OS", "linux")
+        assert be._installer_scope_told(URL) == ""
+    # the install: asked for everyone, also by an answer that says Just me (one saved before the Trust said so, or an
+    # install that shows no dialog); the portable archive goes where the answer says. Neither is told that anything
+    # was learned here, and nothing is kept as learned
+    got, toasts = [], []
+
+    def install_(db, app, asset, kind, *a, **k):
+        got.append((asset.name, k["portable"].scope, app.get("installerScope")))
+        return {"scope": k["portable"].scope}
+    monkeypatch.setattr(install, "install", install_)
+    be.toast.connect(lambda kind, text: toasts.append(text))
+    cards = {c["name"]: c for c in be._plan(URL, "1.0")["cards"]}
+    for name in (setup, archive):
+        be.installWith(URL, answer(cards[name]))
+        assert wait(lambda: toasts and not be.busy and not be._install_lock.locked()), toasts
+        toasts.clear()
+    assert got == [(setup, "everyone", ""), (archive, "me", "")]
+    assert "installerScope" not in be._install_settings(URL) and be._installer_scope_learned(URL) == ""
+    assert "installsFor" not in be.reviewData(URL)["installSettings"]       # a review's line alone is not passed on
+    # what this computer learned is written into the user's review when they save it, as Windows' line
+    be.db.x("DELETE FROM reviews")
+    be.reload()
+    be._save_options(URL, be.portable(), {"kind": "exe", "file": setup, "exeKind": "inno", "installerScope": "everyone"})
+    assert be._installer_scope_told(URL) == "" and be._installer_scope_learned(URL) == "everyone"
+    assert be.reviewData(URL)["installSettings"]["installsFor"] == "everyone"
+    with monkeypatch.context() as elsewhere:                    # (learned on Windows: a Linux AppKata on that data writes no such line)
+        elsewhere.setattr(platform, "OS", "linux")
+        assert "installsFor" not in be.reviewData(URL)["installSettings"]
+    path = tmp_path / "AppKata.md"
+    path.write_text("")
+    be._prefs["reviewPath"] = str(path)
+    monkeypatch.setattr(threading.Thread, "start", lambda t: t.run())
+    monkeypatch.setattr(sync, "sync_own", lambda *a, **k: None)
+    monkeypatch.setattr(sync, "own_trust", lambda *a, **k: None)
+    be.saveReview(URL, [], 4, None, "Compares files.", False, False)
+    written = path.read_text()
+    assert "\n- Installs for (windows): everyone\n" in written + "\n"
+    read = trustfile.parse(written)
+    assert read.warnings == [] and trustfile.resolve_settings(read.settings["Demo"], "windows")["installsFor"] == "everyone"
+    assert "installsFor" not in trustfile.resolve_settings(read.settings["Demo"], "linux")
+    rule = " ".join(reqdocs.item("R15.7.2").split())
+    assert ("What was learned travels in the user's review: saving one writes `- Installs for (windows): everyone` into its Settings "
+            "(R10.3.1), and where the review of a Trust the user follows has that line, a first install already offers everyone alone "
+            "and asks the installer for everyone, as a learned scope does. A review can only narrow the choice to everyone, and Windows' "
+            "own prompt for administrator rights still shows:") in rule
+
+
 # PR #1085's review, P1-18 (the owner's away decision 44). The offered install downloads Microsoft's newest run-time of
 # the 2015 to 2022 line. For an app built with a later toolset that run-time stays older, so the chip warned and the
 # install was offered at every install of the app, changing nothing. How it slipped past: #650's tests compared

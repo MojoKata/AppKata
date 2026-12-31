@@ -1860,12 +1860,31 @@ class Backend(QObject):
         return self._plan(url, a["updateTo"] or a["version"]) if a else {}
 
     def _installer_scope(self, url: str) -> str:
+        """"everyone" for an app whose installer installs only for everyone, else "": this computer learned
+        it (_installer_scope_learned), or the review of a Trust the user follows says it
+        (_installer_scope_told). Either way the dialog offers that installer for everyone alone (R15.7.2)."""
+        return self._installer_scope_learned(url) or self._installer_scope_told(url)
+
+    def _installer_scope_told(self, url: str) -> str:
+        """"everyone" for an app that a review says so of, in its Settings (`- Installs for (windows):
+        everyone`, R10.3.1), else "": the review of the first Trust in Trust order that has the line, yours
+        first, as every option of a review is read. So a first install on this computer already offers
+        everyone alone, where it would otherwise be learned by an install asked for Just me that Windows
+        then prompts for (the walk thru of Dec 31, item 43). The line's one value narrows the choice and
+        can't widen it, and it is about Windows' installers: nothing on another system."""
+        from appkata_core.platform import OS
+        if OS != "windows":
+            return ""
+        return "everyone" if catalog.recommended_for(self.db, url, OS)[0].get("installsFor") == "everyone" else ""
+
+    def _installer_scope_learned(self, url: str) -> str:
         """"everyone" for an app whose installer installed for everyone when it was asked for Just me, else "".
         install._run_installer learns it and keeps it with the install, and _install copies it to the options
         AppKata keeps for the app, which is where it is read: an uninstall deletes the install's record, and
         R15.7.2's "from then on" is not "while it is installed". Read from the record alone, Install options
         offered Just me again after an uninstall, and the installer asked Windows for administrator rights
-        itself once more (PR #1085's review, P1-8)."""
+        itself once more (PR #1085's review, P1-8). It is what a saved review says of the app (reviewData):
+        what this computer saw the installer do, never what another review said of it."""
         if self._install_settings(url).get("installerScope") == "everyone":
             return "everyone"
         row = self.db.one("SELECT record FROM installs WHERE url=?", (url,))
@@ -2302,6 +2321,15 @@ class Backend(QObject):
                     from appkata_core.assets import exe_type
                     ek = exe_type(ch.asset.name, install.head_bytes(ch.asset.url), [x.name for x in assets])
                 port = self._app_options(url, choice)
+                if OS == "windows" and port.scope != "everyone" and self._installer_scope_told(url) == "everyone":
+                    # a review says its installer installs only for everyone (R10.3.1, R15.7.2): it is asked for
+                    # everyone, as the dialog offers it, also where an install shows no dialog. Only an installer
+                    # that can be asked for a scope; a portable app goes where the user chose
+                    from appkata_core.assets import category
+                    from appkata_core.windows import scopes
+                    if category(ch.kind, ek) == "system" and "everyone" in scopes(ch.kind, ek):
+                        import dataclasses
+                        port = dataclasses.replace(port, scope="everyone")
                 sbx = self._sandbox_for_install(url, kind=ch.kind)    # the grant set to bake in (R17.4, R17.11)
                 refused = self._command_refused(url)      # before: a refusal is said when it is news (R4.3.1.3)
                 rec = {}
@@ -2322,7 +2350,7 @@ class Backend(QObject):
                                                     "sandbox": sbx, "confirmed": confirmed, "addFlathub": add_flathub,
                                                     "sandbox_for_kind": lambda is_cli, k=ch.kind: self._sandbox_for_install(url, kind=k, is_cli=is_cli),
                                                     "menuFromDefault": self._menu_from_default(url, choice, a),
-                                                    "installerScope": self._installer_scope(url),
+                                                    "installerScope": self._installer_scope_learned(url),
                                                     **({"cliKind": ck} if ck in ("cli", "gui") else {})},
                                           ch.asset, ch.kind, assets, prog, cancel=cancel, portable=port,
                                           phase=phase)
@@ -2934,6 +2962,10 @@ class Backend(QObject):
             opts["forge"] = ss["forge"]
         if (ss.get("asset_filters") or {}).get(f"{OS}-{arch()}"):
             opts["assetFilter"] = ss["asset_filters"][f"{OS}-{arch()}"]
+        # what this computer learned of the app's installer travels too, as the Source settings that describe
+        # the app do: a reader's first install then offers everyone alone (R10.3.1, R15.7.2)
+        if OS == "windows" and self._installer_scope_learned(url) == "everyone":
+            opts["installsFor"] = "everyone"
         rv = self._review_versions(url, a, cur)
         sbx = self._review_sandbox_lines(url)
         return {**cur, **rv, "installSettings": opts, "settingsHeading": trustfile.settings_heading(a.get("name", "")),
@@ -3136,7 +3168,7 @@ class Backend(QObject):
         from appkata_core.platform import OS
         for r in sorted(rows, key=lambda r: catalog.trust_order(dict(r))):
             for k, v in trustfile.resolve_settings(json.loads(r["settings"] or "{}"), OS).items():
-                if k not in out and k != "autoUpdate":
+                if k not in out and k not in ("autoUpdate", "installsFor"):      # (a fact of its installer: no option, R15.7.2)
                     out[k] = v
                     by = by or ("you" if r["own"] else r["name"])
         return {"settings": out, "by": by} if out else {}

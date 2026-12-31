@@ -2197,6 +2197,65 @@ def test_settings_per_platform():
     assert "signed" in trustfile.PREDEFINED_TAGS and "signedbinaries" not in trustfile.PREDEFINED_TAGS
 
 
+# The walk thru of Dec 31, item 43 (C). What AppKata learns of an installer that installs only for everyone (#977)
+# stayed on the computer that learned it: every other reader's first install offered Just me, said no administrator
+# rights are needed, and the installer asked Windows for them itself. So a review's Settings carry it, as they carry
+# the Source settings that describe the app. Here the line itself: read, written back, merged by the review dialog,
+# and refused for any value but its one. tests/test_backend.py has who writes it and what an install does with it.
+def test_a_reviews_settings_say_that_an_apps_windows_installer_installs_only_for_everyone():
+    import reqdocs
+    sec = "Notes.\n\n## WinMerge::Settings\n\n- Trust: 4\n- App menu: yes\n- Installs for (windows): everyone\n"
+    parsed, warns = trustfile.parse_section("WinMerge", sec)
+    opts = parsed["opts"]
+    assert opts == {"appMenu": True, "platforms": {"WIN": {"installsFor": "everyone"}}} and warns == [] and parsed["text"] == "Notes."
+    assert trustfile.resolve_settings(opts, "windows") == {"appMenu": True, "installsFor": "everyone"}
+    assert trustfile.resolve_settings(opts, "linux") == {"appMenu": True}
+    assert trustfile.format_settings("WinMerge", opts).splitlines()[2:] == ["- App menu: yes", "- Installs for (windows): everyone"]
+    for line in ("- installs for (Win): Everyone", "- Installs For (WINDOWS): `everyone`", "* Installs for (windows):   EVERYONE  "):
+        assert trustfile.split_settings("WinMerge", f"## WinMerge::Settings\n\n{line}\n")[1] == {"platforms": {"WIN": {"installsFor": "everyone"}}}, line
+    # any other value is no choice a review makes: ignored, and said, and the lines around it are read
+    for value in ("me", "just me", "no", "yes", "everyone and me", "everyone, me"):
+        parsed, warns = trustfile.parse_section("WinMerge", f"## WinMerge::Settings\n\n- Installs for (windows): {value}\n- App menu: no\n")
+        assert parsed["opts"] == {"appMenu": False}, value
+        assert warns == [f"WinMerge::Settings: the Installs for (windows) value “{value}” isn't “everyone”, the one it takes; it's ignored."]
+    parsed, warns = trustfile.parse_section("WinMerge", "## WinMerge::Settings\n\n- Installs for: " + "x" * 200 + "\n")
+    assert parsed["opts"] == {} and warns == ["WinMerge::Settings: the Installs for value “" + "x" * 80 + "…” isn't “everyone”, the one it takes; it's ignored."]
+    # a line for another platform is kept as written and means nothing on Windows; one without a platform holds on every platform
+    elsewhere = trustfile.split_settings("WinMerge", "## WinMerge::Settings\n\n- Installs for (linux): everyone\n- Installs for (amiga): everyone\n")[1]
+    assert elsewhere == {"platforms": {"LINUX": {"installsFor": "everyone"}}} and "installsFor" not in trustfile.resolve_settings(elsewhere, "windows")
+    plain = trustfile.split_settings("WinMerge", "## WinMerge::Settings\n\n- Installs for: everyone\n")[1]
+    assert plain == {"installsFor": "everyone"} and trustfile.resolve_settings(plain, "windows")["installsFor"] == "everyone"
+    # a version review carries it on, as every option (R10.3.3)
+    over = trustfile.parse("| App | Source | Tags | Trust | Rating |\n|---|---|---|---|---|\n| WinMerge | https://github.com/WinMerge/winmerge | foss | 5 | 4 |\n\n"
+                           "# WinMerge\n\n## WinMerge[2.16.40]\n\n### WinMerge[2.16.40]::Settings\n\n- Installs for (windows): everyone\n\n"
+                           "## WinMerge[2.16.50]\n\n### WinMerge[2.16.50]::Settings\n\n- Trust: 5\n")
+    assert over.warnings == []
+    kept = over.settings["WinMerge"]
+    assert trustfile.resolve_settings(kept, "windows", "2.16.60")["installsFor"] == "everyone"
+    assert "installsFor" not in trustfile.resolve_settings(kept, "windows", "2.16.30") and "installsFor" not in trustfile.resolve_settings(kept, "linux")
+    # the review dialog: written as Windows' line, whatever the file had for other platforms, and written once
+    merged = trustfile.merge_settings({"appMenu": True, "platforms": {"LINUX": {"autoUpdate": True}}}, {"installsFor": "everyone", "appMenu": True}, "windows")
+    assert merged == {"appMenu": True, "platforms": {"LINUX": {"autoUpdate": True}, "WIN": {"installsFor": "everyone"}}}
+    assert trustfile.merge_settings(merged, {"installsFor": "everyone"}, "windows") == merged
+    assert "installsFor" in trustfile.PLATFORM_SPECIFIC
+    text = trustfile.set_review("", "WinMerge", "https://github.com/WinMerge/winmerge", ["foss"], 4, 4, "Compares files.", merged)
+    assert text.endswith("- App menu: yes\n- Auto update (linux): yes\n- Installs for (windows): everyone\n") or \
+        "- App menu: yes\n- Auto update (linux): yes\n- Installs for (windows): everyone" in text
+    again = trustfile.parse(text)
+    assert again.warnings == [] and trustfile.resolve_settings(again.settings["WinMerge"], "windows")["installsFor"] == "everyone"
+    # a version review writes it only where the review before it doesn't carry it already (R8.4.7)
+    full = again.settings["WinMerge"]
+    assert "installsFor" not in str(trustfile.options_to_write({**full, "_versions": [{"v": "1.0", "opts": {}, "verdict": {}}]}, "2.0",
+                                                               {"installsFor": "everyone"}, "windows"))
+    rule = " ".join(reqdocs.item("R10.3.1").split())
+    assert "| Installs for | `everyone` | The app's Windows installer installs only for everyone, whatever it is asked (R15.7.2) |" in rule
+    assert ("**Installs for** is about Windows' installers, written `- Installs for (windows): everyone`: a line for another platform means "
+            "nothing. It is no recommendation but what was seen of the installer, and it can only narrow the choice of who an app is "
+            "installed for to everyone (R15.7.2): any other value, such as `me`, is ignored, with a parse warning.") in rule
+    assert ("On Windows it also writes `- Installs for (windows): everyone` for an app whose installer this computer learned it of "
+            "(R15.7.2), never from another review's line alone.") in rule
+
+
 def test_source_archives_are_not_downloads():
     names = ["transmission-4.1.3.tar.xz", "OBS-Studio-32.2.2-Sources.tar.gz", "HandBrake-1.11.2-source.tar.bz2",
              "syncthing-linux-amd64-v2.1.5.tar.gz"]
