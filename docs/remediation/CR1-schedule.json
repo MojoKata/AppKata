@@ -1338,7 +1338,8 @@
     977,
     998,
     1001,
-    1003
+    1003,
+    1076
    ],
    "files": [
     "docs/build.md",
@@ -16047,6 +16048,20 @@
    "size": "small",
    "proof": "The finding's own test",
    "note": "Found by #1018's round 2 (Dec 28)."
+  },
+  {
+   "finding": 1076,
+   "readiness": "ready",
+   "files": [
+    "scripts/demo_data.py",
+    "tests/test_trust.py"
+   ],
+   "related": [
+    892
+   ],
+   "size": "small",
+   "proof": "The demo's build under the check #892 made: no gpg-agent of its home (gnupg-mara) is left when the build returns",
+   "note": "Found by #1057's tier 1 fix round (Dec 30); Low. #892's fix in this unit (d235d0c) made scripts/demo_data.py's build end the agent of the key it makes, which is this finding's remedy, so it is closed where that change is. Of the two tests that build the demo, tests/test_trust.py's is held to #892's fixture; tests/test_demo_remake.py's is U47's and U21's file."
   }
  ],
  "shared_files": [
