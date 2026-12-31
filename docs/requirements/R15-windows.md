@@ -207,6 +207,14 @@ R15.6. **Command links** (R4.3.1.3) are `<app>.cmd` files: a first line `@rem ma
 - When AppKata writes the first one, it adds the folder to the user's PATH (`HKCU\Environment`,
   then a `WM_SETTINGCHANGE` broadcast; terminals opened afterward see it). When it removes the
   last one, it removes the folder from the PATH.
+- The file is written in the code page `cmd.exe` reads it in (the computer's OEM code page, such as
+  850 or 437), with each `%` in the path doubled, so a program under a folder named `Jörg` or
+  `100% Juice` is started. A path with a letter that code page has none for is written by Windows'
+  short names (`C:\Users\6A3F~1\…`). Where Windows has none for it (a volume that keeps no short
+  names), the app is installed without a command link and the install says why (R4.3.1.3): "No
+  command was added: the Command Prompt's code page (850) can't write …, and Windows has no short
+  name for it." A Command Prompt switched to another code page (`chcp`) reads a letter outside
+  ASCII in a command link as another.
 - AppKata never replaces a `.cmd` it didn't write (one without that first line).
 - A `.cmd` has two known limits next to a small launcher `.exe`: Ctrl+C in a console app asks
   "Terminate batch job (Y/N)?", and `cmd.exe` can expand a `%` in the arguments. Neither matters

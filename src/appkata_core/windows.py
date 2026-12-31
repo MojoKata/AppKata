@@ -1258,20 +1258,85 @@ def shortcut_is_for(lnk: str, folder: str) -> bool:
     return within(program, folder) or (not program.startswith("\\\\") and within(os.path.realpath(program), os.path.realpath(folder)))
 
 
+class NoCommandLink(ValueError):
+    """A command link that can't be written for its program's path (R15.6). Its text is the reason, as the
+    install says it: the app is installed without the link."""
+
+
 def shim_text(program: str) -> str:
-    """A command link (R15.6): a .cmd file that runs the program with its arguments."""
-    return f'{SHIM_MARK}\r\n@"{program}" %*\r\n'
+    """A command link (R15.6): a .cmd file that runs the program with its arguments. A `%` in the program's
+    path is doubled: cmd.exe expands one inside a batch file, quoted or not, so `100% Juice\\x.exe` named
+    another path (CR1, #348)."""
+    return '%s\r\n@"%s" %%*\r\n' % (SHIM_MARK, program.replace("%", "%%"))
+
+
+def oem_encoding() -> str:
+    """Python's codec for the code page cmd.exe reads a .cmd file in, the computer's OEM one (437, 850, 866,
+    932, …: `GetOEMCP`); off Windows, where nothing reads the file, UTF-8."""
+    if not IS_WINDOWS:
+        return "utf-8"
+    import codecs
+    import ctypes
+    name = f"cp{ctypes.windll.kernel32.GetOEMCP()}"
+    try:
+        codecs.lookup(name)
+    except LookupError:
+        return "oem"                    # (Python's own name for it, by Windows' conversion)
+    return name
+
+
+def short_path(path: str) -> str:
+    """The path by Windows' 8.3 short names (`GetShortPathNameW`), or "" where Windows gives none: off
+    Windows, for a path that isn't there. A volume that keeps no short names answers with the path as it is."""
+    if not IS_WINDOWS:
+        return ""
+    import ctypes
+    buf = ctypes.create_unicode_buffer(32768)
+    n = ctypes.windll.kernel32.GetShortPathNameW(path, buf, len(buf))
+    return buf.value if 0 < n < len(buf) else ""
+
+
+def shim_bytes(program: str, encoding: str = "", short=None) -> bytes:
+    """A command link's file as it is written (R15.6): in the code page cmd.exe reads it in (`encoding`, the
+    computer's OEM one). It was written as UTF-8, which cmd.exe reads only after `chcp 65001`: the "ö" of
+    `C:\\Users\\Jörg` arrived as two other characters, and every command link of an account with a letter
+    outside ASCII in its name said "The system cannot find the path specified" (CR1, #348). A path the code
+    page can't hold is written by its 8.3 short names (`short`, Windows' own answer), and where that can't be
+    written either (a volume without short names) there is no link, and NoCommandLink says why."""
+    encoding = encoding or oem_encoding()
+    try:
+        return shim_text(program).encode(encoding)
+    except UnicodeEncodeError:
+        pass
+    brief = (short or short_path)(program)
+    try:
+        if brief and brief != program:
+            return shim_text(brief).encode(encoding)
+    except UnicodeEncodeError:
+        pass
+    page = encoding[2:] if encoding.startswith("cp") else encoding
+    raise NoCommandLink(f"the Command Prompt's code page ({page}) can't write {program}, and Windows has no short name for it")
+
+
+def is_shim(path: str) -> bool:
+    """Whether the file at `path` is a command link AppKata wrote: it begins with the first line of one
+    (R15.6), which is ASCII, so it reads the same in whatever code page the rest was written."""
+    mark = SHIM_MARK.encode("ascii")
+    try:
+        with open(path, "rb") as f:
+            return f.read(len(mark)) == mark
+    except OSError:
+        return False
 
 
 def write_shim(folder: str, name: str, program: str) -> str:
     path = os.path.join(folder, name + ".cmd")
-    if os.path.exists(path):
-        with open(path, encoding="utf-8", errors="replace") as f:
-            if not f.read().startswith(SHIM_MARK):
-                raise FileExistsError(in_the_way(path))
+    if os.path.exists(path) and not is_shim(path):
+        raise FileExistsError(in_the_way(path))
+    data = shim_bytes(program)                  # (before anything is made: a path it can't write makes no folder)
     os.makedirs(folder, exist_ok=True)
-    with open(path, "w", encoding="utf-8", newline="") as f:
-        f.write(shim_text(program))
+    with open(path, "wb") as f:
+        f.write(data)
     if IS_WINDOWS:
         add_to_user_path(folder)
     return path

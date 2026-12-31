@@ -1636,9 +1636,16 @@ def _activate_windows(rec: dict, app: dict, portable: "Portable", target: str) -
         _remove_shortcut(x, target)
         rec["shortcuts"] = [y for y in rec["shortcuts"] if y is not x]
     shims = []
+    rec.pop("commandRefused", None)
     if portable.command_dir:
+        # A program whose path the Command Prompt's code page can't write, by its short names either, gets no
+        # command link, and the record says why, as for a name that is a command (R4.3.1.3, R15.6): the app is
+        # installed either way, with its shortcut. Something of the user's at the link's place is an error.
         try:
             shims.append(windows.write_shim(portable.command_folder, app_id, run))
+        except windows.NoCommandLink as e:
+            rec["commandRefused"] = str(e)
+            log.info("no command link for %s: %s", app_id, e)
         except FileExistsError as e:
             raise InstallError(str(e)) from None
     for old in rec.get("shims", []):
@@ -2033,10 +2040,8 @@ def _check_before_placing(prev: dict, app: dict, portable: "Portable", app_id: s
     if OS == "windows":
         from . import windows
         shim = os.path.join(portable.command_folder, app_id + ".cmd") if portable.command_dir else ""
-        if shim and os.path.exists(shim):
-            with open(shim, encoding="utf-8", errors="replace") as f:
-                if not f.read().startswith(windows.SHIM_MARK):
-                    raise InstallError(windows.in_the_way(shim))
+        if shim and os.path.exists(shim) and not windows.is_shim(shim):
+            raise InstallError(windows.in_the_way(shim))
         return
     tool_maybe = bool(app.get("menuFromDefault")) and OS == "linux" and kind in ("appimage", "tarball")
     if portable.app_menu and not prev.get("selfInstalled") and not tool_maybe:

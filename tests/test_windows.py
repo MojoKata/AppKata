@@ -364,6 +364,61 @@ def test_command_links(tmp_path):
     assert not os.path.exists(p)
 
 
+def test_a_command_link_is_written_in_the_code_page_cmd_reads_it_in_with_each_percent_sign_doubled(tmp_path, monkeypatch):
+    # CR1, #348: the .cmd was written as UTF-8 with the program's path as it is. cmd.exe reads a batch file in the
+    # computer's OEM code page, so "ö" arrived as two other characters and the link of every account named so said
+    # "The system cannot find the path specified"; and it expands a % in the file, in quotes too.
+    program = "C:\\Users\\Jörg\\AppData\\Local\\Programs\\100% Juice\\current\\tool.exe"
+    written = b'@rem made by AppKata\r\n@"C:\\Users\\J\x94rg\\AppData\\Local\\Programs\\100%% Juice\\current\\tool.exe" %*\r\n'
+    assert w.shim_bytes(program, "cp850") == w.shim_bytes(program, "cp437") == written
+    assert w.shim_text("C:\\a%b%\\x.exe") == '@rem made by AppKata\r\n@"C:\\a%%b%%\\x.exe" %*\r\n'
+    # a letter the code page has none for: the path by Windows' short names, and where there is none, or the volume
+    # keeps none (Windows then answers with the path as it is), no link and the reason
+    theirs = "C:\\Users\\Женя\\tool.exe"
+    assert w.shim_bytes(theirs, "cp866") == '@rem made by AppKata\r\n@"C:\\Users\\Женя\\tool.exe" %*\r\n'.encode("cp866")
+    assert w.shim_bytes(theirs, "cp850", short=lambda p: "C:\\Users\\6A3F~1\\tool.exe") == b'@rem made by AppKata\r\n@"C:\\Users\\6A3F~1\\tool.exe" %*\r\n'
+    for answer in ("", theirs):
+        with pytest.raises(w.NoCommandLink) as e:
+            w.shim_bytes(theirs, "cp850", short=lambda p: answer)
+        assert str(e.value) == "the Command Prompt's code page (850) can't write C:\\Users\\Женя\\tool.exe, and Windows has no short name for it"
+    # the file is those bytes, and one written in any code page is known as the app's own again by its first line
+    monkeypatch.setattr(w, "oem_encoding", lambda: "cp850")
+    monkeypatch.setattr(w, "add_to_user_path", lambda folder: None)             # (never the tester's own PATH: #947)
+    p = w.write_shim(str(tmp_path / "bin"), "tool", program)
+    with open(p, "rb") as f:
+        assert f.read() == written
+    assert w.is_shim(p) and w.write_shim(str(tmp_path / "bin"), "tool", "C:\\x.exe") == p
+    monkeypatch.setattr(w, "short_path", lambda p: "")
+    with pytest.raises(w.NoCommandLink):
+        w.write_shim(str(tmp_path / "none"), "tool", theirs)
+    assert not os.path.exists(tmp_path / "none")                                # ...and nothing was made for it
+    (tmp_path / "bin" / "mine.cmd").write_bytes(b"\xff\xfe@rem made by AppKata\r\n")
+    assert not w.is_shim(str(tmp_path / "bin" / "mine.cmd")) and not w.is_shim(str(tmp_path / "bin" / "gone.cmd"))
+    import reqdocs
+    r15_6 = " ".join(reqdocs.item("R15.6").split())
+    assert "written in the code page `cmd.exe` reads it in" in r15_6 and "each `%` in the path doubled" in r15_6
+
+
+def test_an_app_whose_path_no_command_link_can_be_written_for_is_installed_without_one_and_says_why(windows_road, env, server, tmp_path, monkeypatch):
+    # CR1, #348: the one path no .cmd can name (a letter outside the code page, on a volume without short names) is
+    # no failed install: the app is there with its shortcut, and the record says why it has no command (R4.3.1.3).
+    from appkata_core import install
+    root, base = server
+    monkeypatch.setattr(w, "oem_encoding", lambda: "cp850")
+    monkeypatch.setattr(w, "short_path", lambda p: "")
+    apps = tmp_path / "Женя" / "apps"
+    a = Asset(_plain_zip(root, "1.0"), f"{base}/tool-1.0-win-x64.zip")
+    p = install.Portable(folder=str(apps), app_menu=True, stable_name=True, command_dir=str(tmp_path / "bin"))
+    rec = install.install(env, {**APP, "name": "Tool", "installVersion": "1.0"}, a, "zip", [a], portable=p)
+    assert rec["shims"] == [] and not os.path.exists(tmp_path / "bin") and len(windows_road["made"]) == 1 and os.path.exists(rec["exec"])
+    assert rec["commandRefused"] == f"the Command Prompt's code page (850) can't write {rec['exec']}, and Windows has no short name for it"
+    monkeypatch.setattr(w, "short_path", lambda p: "C:\\6A3F~1\\tool.exe")      # (short names since: the next update makes it)
+    a2 = Asset(_plain_zip(root, "2.0"), f"{base}/tool-2.0-win-x64.zip")
+    rec = install.install(env, {**APP, "name": "Tool", "installVersion": "2.0"}, a2, "zip", [a2], portable=p)
+    assert "commandRefused" not in rec and rec["shims"] == [str(tmp_path / "bin" / "tool.cmd")]
+    install.uninstall(env, APP["url"])
+
+
 ME = "S-1-5-21-1-2-3-1001"
 
 
@@ -565,6 +620,27 @@ def test_portable_zip_for_me(winenv, server, tmp_path):
         install.uninstall(winenv, first["url"])
         install.uninstall(winenv, second["url"])
         assert os.listdir(w.start_menu("me")) == ["Notes.lnk"] and w.shortcut_targets(plain)[os.path.normcase(plain)].lower() == ping.lower()
+
+        # a command link to a program under a folder named with a letter outside ASCII and a %, started by cmd.exe
+        # itself (CR1, #348); and under one with a letter the code page has none for, by Windows' short names
+        import shutil
+        for folder in ("Jörg 100% Juice", "Женя"):
+            (tmp_path / folder).mkdir()
+            program = str(tmp_path / folder / "tool.exe")
+            shutil.copy(ping, program)
+            try:
+                program.encode(w.oem_encoding())
+                held = True
+            except UnicodeEncodeError:
+                held = w.short_path(program) != program             # (a volume that keeps no short names)
+            if held:
+                link = w.write_shim(bin_dir, "odd", program)
+                out = subprocess.run(["cmd", "/c", link, "-n", "1", "127.0.0.1"], capture_output=True)
+                assert out.returncode == 0, (folder, out.stdout, out.stderr)
+                w.remove_shim(link)
+            else:
+                with pytest.raises(w.NoCommandLink):
+                    w.write_shim(bin_dir, "odd", program)
     finally:
         w.remove_from_user_path(bin_dir)
 
