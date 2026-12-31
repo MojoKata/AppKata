@@ -16,7 +16,7 @@ import logging
 
 from . import audit, channels, forges, gitsig, manifest, metadata, trustfile, urls, wording
 from .db import DB, now
-from .http import Cancelled, Http, NotFound, RateLimited, SourceError, Unreachable, gave_no_answer
+from .http import Cancelled, Http, NotFound, RateLimited, SourceError, TooLong, Unreachable, gave_no_answer
 from .install import one_line
 from .platform import data_dir, remove_tree
 
@@ -175,8 +175,11 @@ def sync_app(db: DB, http: Http, url: str, root: str | None = None) -> None:
         declared: dict = {}
         if manifest.FILE in paths:
             try:
-                declared = manifest.read(f.raw(manifest.FILE, info.default_branch))
-            except NotFound:
+                # no more of it is read than a manifest may be long: with Http's own limit, a
+                # project's 64 MB file was read whole at each Sync before its length was looked at
+                # (PR #1096's review, P1-5). A longer one is no manifest (R2.7.1), like one that is gone
+                declared = manifest.read(f.raw(manifest.FILE, info.default_branch, max_bytes=manifest.MAX_BYTES))
+            except (NotFound, TooLong):
                 pass
             except SourceError:
                 from .catalog import manifest_for

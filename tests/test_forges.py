@@ -4684,6 +4684,38 @@ def test_a_manifest_is_read_as_utf_8_with_or_without_a_byte_order_mark(tmp_path,
     assert "a file in another encoding is none, and a byte-order mark at its start is passed over" in " ".join(reqdocs.item("R2.7.1").split())
 
 
+def test_no_more_of_a_manifest_is_read_than_one_may_be_long(tmp_path, monkeypatch):
+    """PR #1096's review, P1-5: the file was fetched with Http's own limit, 64 MB, and its length looked at after.
+    The "too-long" case above served 2 MB and passed because all of it was read and then refused: this counts
+    what is read. A file that is too long is no manifest, also where an earlier Sync stored one (it was fetched)."""
+    from appkata_core import manifest
+    w = with_manifest("forgejo")
+    db, _ = sync_of(tmp_path, monkeypatch, w)
+    assert declared(db, w.source)["name"] == "Widget Studio"
+    taken = []
+
+    class Counted(FakeResponse):
+        def read1(self, n=-1):
+            piece = super().read1(n)
+            taken.append(len(piece))
+            return piece
+        read = read1
+    plain = opener(longest_first({**w.routes, w.manifest: b'name = "Widget Studio" # ' + b"x" * (8 << 20)}))
+
+    def counting(req, timeout=0):
+        answer = plain(req, timeout)
+        return Counted(req.full_url, answer.getvalue()) if req.full_url == w.manifest else answer
+    sync.sync_all(db, names(Http({}, opener=counting)), root=str(tmp_path))
+    assert 0 < sum(taken) <= manifest.MAX_BYTES + 1         # the one byte past it says the file is longer
+    assert (rows(db)[w.source]["error_code"], rows(db)[w.source]["name"], declared(db, w.source)) == (None, "Widget Pro", {})
+    # the limit is the reader's: every other file of the repository is read with Http's own
+    f = forges.Gitea(names(Http({}, opener=opener({w.raw + "big": b"x" * (1 << 20)}))), urls.parse(w.source))
+    assert len(f.raw("big", "trunk")) == 1 << 20 and len(f.raw("big", "trunk", max_bytes=1 << 20)) == 1 << 20
+    with pytest.raises(http_.TooLong, match="Response unsupported: must be at most"):
+        f.raw("big", "trunk", max_bytes=(1 << 20) - 1)
+    assert issubclass(http_.TooLong, Unreachable) and http_.TooLong.code == "Unreachable"
+
+
 def test_a_project_with_a_manifest_and_nothing_else_is_stored_as_it_declares(tmp_path, monkeypatch):
     w = widget("gitlab", paths=["src/main.c", ".appkata.toml", "art/tile.png"])
     w.routes[w.raw + ".appkata.toml"] = b'name = "Widget\\tStudio"\nicon = "art/tile.png"\nhero = "art/tile.png"'

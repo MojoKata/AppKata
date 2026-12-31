@@ -90,8 +90,11 @@ class Forge:
     def tree(self, ref: str) -> list[str]: raise NotImplementedError
     def raw_url(self, path: str, ref: str) -> str: raise NotImplementedError
 
-    def raw(self, path: str, ref: str) -> bytes:
-        return self.http.bytes(self.raw_url(path, ref), token_host=self.repo.host)
+    def raw(self, path: str, ref: str, max_bytes: int | None = None) -> bytes:
+        """A file of the repository. `max_bytes` is the most its reader takes: a longer answer is
+        read no further than that, and is http.TooLong (Http's own limit with none given)."""
+        limit = {} if max_bytes is None else {"max_bytes": max_bytes}
+        return self.http.bytes(self.raw_url(path, ref), token_host=self.repo.host, **limit)
 
     def readme(self, ref: str, paths: list[str]) -> tuple[str, str]:
         """(markdown, path) of the README at the repository root, or ("", "")."""
