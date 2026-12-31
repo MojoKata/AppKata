@@ -4609,6 +4609,62 @@ def test_a_manifest_that_cannot_be_read_is_ignored_and_the_heuristics_kept(tmp_p
     assert not declared(db, w.source)
 
 
+# PR #1096's review, P1-3: a Sync that couldn't fetch the list of the repository's files, or the
+# manifest the list names, took each as none: the stored manifest and the AppStream ID were dropped,
+# the icon became the owner's avatar, the hero, README, name and summary fell back. How it slipped
+# past: every test of a file that can't be read made its first Sync the failing one, where there is
+# nothing to lose. The class is "couldn't be fetched" read as "isn't there": these run a good Sync
+# first, then fail each request a Sync makes for the repository's files, on each forge.
+def _all_kept(tmp_path, db, source):
+    app = rows(db)[source]
+    return ({k: app[k] for k in ("name", "summary", "readme", "icon", "hero", "error_code")}, kept(tmp_path, app, "icon"), kept(tmp_path, app, "hero"),
+            db.one("SELECT appstream_id, manifest FROM app_meta WHERE url=?", (source,)))
+
+
+@pytest.mark.parametrize("forge", sorted(WIDGETS))
+@pytest.mark.parametrize("answer", [_status(500), _status(503), urllib.error.URLError(OSError(110, "Connection timed out"))], ids=["500", "503", "timed-out"])
+def test_a_sync_that_cannot_list_the_repositorys_files_keeps_what_the_last_one_read(tmp_path, monkeypatch, forge, answer):
+    w = with_manifest(forge)
+    db, _ = sync_of(tmp_path, monkeypatch, w)
+    before = _all_kept(tmp_path, db, w.source)
+    assert before[0]["name"] == "Widget Studio" and before[3]["appstream_id"] == "org.acme.widget" and json.loads(before[3]["manifest"])["ids"]
+    releases = [r for r in w.releases if r["tag_name"] != "v1.2.0"]
+    db, asked = sync_of(tmp_path, monkeypatch, w, {**w.routes, w.api + w.tree: answer, w.api + "/releases": releases}, db=db)
+    assert _all_kept(tmp_path, db, w.source) == before and before[0]["error_code"] is None
+    assert [url for url in asked if url.startswith(w.raw)] == []            # nothing is asked of files it couldn't list
+    assert "v1.2.0" not in [r["tag"] for r in json.loads(rows(db)[w.source]["releases"])]      # the releases are this Sync's
+    # ...and a list that is read again, and no longer has them, takes them away
+    db, _ = sync_of(tmp_path, monkeypatch, widget(forge, paths=["src/main.c"]), db=db)
+    app = rows(db)[w.source]
+    assert (app["name"], app["readme"], app["hero"]) == ("widget", "", "") and db.one("SELECT * FROM app_meta WHERE url=?", (w.source,)) is None
+
+
+def test_a_first_sync_that_cannot_list_the_repositorys_files_stores_what_the_forge_says(tmp_path, monkeypatch):
+    w = with_manifest("github")
+    db, _ = sync_of(tmp_path, monkeypatch, w, {**w.routes, w.api + w.tree: _status(503)})
+    app = rows(db)[w.source]
+    assert (app["error_code"], app["name"], app["hero"]) == (None, "widget", "") and kept(tmp_path, app, "icon") == picture(w.avatar)
+    assert db.one("SELECT * FROM app_meta WHERE url=?", (w.source,)) is None
+
+
+@pytest.mark.parametrize("forge", sorted(WIDGETS))
+@pytest.mark.parametrize("answer", [_status(500), _status(503), urllib.error.URLError(OSError(110, "Connection timed out"))],
+                         ids=["500", "503", "timed-out"])
+def test_a_sync_that_cannot_fetch_the_manifest_keeps_the_one_the_last_sync_read(tmp_path, monkeypatch, forge, answer):
+    w = with_manifest(forge)
+    db, _ = sync_of(tmp_path, monkeypatch, w)
+    before = _all_kept(tmp_path, db, w.source)
+    db, asked = sync_of(tmp_path, monkeypatch, w, {**w.routes, w.manifest: answer}, db=db)
+    assert w.manifest in asked and _all_kept(tmp_path, db, w.source) == before and before[0]["name"] == "Widget Studio"
+    # ...and one that answers "not found", or that is no manifest any more, is gone
+    for gone in (_status(404), b"<html>Sign in to continue</html>"):
+        db, _ = sync_of(tmp_path, monkeypatch, w, {**w.routes, w.manifest: gone}, db=db)
+        assert rows(db)[w.source]["name"] == "Widget Pro" and declared(db, w.source) == {}
+        db, _ = sync_of(tmp_path, monkeypatch, w, db=db)
+        assert declared(db, w.source)["name"] == "Widget Studio"
+    assert "A Sync that couldn't fetch it keeps what the last one read" in " ".join(reqdocs.item("R2.7.1").split())
+
+
 def test_a_project_with_a_manifest_and_nothing_else_is_stored_as_it_declares(tmp_path, monkeypatch):
     w = widget("gitlab", paths=["src/main.c", ".appkata.toml", "art/tile.png"])
     w.routes[w.raw + ".appkata.toml"] = b'name = "Widget\\tStudio"\nicon = "art/tile.png"\nhero = "art/tile.png"'

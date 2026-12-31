@@ -202,7 +202,12 @@ type = "installer"
 silent = ["/S"]
 ```
 
-The file is the project's own text, as its metainfo is, and is read at each Sync. A file that
+The file is the project's own text, as its metainfo is, and is read at each Sync. A Sync that
+couldn't fetch it keeps what the last one read: only a file that is gone (the repository no
+longer lists it, or it answers "not found") or that is no manifest is one no longer. A Sync that
+couldn't list the repository's files likewise keeps all that the last one read from them: the
+manifest, the AppStream ID (R3.2.1), the icon, the hero image, the README, and the project's own
+name and summary. A file that
 isn't TOML, or is longer than 64 KB, is no manifest. A value of another type or form than the
 table gives is left out alone, and the rest of the file still counts: text with a line break or
 a control character in it, an image that is an address, that leaves the repository (`..`) or

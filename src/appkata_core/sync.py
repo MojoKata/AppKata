@@ -137,11 +137,20 @@ def sync_app(db: DB, http: Http, url: str, root: str | None = None) -> None:
             if not any(ch.isdigit() for ch in r.version):
                 r.prerelease = True
         rels.sort(key=lambda r: (r.date or "", r.version), reverse=True)
+        # A list of the repository's files that couldn't be fetched is not an empty repository:
+        # what it holds isn't known. Everything an earlier Sync read from its files stays then
+        # (`stale`): the README, the icon and hero, the name and summary, the manifest and the
+        # AppStream ID. It was taken as "no files", so one failed request dropped the manifest
+        # (its file pattern, install type, arguments and IDs) and the ID, made the icon the
+        # owner's avatar and cleared the hero, until a later Sync (PR #1096's review, P1-3).
+        # The releases, read above, are this Sync's all the same.
         try:
             paths = f.tree(info.default_branch)
+            stale = False
         except SourceError:
             paths = []
-        readme, readme_path = f.readme(info.default_branch, paths) if paths else ("", "")
+            stale = bool(old.get("raw_base"))       # an earlier Sync read it; a first Sync has nothing to keep
+        readme, readme_path = f.readme(info.default_branch, paths) if paths else (old.get("readme") or "" if stale else "", "")
         raw_base = f.raw_url("", info.default_branch).rstrip("/")
         d = cache_dir(url, root)
         # each starts as the one an earlier Sync kept, and stays that where none of its addresses
@@ -158,21 +167,27 @@ def sync_app(db: DB, http: Http, url: str, root: str | None = None) -> None:
             except SourceError:
                 unread = True
         # The project's own manifest (R2.7), from the tree's root: what it declares comes before
-        # what is worked out below. One that can't be fetched or read is no manifest. Its images
-        # are files of the repository, and only ones the tree lists.
+        # what is worked out below. One that is gone (the tree doesn't list it, or it answers 404)
+        # or can't be read is no manifest. One that is there and couldn't be fetched (a 503, a
+        # time-out, a rate limit) is not known to be gone: the one the last Sync read stands, as
+        # for the metainfo's ID below. Its images are files of the repository, and only ones the
+        # tree lists.
         declared: dict = {}
         if manifest.FILE in paths:
             try:
                 declared = manifest.parse(f.raw(manifest.FILE, info.default_branch).decode("utf-8", "replace"))
-            except SourceError:
+            except NotFound:
                 pass
+            except SourceError:
+                from .catalog import manifest_for
+                declared = manifest_for(db, url)
         declared = {k: v for k, v in declared.items() if k not in ("icon", "hero") or v in paths}
         own = {k: f.raw_url(declared[k], info.default_branch) for k in ("icon", "hero") if k in declared}
         # icon (R3.2): manifest → metainfo → fastlane / icon files → owner avatar
         icon_urls = ([own["icon"]] if "icon" in own else []) + ([meta_info["icon"]] if meta_info.get("icon") else []) + \
             [f.raw_url(p, info.default_branch) for p in metadata.icon_candidates(paths, info.name)[:4]] + \
             ([info.avatar_url] if info.avatar_url else [])
-        for iu in icon_urls:
+        for iu in [] if stale else icon_urls:
             try:
                 icon = _save_image(http, iu, os.path.join(d, "icon"), token_host=repo.host)
                 break
@@ -182,9 +197,9 @@ def sync_app(db: DB, http: Http, url: str, root: str | None = None) -> None:
         hero_urls = ([own["hero"]] if "hero" in own else []) + ([meta_info["screenshot"]] if meta_info.get("screenshot") else []) + \
             [f.raw_url(p, info.default_branch) for p in metadata.hero_candidates(paths)[:2]] + \
             [metadata.resolve(u, raw_base, os.path.dirname(readme_path)) for u in metadata.readme_images(readme)[:3]]
-        if not hero_urls:           # the project names no image for one any more: it has none (the generated banner, R3.3)
+        if not hero_urls and not stale:     # the project names no image for one any more: it has none (the generated banner, R3.3)
             hero = ""
-        for hu in hero_urls:
+        for hu in [] if stale else hero_urls:
             if not hu.startswith("http"):
                 continue
             try:
@@ -198,6 +213,8 @@ def sync_app(db: DB, http: Http, url: str, root: str | None = None) -> None:
         summary = one_line(metadata.summary(readme, meta_info.get("summary") or info.description))
         meta_name = one_line(meta_info.get("name") or "")
         name = one_line(declared.get("name") or "") or meta_name or one_line(info.name)
+        if stale:
+            name, summary = old.get("name") or name, old.get("summary") or summary
         with db.tx():
             db.x("""INSERT OR REPLACE INTO apps(url, name, description, summary, readme, raw_base, icon, hero, forge,
                     host, repo, releases, archived, fetched_at, error, error_code, error_extra)
@@ -212,12 +229,15 @@ def sync_app(db: DB, http: Http, url: str, root: str | None = None) -> None:
             # the file choice, the install and a foreign install's match read (R4.2, R4.2.1, R4.5):
             # each as this Sync read it. An ID the metainfo no longer gives, or a manifest that is
             # gone, is kept no longer: a stored ID was never cleared (CR1 #291). Only a metainfo
-            # that couldn't be fetched leaves the ID an earlier Sync read.
+            # that couldn't be fetched leaves the ID an earlier Sync read, and a list of files that
+            # couldn't be fetched (`stale`) leaves both as they are.
             appstream_id = meta_info.get("id") or ""
             if not appstream_id and unread:
                 appstream_id = (db.one("SELECT appstream_id FROM app_meta WHERE url=?", (url,)) or {}).get("appstream_id") or ""
             kept = json.dumps(declared, sort_keys=True) if declared else ""
-            if appstream_id or kept:
+            if stale:
+                pass
+            elif appstream_id or kept:
                 db.x("INSERT OR REPLACE INTO app_meta(url, appstream_id, manifest) VALUES(?,?,?)", (url, appstream_id, kept))
             else:
                 db.x("DELETE FROM app_meta WHERE url=?", (url,))
