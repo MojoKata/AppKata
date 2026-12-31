@@ -2017,6 +2017,21 @@ def test_a_finished_metainfo_is_read_before_a_template():
                                               "data/org.acme.Widget.metainfo.xml.in", "data/org.acme.Widget.appdata.xml.IN"]
 
 
+def test_a_template_of_a_template_is_a_metainfo_too():
+    """CR1 #645 (the owner's decision under #108: templates are read, with placeholders refused)."""
+    import reqdocs
+    paths = ["data/a.metainfo.xml.in.in", "data/b.metainfo.xml.in", "data/c.metainfo.xml", "data/d.appdata.xml.in.in", "data/e.metainfo.xml.inn",
+             "data/f.metainfo.xml.in.bak", "po/g.metainfo.xml.in.in"]
+    assert metadata.metainfo_paths(paths) == ["data/c.metainfo.xml", "data/a.metainfo.xml.in.in", "data/b.metainfo.xml.in", "data/d.appdata.xml.in.in"]
+    # ...and with #291's guard its placeholders come back absent, the rest as written
+    got = metadata.parse_metainfo('<component><id>@APP_ID@</id><name>@NAME@</name><summary>Boxes</summary>'
+                                  '<icon type="remote">https://cdn.example/i.png</icon></component>')
+    assert got == {"id": "", "name": "", "summary": "Boxes", "icon": "https://cdn.example/i.png"}
+    said = " ".join(reqdocs.item("R3.2.1").split())
+    assert "(`*.metainfo.xml.in`, `*.metainfo.xml.in.in`), behind a finished file where both are there" in said
+    assert "that still holds a placeholder of the build's (`@NAME@`, `{{ name }}`) is skipped" in said
+
+
 # ---------------------------------------------------------------- AppKata.md (R10)
 SAMPLE = """# Mara's FOSS picks
 

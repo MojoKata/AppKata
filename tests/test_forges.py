@@ -4368,6 +4368,18 @@ def test_a_sync_reads_the_finished_metainfo_where_a_template_is_there_too(tmp_pa
     assert db.one("SELECT appstream_id FROM app_meta WHERE url=?", (w.source,))["appstream_id"] == "org.acme.widget"
 
 
+def test_a_project_whose_only_metainfo_is_a_template_of_a_template_has_it_read(tmp_path, monkeypatch):
+    """CR1 #645: `.metainfo.xml.in.in` matched nothing, so such a project had no AppStream icon, screenshot, name or ID."""
+    paths = [p.replace(".metainfo.xml", ".metainfo.xml.in.in") for p in WIDGET_PATHS]
+    w = widget("github", paths=paths)
+    w.routes[w.raw + "data/org.acme.widget.metainfo.xml.in.in"] = WIDGET_METAINFO.replace("Widget Pro", "@NAME@").encode()
+    db, asked = sync_of(tmp_path, monkeypatch, w)
+    app = rows(db)[w.source]
+    assert (app["error_code"], app["name"]) == (None, "widget") and w.raw + "data/org.acme.widget.metainfo.xml.in.in" in asked
+    assert kept(tmp_path, app, "icon") == picture(w.icons[0]) and kept(tmp_path, app, "hero") == picture(w.heroes[0])
+    assert db.one("SELECT appstream_id FROM app_meta WHERE url=?", (w.source,))["appstream_id"] == "org.acme.widget"
+
+
 # ---- the project's own manifest (R2.7; CR1 #271: nothing read it. tests/test_core.py has what the file may say and where it is used)
 WIDGET_MANIFEST = r"""name = "Widget Studio"
 icon = "data/widget.png"

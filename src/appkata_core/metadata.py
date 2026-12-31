@@ -173,9 +173,11 @@ def hero_candidates(paths: list[str]) -> list[str]:
 
 
 def metainfo_paths(paths: list[str]) -> list[str]:
-    """The repository's AppStream metainfo files, a finished one before a template (`.in`) the build
-    fills in: a Sync reads the first of them that can be read (R3.2), and a template says less."""
-    found = [p for p in paths if re.search(r"\.(metainfo|appdata)\.xml(\.in)?$", p, re.I) and not SKIP_PATHS.search(p)]
+    """The repository's AppStream metainfo files, a finished one before a template the build fills
+    in (`.in`, and `.in.in`, which meson projects that configure a file and then merge its
+    translations keep): a Sync reads the first of them that can be read (R3.2), and a template
+    says less. A project whose only metainfo was an `.in.in` had none read (CR1 #645)."""
+    found = [p for p in paths if re.search(r"\.(metainfo|appdata)\.xml(\.in)*$", p, re.I) and not SKIP_PATHS.search(p)]
     return sorted(found, key=lambda p: p.lower().endswith(".in"))
 
 

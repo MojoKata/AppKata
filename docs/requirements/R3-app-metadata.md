@@ -69,6 +69,13 @@ R3.2. **Icon.** AppKata uses the first one it finds:
 5. The owner's avatar.
 6. A generated tile: the app's initial on a gradient chosen from a hash of its Source URL.
 
+R3.2.1. **The metainfo.** The AppStream metainfo is a `*.metainfo.xml` or `*.appdata.xml` file
+of the repository. A template of one, which the project's build fills in, counts too
+(`*.metainfo.xml.in`, `*.metainfo.xml.in.in`), behind a finished file where both are there. A
+name, a summary or an ID that still holds a placeholder of the build's (`@NAME@`, `{{ name }}`)
+is skipped, as one that isn't there: the app's ID links its Flatpak or package (R16.1.3), and a
+placeholder would link none.
+
 R3.3. **Hero image.** AppKata uses the first one it finds:
 
 1. The manifest.
