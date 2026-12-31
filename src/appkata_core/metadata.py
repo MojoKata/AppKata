@@ -6,13 +6,27 @@ import re
 import xml.etree.ElementTree as ET
 from urllib.parse import quote, urlsplit, urlunsplit
 
+# A badge by its address, which often has no extension, so nothing else tells one from a picture:
+# the services that draw them, and the words they are named by.
 BADGE = re.compile(r"shields\.io|badge|travis-ci|circleci|codecov|coveralls|/workflows/|actions/workflow|"
+                   r"poser\.pugx\.org|pepy\.tech|(^|//)hits\.|visitor|goreportcard|pkg\.go\.dev|api\.reuse\.software|sonarcloud\.io/api|"
+                   r"appveyor\.com/api|scrutinizer-ci|bestpractices\.|github-readme-stats|contrib\.rocks|/button(s)?[./]|deploy\.svg|"
                    r"liberapay\.com/assets|ko-fi|buymeacoffee|opencollective\.com/.+/(backers|sponsors)|"
                    r"repology|flathub.*badge|get-it-on|download-on|weblate|translate\.|hosted\.weblate|"
                    r"img\.shields|snapcraft\.io/static|f-droid\.org/badge|github\.com/.+/raw/.+/badges?/", re.I)
 IMG_MD = re.compile(r"!\[[^\]]*\]\(\s*<?([^)\s>]+)>?(?:\s+\"[^\"]*\")?\s*\)")
 IMG_HTML = re.compile(r"<img\b[^>]*?\bsrc\s*=\s*[\"']([^\"']+)[\"']", re.I)
 RASTER = re.compile(r"\.(png|jpe?g|webp|gif|svg)(\?.*)?$", re.I)
+_HAS_EXTENSION = re.compile(r"\.[A-Za-z0-9]{1,5}$")
+
+
+def _may_be_an_image(url: str) -> bool:
+    """Whether a README image's address may be an image: one that ends as an image file does, or
+    has no extension at all, which is how the images GitHub hosts for a README are addressed
+    (`…/user-attachments/assets/<id>`). What it answers is an image by its bytes, when it is
+    kept (sync._ext). An address that ends as another kind of file (`.mp4`, `.pdf`) is none."""
+    plain = url.split("#")[0]
+    return bool(RASTER.search(plain)) or not _HAS_EXTENSION.search(plain.split("?")[0].rstrip("/").rsplit("/", 1)[-1])
 
 
 def summary(markdown: str, fallback: str = "") -> str:
@@ -51,8 +65,11 @@ def summary(markdown: str, fallback: str = "") -> str:
 
 
 def readme_images(markdown: str, hero: bool = True) -> list[str]:
+    """The README's images that are no badge, Markdown's before HTML's. hero: the ones that may be
+    the hero image, in the order they are tried (R3.3 item 5): none named like a logo, an icon or
+    a diagram, those named like a screenshot first, a vector drawing after a picture."""
     urls = IMG_MD.findall(markdown or "") + IMG_HTML.findall(markdown or "")
-    out = [u for u in urls if not BADGE.search(u) and RASTER.search(u.split("#")[0])]
+    out = [u for u in urls if not BADGE.search(u) and _may_be_an_image(u)]
     if hero:      # a logo, sponsor badge or diagram isn't a hero image; screenshots are
         out = [u for u in out if not re.search(r"(logo|icon|avatar|favicon)[^/]*$|sponsor|backer|diagram|hierarch|architecture|"
                                                r"flowchart|graph", u.split("?")[0], re.I)]
@@ -210,8 +227,10 @@ def parse_metainfo(xml: str) -> dict:
             break
     for shot in root.iter("screenshot"):
         img = next((i for i in shot.iter("image") if i.text and i.attrib.get("type", "source") == "source"), None)
-        if img is not None:
-            out["screenshot"] = img.text.strip()
-            if shot.attrib.get("type") == "default":
+        if img is not None:         # the first one, unless a later one is marked as the default (R3.3 item 2)
+            default = shot.attrib.get("type") == "default"
+            if "screenshot" not in out or default:
+                out["screenshot"] = img.text.strip()
+            if default:
                 break
     return out

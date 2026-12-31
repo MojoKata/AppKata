@@ -4485,6 +4485,20 @@ def test_a_project_whose_only_metainfo_is_a_template_of_a_template_has_it_read(t
     assert db.one("SELECT appstream_id FROM app_meta WHERE url=?", (w.source,))["appstream_id"] == "org.acme.widget"
 
 
+def test_a_readme_image_github_hosts_is_the_hero_though_its_address_has_no_extension(tmp_path, monkeypatch):
+    """CR1 #282: the screenshot most GitHub READMEs open with was never the hero; what it answers is an image by its bytes (#284)."""
+    hosted = "https://github.com/user-attachments/assets/1234-abcd"
+    w = widget("github", paths=["README.md", "src/main.c"])
+    w.routes[w.raw + "README.md"] = f"# Widget\n\n![the window]({hosted})\n\n{SUMMARY}\n".encode()
+    db, asked = sync_of(tmp_path, monkeypatch, w, {**w.routes, hosted: PNG + b"hosted"})
+    app = rows(db)[w.source]
+    assert app["error_code"] is None and kept(tmp_path, app, "hero") == PNG + b"hosted" and os.path.basename(app["hero"]) == "hero.png"
+    # ...and where that address answers a page, it is passed over, and the app has no hero
+    db, asked = sync_of(tmp_path / "again", monkeypatch, w, {**w.routes, hosted: b"<!DOCTYPE html><html></html>"},
+                        db=catalog(tmp_path / "again", monkeypatch, [w.source]))
+    assert hosted in asked and rows(db)[w.source]["hero"] == "" and rows(db)[w.source]["error_code"] is None
+
+
 # ---- the project's own manifest (R2.7; CR1 #271: nothing read it. tests/test_core.py has what the file may say and where it is used)
 WIDGET_MANIFEST = r"""name = "Widget Studio"
 icon = "data/widget.png"

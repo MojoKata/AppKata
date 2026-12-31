@@ -2017,6 +2017,47 @@ def test_a_finished_metainfo_is_read_before_a_template():
                                               "data/org.acme.Widget.metainfo.xml.in", "data/org.acme.Widget.appdata.xml.IN"]
 
 
+# CR1 #282: R3.3's "the first AppStream screenshot" was the last one wherever none is marked the default, and
+# "the first non-badge image in the README" left out every address with no image extension, which is what the
+# images GitHub itself hosts for a README have. How it slipped past: the one metainfo a test read had one
+# screenshot, marked default, and every README image a test named ended in .png or .jpg. The class is a list
+# read with one entry, and an address judged by its ending. So the lists here have several entries in each
+# order, and the addresses every ending.
+@pytest.mark.parametrize("marks, taken", [
+    ((None, None, None), 1), ((None, "default", None), 2), ((None, None, "default"), 3), (("default", None, None), 1),
+    (("extra", "extra", "extra"), 1), (("default", "default", None), 1),
+])
+def test_the_hero_is_the_first_appstream_screenshot_unless_a_later_one_is_the_default(marks, taken):
+    shots = "".join('<screenshot%s><caption>No. %d</caption><image type="thumbnail">https://b.example/t%d.png</image>'
+                    '<image>https://b.example/%d.png</image></screenshot>' % (' type="%s"' % m if m else "", n, n, n) for n, m in enumerate(marks, 1))
+    got = metadata.parse_metainfo(f"<component><id>b</id><screenshots>{shots}</screenshots></component>")
+    assert got["screenshot"] == f"https://b.example/{taken}.png"
+    assert "screenshot" not in metadata.parse_metainfo("<component><screenshots><screenshot><image type='thumbnail'>https://b.example/t.png</image></screenshot></screenshots></component>")
+
+
+def test_a_readme_image_needs_no_image_extension_and_a_badge_is_none_with_or_without_one():
+    import reqdocs
+    hosted = "https://github.com/user-attachments/assets/1234-abcd"
+    md = (f"# Tool\n\n[![CI](https://github.com/o/r/actions/workflows/ci.yml/badge.svg)](x) ![v](https://img.shields.io/github/v/release/o/r)\n"
+          f"![downloads](https://poser.pugx.org/o/r/downloads) ![pepy](https://static.pepy.tech/personalized-badge/tool?period=total)\n"
+          f"![](https://badgen.net/npm/v/tool) ![Go Report](https://goreportcard.com/badge/github.com/o/r) ![hits](https://hits.sh/github.com/o/r.svg)\n"
+          f"![codecov](https://codecov.io/gh/o/r/graph/badge.svg?token=X) ![](https://api.reuse.software/badge/github.com/o/r)\n\n"
+          f"![the window]({hosted})\n\n<img src=\"https://private-user-images.githubusercontent.com/1/2-3.png?jwt=abc\">\n"
+          f"![video](docs/demo.mp4) ![doc](manual.pdf) ![page](docs/index.html) ![plain](docs/window)\n")
+    assert metadata.readme_images(md) == [hosted, "docs/window", "https://private-user-images.githubusercontent.com/1/2-3.png?jwt=abc"]
+    # R3.3 item 5, as the owner decided it (2026-11-24): the order the code has
+    md = ("<img src='pics/zeta.png'> ![a](art/alpha.png) ![logo](art/logo.png) ![i](assets/app-icon.svg) ![d](docs/architecture-diagram.png)\n"
+          "![s](docs/screenshot-main.png) ![b](docs/beta.jpg) <img src=\"docs/preview.webp\"> ![vector](docs/screenshot.svg) ![g](docs/dependency-graph.png)")
+    assert metadata.readme_images(md) == ["docs/screenshot-main.png", "docs/preview.webp", "docs/screenshot.svg", "art/alpha.png", "docs/beta.jpg", "pics/zeta.png"]
+    assert metadata.readme_images(md, hero=False)[:4] == ["art/alpha.png", "art/logo.png", "assets/app-icon.svg", "docs/architecture-diagram.png"]
+    said = " ".join(reqdocs.item("R3.3").split())
+    for words in ("2. The first AppStream screenshot, or the one marked as the default.",
+                  "5. An image of the README that is no badge. Markdown images (`![…](…)`) come before HTML ones (`<img>`)",
+                  "named like a logo, an icon, an avatar, a sponsor's or a diagram are left out", "named like a screenshot", "come first",
+                  "the first three are tried", "needs no image extension"):
+        assert words in said, words
+
+
 def test_a_template_of_a_template_is_a_metainfo_too():
     """CR1 #645 (the owner's decision under #108: templates are read, with placeholders refused)."""
     import reqdocs

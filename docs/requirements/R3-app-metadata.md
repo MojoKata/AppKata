@@ -79,10 +79,15 @@ placeholder would link none.
 R3.3. **Hero image.** AppKata uses the first one it finds:
 
 1. The manifest.
-2. The first AppStream screenshot.
+2. The first AppStream screenshot, or the one marked as the default.
 3. Fastlane `featureGraphic.png`.
 4. The forge's social-preview image.
-5. The first non-badge image in the README.
+5. An image of the README that is no badge. Markdown images (`![…](…)`) come before HTML ones
+   (`<img>`), wherever each stands; those named like a logo, an icon, an avatar, a sponsor's or a
+   diagram are left out; those named like a screenshot (`screen`, `shot`, `preview`, `demo`,
+   `showcase`) come first, a picture before a vector drawing; and the first three are tried. An
+   address needs no image extension (the images GitHub hosts for a README have none): what it
+   answers is an image by its bytes.
 6. A generated banner from the icon's colors.
 
 R3.4. **README.**
