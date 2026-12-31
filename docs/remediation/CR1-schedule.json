@@ -1364,7 +1364,9 @@
     "docs/testing.md",
     "tests/test_trust.py",
     "scripts/test-windows-vm.sh",
-    "docs/requirements/R14-app-log.md"
+    "docs/requirements/R14-app-log.md",
+    "src/appkata/qml/ConfirmDialog.qml",
+    "src/appkata_core/catalog.py"
    ],
    "oversize": "Its last finding, #947 (the command-link tests' PATH entry on the VM), is in the same tests as its own command-link findings; a unit of one would change the same file."
   },
