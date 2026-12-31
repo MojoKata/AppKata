@@ -10,7 +10,8 @@ Dialog {
     property int score: 3
     title: "Add trust"
     dialogWidth: 600
-    function openWith(text) { p = null; checking = false; score = 3; urlBox.text = text || ""; open(); if (text) check() }
+    // (what an earlier Add trust Checked is none of this one's: the backend starts with no preview)
+    function openWith(text) { backend.addTrustOpened(); p = null; checking = false; score = 3; urlBox.text = text || ""; open(); if (text) check() }
     // (an empty field is checked too: its one message is that the address is required, R7.6.2)
     function check() { checking = true; p = null; backend.previewTrust(urlBox.text.trim()) }
     // (however it closes, Cancel, the x, Escape or after "Trust this signer": the backend drops what was Checked and not added)
@@ -21,7 +22,9 @@ Dialog {
         width: parent.width; spacing: 8
         Text { text: "Trust address"; color: Theme.muted; font.bold: true; font.pixelSize: 13 }
         Field { id: urlBox; width: parent.width; height: 42; mono: true; placeholder: "https://github.com/owner/reviews.git"
-                error: !!root.p && !!root.p.error; onAccepted: root.check() }
+                error: !!root.p && !!root.p.error; onAccepted: root.check()
+                // (an edit ends the preview: what is shown, and what Trust this signer adds, is what was Checked, R7.6.2)
+                onEdited: { root.p = null; root.checking = false } }
         Text { width: parent.width; wrapMode: Text.WordWrap; color: Theme.faint; font.pixelSize: 12
                text: "AppKata.md is looked for in the root or docs/ folder. The commit that last changed it must be signed (GPG or SSH)." }
     }
@@ -59,6 +62,6 @@ Dialog {
     footer: [
         FButton { text: "Cancel"; onClicked: root.close() },
         FButton { text: "Trust this signer"; icon: "shieldCheck"; primary: true; enabledButton: !!root.p && !root.p.error
-                  onClicked: { backend.addTrustScored(urlBox.text.trim(), root.score); root.close() } }
+                  onClicked: { backend.addTrustScored(root.p.url, root.score); root.close() } }       // the address that was Checked, not the field's text
     ]
 }

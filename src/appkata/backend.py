@@ -2854,6 +2854,11 @@ class Backend(QObject):
             sync.drop_preview(p)
 
     @Slot()
+    def addTrustOpened(self) -> None:
+        """Add trust has opened: it starts with no preview, whatever an earlier one Checked (CR1 #493)."""
+        self._drop_previews()
+
+    @Slot()
     def addTrustClosed(self) -> None:
         """Add trust has closed (AddTrustDialog.qml, however it closed): what it Checked and didn't add is dropped."""
         self._drop_previews()
@@ -2873,9 +2878,16 @@ class Backend(QObject):
 
     @Slot(str, int)
     def addTrustScored(self, text: str, score: int) -> None:
+        """Add the Trust the dialog previewed, by the address its preview was Checked under (`url` of what
+        previewTrust told the dialog). An address with no preview is said, never passed over in silence: the
+        dialog closed as if a Trust had been added (CR1 #493)."""
+        from appkata_core import wording
         with self._previews_lock:
             p = self._previews.pop(text.strip(), None)
-        if not p or p.error:
+        if not p:
+            self._toast.emit("error", wording.say(sync.TRUST_NOT_CHECKED))
+            return
+        if p.error:
             return
         if self.db.one("SELECT 1 FROM trusts WHERE url=?", (p.url,)):
             sync.drop_preview(p)

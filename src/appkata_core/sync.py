@@ -247,6 +247,10 @@ URL_TAKEN = "source-url-taken"
 URL_BOTH_INSTALLED = "source-url-both-installed"
 
 
+# Why Add trust added nothing: the address it was given was never Checked, or its Check is gone
+TRUST_NOT_CHECKED = "trust-add-not-checked"
+
+
 class SourceNotMoved(ValueError):
     """Why a Source can't take a new URL (:func:`move_source`), as the code of its message."""
 

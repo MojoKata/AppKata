@@ -92,15 +92,17 @@ def test_every_code_has_its_words_in_the_one_table_and_the_table_holds_nothing_n
     lines = _constants(applog, "app-log-")
     assert lines == {"LEVEL_SAID": "app-log-level"} and wording.MESSAGES.names("app-log-level") == {"level"}
     # (why a Source didn't take its project's new URL, R2.10.1: an action's message, whole, with the address it names)
-    moves = _constants(sync, "source-url-")
-    assert len(moves) == 3 and all(wording.MESSAGES.names(code) <= {"url"} for code in moves.values())
+    # (and why Add trust added none, R7.6.2)
+    moves = {**_constants(sync, "source-url-"), **_constants(sync, "trust-add-")}
+    assert len(moves) == 4 and all(wording.MESSAGES.names(code) <= {"url"} for code in moves.values())
     assert [wording.say(code, url="https://github.com/acme/widget") for code in sorted(moves.values())] == [
         "Source URL not updated: the app at https://github.com/acme/widget is installed too (uninstall one of them)",
         "Source URL not updated: built in",
-        "Source URL not updated: https://github.com/acme/widget is a Source already (remove this one)"]
+        "Source URL not updated: https://github.com/acme/widget is a Source already (remove this one)",
+        "Trust not added: address not checked (press Check)"]
     # each code a module names has its template, and the table has no other but the labels
     assert sorted(table) == sorted([*said.values(), *labels, *lines.values(), *moves.values()]) and wording.MESSAGES.codes() == sorted(table)
-    assert all(re.fullmatch(r"(address|link|label|app-log|source-url)(-[a-z]+)+", code) for code in table)
+    assert all(re.fullmatch(r"(address|link|label|app-log|source-url|trust-add)(-[a-z]+)+", code) for code in table)
     # a label is its words alone, and a fault's text is its label, given as a value, and then the fault's own words
     for code, words in labels.items():
         assert wording.MESSAGES.names(code) == set() and wording.say(code) == words == table[code]

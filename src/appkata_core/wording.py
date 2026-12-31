@@ -80,6 +80,9 @@ TABLE = {
     "source-url-taken": "Source URL not updated: {url} is a Source already (remove this one)",
     "source-url-both-installed": "Source URL not updated: the app at {url} is installed too (uninstall one of them)",
 
+    # (Add trust, R7.6.2: the address handed over is one no Check previewed)
+    "trust-add-not-checked": "Trust not added: address not checked (press Check)",
+
     # (a line of the App log, which names a level as Settings' control does)
     "app-log-level": "App log level: {level, select, debug {Debug} other {Info}}",
 }

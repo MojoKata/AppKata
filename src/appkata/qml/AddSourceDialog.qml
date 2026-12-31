@@ -23,7 +23,9 @@ Dialog {
         width: parent.width; spacing: 8
         Text { text: "Project or releases URL"; color: Theme.muted; font.bold: true; font.pixelSize: 13 }
         Field { id: urlBox; width: parent.width; height: 42; mono: true; placeholder: "https://github.com/owner/project"
-                error: !!root.p && !root.p.ok; onEdited: debounce.restart(); onAccepted: root.check() }
+                error: !!root.p && !root.p.ok; onAccepted: root.check()
+                // (an edit ends the preview at once, not when the next check starts: the buttons add what a preview showed, R7.2)
+                onEdited: { root.p = null; root.checking = false; debounce.restart() } }
         Text { text: "A forge project, a releases page, or an ngit nostr:// address."; color: Theme.faint; font.pixelSize: 12 }
     }
     Row {
@@ -73,8 +75,8 @@ Dialog {
     }
     footer: [
         FButton { text: "Add and install"; icon: "download"; enabledButton: !!root.p && root.p.ok && !!root.p.asset && !root.p.exists
-                  onClicked: { backend.addSourceWith(urlBox.text.trim(), true, root.pendingSettings); root.close() } },
+                  onClicked: { backend.addSourceWith(root.p.input, true, root.pendingSettings); root.close() } },        // what was previewed, not the field's text
         FButton { text: "Add source"; primary: true; enabledButton: !!root.p && root.p.ok && !root.p.exists
-                  onClicked: { backend.addSourceWith(urlBox.text.trim(), false, root.pendingSettings); root.close() } }
+                  onClicked: { backend.addSourceWith(root.p.input, false, root.pendingSettings); root.close() } }
     ]
 }

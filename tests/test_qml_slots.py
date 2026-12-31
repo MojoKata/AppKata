@@ -293,3 +293,128 @@ def test_update_url_moves_nothing_where_a_source_or_an_install_would_be_lost(ui,
     after = kept_by(be, MOVED)
     assert after.pop("sources")[0]["url"] == MOVED and after == theirs
     assert sorted(wording.codes("source-url-")) == ["source-url-both-installed", "source-url-built-in", "source-url-taken"]
+
+
+# ---------------------------------------------------------------- Add trust and Add source add what was previewed (R7.6.2, R7.2)
+# CR1 #493: both dialogs kept the last preview while the address was edited, and their buttons handed over the
+# field's text. Add trust showed one Trust's signers and added another's, or added nothing and closed as if it
+# had; Add source added an address no preview had shown. How it slipped past: no harness loaded the two dialogs
+# (#512), so nothing typed into one after a Check. The class is a confirmation that acts on what the field holds
+# now, not on what was shown. So the dialogs are driven: Checked, edited, and their buttons pressed.
+def dialog(ui, name):
+    from PySide6.QtCore import QObject
+    return ui.findChild(QObject, name)
+
+
+def call(item, method, *args):
+    from PySide6.QtCore import Q_ARG, QCoreApplication, QMetaObject, Qt
+    assert QMetaObject.invokeMethod(item, method, Qt.ConnectionType.DirectConnection, *[Q_ARG("QVariant", a) for a in args]), method
+    QCoreApplication.processEvents()
+
+
+def shown(dlg):
+    """The preview the dialog shows (its `p`), None with none."""
+    p = dlg.property("p")
+    p = p.toVariant() if hasattr(p, "toVariant") else p
+    return p or None
+
+
+def button(dlg, text):
+    from test_sandbox_ui_surfaces import _items
+    return next(o for o in _items(dlg) if o.metaObject().className().startswith("FButton") and o.property("text") == text)
+
+
+def field_of(dlg):
+    """The dialog's one address field."""
+    from test_sandbox_ui_surfaces import _items
+    (field,) = [o for o in _items(dlg) if o.metaObject().className().startswith("Field_QMLTYPE") and o.property("placeholder").startswith("https://")]
+    return field
+
+
+def typed(ui, dlg, text):
+    """Type at the end of the dialog's address field, as the user does: each key an edit."""
+    from PySide6.QtCore import QCoreApplication
+    from PySide6.QtTest import QTest
+    from PySide6.QtCore import QObject
+    field = field_of(dlg)
+    box = next(o for o in field.findChildren(QObject) if "TextField" in o.metaObject().className())
+    call(box, "forceActiveFocus")
+    box.setProperty("cursorPosition", len(field.property("text")))
+    for key in text:
+        QTest.keyClick(ui, key)
+    QCoreApplication.processEvents()
+    return field
+
+
+def a_preview(address, name="Mara's picks"):
+    from appkata_core import sync
+    return sync.Preview(address, name, "AppKata.md", "c0ffee1234", "2026-01-01", apps=3,
+                        signers=[{"kind": "ssh", "fingerprint": "SHA256:" + name, "key": "ssh-ed25519 AAAA", "name": name, "email": "m@example.org"}])
+
+
+def test_add_trust_adds_the_trust_it_checked_and_an_edit_ends_the_preview(ui, be, threads, monkeypatch):
+    from appkata_core import sync
+    from test_sandbox_ui_surfaces import _press, _seen
+    one, two = "https://example.org/mara/picks.git", "https://example.org/noor/picks.git"
+    monkeypatch.setattr(sync, "preview_trust", lambda http, address: a_preview(address, "Mara's picks" if address == one else "Noor's picks"))
+    added, toasts = [], []
+    monkeypatch.setattr(sync, "add_trust", lambda db, p: (added.append(p), db.x("INSERT INTO trusts(url, name) VALUES(?,?)", (p.url, p.name)).lastrowid)[1])
+    be.toast.connect(lambda kind, text: toasts.append((kind, text)))
+    dlg = dialog(ui, "addTrust")
+    trust = button(dlg, "Trust this signer")
+
+    def check(address):
+        call(dlg, "openWith", address)
+        threads.pop().run()
+        assert not threads and trust.property("enabledButton") is True
+    # the dialog opens with no preview of an earlier one's
+    be._previews["https://example.org/stale.git"] = a_preview("https://example.org/stale.git")
+    check(one)
+    assert set(be._previews) == {one} and "Mara's picks" in _seen(dlg)
+    # an edit ends the preview: no signer of the address before it is shown, and nothing can be added
+    field = typed(ui, dlg, "x")
+    assert field.property("text") == one + "x" and shown(dlg) is None
+    assert trust.property("enabledButton") is False and "Mara's picks" not in _seen(dlg)
+    # Checked, then another Checked, then the field edited back by hand: the first one's preview is not what is added
+    check(two)
+    check(one)
+    assert set(be._previews) == {one}
+    assert shown(dlg)["url"] == one and "Mara's picks" in _seen(dlg)
+    # ...and what Trust this signer adds is the address that was Checked, whatever the field holds by now
+    field_of(dlg).setProperty("text", two)
+    assert trust.property("enabledButton") is True
+    _press(dlg, "Trust this signer")
+    assert [p.url for p in added] == [one] and toasts == [] and dlg.property("visible") is False
+    threads.clear()
+    # an address no Check previewed is said, never passed over in silence
+    be.addTrustScored("https://example.org/never/checked.git", 3)
+    assert toasts == [("error", "Trust not added: address not checked (press Check)")] and len(added) == 1 and not threads
+
+
+def test_add_source_adds_the_source_it_previewed_and_an_edit_ends_the_preview_at_once(ui, be, threads):
+    from test_sandbox_ui_surfaces import _press, _seen
+    one, other = "https://github.com/acme/widget", "https://github.com/acme/widget-fork"
+
+    def previewed(address):
+        return {"input": address, "ok": True, "url": address, "host": "github.com", "releasesPage": False, "forge": "GitHub", "name": "widget",
+                "description": "Boxes", "releases": 2, "version": "1.2.0", "date": "2026-03-01T00:00:00Z", "asset": "widget-1.2.0-x86_64.AppImage",
+                "assetSize": 5000000, "assetReason": "", "listedBy": [], "exists": False}
+    dlg = dialog(ui, "addSource")
+    add, install = button(dlg, "Add source"), button(dlg, "Add and install")
+    call(dlg, "openWith", one, {})
+    threads.clear()                                                # (the check the dialog starts: its answer is given below)
+    be.sourcePreview.emit(previewed(one))
+    assert add.property("enabledButton") is True and install.property("enabledButton") is True and "Releases found" in _seen(dlg)
+    # an edit ends the preview at once: nothing can be added under the address before it while the next check waits
+    field = typed(ui, dlg, "-fork")
+    assert shown(dlg) is None and add.property("enabledButton") is False and install.property("enabledButton") is False
+    assert "Releases found" not in _seen(dlg)
+    # the answer for what the field holds now is this one's preview
+    assert field.property("text") == other
+    be.sourcePreview.emit(previewed(other))
+    assert add.property("enabledButton") is True
+    # ...and what Add source adds is what the preview showed, whatever the field holds by now
+    field.setProperty("text", "https://github.com/someone/else")
+    _press(dlg, "Add source")
+    assert [s["url"] for s in be.db.all("SELECT url FROM sources") if "acme" in s["url"] or "someone" in s["url"]] == [other]
+    assert dlg.property("visible") is False
