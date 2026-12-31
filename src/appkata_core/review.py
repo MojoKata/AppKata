@@ -106,6 +106,29 @@ def save(path: str, app: str, source: str, tags: list[str], trust: int | None, r
     return res
 
 
+# What Update URL says where the user's own review couldn't follow its Source (R2.10.1), by its code
+# (wording.TABLE has the words)
+NOT_MOVED = "review-not-moved"
+
+
+def move(path: str, old: str, new: str) -> bool:
+    """Move the user's own review of the app at `old` to `new`, its Source's new address (R2.10.1's Update
+    URL): the file is written as a review's save writes it, whole and then put in its place, and is not
+    committed, which a save does only where the user asks. Whether there was a review to move. An OSError
+    when the file can't be read or written: it is then as it was."""
+    if not path or not os.path.lexists(path):
+        return False
+    with open(path, encoding="utf-8") as f:
+        text = trustfile.move_review(f.read(), old, new)
+    if text is None:
+        return False
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        f.write(text)
+    os.replace(tmp, path)
+    return True
+
+
 def amend_signed(path: str) -> SaveResult:
     """Re-sign the last commit (the "Amend with signing" action)."""
     st = repo_state(path)

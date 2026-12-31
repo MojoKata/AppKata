@@ -16,7 +16,7 @@ import re
 import pytest
 
 import written
-from appkata_core import applog, desktop, gitsig, install, messages, sync, wording
+from appkata_core import applog, desktop, gitsig, install, messages, review, sync, wording
 
 # (every file here is read as written, tests/written.py: in a mutation run the copy's file of a module is mutmut's)
 HERE = os.path.normpath(written.root())
@@ -113,9 +113,15 @@ def test_every_code_has_its_words_in_the_one_table_and_the_table_holds_nothing_n
         "Widget uninstalled: its install for everyone didn't run (install it again)"]
     assert wording.say(install.EARLIER_NOT_UNINSTALLED, cause="cancelled") == "Earlier copy not removed: cancelled (uninstall it from Windows Settings → Apps)"
     assert wording.say(install.EARLIER_NOT_DELETED, cause="in use", folder="C:\\Programs\\widget") == "Earlier copy not removed: in use (delete C:\\Programs\\widget)"
+    # (that the user's own review didn't follow its Source to the new URL, R2.10.1: the cause, and the file to change it in)
+    reviews = _constants(review, "review-")
+    assert reviews == {"NOT_MOVED": "review-not-moved"} and wording.MESSAGES.names("review-not-moved") == {"cause", "path"}
+    assert wording.say(review.NOT_MOVED, cause="Permission denied", path="/home/jo/AppKata.md") == (
+        "Review not moved to the new URL: Permission denied (change its Source in /home/jo/AppKata.md)")
+    scope_moves = {**scope_moves, **reviews}
     # each code a module names has its template, and the table has no other but the labels
     assert sorted(table) == sorted([*said.values(), *labels, *lines.values(), *moves.values(), *taken.values(), *scope_moves.values()]) and wording.MESSAGES.codes() == sorted(table)
-    assert all(re.fullmatch(r"(address|link|label|app-log|app-taken|source-url|trust-add|install)(-[a-z]+)+", code) for code in table)
+    assert all(re.fullmatch(r"(address|link|label|app-log|app-taken|source-url|trust-add|install|review)(-[a-z]+)+", code) for code in table)
     # a label is its words alone, and a fault's text is its label, given as a value, and then the fault's own words
     for code, words in labels.items():
         assert wording.MESSAGES.names(code) == set() and wording.say(code) == words == table[code]

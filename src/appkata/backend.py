@@ -2891,13 +2891,37 @@ class Backend(QObject):
         except sync.SourceNotMoved as e:
             self._toast.emit("error", wording.say(str(e), url=new))
             return
-        self._audit("you", "source", "updated the URL of", a["name"] if a else url, new, {"from": url, "to": new})
+        # ...and the user's own review of it goes with it, by a failure path of its own: the Source has moved
+        with_review = self._move_own_review(url, new)
+        self._audit("you", "source", "updated the URL of", a["name"] if a else url, new,
+                    {"from": url, "to": new, **({"review": "moved"} if with_review else {})})
         self.reload()
         def work():
             sync.sync_app(self.db, self.http, new)
             foreign.scan(self.db)
             self._refresh.emit()
         threading.Thread(target=work, daemon=True).start()
+
+    def _move_own_review(self, old: str, new: str) -> bool:
+        """Move the user's own review of the app at `old` to its Source's new address (R2.10.1): its line in
+        the review file, written as a review's save writes the file, and from that its row. Whether a review
+        was moved. One that can't be saved stays where it is and is said: the Source's move is done, and is
+        not taken back for it.
+
+        The review stayed at the old address: the moved app lost the name, Trust, Rating and recommended
+        settings the user had given it, and the old address came back in the catalog as an app the user's
+        own reviews list (PR #1096's review, question 3; the walk thru of Dec 31, item 59)."""
+        from appkata_core import wording
+        path = self._prefs.get("reviewPath") or ""
+        try:
+            moved = review.move(path, old, new)
+        except (OSError, ValueError) as e:
+            log.warning("the review of %s wasn't moved to %s in %s: %s", old, new, path, e)
+            self._toast.emit("error", wording.say(review.NOT_MOVED, path=path, cause=getattr(e, "strerror", None) or str(e)))
+            return False
+        if moved:
+            sync.sync_own(self.db, sync.own_trust(self.db, path))
+        return moved
 
     @Slot(str, result="QVariant")
     def trustsListing(self, url: str):

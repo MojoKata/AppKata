@@ -677,6 +677,46 @@ def format_row(app: str, source: str, tags: list[str], trust: int | None, rating
     return f"| {_cell(app)} | {_cell(source)} | {', '.join(tags)} | {v(trust)} | {v(rating)} |"
 
 
+def _source_at(cell: str, new: str) -> str:
+    """A row's Source cell, naming `new`, in the form it was written in: a link keeps its text unless the text
+    was the address itself, an address in angle brackets keeps them, and any other is the address alone."""
+    s = cell.strip()
+    m = re.fullmatch(r"\[([^\]]*)\]\(([^)]+)\)", s)
+    if m:
+        return f"[{new if try_normalize(m.group(1)) else m.group(1)}]({new})"
+    return f"<{new}>" if re.fullmatch(r"<[^>]+>", s) else new
+
+
+def move_review(text: str, old: str, new: str) -> str | None:
+    """The file with the review of the app at `old` moved to `new` (R2.10.1's Update URL): its row's Source names
+    the new address, and nothing else of the file changes, in that line or any other: its sections, which
+    go by the app's name, are its own still. None where there is nothing to move: no row
+    names `old`, or one names `new` already, whose review is the user's own of the app at that address and is
+    not written over. Both are normalized addresses (R2.3), as a row's Source is read."""
+    lines = (text or "").splitlines()
+    span = _find_table(lines)
+    if not span:
+        return None
+    mine = []
+    for n in range(span[0] + 2, span[1]):
+        c = _cells(lines[n])
+        at = try_normalize(_unlink(c[1])) if len(c) == 5 else None
+        if at == new:
+            return None
+        if at == old:
+            mine.append(n)
+    if not mine:
+        return None
+    for n in mine:
+        # the Source cell alone, where it stands in the line: between the line's second and third `|` that is
+        # no part of a cell (`\\|`), or its first and second where the row starts with none
+        bars = [i for i, ch in enumerate(lines[n]) if ch == "|" and (i == 0 or lines[n][i - 1] != "\\")]
+        a, b = bars[1:3] if lines[n].lstrip().startswith("|") else bars[0:2]
+        cell = lines[n][a + 1:b]
+        lines[n] = lines[n][:a + 1] + cell.replace(cell.strip(), _cell(_source_at(_cells(lines[n])[1], new)), 1) + lines[n][b:]
+    return "\n".join(lines).rstrip("\n") + "\n"
+
+
 def _section_span(lines: list[str], app: str) -> tuple[int | None, int]:
     """(the `# <App>` heading line, the line after its section), or (None, len)."""
     start, in_code = None, False

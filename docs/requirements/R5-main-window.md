@@ -93,7 +93,7 @@ here: the form a message takes, on a value's field or of an action; every error 
 a stable code for each problem, from which its words are made; words that are text, never
 markup; and the app never named as the speaker. Only the faults of a Trust's address (R7.6.1)
 and of a link (R1.3), the App log's line for its level (R14.6.3), why a Source didn't take its
-project's new URL (R2.10), why Add trust added none (R7.6.2), that an app has an install or
+project's new URL (R2.10) or its review didn't follow it there (R2.10.1), why Add trust added none (R7.6.2), that an app has an install or
 an uninstall running, and what a move to the other of Just me and Everyone left (R15.4.1), are made from codes; every other message is a gap,
 [G#1071](https://github.com/MojoKata/AppKata/issues/1071). What those rules leave to the app is
 this:

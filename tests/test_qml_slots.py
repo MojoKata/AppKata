@@ -463,6 +463,121 @@ def test_update_url_moves_nothing_where_a_source_or_an_install_would_be_lost(ui,
     assert sorted(wording.codes("source-url-")) == ["source-url-both-installed", "source-url-built-in", "source-url-taken"]
 
 
+# ---------------------------------------------------------------- Update URL takes the user's own review along (R2.10.1; the walk thru of Dec 31, item 59)
+# PR #1096's review, question 3. How it slipped past: Update URL was held to the database's tables that keep
+# something by an app's URL (kept_by), and the user's own review is kept by the app's URL in a file, of which the
+# `reviews` table is only a reading, left out of that list on purpose as "the Trust's own". The class is what is
+# kept by an app's URL outside the tables the move rewrites; the test asks the catalog, where everything kept of
+# an app comes together, what the moved app still has and whether the old address is still an app.
+OWN_REVIEWS = """# My reviews
+
+| App | Source | Tags | Trust | Rating |
+|---|---|---|---|---|
+| Other | https://github.com/example/other | foss | 3 | |
+| Demo Studio | [the project]({url}) | editor, foss | 4 | 5 |
+
+# Demo Studio
+
+Works well \\| on every desktop.
+
+## Demo Studio::Settings
+
+- Forge: gitlab
+- Download filter: `AppImage$`
+
+# Other
+
+Fine.
+"""
+
+
+def own_reviews(be, tmp_path, url=URL):
+    """The user's review file with a review of the app at `url`, read into the database as a start reads it."""
+    from appkata_core import sync
+    path = tmp_path / "reviews" / "AppKata.md"
+    path.parent.mkdir()
+    path.write_text(OWN_REVIEWS.format(url=url), encoding="utf-8")
+    be._prefs["reviewPath"] = str(path)
+    sync.sync_own(be.db, sync.own_trust(be.db, str(path)))
+    be.reload()
+    return path
+
+
+def reviewed(be, url):
+    """What the catalog has of the app at `url` from the user's own review; None where the catalog has no such app."""
+    a = next((a for a in be._apps if a["url"] == url), None)
+    return a and {"name": a["name"], "trust": a["trust"], "rating": a["rating"], "tags": a["tags"], "own": a["ownReview"],
+                  "recommended": a["sourceSettings"]["recommended"], "by": a["sourceSettings"]["recommendedBy"]}
+
+
+def test_update_url_moves_the_users_own_review_with_the_source(ui, be, threads, monkeypatch, tmp_path):
+    from appkata_core import sync
+    moved_source(be)
+    path = own_reviews(be, tmp_path)
+    mine = {"name": "Demo Studio", "trust": 4, "rating": 5, "tags": ["editor", "foss"], "own": True,
+            "recommended": {"forge": "gitlab", "assetFilter": "AppImage$"}, "by": {"forge": "you", "assetFilter": "you"}}
+    assert reviewed(be, URL) == mine and reviewed(be, MOVED) is None
+    monkeypatch.setattr(sync, "sync_app", lambda *a, **k: None)
+    toasts = []
+    be.toast.connect(lambda kind, text: toasts.append((kind, text)))
+    be.updateSourceUrl(URL)
+    # the moved app is the one the user reviewed, and the old address is no app of the catalog's
+    assert toasts == [] and reviewed(be, MOVED) == mine and reviewed(be, URL) is None
+    assert [r["url"] for r in be.db.all("SELECT url FROM reviews ORDER BY url")] == [MOVED, "https://github.com/example/other"]
+    # the file: the row's Source names the new address in the form it was written in, and nothing else changed
+    assert path.read_text(encoding="utf-8") == OWN_REVIEWS.format(url=MOVED)
+    assert not os.path.exists(str(path) + ".tmp")
+    last = be.db.one("SELECT * FROM audit ORDER BY id DESC LIMIT 1")
+    assert (last["action"], json.loads(last["detail"])) == ("updated the URL of", {"from": URL, "to": MOVED, "review": "moved"})
+    import reqdocs
+    said = " ".join(reqdocs.item("R2.10.1").split())
+    assert "Your own review of the app (R8.5) goes with the Source: its row in your review file names the new address" in said
+    assert 'a message says "Review not moved to the new URL: <cause> (change its Source in <file>)"' in said
+    assert "with both addresses, and that your review moved with it" in " ".join(reqdocs.item("R13.3").split())
+
+
+def test_update_url_goes_through_where_the_users_own_review_cant_be_saved_and_says_so(ui, be, threads, monkeypatch, tmp_path, caplog):
+    from appkata_core import sync
+    moved_source(be)
+    path = own_reviews(be, tmp_path)
+    os.mkdir(str(path) + ".tmp")                        # the file a save writes first can't be made: a folder is at its name
+    synced = []
+    monkeypatch.setattr(sync, "sync_app", lambda db, http, url, root=None: synced.append(url))
+    toasts = []
+    be.toast.connect(lambda kind, text: toasts.append((kind, text)))
+    be.updateSourceUrl(URL)
+    # the move is done, with its Audit entry and its Sync, and the review is where it was, which is said
+    assert kept_by(be, URL) == {} and "sources" in kept_by(be, MOVED)
+    (said,) = toasts
+    assert said[0] == "error" and said[1].startswith("Review not moved to the new URL: ") and said[1].endswith(f" (change its Source in {path})")
+    assert path.read_text(encoding="utf-8") == OWN_REVIEWS.format(url=URL) and reviewed(be, URL)["own"] is True
+    last = be.db.one("SELECT * FROM audit ORDER BY id DESC LIMIT 1")
+    assert (last["action"], json.loads(last["detail"])) == ("updated the URL of", {"from": URL, "to": MOVED})
+    assert len(threads) == 1
+    threads.pop().run()
+    assert synced == [MOVED] and "wasn't moved" in caplog.text
+
+
+@pytest.mark.parametrize("source, moved", [
+    ("https://github.com/example/demo", "https://github.com/example/demo-studio"),
+    ("<https://github.com/example/demo>", "<https://github.com/example/demo-studio>"),
+    ("[Demo](https://github.com/example/demo/)", "[Demo](https://github.com/example/demo-studio)"),
+    ("[https://github.com/example/demo](https://github.com/example/demo)", "[https://github.com/example/demo-studio](https://github.com/example/demo-studio)"),
+    ("github.com/example/demo", "https://github.com/example/demo-studio"),
+])
+def test_a_moved_reviews_row_names_the_new_address_in_the_form_it_was_written_in(source, moved):
+    from appkata_core import trustfile
+    text = f"intro\n\n| App | Source | Tags | Trust | Rating |\n|---|---|---|---|---|\n| A \\| B | {source} | foss | ⭐⭐ | |\n\n# A | B\n\nText.\n"
+    after = trustfile.move_review(text, URL, MOVED)
+    assert after == text.replace(f"| {source} |", f"| {moved} |")
+    (row,) = trustfile.parse(after).rows
+    assert (row.app, row.url, row.tags, row.trust, row.rating) == ("A | B", MOVED, ["foss"], 2, None)
+    # nothing to move: no row names the old address, the file has no table, or the new address has a review of its own
+    assert trustfile.move_review(after, URL, MOVED) is None and trustfile.move_review("# Notes\n", URL, MOVED) is None
+    both = after.rstrip("\n").replace("\n\n# A", f"\n| Old | {URL} | | 1 | |\n\n# A") + "\n"
+    assert len(trustfile.parse(both).rows) == 2 and trustfile.move_review(both, URL, MOVED) is None
+
+
 # ---------------------------------------------------------------- Add trust and Add source add what was previewed (R7.6.2, R7.2)
 # CR1 #493: both dialogs kept the last preview while the address was edited, and their buttons handed over the
 # field's text. Add trust showed one Trust's signers and added another's, or added nothing and closed as if it
