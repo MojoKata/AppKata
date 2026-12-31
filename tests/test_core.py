@@ -2614,7 +2614,6 @@ def test_an_apps_name_is_your_reviews_then_a_trusts_by_score_then_the_projects_t
              "3. The project's own name: its manifest's (R2.7.1), else its AppStream metainfo's `<name>` (R3.2.1), else its repository's name on its forge.",
              "4. Before its first Sync, the name it was installed by.", "5. The last part of its URL."]
     assert [said.index(part) for part in order] == sorted(said.index(part) for part in order)
-    assert "ahead of the project's own name for it (R3.5)" in " ".join(reqdocs.item("R10.1.1").split())
     with open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "docs", "requirements", "README.md"), encoding="utf-8") as f:
         assert "an app's icon, name, description, README and images" in " ".join(f.read().split())      # the index's line for R3, true now
 

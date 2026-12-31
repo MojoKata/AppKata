@@ -1398,8 +1398,11 @@
    ],
    "files": [
     "docs/requirements/R10-trust-and-the-appkata-md-file.md",
+    "docs/requirements/R13-audit.md",
+    "docs/requirements/R2-apps-and-sources.md",
     "docs/requirements/R3-app-metadata.md",
     "docs/requirements/R4-installing-updating-and-uninstalling.md",
+    "docs/requirements/R5-main-window.md",
     "screenshots/README.md",
     "scripts/areas.py",
     "src/appkata/backend.py",
@@ -1408,6 +1411,7 @@
     "src/appkata/qml/SourceRow.qml",
     "src/appkata_core/assets.py",
     "src/appkata_core/catalog.py",
+    "src/appkata_core/db.py",
     "src/appkata_core/foreign.py",
     "src/appkata_core/forges.py",
     "src/appkata_core/install.py",
@@ -1415,8 +1419,13 @@
     "src/appkata_core/metadata.py",
     "src/appkata_core/sync.py",
     "src/appkata_core/windows.py",
+    "src/appkata_core/wording.py",
+    "tests/qml/SourcesHarness.qml",
+    "tests/test_backend.py",
     "tests/test_core.py",
+    "tests/test_docs_facts.py",
     "tests/test_forges.py",
+    "tests/test_messages.py",
     "tests/test_qml_slots.py"
    ]
   },
