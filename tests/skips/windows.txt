@@ -1,5 +1,6 @@
 # scripts/test-windows-vm.sh --tests, on Windows (a file::* line takes every test of the file): the tests it may skip, and why.
 # A skip not listed here fails the run, and so does a listed test that ran (tests/conftest.py).
+tests/test_app_log_level.py::*  # could not import 'PySide6': No module named 'PySide6'
 tests/test_appkind.py::test_a_real_system_program_is_read  # no /usr/bin/true
 tests/test_audit_log_explore.py::test_autostart_and_links  # Linux desktop files; Windows: tests/test_windows.py
 tests/test_audit_log_explore.py::test_the_data_and_log_folders_and_the_database_are_the_users_alone  # POSIX file modes; on Windows %LOCALAPPDATA% is the user's own
