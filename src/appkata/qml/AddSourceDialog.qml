@@ -37,6 +37,25 @@ Dialog {
     Column {
         visible: !!root.p && !!root.p.ok
         width: parent.width; spacing: 12
+        Rectangle {     // the preview's card (R7.2 step 2): the app's icon, name and description (its forge's words: plain text)
+            objectName: "previewCard"
+            width: parent.width; height: 68; radius: 12; color: Theme.input; border.color: Theme.border
+            AppIcon { x: 14; anchors.verticalCenter: parent.verticalCenter; size: 40; app: root.p || ({}) }
+            Column {
+                x: 68; width: parent.width - 82; anchors.verticalCenter: parent.verticalCenter; spacing: 3
+                Text { width: parent.width; elide: Text.ElideRight; textFormat: Text.PlainText; color: Theme.text; font.bold: true; font.pixelSize: 15
+                       text: root.p ? (root.p.name || "") : "" }
+                Text { visible: text !== ""; width: parent.width; elide: Text.ElideRight; textFormat: Text.PlainText; color: Theme.muted; font.pixelSize: 12
+                       text: root.p ? (root.p.description || "") : "" }
+            }
+        }
+        Row {           // "If the app is foreign-installed (R4.5), the preview says so"
+            visible: !!root.p && !!root.p.foreign
+            spacing: 6
+            Icon { name: "info"; size: 14; color: Theme.warn; anchors.verticalCenter: parent.verticalCenter }
+            Text { textFormat: Text.PlainText; color: Theme.warn; font.bold: true; font.pixelSize: 13
+                   text: root.p && root.p.foreign ? "Installed outside AppKata" + " (" + root.p.foreign + ")" : "" }        // the badge's own words (R4.5.1), and where
+        }
         Repeater {
             model: root.p && root.p.ok ? [
                 [root.p.forge + " detected", root.p.host + (root.p.releasesPage ? " · from the releases page" : ""), false],

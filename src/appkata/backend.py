@@ -2612,6 +2612,11 @@ class Backend(QObject):
                 self._preview_assets[repo.url] = {"assets": list(rel.assets) if rel else [], "forge": kind}
                 listed = [t["name"] for t in self.db.all("""SELECT t.name FROM reviews r JOIN trusts t ON t.id=r.trust_id
                                                              WHERE r.url=? AND t.own=0""", (repo.url,))]
+                # the preview's card (R7.2): the app's icon where a Sync has kept one (an app a Trust lists), else the
+                # generated tile, which is all that is known of an icon before the Source is added (R3.2 item 6)
+                c1, c2 = catalog.colors(repo.url)
+                out.update(icon=(self._app(repo.url) or {}).get("icon") or "", c1=c1, c2=c2, init=catalog.initials(info.name or repo.name),
+                           foreign=self._installed_outside(repo.url, [info.name, repo.name]))
                 out.update(ok=True, forge=forges.LABELS.get(kind, kind), name=info.name, description=info.description,
                            releases=len(rels), version=rel.version if rel else "", date=rel.date if rel else "",
                            asset=ch.asset.name if ch and ch.asset else "", assetSize=(ch.asset.size if ch and ch.asset else 0),
@@ -2626,6 +2631,26 @@ class Backend(QObject):
                 out.update(ok=False, error=f"unexpected error ({type(e).__name__}: {str(e)[:200]}); the app log has the details")
             self.sourcePreview.emit(out)
         threading.Thread(target=work, daemon=True).start()
+
+    def _installed_outside(self, url: str, names: list[str]) -> str:
+        """Where an app that is being previewed is installed outside AppKata (R4.5, R7.2), "" where it isn't:
+        what the last scan found for an app the catalog already has, else this computer's installs by the
+        app's names, as the scan matches them once the Source is added (three letters at least). Its IDs
+        (R2.7.1, R3.2.1) are read at the first Sync, so the row's flag may find what this didn't."""
+        row = self.db.one("SELECT location FROM foreign_installs WHERE url=?", (url,))
+        if row:
+            return row["location"] or ""
+        if self.db.one("SELECT 1 FROM installs WHERE url=?", (url,)):
+            return ""
+        try:
+            found = foreign.inventory()
+        except Exception:      # noqa: BLE001 — a scan that fails takes nothing from the preview
+            log.exception("looking for an install of %s made outside", url)
+            return ""
+        for key in (foreign._norm(n) for n in names):
+            if len(key) >= 3 and key in found:
+                return found[key][0]
+        return ""
 
     @Slot(str, bool, "QVariant")
     def addSourceWith(self, text: str, and_install: bool, settings) -> None:

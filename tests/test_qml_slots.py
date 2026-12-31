@@ -418,3 +418,90 @@ def test_add_source_adds_the_source_it_previewed_and_an_edit_ends_the_preview_at
     _press(dlg, "Add source")
     assert [s["url"] for s in be.db.all("SELECT url FROM sources") if "acme" in s["url"] or "someone" in s["url"]] == [other]
     assert dlg.property("visible") is False
+
+
+# CR1 #494: R7.2's preview is "icon, name, latest version and the asset it would choose", and says when the app
+# is foreign-installed. The dialog showed three lines of facts and neither: the slot sent a name the dialog never
+# read, and nothing looked for an install made outside. How it slipped past: as #493, no harness loaded the
+# dialog, and the slot's result was read by no test. The class is a requirement's list of what a screen shows,
+# built in part. So each thing R7.2 lists is looked for in the dialog, from a real answer of the slot.
+class AForge:
+    """The Widget project, as a forge answers for it."""
+    def __init__(self, releases=True):
+        from appkata_core import forges
+        self.assets = [forges.Asset("widget-1.2.0-x86_64.AppImage", "https://x/widget-1.2.0-x86_64.AppImage", size=5000000)]
+        self.rels = [forges.Release(tag="v1.2.0", name="1.2", version="1.2.0", date="2026-03-01T00:00:00Z", prerelease=False, notes="",
+                                    html_url="", assets=self.assets)] if releases else []
+
+    def info(self):
+        from appkata_core import forges
+        return forges.RepoInfo(name="Widget", description="Boxes for your files", default_branch="main")
+
+    def releases(self):
+        return self.rels
+
+
+def previewed_by(be, threads, monkeypatch, address, inventory):
+    """What previewSource tells the dialog for this address, on a computer with these installs made outside."""
+    from appkata_core import foreign, forges
+    monkeypatch.setattr(forges, "detect", lambda http, host: "github")
+    monkeypatch.setattr(forges, "forge_for", lambda http, repo, kind: AForge())
+    monkeypatch.setattr(foreign, "inventory", lambda: inventory)
+    got = []
+    be.sourcePreview.connect(got.append)
+    be.previewSource(address)
+    threads.pop().run()
+    be.sourcePreview.disconnect(got.append)
+    (out,) = got
+    return out
+
+
+def test_the_add_source_preview_shows_the_apps_icon_name_and_description_and_an_install_made_outside(ui, be, threads, monkeypatch):
+    import reqdocs
+    from appkata_core import catalog
+    from appkata_core.db import now
+    from test_sandbox_ui_surfaces import _items, _seen
+    address = "https://github.com/acme/widget"
+    out = previewed_by(be, threads, monkeypatch, address, {"widget": ("Flatpak org.acme.Widget", "1.1.0"), "gadget": ("dpkg (gadget 1.0)", "1.0")})
+    c1, c2 = catalog.colors(address)
+    assert {k: out[k] for k in ("ok", "name", "description", "icon", "c1", "c2", "init", "foreign", "version", "asset")} == {
+        "ok": True, "name": "Widget", "description": "Boxes for your files", "icon": "", "c1": c1, "c2": c2, "init": "W",
+        "foreign": "Flatpak org.acme.Widget", "version": "1.2.0", "asset": "widget-1.2.0-x86_64.AppImage"}
+    # the dialog shows each of them: R7.2's "icon, name, latest version and the asset it would choose", and the install made outside
+    dlg = dialog(ui, "addSource")
+    call(dlg, "openWith", address, {})
+    threads.clear()
+    be.sourcePreview.emit(out)
+    seen = _seen(dlg)
+    assert "Widget" in seen and "Boxes for your files" in seen and "Installed outside AppKata (Flatpak org.acme.Widget)" in seen
+    assert any("latest 1.2.0" in t for t in seen) and any(t.startswith("widget-1.2.0-x86_64.AppImage") for t in seen)
+    (card,) = [o for o in _items(dlg) if o.objectName() == "previewCard"]
+    assert card.property("visible") is True
+    said = " ".join(reqdocs.item("R7.2").split())
+    assert "shows a preview: icon, name, latest version and the asset it would choose" in said and "If the app is foreign-installed (R4.5), the preview says so." in said
+    # no install made outside: no such line; and one AppKata made itself is none
+    out = previewed_by(be, threads, monkeypatch, address, {"gadget": ("dpkg (gadget 1.0)", "1.0"), "wi": ("Snap wi", "1")})
+    assert out["foreign"] == ""
+    be.sourcePreview.emit(out)
+    assert not [t for t in _seen(dlg) if t.startswith("Installed outside")] and "Widget" in _seen(dlg)
+    be.db.x("INSERT INTO installs(url, name, version, kind, record, installed_at) VALUES(?,?,?,?,?,?)", (address, "Widget", "1.0", "appimage", "{}", now()))
+    assert previewed_by(be, threads, monkeypatch, address, {"widget": ("Flatpak org.acme.Widget", "1.1.0")})["foreign"] == ""
+    be.db.x("DELETE FROM installs WHERE url=?", (address,))
+    # an app a Trust lists is known already: its synced icon, and what the last scan found of it
+    be.db.x("INSERT INTO apps(url, name, icon, releases) VALUES(?,?,?,?)", (address, "Widget", "cache/abc/icon.png", "[]"))
+    tid = be.db.one("SELECT id FROM trusts WHERE name='Alice'")["id"]
+    be.db.x("UPDATE trusts SET verified_commit='c0ffee' WHERE id=?", (tid,))
+    be.db.x("INSERT INTO reviews(trust_id, url, app, trust, rating) VALUES(?,?,?,?,?)", (tid, address, "Widget", 4, 4))
+    be.db.x("INSERT INTO foreign_installs(url, location, version, checked_at) VALUES(?,?,?,?)", (address, "rpm (widget 1.0)", "1.0", now()))
+    be.reload()
+    out = previewed_by(be, threads, monkeypatch, address, {})
+    assert out["icon"].replace("\\", "/").endswith("cache/abc/icon.png") and out["foreign"] == "rpm (widget 1.0)" and out["listedBy"] == ["Alice"]
+    # a failure of the scan takes nothing from the preview
+    from appkata_core import foreign
+    be.db.x("DELETE FROM foreign_installs")
+    monkeypatch.setattr(foreign, "inventory", lambda: 1 / 0)
+    be.previewSource(address)
+    got = []
+    be.sourcePreview.connect(got.append)
+    threads.pop().run()
+    assert got[0]["ok"] is True and got[0]["foreign"] == ""
