@@ -1867,7 +1867,10 @@ def _run_installer(app: dict, file: str, sha256: str, kind: str, exe_kind: str, 
     # (its script allows no other scope). AppKata can't read that from the file, so it is learned from what the
     # installer did and kept with the install: from then on the app is asked for everyone, which is started with
     # administrator rights from AppKata's own copy (R15.7.5), and the dialog says so before it runs (CR1, #977).
-    decides = prev.get("installerScope") == "everyone" and "everyone" in windows.scopes(kind, exe_kind)
+    # "From then on" (R15.7.2) outlives an uninstall, which deletes the install's record: what was learned is told
+    # here with the app too (`installerScope`, from the options AppKata keeps for the app; PR #1085's review, P1-8).
+    learned = prev.get("installerScope") == "everyone" or app.get("installerScope") == "everyone"
+    decides = learned and "everyone" in windows.scopes(kind, exe_kind)
     if decides:
         scope = "everyone"
     msi_log = os.path.join(tmpdir, "msi.log") if kind == "msi" else ""

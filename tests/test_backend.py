@@ -8211,6 +8211,43 @@ def test_settings_switch_for_links_says_an_entry_it_couldnt_write_and_shows_what
     assert read_again == [not on] and be.db.one("SELECT COUNT(*) AS n FROM audit")["n"] == lines
 
 
+# PR #1085's review, P1-8 (CR1, #977). What AppKata learns of an installer that installs for everyone when asked for
+# Just me was kept in the install's record alone, which an uninstall deletes: Install options offered Just me again
+# after it, against R15.7.2's "from then on". So it is kept with the app's own options too, which outlive an
+# uninstall, read from there, and told to each install. tests/test_windows.py has what an install does with it.
+def test_what_is_learned_of_an_installer_that_installs_for_everyone_outlives_an_uninstall(be, monkeypatch):
+    from appkata_core import install
+    source(be, release("1.0", APPIMAGE))
+    port = be.portable()
+    assert be._installer_scope(URL) == ""
+    # an install that learned it: the record has it, and the options AppKata keeps for the app get it
+    be.db.x("INSERT INTO installs(url, name, version, kind, record, installed_at) VALUES(?,?,?,?,?,?)",
+            (URL, "Demo", "1.0", "exe", json.dumps({"installerScope": "everyone", "scope": "everyone"}), now()))
+    assert be._installer_scope(URL) == "everyone"
+    be._save_options(URL, port, {"kind": "exe", "file": "demo-setup.exe", "installerScope": "everyone"})
+    # the uninstall deletes the record, and what was learned is still known
+    be.db.x("DELETE FROM installs WHERE url=?", (URL,))
+    assert be._installer_scope(URL) == "everyone" and be._install_settings(URL)["installerScope"] == "everyone"
+    be._save_options(URL, port, {"kind": "exe", "file": "demo-setup.exe"})       # a later install's save keeps it
+    assert be._installer_scope(URL) == "everyone"
+    # ...and the install road itself: each install is told what is known, and saves what its record learned
+    told, handed = [], {"rec": {"installerScope": "everyone", "scope": "everyone"}}
+
+    def install_(db, app, asset, kind, *a, **k):
+        told.append(app.get("installerScope"))
+        return dict(handed["rec"])
+    monkeypatch.setattr(install, "install", install_)
+    be.db.x("DELETE FROM app_settings WHERE url=?", (URL,))
+    assert be._installer_scope(URL) == ""
+    toasts = []
+    be.toast.connect(lambda kind, text: toasts.append((kind, text)))
+    for _ in range(2):
+        be.installWith(URL, answer(be._plan(URL, "1.0")["cards"][0]))
+        assert wait(lambda: not be.busy and not be._install_lock.locked() and toasts), toasts
+        toasts.clear()
+    assert told == ["", "everyone"] and be._install_settings(URL)["installerScope"] == "everyone"
+
+
 # CR1, #650: what the window is given of an app that needs the Visual C++ run-time. A run-time older than the app
 # needs is missing (R15.18.2), and the row says which of the two it is. tests/test_windows.py has the reading of
 # the files and the comparison; here the catalog's row, from the install's record and the computer's run-time.

@@ -183,12 +183,14 @@ def test_an_installer_that_puts_back_the_same_version_still_has_its_entry(monkey
     assert w.changed_entry(there, {**there, "HKCU\\kpx": new}, ["Git", "git"]) == new
 
 
-def _installer_ran(monkeypatch, tmp_path, entries, prev, app=None):
+def _installer_ran(monkeypatch, tmp_path, entries, prev, app=None, before=None):
     """install.py's record of an installer run that changed no Uninstall entry: `entries` are
-    there before and after it."""
+    there before and after it. With `before`, those were there before it and `entries` after:
+    a run that made or changed one."""
     import types
     from appkata_core import install
-    monkeypatch.setattr(w, "uninstall_entries", lambda: {k: dict(e) for k, e in entries.items()})
+    listed = iter([] if before is None else [before])
+    monkeypatch.setattr(w, "uninstall_entries", lambda: {k: dict(e) for k, e in next(listed, entries).items()})
     monkeypatch.setattr(w, "run_held", lambda file, sha256, prog, args="": 0)
     return install._run_installer(app or {"name": "Foo", "repo": "x/foo"}, str(tmp_path / "Foo-Setup.exe"), "0" * 64, "exe", "inno",
                                   types.SimpleNamespace(scope="me"), prev, str(tmp_path))
@@ -220,6 +222,14 @@ def test_an_installer_that_installs_for_everyone_when_asked_for_just_me_is_remem
     nsis = install._run_installer({"name": "Foo", "repo": "x/foo"}, str(tmp_path / "Foo-Setup.exe"), "0" * 64, "exe", "nsis",
                                   types.SimpleNamespace(scope="me"), {}, str(tmp_path))
     assert nsis["scope"] == "everyone" and "installerScope" not in nsis and len(ran) == 1
+    # P1-8: after an uninstall there is no record, and the app is told with what was learned of its installer: asked for
+    # everyone outright, with administrator rights, and kept again with the new install
+    told = {"name": "Foo", "repo": "x/foo", "installerScope": "everyone"}
+    rec = _installer_ran(monkeypatch, tmp_path, {"HKLM\\Foo_is1": machine}, {}, told, before={})
+    assert ran[1:] == [("elevated", "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /ALLUSERS")] and rec["installerScope"] == "everyone"
+    monkeypatch.setattr(w, "uninstall_entries", lambda: {"HKLM\\Foo_is1": dict(machine)})
+    nsis = install._run_installer(told, str(tmp_path / "Foo-Setup.exe"), "0" * 64, "exe", "nsis", types.SimpleNamespace(scope="me"), {}, str(tmp_path))
+    assert "installerScope" not in nsis and len(ran) == 2       # (a kind that can't be asked is not, whatever was learned)
     monkeypatch.setattr(w, "run_held", held)
     # what the dialog says before it runs, and after
     here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -234,7 +244,7 @@ def test_an_installer_that_installs_for_everyone_when_asked_for_just_me_is_remem
     assert """self._toast.emit("info", f"{a['name']} installed for everyone: its installer installs for no single account")""" in backend
     rule = " ".join(reqdocs.item("R15.7.2").split())
     assert ('When that happens the install says "<App> installed for everyone: its installer installs for no single account", the app is '
-            "recorded as for everyone, and from then on the dialog offers that app's installer for everyone alone and AppKata starts it "
+            "recorded as for everyone, and from then on, also once it has been uninstalled, the dialog offers that app's installer for everyone alone and AppKata starts it "
             "with administrator rights itself (R15.7.5)") in rule
 
 

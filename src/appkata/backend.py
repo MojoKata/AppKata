@@ -1860,8 +1860,14 @@ class Backend(QObject):
         return self._plan(url, a["updateTo"] or a["version"]) if a else {}
 
     def _installer_scope(self, url: str) -> str:
-        """"everyone" for an installed app whose installer installed for everyone when it was asked for Just me
-        (install._run_installer keeps it with the install), else ""."""
+        """"everyone" for an app whose installer installed for everyone when it was asked for Just me, else "".
+        install._run_installer learns it and keeps it with the install, and _install copies it to the options
+        AppKata keeps for the app, which is where it is read: an uninstall deletes the install's record, and
+        R15.7.2's "from then on" is not "while it is installed". Read from the record alone, Install options
+        offered Just me again after an uninstall, and the installer asked Windows for administrator rights
+        itself once more (PR #1085's review, P1-8)."""
+        if self._install_settings(url).get("installerScope") == "everyone":
+            return "everyone"
         row = self.db.one("SELECT record FROM installs WHERE url=?", (url,))
         try:
             return str((json.loads(row["record"] or "{}") if row else {}).get("installerScope") or "")
@@ -2316,6 +2322,7 @@ class Backend(QObject):
                                                     "sandbox": sbx, "confirmed": confirmed, "addFlathub": add_flathub,
                                                     "sandbox_for_kind": lambda is_cli, k=ch.kind: self._sandbox_for_install(url, kind=k, is_cli=is_cli),
                                                     "menuFromDefault": self._menu_from_default(url, choice, a),
+                                                    "installerScope": self._installer_scope(url),
                                                     **({"cliKind": ck} if ck in ("cli", "gui") else {})},
                                           ch.asset, ch.kind, assets, prog, cancel=cancel, portable=port,
                                           phase=phase)
@@ -2334,7 +2341,8 @@ class Backend(QObject):
                             self._msvcrtNeeded.emit({"url": url, "name": a["name"], "older": state == "older"})
                 if "appMenu" in (rec.get("options") or {}):       # what install() applied (a tool's menu entry dropped)
                     port.app_menu = bool(rec["options"]["appMenu"])
-                self._save_options(url, port, {"kind": ch.kind, "file": ch.asset.name, **({"exeKind": ek} if ek else {})})
+                self._save_options(url, port, {"kind": ch.kind, "file": ch.asset.name, **({"exeKind": ek} if ek else {}),
+                                               **({"installerScope": "everyone"} if rec.get("installerScope") == "everyone" else {})})
                 self._settle_sandbox(url, ch.kind, had if was else None)
                 action = "updated" if was and not version else "installed" if pin else "reinstalled"
                 if version and pin:      # an older version stays put until unpinned
