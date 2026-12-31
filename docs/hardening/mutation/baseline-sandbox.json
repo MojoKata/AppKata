@@ -10,11 +10,11 @@
   },
   "mutants": 4868,
   "killed": 2424,
-  "timeout": 1302,
+  "timeout": 9,
   "survived": 791,
   "no tests": 350,
   "other": 1,
-  "not run": 0,
+  "not run": 1293,
   "files": {
     "src/appkata_core/dbus.py": {
       "content": "6be5fca34361647b5a4ad8501463590ac97ddc36",
@@ -30,11 +30,11 @@
       "content": "a440483d0473fd1aa3838b51367be3b26b61db7a",
       "mutants": 4036,
       "killed": 2030,
-      "timeout": 1295,
+      "timeout": 2,
       "survived": 689,
       "no tests": 21,
       "other": 1,
-      "not run": 0
+      "not run": 1293
     }
   },
   "dropped": {}

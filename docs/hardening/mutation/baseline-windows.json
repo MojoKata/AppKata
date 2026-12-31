@@ -10,11 +10,11 @@
   },
   "mutants": 2344,
   "killed": 599,
-  "timeout": 2,
+  "timeout": 1,
   "survived": 254,
   "no tests": 1489,
   "other": 0,
-  "not run": 0,
+  "not run": 1,
   "files": {
     "src/appkata/winframe.py": {
       "content": "a42a28817177d288910ad2c690302078239286d4",
@@ -30,11 +30,11 @@
       "content": "ac1bbe83dec33796e73dcffab5b6394e1c923847",
       "mutants": 2158,
       "killed": 599,
-      "timeout": 2,
+      "timeout": 1,
       "survived": 254,
       "no tests": 1303,
       "other": 0,
-      "not run": 0
+      "not run": 1
     }
   },
   "dropped": {}

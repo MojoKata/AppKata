@@ -11,11 +11,11 @@
   },
   "mutants": 16146,
   "killed": 4098,
-  "timeout": 14,
+  "timeout": 9,
   "survived": 2079,
   "no tests": 9955,
   "other": 0,
-  "not run": 0,
+  "not run": 5,
   "files": {
     "scripts/appimage_host_libs.py": {
       "content": "91373a7cc43a56ed252ad716268d757d3cb991c7",
@@ -31,11 +31,11 @@
       "content": "a8ac7a217bd8ab303206b95bb9256852462d29e1",
       "mutants": 385,
       "killed": 266,
-      "timeout": 1,
+      "timeout": 0,
       "survived": 118,
       "no tests": 0,
       "other": 0,
-      "not run": 0
+      "not run": 1
     },
     "scripts/areas.py": {
       "content": "0c8bb4531a8ef005ed2fae0bc0cae910f2184df1",
@@ -121,11 +121,11 @@
       "content": "10396b0f6084d97d768b7519fda78bff855e95d6",
       "mutants": 1999,
       "killed": 1123,
-      "timeout": 7,
+      "timeout": 3,
       "survived": 584,
       "no tests": 285,
       "other": 0,
-      "not run": 0
+      "not run": 4
     },
     "scripts/pins-newest.py": {
       "content": "a1ac54c2b6c910ffea2bf492c5bd06e6c57a1631",
