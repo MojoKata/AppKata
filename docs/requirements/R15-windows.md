@@ -407,7 +407,9 @@ R15.14. **Registering with Windows.** All of this is under HKCU and needs no UAC
 
 - **Start in the tray at login** (R1.7.4): an `AppKata` value under
   `Software\Microsoft\Windows\CurrentVersion\Run` that runs `"…\appkata.exe" --tray`. Settings
-  shows the value's real state, because Task Manager can also turn it off.
+  shows the entry's real state, because Task Manager can also turn it off: it leaves the `Run`
+  value and writes its own switch (`Explorer\StartupApproved\Run`), which AppKata reads too. An
+  entry turned off there shows as off, and turning it on in Settings turns it on again.
 - **Open appkata:// links** (R11.3): `Software\Classes\appkata`, with `URL Protocol` and
   `shell\open\command` set to `"…\appkata.exe" -- "%1"`. The setup registers it (R15.10); the
   setting does it for other builds. AppKata takes exactly one argument after `--`, the link, and

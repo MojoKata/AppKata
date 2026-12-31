@@ -60,7 +60,7 @@ def autostart_on() -> bool:
     """Whether AppKata really starts at login (Task Manager can turn it off on Windows)."""
     if OS == "windows":
         from . import windows
-        return bool(windows.autostart_get())
+        return windows.autostart_on()
     return os.path.exists(autostart_path())
 
 

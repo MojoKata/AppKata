@@ -927,13 +927,45 @@ def test_on_windows_a_start_that_ends_in_time_calls_its_timer_off(tmp_path):
     assert glob.glob(os.path.join(glob.escape(str(tmp_path)), "start-*.hung")) == []
 
 
+# CR1, #349: "Settings shows the value's real state, because Task Manager can also turn it off" (R15.14), and only
+# the Run value was read. Task Manager's Startup tab leaves that value and writes its own switch beside it. How it
+# slipped past: the test wrote and read the entry through AppKata's own two functions. The class is a state that
+# two programs keep, read from one of them; the rule is a function of both values, asked here with each.
+@pytest.mark.parametrize("command, approved, on", [
+    ('"C:\\AppKata\\appkata.exe" --tray', None, True),
+    ('"C:\\AppKata\\appkata.exe" --tray', bytes([2] + [0] * 11), True),
+    ('"C:\\AppKata\\appkata.exe" --tray', bytes([6] + [0] * 11), True),
+    ('"C:\\AppKata\\appkata.exe" --tray', bytes([3, 0, 0, 0, 0x5a, 0x1c, 0x7b, 0x4d, 0x2e, 0x39, 0xdd, 0x01]), False),
+    ('"C:\\AppKata\\appkata.exe" --tray', bytes([7] + [0] * 11), False),
+    ('"C:\\AppKata\\appkata.exe" --tray', b"", True),
+    ("", None, False), ("", bytes([2] + [0] * 11), False), ("", bytes([3] + [0] * 11), False)])
+def test_start_at_login_is_on_when_its_run_value_is_there_and_task_manager_hasnt_turned_it_off(command, approved, on, monkeypatch):
+    from appkata_core import desktop
+    assert w.autostart_enabled(command, approved) is on
+    monkeypatch.setattr(desktop, "OS", "windows")
+    monkeypatch.setattr(w, "autostart_get", lambda: command)
+    monkeypatch.setattr(w, "autostart_approved", lambda: approved)
+    assert desktop.autostart_on() is on                             # what Settings shows (backend: autostartOn)
+    import reqdocs
+    assert "`Explorer\\StartupApproved\\Run`" in reqdocs.item("R15.14")
+
+
 @on_windows
 def test_registering_with_windows():
+    import winreg
     from appkata_core import desktop
-    before_run, before_scheme = w.autostart_get(), w.scheme_get()
+    before_run, before_scheme, before_approved = w.autostart_get(), w.scheme_get(), w.autostart_approved()
     try:
         desktop.set_autostart(True)
         assert desktop.autostart_on() and "--tray" in w.autostart_get()
+        # turned off as Task Manager does it (CR1, #349): the Run value stays, and Settings turns it on again
+        import winreg
+        off = bytes([3, 0, 0, 0, 0x5a, 0x1c, 0x7b, 0x4d, 0x2e, 0x39, 0xdd, 0x01])
+        with winreg.CreateKey(winreg.HKEY_CURRENT_USER, w.STARTUP_APPROVED) as k:
+            winreg.SetValueEx(k, "AppKata", 0, winreg.REG_BINARY, off)
+        assert w.autostart_get() and w.autostart_approved() == off and not desktop.autostart_on()
+        desktop.set_autostart(True)
+        assert desktop.autostart_on() and w.autostart_approved() is None
         desktop.set_autostart(False)
         assert not desktop.autostart_on()
         assert desktop.register_scheme(True) and desktop.scheme_registered() and w.scheme_get().endswith('" -- "%1"')          # (CR1, #376)
@@ -941,6 +973,9 @@ def test_registering_with_windows():
         assert not desktop.scheme_registered()
     finally:
         w.autostart_set(before_run)
+        if before_approved is not None:         # the tester's own switch for the entry, as it was
+            with winreg.CreateKey(winreg.HKEY_CURRENT_USER, w.STARTUP_APPROVED) as k:
+                winreg.SetValueEx(k, "AppKata", 0, winreg.REG_BINARY, before_approved)
         if before_scheme:
             w.scheme_set(before_scheme)
 

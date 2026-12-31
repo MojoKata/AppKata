@@ -2328,17 +2328,51 @@ def autostart_get() -> str:
         return ""
 
 
-def autostart_set(command: str) -> None:
-    """command "" removes the value."""
+# Where Task Manager's Startup tab, and Settings' Startup apps, keep an entry the user turned off: a binary value
+# of the entry's name, whose first byte is even for on (02, 06) and odd for off (03, 07). The Run value stays as
+# it is either way, and an entry with no value here is on.
+STARTUP_APPROVED = r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run"
+
+
+def autostart_enabled(command: str, approved: bytes | None) -> bool:
+    """Whether AppKata really starts at login (R15.14): its Run value is there, and Windows' own switch for
+    it (`approved`: the StartupApproved value, None where there is none) doesn't say off. Only the Run value
+    was read, which Task Manager leaves alone: Settings showed "Start in the tray at login" on for an entry
+    the user had turned off there, and turning it on in Settings changed nothing (CR1, #349)."""
+    return bool(command) and not (approved and approved[0] % 2)
+
+
+def _hkcu_delete_value(key: str, name: str) -> None:
     import winreg
-    if command:
-        _hkcu_set(RUN_KEY, {"AppKata": command})
-        return
     try:
-        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_KEY, 0, winreg.KEY_SET_VALUE) as k:
-            winreg.DeleteValue(k, "AppKata")
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, key, 0, winreg.KEY_SET_VALUE) as k:
+            winreg.DeleteValue(k, name)
     except OSError:
         pass
+
+
+def autostart_approved() -> bytes | None:
+    import winreg
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, STARTUP_APPROVED) as k:
+            value = winreg.QueryValueEx(k, "AppKata")[0]
+    except OSError:
+        return None
+    return bytes(value) if isinstance(value, (bytes, bytearray)) else None
+
+
+def autostart_on() -> bool:
+    return autostart_enabled(autostart_get(), autostart_approved())
+
+
+def autostart_set(command: str) -> None:
+    """command "" removes the value. Either way Windows' own switch for the entry goes (STARTUP_APPROVED): an
+    entry with none is on, so turning it on in Settings turns on one that Task Manager had turned off."""
+    if command:
+        _hkcu_set(RUN_KEY, {"AppKata": command})
+    else:
+        _hkcu_delete_value(RUN_KEY, "AppKata")
+    _hkcu_delete_value(STARTUP_APPROVED, "AppKata")
 
 
 def scheme_get() -> str:
