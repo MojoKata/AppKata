@@ -170,8 +170,12 @@ def test_a_save_of_the_settings_that_fails_is_a_line_of_the_app_log(be, app_log,
     assert prefs.load()["theme"] == "light" and prefs.load()["sort"] == "name" and len([1 for _, logger, _ in app_log() if logger == "appkata.prefs"]) == 1
 
 
-def _import(be, tmp_path, monkeypatch, found, name="theirs.json"):
-    """Import a file with `found` as its settings, the real import on its own thread: the toasts it ended with."""
+def _import(be, tmp_path, monkeypatch, found, name="theirs.json", says=1):
+    """Import a file with `found` as its settings, the real import on its own thread: the toasts it ended with,
+    all of them, in the order they were said. `says` is how many it is to end with, the import's own the last: the
+    slot stays until that many are in, and a wait for them that runs out fails here, with what did come. The slot
+    was gone at the first toast, so the one after an error's was never seen, and a wait for it could only run
+    out (#1079's review, P2-2)."""
     monkeypatch.setattr(sync, "sync_all", lambda db, http, progress=None, **k: None)        # (the sync after it: nothing asked)
     toasts = []
     said = lambda kind, text: toasts.append((kind, text))       # noqa: E731
@@ -180,7 +184,7 @@ def _import(be, tmp_path, monkeypatch, found, name="theirs.json"):
     file.write_text(json.dumps({"format": "appkata-export", "version": 1, "sources": [], "trusts": [], "settings": found}), encoding="utf-8")
     be.importFrom(str(file))
     try:
-        assert _wait(lambda: toasts), "the import said nothing: its thread ended with no toast"
+        assert _wait(lambda: len(toasts) >= says), f"waited for {says} toast(s) of the import of {name}, its own the last: it said {toasts}"
     finally:
         be.toast.disconnect(said)
     return toasts
@@ -249,9 +253,10 @@ def test_an_import_applies_each_setting_it_takes_as_a_change_in_settings_does(qa
     assert be.db.get("min_age_default") == 14 and be._timer.interval() == 3600 * 1000
     # an autostart entry that can't be written is said, as Settings says it
     monkeypatch.setattr(desktop, "set_autostart", lambda on: (_ for _ in ()).throw(OSError("read-only file system")))
-    toasts = _import(be, tmp_path, monkeypatch, {"startInTray": False}, "off.json")
-    assert _wait(lambda: len(toasts) == 2) or toasts
-    assert ("error", "Couldn't change start at login: read-only file system") in toasts
+    # ...and the import goes on to its end after it: the setting is stored, and the import's own toast is the last
+    assert _import(be, tmp_path, monkeypatch, {"startInTray": False}, "off.json", says=2) == [
+        ("error", "Couldn't change start at login: read-only file system"), ("info", "Imported 0 sources and 0 trusts.")]
+    assert be.prefs["startInTray"] is False is prefs.load()["startInTray"] and taken == [["theme"], ["startInTray"]]
 
 
 def test_an_export_holds_the_portable_settings_and_an_import_takes_none_that_is_this_computers_own(qapp, be, app_log, tmp_path, monkeypatch):
