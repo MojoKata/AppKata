@@ -460,8 +460,11 @@ themselves. One package covers every app built with Visual Studio 2015 to 2022: 
 works, so the latest serves all of them. The older run-times (2005–2013) aren't handled.
 
 R15.18.1. **Detecting it.** After unpacking a portable app, AppKata reads the import table of each
-`.exe` and `.dll` in it. When one imports a run-time DLL that isn't in the app's own folder, the
-app needs the run-time, and AppKata records that with the install. Trusts don't declare it in
+`.exe` and `.dll` in it. When one imports a run-time DLL that the app doesn't carry where Windows
+would find it, the app needs the run-time, and AppKata records that with the install. Windows
+finds a copy in the importing file's own folder, and for a `.dll` also in the folder of a program
+beside or above it; a copy elsewhere in the app's folders (one level up, in a `redist` folder)
+doesn't count. Trusts don't declare it in
 AppKata.md: the app's own files decide.
 
 R15.18.2. **Showing it.** An app that needs it has an **MSVCRT** chip (tooltip "Microsoft Visual

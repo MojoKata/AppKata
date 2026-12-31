@@ -2546,12 +2546,26 @@ def pe_imports(path: str) -> list[str]:
 
 
 def needs_msvcrt(folder: str) -> bool:
-    """Whether a program in the folder imports a Visual C++ run-time DLL the folder doesn't carry."""
-    files = [os.path.join(dp, f) for dp, _, fs in os.walk(folder) for f in fs]
-    local = {os.path.basename(f).lower() for f in files}
-    for f in files:
-        if f.lower().endswith((".exe", ".dll")):
-            if any(MSVC_DLL.match(d) and d.lower() not in local for d in pe_imports(f)):
+    """Whether a program or library in the folder imports a Visual C++ run-time DLL the app doesn't carry
+    where Windows would find it (R15.18.1): in the importing file's own folder, and for a `.dll` also in the
+    folder of a program beside or above it, since a library is loaded for a program and Windows looks in that
+    program's folder first. A copy anywhere in the app's tree counted: `bin\\app.exe` with the DLLs one
+    folder up, or in `redist\\`, got no chip and no offer, and didn't start on a computer without the
+    run-time (CR1, #364; the owner's decision of 2026-11-24)."""
+    names: dict[str, set[str]] = {}             # each folder's own file names, lower case
+    for dp, _, fs in os.walk(folder):
+        names[dp] = {f.lower() for f in fs}
+    programs = [dp for dp, fs in names.items() if any(f.endswith(".exe") for f in fs)]
+    for dp, fs in names.items():
+        for f in fs:
+            if not f.endswith((".exe", ".dll")):
+                continue
+            carried = set(names[dp])
+            if f.endswith(".dll"):
+                for above in programs:
+                    if dp.startswith(above.rstrip("\\/") + os.sep):
+                        carried |= names[above]
+            if any(MSVC_DLL.match(d) and d.lower() not in carried for d in pe_imports(os.path.join(dp, f))):
                 return True
     return False
 

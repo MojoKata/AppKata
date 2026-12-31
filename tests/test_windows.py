@@ -1221,10 +1221,38 @@ def test_which_apps_need_the_runtime(tmp_path):
         (d / "bin").mkdir(parents=True)
     make_pe(needs / "bin" / "hyperfine.exe", ["KERNEL32.dll", "VCRUNTIME140.dll"])
     make_pe(carries / "bin" / "app.exe", ["KERNEL32.dll", "MSVCP140.dll", "VCRUNTIME140_1.dll"])
-    for dll in ("msvcp140.dll", "vcruntime140_1.dll"):         # the app brings its own copies
-        (carries / dll).write_bytes(b"MZ")
+    for dll in ("MSVCP140.dll", "vcruntime140_1.dll"):         # the app brings its own copies, beside the program
+        (carries / "bin" / dll).write_bytes(b"MZ")
     make_pe(static / "bin" / "rg.exe", ["KERNEL32.dll", "ntdll.dll"])
     assert w.needs_msvcrt(str(needs)) and not w.needs_msvcrt(str(carries)) and not w.needs_msvcrt(str(static))
+    # CR1, #364: only a copy Windows would find counts as carried (R15.18.1). A copy anywhere in the app's tree
+    # did, and this test held that: the program in bin\, its DLLs one folder up. Windows looks in the program's own
+    # folder, never beside or above it, so such an app got no chip and didn't start without the run-time.
+    for where in ("", "redist", os.path.join("bin", "extra")):
+        app = tmp_path / ("copies in " + (where or "the folder above").replace(os.sep, " "))
+        (app / "bin").mkdir(parents=True)
+        (app / where).mkdir(parents=True, exist_ok=True)
+        make_pe(app / "bin" / "app.exe", ["KERNEL32.dll", "MSVCP140.dll"])
+        (app / where / "msvcp140.dll").write_bytes(b"MZ")
+        assert w.needs_msvcrt(str(app)), where
+    # a library is loaded for a program: its imports are met from its own folder, and from the folder of a
+    # program beside or above it; never from a folder that has no program, or from one below
+    lib = tmp_path / "lib"
+    (lib / "plugins" / "imageformats").mkdir(parents=True)
+    make_pe(lib / "app.exe", ["KERNEL32.dll"])
+    make_pe(lib / "plugins" / "imageformats" / "qjpeg.dll", ["KERNEL32.dll", "VCRUNTIME140.dll"])
+    assert w.needs_msvcrt(str(lib))
+    (lib / "plugins" / "vcruntime140.dll").write_bytes(b"MZ")          # in a folder between, where no program is
+    assert w.needs_msvcrt(str(lib))
+    (lib / "vcruntime140.dll").write_bytes(b"MZ")                      # beside the program above it
+    assert not w.needs_msvcrt(str(lib))
+    os.remove(lib / "vcruntime140.dll")
+    (lib / "plugins" / "imageformats" / "VCRUNTIME140.DLL").write_bytes(b"MZ")     # in its own folder
+    assert not w.needs_msvcrt(str(lib))
+    make_pe(lib / "app.exe", ["KERNEL32.dll", "VCRUNTIME140.dll"])     # ...which is no place Windows looks in for the program
+    assert w.needs_msvcrt(str(lib))
+    import reqdocs
+    assert "a copy elsewhere in the app's folders (one level up, in a `redist` folder) doesn't count" in " ".join(reqdocs.item("R15.18.1").split())
     assert w.MSVC_DLL.match("vcruntime140_1.dll") and w.MSVC_DLL.match("MSVCP140_ATOMIC_WAIT.dll") and not w.MSVC_DLL.match("msvcrt.dll")
     assert w.exit_meaning(1638) == "ok"          # vc_redist: a newer one is already installed
 
