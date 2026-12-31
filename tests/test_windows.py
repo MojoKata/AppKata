@@ -535,6 +535,68 @@ def test_an_app_whose_path_no_command_link_can_be_written_for_is_installed_witho
     install.uninstall(env, APP["url"])
 
 
+# CR1, #687 (found by the session that fixed #407). The owner's decision on #407 names no system: no command link
+# for a name that is already a command, or a reserved one, and the install says why. Its check was written into
+# Linux's activation alone, so Windows wrote `<app>.cmd` for any name. How it slipped past: the rule was a step of
+# one system's road and not a question each road asks. So Windows' road asks it too, in its own terms (PATHEXT's
+# endings, the Command Prompt's built-in commands), at an install and at AppKata's start, and says the same words.
+def test_on_windows_no_command_link_is_made_for_a_name_that_is_a_command_or_a_reserved_one(windows_road, env, server, tmp_path, monkeypatch):
+    import reqdocs
+    from appkata_core import install
+    j, git_cmd, tools_ = os.path.join, "C:\\Git\\cmd", "C:\\Tools"
+    there = {j("C:\\Git\\cmd", "hub.EXE"), j("C:\\Tools", "tool.BAT"), j("C:\\Links", "mine.CMD"), j("C:\\Tools", "notes.txt")}
+    path = 'C:\\Empty;"C:\\Git\\cmd";;C:\\Tools; C:\\Links'
+
+    def ask(name):
+        return install.command_link_refusal_windows(name, j("c:\\links", name + ".cmd"), path, ".COM;.EXE;.BAT;.CMD", lambda p: p in there)
+    for name in ("git", "python3", "Python3", "ssh", "cmd", "CMD", "dir", "Start", "powershell", "winget", "nul", "COM1", "lpt9"):
+        assert ask(name) == f"{name} is a name kept for the system's own command", name
+    assert ask("hub") == f"hub is already a command on this computer ({j(git_cmd, 'hub.EXE')})"
+    assert ask("tool") == f"tool is already a command on this computer ({j(tools_, 'tool.BAT')})"
+    assert ask("mine") == ""                                    # the link's own file is no other command
+    assert ask("notes") == "" and ask("free") == ""             # an ending PATHEXT doesn't have starts nothing
+    # the road: an app whose name a program on the PATH answers to is installed without the link, and says why
+    root, base = server
+    tools = tmp_path / "tools"
+    tools.mkdir()
+    (tools / "tool.EXE").write_text("")
+    monkeypatch.setenv("PATH", str(tools))
+    monkeypatch.setenv("PATHEXT", ".COM;.EXE")
+    a = Asset(_plain_zip(root, "1.0"), f"{base}/tool-1.0-win-x64.zip")
+    p = install.Portable(folder=str(tmp_path / "apps"), app_menu=True, stable_name=True, command_dir=str(tmp_path / "bin"))
+    app = {**APP, "name": "Tool", "installVersion": "1.0"}
+    rec = install.install(env, app, a, "zip", [a], portable=p)
+    link = str(tmp_path / "bin" / "tool.cmd")
+    said = f"tool is already a command on this computer ({tools / 'tool.EXE'})"
+    assert rec["shims"] == [] and not os.path.exists(link) and rec["commandRefused"] == said
+    assert len(windows_road["made"]) == 1 and os.path.exists(rec["exec"])       # installed all the same, with its shortcut
+    assert rec["options"]["commandLink"] is True                                # the option stays on
+
+    def record():
+        import json
+        return json.loads(env.one("SELECT record FROM installs WHERE url=?", (APP["url"],))["record"])
+    assert not install.refresh_command_link(env, app, p) and record()["commandRefused"] == said     # nothing changed: nothing stored
+    os.remove(tools / "tool.EXE")                               # the name is free: AppKata's next start writes the link
+    assert install.refresh_command_link(env, app, p)
+    assert record()["shims"] == [link] and "commandRefused" not in record() and w.is_shim(link)
+    assert not install.refresh_command_link(env, app, p)
+    (tools / "tool.COM").write_text("")                         # ...and a command of that name installed since takes it away again
+    assert install.refresh_command_link(env, app, p)
+    assert record()["shims"] == [] and not os.path.exists(link)
+    assert record()["commandRefused"] == f"tool is already a command on this computer ({tools / 'tool.COM'})"
+    with open(link, "w") as f:                                  # the user's own file at the link's place is never removed
+        f.write("@echo mine\n")
+    os.remove(tools / "tool.COM")
+    assert install.refresh_command_link(env, app, p) and "in the way" in record()["commandRefused"] and open(link).read() == "@echo mine\n"
+    os.remove(link)
+    install.uninstall(env, APP["url"])
+    rule = " ".join(reqdocs.item("R15.6").split())
+    assert ("As on Linux (R4.3.1.3), no command link is made for a name that is already a command on this computer (a file with one "
+            "of `PATHEXT`'s endings, such as `git.exe`, in a folder of the PATH or in Windows' system folder), or that is kept for "
+            "the system's own commands whether or not they are installed") in rule
+    assert install.WINDOWS_RESERVED_COMMANDS.isdisjoint(n for n in install.WINDOWS_RESERVED_COMMANDS if n != n.lower())
+
+
 ME = "S-1-5-21-1-2-3-1001"
 
 

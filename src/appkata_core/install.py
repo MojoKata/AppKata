@@ -1141,6 +1141,49 @@ def command_link_refusal(name: str, link: str) -> str:
     return ""
 
 
+# Windows' own, beside the names above (R15.6): the Command Prompt's built-in commands, for which it never runs a
+# file, the shells and the tools AppKata starts by name there, the ones that give or take rights, and the
+# device names, which no file can have. Compared without regard to case, as Windows reads a command.
+WINDOWS_RESERVED_COMMANDS = frozenset((
+    "assoc", "break", "call", "cd", "chdir", "cls", "color", "copy", "date", "del", "dir", "echo", "endlocal", "erase", "exit",
+    "for", "ftype", "goto", "if", "md", "mkdir", "mklink", "move", "path", "pause", "popd", "prompt", "pushd", "rd", "rem", "ren",
+    "rename", "rmdir", "set", "setlocal", "shift", "start", "time", "title", "type", "ver", "verify", "vol",
+    "cmd", "powershell", "pwsh", "explorer", "winget", "msiexec", "reg", "regedit", "schtasks", "where", "tar", "curl",
+    "wscript", "cscript", "rundll32", "regsvr32", "runas", "icacls", "takeown", "net", "sc",
+    "con", "prn", "aux", "nul", *(f"com{n}" for n in range(1, 10)), *(f"lpt{n}" for n in range(1, 10))))
+
+
+def command_link_refusal_windows(name: str, link: str, path: str | None = None, pathext: str | None = None,
+                                 isfile=os.path.isfile) -> str:
+    """Why AppKata makes no command link `<name>.cmd` at `link` on Windows (R15.6, R4.3.1.3), or "" when it
+    may, in :func:`command_link_refusal`'s words: the name is kept for the system's own commands
+    (:data:`RESERVED_COMMANDS`, :data:`WINDOWS_RESERVED_COMMANDS`), or a file in a folder of the PATH, or in
+    Windows' system folder, already answers to it with one of PATHEXT's endings (`git.exe`, `python3.bat`).
+    The file at `link` itself doesn't count. The owner's decision on #407 names no system, and its check was
+    Linux's alone: Windows wrote `<app>.cmd` for any name. The command links folder is last on the user's
+    PATH there, so such a link shadowed nothing, and it answered for a command that isn't installed (`git`,
+    `python3`) and for the reserved names (CR1, #687). `path` and `pathext` are the environment's, and
+    `isfile` the disk's, unless a test gives its own."""
+    import ntpath
+    if name.lower() in RESERVED_COMMANDS or name.lower() in WINDOWS_RESERVED_COMMANDS:
+        return f"{name} is a name kept for the system's own command"
+    folders = (os.environ.get("PATH", "") if path is None else path).split(";")
+    if path is None:
+        from . import windows
+        folders.append(windows.system_folder())
+    endings = [e for e in ((os.environ.get("PATHEXT") if pathext is None else pathext) or ".COM;.EXE;.BAT;.CMD").split(";") if e]
+    at = ntpath.normcase(ntpath.normpath(link))
+    for folder in folders:
+        folder = folder.strip().strip('"')
+        if not folder:
+            continue
+        for ending in endings:
+            found = os.path.join(folder, name + ending)
+            if ntpath.normcase(ntpath.normpath(found)) != at and isfile(found):
+                return f"{name} is already a command on this computer ({found})"
+    return ""
+
+
 def _safe(v: str) -> str:
     """A version as one name, or a part of one, in an app's folder (R4.3.1): a version's own
     folder, the version in an AppImage's file name, the folder an AppImage is extracted to
@@ -1638,16 +1681,21 @@ def _activate_windows(rec: dict, app: dict, portable: "Portable", target: str) -
     shims = []
     rec.pop("commandRefused", None)
     if portable.command_dir:
-        # A program whose path the Command Prompt's code page can't write, by its short names either, gets no
-        # command link, and the record says why, as for a name that is a command (R4.3.1.3, R15.6): the app is
-        # installed either way, with its shortcut. Something of the user's at the link's place is an error.
-        try:
-            shims.append(windows.write_shim(portable.command_folder, app_id, run))
-        except windows.NoCommandLink as e:
-            rec["commandRefused"] = str(e)
-            log.info("no command link for %s: %s", app_id, e)
-        except FileExistsError as e:
-            raise InstallError(str(e)) from None
+        # No command link for a name that is a command here already, or a reserved one, as on Linux (R4.3.1.3,
+        # R15.6; CR1, #687). A program whose path the Command Prompt's code page can't write, by its short names
+        # either, gets none as well. The record says why, and the app is installed either way, with its
+        # shortcut. Something of the user's at the link's place is an error.
+        if why := command_link_refusal_windows(app_id, os.path.join(portable.command_folder, app_id + ".cmd")):
+            rec["commandRefused"] = why
+            log.info("no command link for %s: %s", app_id, why)
+        else:
+            try:
+                shims.append(windows.write_shim(portable.command_folder, app_id, run))
+            except windows.NoCommandLink as e:
+                rec["commandRefused"] = str(e)
+                log.info("no command link for %s: %s", app_id, e)
+            except FileExistsError as e:
+                raise InstallError(str(e)) from None
     for old in rec.get("shims", []):
         if old not in shims:
             windows.remove_shim(old)
@@ -2878,8 +2926,11 @@ def refresh_command_link(db: DB, app: dict, portable: "Portable") -> bool:
     one not up to date, so a link came back, or went from ahead of a newly installed command, only
     at the app's next update (#689's review, P1-1). `portable` is the app's options (the link's folder is
     the one its record names, else theirs); its record's own options say whether it has a command.
-    Returns whether the record changed; it is stored then."""
-    if OS != "linux":
+    Returns whether the record changed; it is stored then.
+
+    On Windows the link is a `.cmd` (R15.6): one whose name has become a command, or is reserved, is
+    removed, and one that wasn't made for its name is written once the name is free (CR1, #687)."""
+    if OS not in ("linux", "windows"):
         return False
     with _ACTIVATE_LOCK:
         row = db.one("SELECT record FROM installs WHERE url=?", (app["url"],))
@@ -2890,6 +2941,30 @@ def refresh_command_link(db: DB, app: dict, portable: "Portable") -> bool:
         if not p.command_dir:
             return False
         before = json.dumps(rec, sort_keys=True)
+        if OS == "windows":
+            from . import windows
+            app_id = app_id_of(rec, app)
+            link = os.path.join(p.command_folder, app_id + ".cmd")
+            shims = list(rec.get("shims", []))
+            if why := command_link_refusal_windows(app_id, link):
+                if link in shims:
+                    windows.remove_shim(link)       # (only while it is one AppKata wrote)
+                    shims.remove(link)
+                rec["commandRefused"] = why
+            elif link not in shims and rec.get("commandRefused"):
+                try:
+                    shims.append(windows.write_shim(p.command_folder, app_id, rec["exec"]))
+                    rec.pop("commandRefused", None)
+                except windows.NoCommandLink as e:
+                    rec["commandRefused"] = str(e)
+                except FileExistsError as e:        # the user's file is there now: left, and said
+                    rec["commandRefused"] = str(e)
+            rec["shims"] = shims
+            if json.dumps(rec, sort_keys=True) == before:
+                return False
+            db.x("UPDATE installs SET record=? WHERE url=?", (json.dumps(rec), app["url"]))
+            log.info("command link %s: %s", link, rec.get("commandRefused") or "made")
+            return True
         app_id, own = app_id_of(rec, app), (p.root, os.path.dirname(rec["target"]))
         link = os.path.join(p.command_folder, app_id)
         links = list(rec.get("links", []))
