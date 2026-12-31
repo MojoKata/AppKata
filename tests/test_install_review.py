@@ -613,7 +613,7 @@ def no_gpg_agent_outlives_its_test(tmp_path_factory):
     assert not left, "a gpg-agent this test started is still running (stop it with `gpgconf --kill all` for its home):\n" + "\n".join(sorted(left))
 
 
-@pytest.mark.skipif(os.name == "nt" or not shutil.which("gpg-connect-agent") or not shutil.which("gpgconf"), reason="needs gpg, and Linux's list of processes")
+@linux_only     # (Linux's list of processes; every Linux tier that runs this file has gpg, as its signing tests need)
 def test_an_agent_a_test_started_and_didnt_stop_is_seen_and_one_it_stopped_isnt(tmp_path, tmp_path_factory):
     place = str(tmp_path_factory.getbasetemp())
     before = _agents_under(place)
