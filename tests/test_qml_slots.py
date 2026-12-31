@@ -225,6 +225,37 @@ def test_update_url_gives_a_moved_source_its_new_address_with_its_settings_pins_
     assert kept_by(be, MOVED) == after and threads == []
 
 
+@pytest.mark.skipif(os.name == "nt" or not hasattr(os, "geteuid") or os.geteuid() == 0, reason="a folder's mode stops no write here")
+def test_update_url_goes_through_where_a_private_homes_owner_cant_be_rewritten(ui, be, threads, monkeypatch, caplog):
+    """PR #1096's review, P1-15: the owners' files are rewritten after the Source has moved, and one that couldn't be
+    written raised out of the slot: the Source was at its new address with no Audit entry, no reload and no Sync.
+    How it slipped past: the test's owners' folder could always be written. The class is a step after a commit
+    that can still fail: the slot's every step after the move is held here with that step failing."""
+    import logging
+    from appkata_core import sandbox, sync
+    moved_source(be)
+    sandbox.record_home_owner("demo", URL)
+    sandbox.record_home_owner("demo-two", URL)
+    owners = os.path.dirname(sandbox.home_owner_path("demo"))
+    synced = []
+    monkeypatch.setattr(sync, "sync_app", lambda db, http, url, root=None: synced.append(url))
+    monkeypatch.setattr("appkata_core.foreign.scan", lambda db: None)
+    os.chmod(owners, 0o500)
+    try:
+        with caplog.at_level(logging.WARNING, logger="appkata"):
+            be.updateSourceUrl(URL)
+    finally:
+        os.chmod(owners, 0o700)
+    assert row_of(be, MOVED)["url"] == MOVED and not be.db.one("SELECT 1 FROM sources WHERE url=?", (URL,))        # moved, and the window reloaded
+    last = be.db.one("SELECT * FROM audit ORDER BY id DESC LIMIT 1")
+    assert (last["action"], last["url"], json.loads(last["detail"])) == ("updated the URL of", MOVED, {"from": URL, "to": MOVED})
+    assert len(threads) == 1
+    threads.pop().run()
+    assert synced == [MOVED]
+    said = [r.getMessage() for r in caplog.records if "private home" in r.getMessage()]
+    assert len(said) == 2 and all(MOVED in line for line in said) and {"demo", "demo-two"} == {line.split("private home ")[1].split(" ")[0] for line in said}
+
+
 def test_only_a_moved_sources_row_has_update_url(ui, be, threads):
     """R2.10: of the table's errors, `Renamed` alone has the button."""
     from PySide6.QtCore import QObject

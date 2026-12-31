@@ -318,14 +318,18 @@ def move_source(db: DB, old: str, new: str) -> None:
         names = os.listdir(owners)
     except OSError:
         names = []
+    # The Source has moved by now (the transaction is done): a record that can't be rewritten (a full
+    # disk, a folder that can't be written) is said in the log and passed over, and the rest are still
+    # rewritten. It raised from here, so the caller's Audit entry, its reload and its Sync never came,
+    # for a Source that was at its new address (PR #1096's review, P1-15).
     for app_id in names:
         try:
             with open(os.path.join(owners, app_id)) as f:
                 theirs = f.read().strip() != old
-        except OSError:
-            continue
-        if not theirs:
-            sandbox.record_home_owner(app_id, new)
+            if not theirs:
+                sandbox.record_home_owner(app_id, new)
+        except OSError as e:
+            log.warning("couldn't record that the private home %s is now the app's at %s: %s", app_id, new, e)
 
 
 def _failed(db: DB, url: str, repo: urls.Repo, error: str, code: str, extra: dict) -> None:
