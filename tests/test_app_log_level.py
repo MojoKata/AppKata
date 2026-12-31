@@ -385,3 +385,29 @@ def test_the_requirements_say_the_setting_as_it_is_built():
     assert applog.LIMIT == 2 * 1024 * 1024 and "The two files hold the newest 2 to 4 MB, about 15,000 to 30,000 lines." in said["R14.6.4"]
     assert 15000 <= applog.LIMIT // 133 < 16000 and 30000 <= 2 * applog.LIMIT // 133 < 32000
     assert "fewer than about 15,000 of them, one every six seconds" in said["R14.6.4"] and 24 * 3600 // 6 < applog.LIMIT // 133
+
+
+def test_the_mockups_data_group_has_the_rows_settings_has_the_level_among_them():
+    """#1079's review, P1-2. Settings and R11.1.8 gained the "App log level" row, and the Data group's mockup (X05),
+    its renderer's row list and its description kept the group without it. How it slipped past: the renderer's
+    texts that name the app are held to the window's (tests/test_backend.py, CR1 #1024), and nothing held its rows
+    to the dialog's. The class is "a row of a Settings group that its mockup lacks, or words otherwise", so the
+    Data group's rows are read from both, each with its hint, in order."""
+    with open(os.path.join(HERE, "src", "appkata", "qml", "SettingsDialog.qml"), encoding="utf-8") as f:
+        qml = f.read()
+    with open(os.path.join(HERE, "screenshots", "src", "render.js"), encoding="utf-8") as f:
+        js = f.read()
+    # the dialog's rows from the Data group's heading to the dialog's end: the group is the last
+    dialog = re.findall(r'SettingRow \{ label: "([^"]+)"; hint: "([^"]*)"', qml[qml.index('Section { id: secData; text: "DATA" }'):])
+    # the renderer's, from its heading to the end of the list (a quote is written ’ there)
+    listed = js[js.index("['section', 'DATA', 'data'],"):]
+    mockup = [(name, hint.replace("’", "'")) for _, name, hint in re.findall(r"\['(info|select)', '([^']*)', '([^']*)'", listed[:listed.index("];")])]
+    assert [name for name, _ in dialog] == ["Database", "App log", "App log level", "Import and export"]
+    assert mockup == dialog
+    # the level's row shows the default, as a select
+    assert "['select', 'App log level', 'Debug also keeps debug lines, Qt’s among them, and fills the two files sooner.', 'Info']," in js
+    # X05's description names it, and the screens that show the group are made from the list (the images are the renderer's)
+    with open(os.path.join(HERE, "screenshots", "README.md"), encoding="utf-8") as f:
+        described = next(line for line in f if line.startswith("| `X05-settings-data` |"))
+    assert "the App log level, a select at Info (R14.6);" in described
+    assert "['X05-settings-data', T => settingsDialog(T, 'relays'), ['dark']]," in js

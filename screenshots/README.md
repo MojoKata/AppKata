@@ -81,7 +81,7 @@ has Minimize and Maximize (R15.13), and Settings has the Windows rows (R11.1.4, 
 | `X01-app-menu` | ⋮ menu (R5.4): Sync, Settings…, theme, **Show app log** (R14.5), About AppKata, **Close window** (keeps running in the tray) and **Quit AppKata** (Alt+Q) |
 | `X03-settings` | Settings (R11.1): General (theme, start in the tray at login, appkata:// links), Reviews (path with an icon-only folder button), Updates (the global **Minimum age**, R9.5.2) |
 | `X04-settings-portable` | Settings scrolled to **Portable apps** (R4.3.1): install folder (`~/bin/apps`, icon-only folder button), app menu, stable name, command links (`~/bin`), keep older versions; then Accounts and tokens |
-| `X05-settings-data` | Settings scrolled to Accounts, **Nostr relays** and **Data**: list items with red trash and "+" buttons on the right (R11.1.4.1); database and app log locations with icon-only Open folder / Show; Import, and Export with a floppy icon |
+| `X05-settings-data` | Settings scrolled to **Nostr relays** and **Data**: list items with red trash and "+" buttons on the right (R11.1.4.1); database and app log locations with icon-only Open folder / Show; the App log level, a select at Info (R14.6); Import, and Export with a floppy icon |
 | `X06-about` | About AppKata from the ⋮ menu (R5.4.1): version, license, project link, platforms, **Check for updates** |
 | `X07-confirm-remove-token` | Removing a token from Settings asks first (R11.1.5) |
 | `X08-confirm-remove-relay` | Removing a relay asks first (R11.1.6) |
