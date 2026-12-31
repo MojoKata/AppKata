@@ -321,6 +321,42 @@ def test_a_moved_apps_icon_and_hero_move_to_its_new_addresss_cache_folder(be, th
     assert (app["icon"], app["hero"]) == ("elsewhere/icon.png", os.path.relpath(os.path.join(new, "gone.png"), data_dir()))
 
 
+# PR #1096's review, P1-18: the row's error line and the Add source card's name, description and "Installed outside"
+# line were made plain text here, and no test held them to it: the tests looked for words, which a Text that reads
+# them as markup still shows for plain words. How it slipped past: every value a test gave those lines was plain
+# words. The class is a text from outside (a forge's answer, a project's name) in a Text of Qt's default format, so
+# each line is given a value that reads as markup, and held to showing its characters (#491 is the class window-wide).
+def formats_of(under, text):
+    """Whether each visible Text under `under` that shows exactly `text` shows it as plain text."""
+    from PySide6.QtQml import QQmlExpression, qmlContext
+    from test_sandbox_ui_surfaces import _items
+    return [bool(QQmlExpression(qmlContext(o), o, "textFormat === Text.PlainText").evaluate()[0]) for o in _items(under)
+            if o.metaObject().className().startswith("QQuickText") and o.property("text") == text and o.property("visible") is True]
+
+
+def test_what_a_forge_and_a_project_say_is_shown_as_its_characters_on_a_sources_row_and_add_sources_card(ui, be, threads, monkeypatch):
+    from PySide6.QtCore import QObject
+    markup = '<b>Widget</b> <a href="https://evil.example/">here</a><br><img src="x">'
+    # the row's error line: where the forge says the project moved to
+    moved_source(be)
+    be.db.x("UPDATE apps SET error_extra=? WHERE url=?", (json.dumps({"new_url": markup}), URL))
+    ui.setProperty("src", row_of(be))
+    assert formats_of(ui.findChild(QObject, "row"), "Moved to " + markup) == [True]
+    # ...and any other error's own words
+    be.db.x("UPDATE apps SET error_code='Unsupported', error=? WHERE url=?", (markup, URL))
+    ui.setProperty("src", row_of(be))
+    assert formats_of(ui.findChild(QObject, "row"), markup) == [True]
+    # Add source's card: the project's name and description, and the install made outside, as the computer names it
+    address = "https://github.com/acme/widget"
+    out = previewed_by(be, threads, monkeypatch, address, {})
+    dlg = dialog(ui, "addSource")
+    call(dlg, "openWith", address, {})
+    threads.clear()
+    be.sourcePreview.emit({**out, "name": "n " + markup, "description": "d " + markup, "foreign": "f " + markup})
+    for line in ("n " + markup, "d " + markup, f"Installed outside AppKata (f {markup})"):
+        assert formats_of(dlg, line) == [True], line
+
+
 def test_only_a_moved_sources_row_has_update_url(ui, be, threads):
     """R2.10: of the table's errors, `Renamed` alone has the button."""
     from PySide6.QtCore import QObject
