@@ -482,6 +482,13 @@ GIT_ASKS_NO_TERMINAL = {"GIT_TERMINAL_PROMPT": "0"}
 # opened it at every background Sync, which nobody asked for and which the run then waited on (CR1 #1046; read from
 # GCM's own `docs/environment.md`). A credential that is stored still works with all four.
 GIT_NEVER_ASKS = {**GIT_ASKS_NO_TERMINAL, "GIT_ASKPASS": "", "SSH_ASKPASS": "", "GCM_INTERACTIVE": "never"}
+# What a run the user waits for tells ssh: to turn to its password program whatever the session. Left to itself
+# OpenSSH starts that program only where the session has a display it reads, and that is `DISPLAY` alone before
+# OpenSSH 9.9: on Ubuntu 24.04's 9.6 a Wayland session without `DISPLAY` had no question, and a key's passphrase
+# failed where a window could have asked (#1057's review, P4-2; the owner's decision of Dec 30, the walk thru's
+# item 15). A git has no terminal (git_session), so the program is the only one who can ask. A user who has set the
+# name has said how ssh is to ask, and that stays; a run nobody waits for is given no program and not this either.
+SSH_ASKS_WHATEVER_THE_SESSION = {"SSH_ASKPASS_REQUIRE": "force"}
 
 
 def git_env(settings: dict | None = None, env: dict | None = None, user_waits: bool = False) -> dict[str, str]:
@@ -493,9 +500,10 @@ def git_env(settings: dict | None = None, env: dict | None = None, user_waits: b
     Check, a review's save and push), where a sign-in window is an answer to what they did. There only a window
     may ask: git's question on a terminal is off as in every run (GIT_ASKS_NO_TERMINAL), and the other three names
     are as the user has them, so Git Credential Manager's window opens, and the password program the user has set
-    is the one git and ssh start. Every other run is work AppKata started itself (a Sync, a background check),
-    and is the default, so a run nobody marked asks nothing (R1.3; the owner's decisions on #1046 and of Dec 30).
-    Each run is marked once, where it is called.
+    is the one git and ssh start; ssh is told to start it whatever the session (SSH_ASKS_WHATEVER_THE_SESSION),
+    unless the user has said how it is to ask. Every other run is work AppKata started itself (a Sync, a background
+    check), and is the default, so a run nobody marked asks nothing (R1.3; the owner's decisions on #1046 and of
+    Dec 30). Each run is marked once, where it is called.
 
     AppKata names the repository of every git it runs (`-C`, a clone's folder, an address), and git reads these
     names before that: started from a shell that has `GIT_DIR` (a hook, a rebase's `exec` line, a tool that sets
@@ -506,8 +514,10 @@ def git_env(settings: dict | None = None, env: dict | None = None, user_waits: b
     environment and stay. `env` is a test's: the environment in child_env's place."""
     users = child_env() if env is None else env
     left_out = GITS_REPOSITORY | GPGS_TERMINAL
+    as_named = {(name.upper() if OS == "windows" else name): name for name in users}       # (a name is the same in any case on Windows)
+    waits = {**{name: value for name, value in SSH_ASKS_WHATEVER_THE_SESSION.items() if name not in as_named}, **GIT_ASKS_NO_TERMINAL}
     return {**{name: value for name, value in users.items() if (name.upper() if OS == "windows" else name) not in left_out},
-            **(GIT_ASKS_NO_TERMINAL if user_waits else GIT_NEVER_ASKS), **(settings or {})}
+            **(waits if user_waits else GIT_NEVER_ASKS), **(settings or {})}
 
 
 def git_session(input: bytes | None = None) -> dict:
@@ -523,9 +533,9 @@ def git_session(input: bytes | None = None) -> dict:
     askpass program. In a run nobody waits for that is none (`SSH_ASKPASS` is empty), and the question fails.
     Where the user waits it is the one the user has, a window, and an agent that holds the key answers before
     any question; with neither, the question fails there too, in place of a question on a terminal that the user
-    of a window never sees (R1.3; the owner's decision of Dec 30: only a window may ask). ssh starts the program
-    only where the session has a display it reads, or the user's `SSH_ASKPASS_REQUIRE` says to (#1057's review,
-    P4-2): without one its question fails as with no program.
+    of a window never sees (R1.3; the owner's decision of Dec 30: only a window may ask). Left to itself ssh
+    starts the program only where the session has a display it reads (#1057's review, P4-2), so where the user
+    waits git_env tells it to whatever the session, unless the user's `SSH_ASKPASS_REQUIRE` says otherwise.
 
     A git that was given nothing to read had AppKata's own input, which is the terminal where AppKata was started
     from a shell: a session of its own takes `/dev/tty` away, not a file the process has open. git hands that

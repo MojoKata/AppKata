@@ -8187,7 +8187,7 @@ def test_a_git_appkata_runs_reads_the_repository_appkata_names_whatever_the_envi
     # Windows' names have no case
     monkeypatch.setattr(platform, "OS", "windows")
     assert platform.git_env(env={"Git_Dir": "x", "git_work_tree": "y", "Path": "p", "Git_Config_Count": "0", "GIT_DIRS": "kept"}, user_waits=True) == \
-        {"Path": "p", "Git_Config_Count": "0", "GIT_DIRS": "kept", "GIT_TERMINAL_PROMPT": "0"}
+        {"Path": "p", "Git_Config_Count": "0", "GIT_DIRS": "kept", "GIT_TERMINAL_PROMPT": "0", "SSH_ASKPASS_REQUIRE": "force"}
     monkeypatch.undo()
     # git's own list of the names (what it takes out for a hook's git in another repository): each is in the rule's,
     # or is configuration, which is the user's as ~/.gitconfig is (the demo's build fetches its Trusts by it)
@@ -8242,9 +8242,20 @@ def test_a_git_appkata_runs_asks_nothing_unless_the_user_started_it_and_waits(en
     # in a run nobody marked, all four over the user's own; where the user waits, the terminal's one over the user's
     # own (a "1" of theirs too) and the other three as the user has them, or none where they have none
     assert platform.git_env(env=users) == {**users, **never} == platform.git_env(env=users, user_waits=False)
-    assert platform.git_env(env=users, user_waits=True) == {**users, "GIT_TERMINAL_PROMPT": "0"}
-    assert platform.git_env(env={**users, "GIT_TERMINAL_PROMPT": "1"}, user_waits=True) == {**users, "GIT_TERMINAL_PROMPT": "0"}
-    assert platform.git_env({"LC_ALL": "C"}, env={"PATH": "p"}, user_waits=True) == {"PATH": "p", "LC_ALL": "C", "GIT_TERMINAL_PROMPT": "0"}
+    # ...and ssh told to use the password program whatever the session (the walk thru's item 15), unless the user
+    # has said how ssh is to ask; a run nobody waits for is told nothing of it
+    waits = {"GIT_TERMINAL_PROMPT": "0", "SSH_ASKPASS_REQUIRE": "force"}
+    assert platform.SSH_ASKS_WHATEVER_THE_SESSION == {"SSH_ASKPASS_REQUIRE": "force"}
+    assert platform.git_env(env=users, user_waits=True) == {**users, **waits}
+    assert platform.git_env(env={**users, "GIT_TERMINAL_PROMPT": "1"}, user_waits=True) == {**users, **waits}
+    assert platform.git_env({"LC_ALL": "C"}, env={"PATH": "p"}, user_waits=True) == {"PATH": "p", "LC_ALL": "C", **waits}
+    for theirs in ("never", "prefer", "force", ""):
+        assert platform.git_env(env={**users, "SSH_ASKPASS_REQUIRE": theirs}, user_waits=True)["SSH_ASKPASS_REQUIRE"] == theirs
+        assert platform.git_env(env={**users, "SSH_ASKPASS_REQUIRE": theirs})["SSH_ASKPASS_REQUIRE"] == theirs
+    assert "SSH_ASKPASS_REQUIRE" not in platform.git_env(env=users) and "SSH_ASKPASS_REQUIRE" not in never
+    with monkeypatch.context() as on_windows:                            # (a name is the same in any case there)
+        on_windows.setattr(platform, "OS", "windows")
+        assert platform.git_env(env={"Ssh_Askpass_Require": "never"}, user_waits=True) == {"Ssh_Askpass_Require": "never", "GIT_TERMINAL_PROMPT": "0"}
     assert platform.git_env({"GIT_TERMINAL_PROMPT": "1"}, env=users)["GIT_TERMINAL_PROMPT"] == "1"          # (a run's own setting is the run's)
 
     def asks(given):
@@ -8332,7 +8343,7 @@ def test_a_git_appkata_runs_asks_nothing_unless_the_user_started_it_and_waits(en
             sets += [f"{name}:{n}" for n, line in enumerate(text.splitlines(), 1) if re.search(r"GIT_TERMINAL_PROMPT|GIT_ASKPASS|SSH_ASKPASS|GCM_INTERACTIVE", line)
                      and not line.lstrip().startswith("#") and "`" not in line]
     assert marks == {"sync.py:_check_trust": ["True"], "review.py:save": ["True", "True"], "review.py:amend_signed": ["True"]}, marks
-    assert len(sets) == 2 and all(line.startswith("platform.py:") for line in sets), sets          # (the one name of every run, then the four)
+    assert len(sets) == 3 and all(line.startswith("platform.py:") for line in sets), sets          # (the one name of every run, the four, and what ssh is told)
     said = " ".join(reqdocs.item("R1.3").split())
     assert ("No git AppKata runs asks anything on a terminal, where the user of a window sees no question: git's question there is off in "
             "every run (`GIT_TERMINAL_PROMPT=0`)") in said
@@ -8342,8 +8353,8 @@ def test_a_git_appkata_runs_asks_nothing_unless_the_user_started_it_and_waits(en
             "credential that is stored still works.") in said
     assert ("Only in an action the user starts and waits for (Add trust's **Check**, R7.6.2; a review's save and its push, R8.5) are those "
             "three as the user has them, so only a window may ask there: Git Credential Manager's sign-in window, or the password program "
-            "the user has set, which ssh turns to where it has no terminal and the session has a display") in said       # (when: the test of P4-2, below)
-    assert "With none of these ssh starts no program, and its question fails. An ssh agent that holds the key works in every run, as a stored credential does." in said
+            "the user has set, which ssh turns to where it has no terminal.") in said       # (and in which sessions: the test of P4-2, below)
+    assert "Where there is no program to start, ssh's question fails. An ssh agent that holds the key works in every run, as a stored credential does." in said
 
 
 # #1057's review, P1-2 and P1-3 (regressions of #1046's fix). Add trust's Check may ask for a sign-in, and only its
@@ -8678,8 +8689,14 @@ def test_no_git_has_a_terminal_to_ask_on_and_where_the_user_waits_only_a_window_
 # `SSH_ASKPASS_REQUIRE` says to. How it slipped past: the test above stands in for ssh, which can't hold OpenSSH's
 # own rule. The class is a requirement that says what another program does, from memory: so this asks the real
 # one, started as every git's ssh is (platform.git_session), for a key's passphrase no agent holds.
+#
+# The owner's decision of Dec 30 (the walk thru's item 15): R1.3 then stated OpenSSH's condition, which left a
+# Wayland session without `DISPLAY` no question on Ubuntu 24.04's OpenSSH 9.6, where a window could have asked. A
+# run the user waits for now tells ssh to use the program whatever the session (`SSH_ASKPASS_REQUIRE=force`), and
+# the same real ssh-keygen holds it: asked in every session as AppKata's run has it, and by OpenSSH's own rule
+# again once that one name is taken back out, which is the fault put back.
 @NO_TERMINAL_IS_POSIX
-def test_ssh_turns_to_the_users_password_program_only_where_the_session_has_a_display_or_the_user_says_so(tmp_path):
+def test_a_run_the_user_waits_for_has_ssh_turn_to_the_password_program_whatever_the_session(tmp_path):
     from appkata_core import platform
     assert shutil.which("ssh-keygen"), "OpenSSH's ssh-keygen, which git signs and checks ssh signatures with"
     key, window, at = tmp_path / "key", tmp_path / "askpass.sh", tmp_path / "asked"
@@ -8688,21 +8705,29 @@ def test_ssh_turns_to_the_users_password_program_only_where_the_session_has_a_di
     window.chmod(0o755)
     users = {name: value for name, value in os.environ.items() if name not in ("DISPLAY", "WAYLAND_DISPLAY", "SSH_ASKPASS_REQUIRE", "SSH_AUTH_SOCK")}
 
-    def asked(**session):
-        """Whether ssh-keygen, which asks for a passphrase as ssh does, read the key, and whether it asked the program."""
+    def asked(left_to_itself=False, **session):
+        """Whether ssh-keygen, which asks for a passphrase as ssh does, read the key, and whether it asked the program:
+        in a run the user waits for, as AppKata gives it its environment, or with ssh left to its own rule."""
         at.unlink(missing_ok=True)
-        ran = subprocess.run(["ssh-keygen", "-y", "-f", str(key)], capture_output=True, text=True, timeout=60,
-                             env=platform.git_env({"SSH_ASKPASS": str(window), "ASKED": str(at)}, env={**users, **session}, user_waits=True),
-                             **platform.git_session())
+        given = platform.git_env({"SSH_ASKPASS": str(window), "ASKED": str(at)}, env={**users, **session}, user_waits=True)
+        if left_to_itself:
+            assert given.pop("SSH_ASKPASS_REQUIRE") == "force"
+        ran = subprocess.run(["ssh-keygen", "-y", "-f", str(key)], capture_output=True, text=True, timeout=60, env=given, **platform.git_session())
         return ran.returncode == 0, at.exists()
-    assert asked() == (False, False)                                         # no display: no program is started, and the question fails
-    assert asked(DISPLAY=":0") == (True, True) and asked(SSH_ASKPASS_REQUIRE="force") == (True, True)
-    assert asked(DISPLAY=":0", SSH_ASKPASS_REQUIRE="never") == (False, False)       # the user's own word against it
-    assert asked(WAYLAND_DISPLAY="wayland-0") in ((True, True), (False, False))     # by the OpenSSH: 9.9 takes it, 9.6 doesn't
+    # as AppKata runs it: the program is asked whatever the session, a Wayland one without DISPLAY and one with no display too
+    assert asked() == asked(DISPLAY=":0") == asked(WAYLAND_DISPLAY="wayland-0") == (True, True)
+    # the user's own word stays: against the program, or for it only where there is a display
+    assert asked(DISPLAY=":0", SSH_ASKPASS_REQUIRE="never") == (False, False) and asked(SSH_ASKPASS_REQUIRE="prefer") == (False, False)
+    assert asked(SSH_ASKPASS_REQUIRE="force") == asked(DISPLAY=":0", SSH_ASKPASS_REQUIRE="prefer") == (True, True)
+    # OpenSSH's own rule, which R1.3 states and the run no longer leaves ssh to: no display, no program, and the question fails
+    assert asked(left_to_itself=True) == (False, False) and asked(left_to_itself=True, DISPLAY=":0") == (True, True)
+    assert asked(left_to_itself=True, WAYLAND_DISPLAY="wayland-0") in ((True, True), (False, False))     # by the OpenSSH: 9.9 takes it, 9.6 doesn't
     said = " ".join(reqdocs.item("R1.3").split())
-    assert ("the password program the user has set, which ssh turns to where it has no terminal and the session has a display (`DISPLAY` is "
-            "set; OpenSSH 9.9 takes `WAYLAND_DISPLAY` alone too, and 9.6, Ubuntu 24.04's, doesn't), or the user has told ssh to use it "
-            "whatever the session (`SSH_ASKPASS_REQUIRE=force`). With none of these ssh starts no program, and its question fails.") in said
+    assert ("the password program the user has set, which ssh turns to where it has no terminal. There AppKata tells ssh to use that program "
+            "whatever the session (`SSH_ASKPASS_REQUIRE=force`): left to itself OpenSSH starts it only where the session has a display it "
+            "reads (`DISPLAY` is set; OpenSSH 9.9 takes `WAYLAND_DISPLAY` alone too, and 9.6, Ubuntu 24.04's, doesn't), so a Wayland session "
+            "without `DISPLAY` had no question. A user who has set `SSH_ASKPASS_REQUIRE` has said how ssh is to ask, and that stays as they "
+            "have it. Where there is no program to start, ssh's question fails.") in said
 
 
 # #1057's review, P1-5 (latent; found by both discovery runs). An address is read with the white space at its ends
