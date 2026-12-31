@@ -310,10 +310,12 @@ path, a time, an object's address). mutmut's own table calls that a timeout, and
 as caught; but no test ran, so nothing caught the change. mutmut's timeouts have their own exit
 codes (36, and the signal that ends a change run too long as 24, -24 or 152). One such change may
 be the change's own doing, where it breaks pytest's start; a test that can't be started hides every
-change of every function it reaches. So a run that ends with 20 or more of them ends failed (exit
-4), after its summary: it names their functions, each with how many of its changes couldn't start,
-and what pytest says when it is given the tests of the first by the ids the first pass noted.
-Once the test is fixed, `--resume` runs those changes again: they have no outcome to carry.
+change of every function it reaches. Either way the change has no outcome, so a run that ends with
+any of them, one or more, ends failed (exit 4). It goes to its end first and keeps every outcome;
+then, after its summary, it names each such change by its function and mutmut's number for it
+(every change of a function, or which of them), and what pytest says when it is given the tests of
+the first function by the ids the first pass noted. Once the cause is fixed, `--resume` runs those
+changes again: they have no outcome to carry.
 
 ### The baseline
 
@@ -384,8 +386,8 @@ change's run.
 The trial fails unless every function's outcomes are exactly those, in two places:
 
 - **In the job**: `run`, given the trial's module, checks the counts itself and prints them,
-  planted and got. The planted changes that are not run are enough to end a run failed, so the
-  run must also have stopped on them and named `unstartable`.
+  planted and got. Any change that is not run ends a run failed, so the run must also have ended
+  failed on the planted ones and named `unstartable`.
 - **In the gathered record**: the workflow's `trial` job gathers the job's artifact as a
   hand-started run's is gathered (`gather`), into a folder of its own (`--records`), and
   `scripts/mutate.py trial DIR` holds the record's counts and its survivors, each with its line and

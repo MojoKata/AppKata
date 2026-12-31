@@ -20,8 +20,8 @@ tests that reached its function when it ran them once first. The run is stopped 
 (PSS) of memory, and a change's worker past --worker-limit GB of its own, that change counted
 killed. At the end, and with `summary`, it prints the outcomes by file and the survivors by
 function, and writes each survivor's change to survivors.txt. A change whose test run couldn't
-start (mutmut's exit 255: pytest refused its tests) is not run, never a timeout; a run with
-MANY_UNSTARTED of them or more ends failed (4), naming their functions and what pytest says.
+start (mutmut's exit 255: pytest refused its tests) is not run, never a timeout; a run with any
+such change ends failed (4), naming each by its function and what pytest says.
 
 `--resume DIR` goes on from an earlier run of the same modules (its `export` folder): mutmut runs
 only the changes it left without an outcome, such as a job out of time, and those whose test run
@@ -126,12 +126,12 @@ UNFIT = {
 # counts as caught; but no test ran, so nothing caught the change (issue #1072). mutmut's timeouts
 # have their own codes: 36, and the signal that ends a change run too long (SIGXCPU) as 24, -24 or 152.
 UNSTARTED = 255
-# A run with this many such changes ends failed (run's exit UNSTARTED_EXIT) and says which functions'
-# test runs couldn't start: a test that can't be started hides every change of every function it
-# reaches, hundreds at once, where a change that itself breaks pytest's start hides only itself. The
-# baseline of 2026-11-21 held both: 1 to 12 in an area, a few changes of a function each, and 124 and
-# 1,293 in two areas, every change of 3 and of 16 functions.
-MANY_UNSTARTED = 20
+# A run with any such change ends failed (run's exit UNSTARTED_EXIT), at its end, with every outcome
+# kept, and names each: a change with no outcome is never passed over as tried, one or a thousand.
+# A test that can't be started hides every change of every function it reaches, hundreds at once; a
+# change that itself breaks pytest's start hides only itself. The baseline of 2026-11-21 held both:
+# 1 to 12 in an area, a few changes of a function each, and 124 and 1,293 in two areas, every change
+# of 3 and of 16 functions.
 UNSTARTED_EXIT = 4
 
 # mutmut's exit codes as outcomes (mutmut.stats.status_by_exit_code, but UNSTARTED), the run's own
@@ -490,10 +490,10 @@ def run(args) -> int:
         print(f"{len(dropped)} tests left out, failing in the copy: {' '.join(dropped)}")
     summary(None)
     ended = 1 if stopped else rc
-    # Many changes whose test run couldn't start: the run stops here, failed, and says so, rather
+    # Any change whose test run couldn't start: the run ends here failed, and names each, rather
     # than end as a run whose changes were all tried (issue #1072).
     lost = unstarted(codes(MUTANTS))
-    if not stopped and sum(n for n, _ in lost.values()) >= MANY_UNSTARTED:
+    if not stopped and lost:
         print(unstarted_report(lost, why_unstarted(next(iter(lost)))))
         ended = UNSTARTED_EXIT
     return trial_ended(ended, bool(dropped)) if trial else ended
@@ -556,7 +556,7 @@ def trial_ended(ended: int, dropped: bool) -> int:
     faults = trial_faults(got, want)
     faults += [f"{rel}: a trial mutates its own module alone" for rel in by_file_codes if rel != TRIAL_MODULE]
     faults += ["a test was left out of the run: the trial's own test fails in the copy"] if dropped else []
-    planted_end = UNSTARTED_EXIT if totals(want)["not run"] >= MANY_UNSTARTED else 0
+    planted_end = UNSTARTED_EXIT if totals(want)["not run"] else 0
     if ended != planted_end:
         faults.append(f"the run ended {ended}; planted to end {planted_end}"
                       + (" (failed on the changes whose test run couldn't start)" if planted_end else ""))  # fmt: skip
@@ -809,33 +809,45 @@ def has_outcome(code: int | None) -> bool:
     return outcome(code) != "not run"
 
 
-def unstarted(by_file_codes: dict[str, dict[str, int | None]]) -> dict[str, tuple[int, int]]:
-    """The functions with changes whose test run couldn't start (UNSTARTED): for each, how many of
-    its changes, and of how many; the most first."""
-    lost: Counter = Counter()
+def unstarted(by_file_codes: dict[str, dict[str, int | None]]) -> dict[str, tuple[list[int], int]]:
+    """The functions with changes whose test run couldn't start (UNSTARTED): for each, those
+    changes by mutmut's numbers for them, and how many changes it has; the most first."""
+    lost: dict[str, list[int]] = defaultdict(list)
     of: Counter = Counter()
     for keys in by_file_codes.values():
         for name, code in keys.items():
-            fn = name.rsplit("__mutmut_", 1)[0]
+            fn, number = name.rsplit("__mutmut_", 1)
             of[fn] += 1
-            lost[fn] += code == UNSTARTED
-    return {fn: (n, of[fn]) for fn, n in sorted(lost.items(), key=lambda kv: (-kv[1], kv[0])) if n}
+            if code == UNSTARTED:
+                lost[fn].append(int(number))
+    return {fn: (sorted(ns), of[fn]) for fn, ns in sorted(lost.items(), key=lambda kv: (-len(kv[1]), kv[0]))}
 
 
-SHOWN_UNSTARTED = 12  # of the functions a run names as unstarted, the most
+def _spans(numbers: list[int]) -> str:
+    """Sorted numbers as their runs: 1, 2, 3, 7 is "1-3, 7"."""
+    runs: list[list[int]] = []
+    for n in numbers:
+        if runs and n == runs[-1][1] + 1:
+            runs[-1][1] = n
+        else:
+            runs.append([n, n])
+    return ", ".join(str(a) if a == b else f"{a}-{b}" for a, b in runs)
 
 
-def unstarted_report(lost: dict[str, tuple[int, int]], why: str) -> str:
-    """What a run that stops on its unstarted changes says: how many, in which functions, what pytest
-    says of the tests of the first (`why`), and what to do."""
-    total = sum(n for n, _ in lost.values())
-    lines = [f"\n{total} changes' test runs couldn't start (mutmut's exit {UNSTARTED}): they are not run, "
-             f"and none of them counts as caught. By function, of its changes:"]  # fmt: skip
-    lines += [f"  {n:5} of {of:5}  {fn}" for fn, (n, of) in list(lost.items())[:SHOWN_UNSTARTED]]
-    if len(lost) > SHOWN_UNSTARTED:
-        lines.append(f"  and {len(lost) - SHOWN_UNSTARTED} more functions")
-    lines += [why, "A function with every change unstarted has a test pytest can't start: fix the test, then run "
-                   "these changes again (--resume, or the workflow's `resume`, runs the changes not run)."]  # fmt: skip
+def unstarted_report(lost: dict[str, tuple[list[int], int]], why: str) -> str:
+    """What a run that ends failed on its unstarted changes says: how many, each by its function
+    and mutmut's number for it (`<function>__mutmut_<number>` is its name), what pytest says of the
+    tests of the first function (`why`), and what to do."""
+    total = sum(len(ns) for ns, _ in lost.values())
+    what = ("change's test run couldn't start", "it is not run, and doesn't count") if total == 1 else (
+        "changes' test runs couldn't start", "they are not run, and none of them counts")  # fmt: skip
+    lines = [f"\n{total} {what[0]} (mutmut's exit {UNSTARTED}): {what[1]} as caught. By function, of its changes:"]
+    for fn, (ns, of) in lost.items():
+        which = "every change" if len(ns) == of else ("change " if len(ns) == 1 else "changes ") + _spans(ns)
+        lines.append(f"  {len(ns):5} of {of:5}  {fn}: {which}")
+    lines += [why, "A function with every change unstarted has a test pytest can't start: fix the test. One with a "
+                   "few has changes that may themselves break pytest's start. Then run these changes again "
+                   "(--resume, or the workflow's `resume`, runs the changes not run)."]  # fmt: skip
     return "\n".join(lines)
 
 

@@ -33,8 +33,8 @@ def looping(n):
 
 def unstartable(a, b):
     """Not run: the one test that reaches it has an id pytest can't find again, so no run of its
-    changes' tests starts (mutmut's exit 255). More changes than a run lets pass, so the run ends
-    failed on them (MANY_UNSTARTED, scripts/mutate.py)."""
+    changes' tests starts (mutmut's exit 255). A run lets no such change pass, so the run ends
+    failed on them (UNSTARTED_EXIT, scripts/mutate.py)."""
     low = a - b  # 2: the value, the sign
     high = a + b  # 2
     span = high - low + 1  # 4: the value, each sign, the number
