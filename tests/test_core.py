@@ -634,7 +634,7 @@ def test_the_count_of_steps_is_of_the_lines_a_call_runs_and_stops_a_call_past_it
     assert _INSTALLED and all(os.path.isabs(folder) and folder.endswith(os.sep) for folder in _INSTALLED)
     assert pytest.__file__.startswith(_INSTALLED) and not difflib.__file__.startswith(_INSTALLED) and not assets.__file__.startswith(_INSTALLED)
     theirs, own = (compile("a = 1\n" * 50, os.path.join(folder, "module.py"), "exec")
-                   for folder in (os.path.join(_INSTALLED[0], "some_package"), os.path.join(ROOT, "src", "appkata_core")))
+                   for folder in (os.path.join(_INSTALLED[0], "some_package"), os.path.join(ROOT, "tests", "no-such-folder")))      # (not under src/ or scripts/: coverage.py would look for the file)
     (installed,), _ = _steps(lambda: exec(theirs), 1000)
     (ours,), _ = _steps(lambda: exec(own), 1000)
     assert installed <= 1 + SLACK and abs(ours - installed - 50) <= SLACK, (installed, ours)
