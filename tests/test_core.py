@@ -1968,6 +1968,40 @@ devices over your local network **without needing an internet connection**.
     assert "**" not in s
 
 
+# CR1 #283: a block of the README was judged by its first line and skipped whole, so a description written right
+# under its heading, with no blank line between, was lost, and the summary became whatever prose came next (the
+# install instructions). How it slipped past: the one README a test read had a blank line after every heading.
+# The class is a block judged by its first line. So each kind of line R3.4.1 skips opens a block here, with the
+# prose right under it.
+ABOUT = "MyApp is a small tool that renames photographs by their date."
+INSTALL = "Download the AppImage from the releases page and make it executable first."
+
+
+@pytest.mark.parametrize("opens", [
+    "# MyApp", "## MyApp ##", "#", "MyApp\n=====", "MyApp\n-----", "![logo](art/logo.png)", "[![CI](https://ci.example/badge.svg)](https://ci.example)",
+    '<p align="center">\n<img src="art/logo.png" width="120">\n</p>', "<h1>MyApp</h1>", '<div align="center"><img src="logo.png"></div>',
+    "# MyApp\n![logo](art/logo.png)\n[![CI](https://ci.example/badge.svg)](https://ci.example) ![v](https://img.shields.io/v.svg)",
+    "<!-- a comment -->\n# MyApp",
+], ids=["heading", "closed-heading", "empty-heading", "setext-heading", "setext-subheading", "image", "badge", "html-lines", "html-heading",
+        "html-image", "heading-image-badges", "comment-and-heading"])
+def test_the_prose_right_under_a_heading_an_image_or_html_is_the_summary(opens):
+    assert metadata.summary(f"{opens}\n{ABOUT}\n\n## Install\n\n{INSTALL}\n") == ABOUT
+    assert metadata.summary(f"{opens}\n\n{ABOUT}\n\n## Install\n\n{INSTALL}\n") == ABOUT            # as with a blank line between
+    assert metadata.summary(f"{opens}\n", "the fallback") == "the fallback"                          # and nothing under it is no summary
+
+
+def test_what_isnt_prose_is_still_no_summary():
+    import reqdocs
+    for block in ("- one of a list of features that the tool has\n- another one", "> a quotation of some length from somewhere else",
+                  "| a | table |\n|---|---|\n| of some | length here |", "1. the first step of the installation",
+                  '<p align="center">A tagline inside a paragraph element of its own</p>',
+                  "[Docs](https://x) · [Install](https://y) · [Chat](https://z)", "# MyApp\n- a list right under the heading, of features"):
+        assert metadata.summary(f"{block}\n\n{ABOUT}\n") == ABOUT, block
+    said = " ".join(reqdocs.item("R3.4.1").split())
+    assert "A heading, an image or an HTML-only line that opens a paragraph is passed over, and the prose under it counts" in said
+    assert "If there isn't one, the summary is the metainfo's summary (R3.2.1), then the forge's project description." in said
+
+
 def test_icon_and_images():
     paths = ["assets/img/logo-32.png", "assets/img/logo-512.png", "assets/img/logo.svg", "test/fixtures/icon.png",
              "docs/screenshot-main.png", "linux/data/org.app.metainfo.xml", "assets/icons/tray-symbolic.svg"]

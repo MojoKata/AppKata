@@ -29,8 +29,22 @@ def _may_be_an_image(url: str) -> bool:
     return bool(RASTER.search(plain)) or not _HAS_EXTENSION.search(plain.split("?")[0].rstrip("/").rsplit("/", 1)[-1])
 
 
+_LINKED_IMAGE = re.compile(r"\[\s*!\[[^\]]*\]\([^)]*\)\s*\]\([^)]*\)")
+
+
+def _opens_no_prose(line: str) -> bool:
+    """Whether a line is one R3.4.1 skips by itself: a heading, images alone (badges among them),
+    or HTML tags alone."""
+    if re.match(r"^#{1,6}(\s|$)", line) or re.fullmatch(r"(<[^>]*>\s*)+|<h[1-6]\b[^>]*>.*</h[1-6]>", line, re.I):
+        return True
+    return bool(IMG_MD.search(line)) and not IMG_MD.sub("", _LINKED_IMAGE.sub("", line)).strip()
+
+
 def summary(markdown: str, fallback: str = "") -> str:
-    """The README's first prose paragraph (R3.4.1)."""
+    """The README's first prose paragraph (R3.4.1). A block is judged by what is left of it once
+    the heading, image and HTML-only lines it opens with are passed over: it was judged by its
+    first line and skipped whole, so a description right under its heading, with no blank line
+    between, was lost (CR1 #283)."""
     text = re.sub(r"<!--.*?-->", "", markdown or "", flags=re.S)
     text = re.sub(r"```.*?```", "", text, flags=re.S)
     paras, cur = [], []
@@ -43,6 +57,13 @@ def summary(markdown: str, fallback: str = "") -> str:
         paras.append(cur)
     for p in paras:
         p = [l for l in p if not re.match(r"^\[[^\]]+\]:\s*\S", l)]       # link reference definitions
+        while p:
+            if len(p) > 1 and re.match(r"^(=+|-+)$", p[1]) and not _opens_no_prose(p[0]):       # a heading by the line under it
+                p = p[2:]
+            elif _opens_no_prose(p[0]):
+                p = p[1:]
+            else:
+                break
         if not p:
             continue
         first = p[0]

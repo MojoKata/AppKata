@@ -98,5 +98,7 @@ R3.4. **README.**
 - Raw HTML is reduced to a safe subset; scripts, iframes and forms are removed.
 
 R3.4.1. The **summary** is the README's first prose paragraph. Headings, badge-only lines,
-images and HTML-only blocks are skipped. If there isn't one, the summary is the forge's
-project description.
+images and HTML-only blocks are skipped. A heading, an image or an HTML-only line that opens a
+paragraph is passed over, and the prose under it counts: a description may follow its heading
+with no blank line between. If there isn't one, the summary is the metainfo's summary (R3.2.1),
+then the forge's project description.
