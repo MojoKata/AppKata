@@ -94,15 +94,20 @@ def test_every_code_has_its_words_in_the_one_table_and_the_table_holds_nothing_n
     # (why a Source didn't take its project's new URL, R2.10.1: an action's message, whole, with the address it names)
     # (and why Add trust added none, R7.6.2)
     moves = {**_constants(sync, "source-url-"), **_constants(sync, "trust-add-")}
-    assert len(moves) == 4 and all(wording.MESSAGES.names(code) <= {"url"} for code in moves.values())
+    assert len(moves) == 5 and all(wording.MESSAGES.names(code) <= {"url"} for code in moves.values())
     assert [wording.say(code, url="https://github.com/acme/widget") for code in sorted(moves.values())] == [
         "Source URL not updated: the app at https://github.com/acme/widget is installed too (uninstall one of them)",
         "Source URL not updated: built in",
         "Source URL not updated: https://github.com/acme/widget is a Source already (remove this one)",
+        "Trust not added: added already",
         "Trust not added: address not checked (press Check)"]
+    # (that an app is taken by an uninstall or an install, which every action on it asks first: its name, then what runs)
+    taken = _constants(wording, "app-taken-")
+    assert taken == {"APP_UNINSTALLING": "app-taken-uninstalling", "APP_INSTALLING": "app-taken-installing"}
+    assert all(wording.MESSAGES.names(code) == {"name"} for code in taken.values())
     # each code a module names has its template, and the table has no other but the labels
-    assert sorted(table) == sorted([*said.values(), *labels, *lines.values(), *moves.values()]) and wording.MESSAGES.codes() == sorted(table)
-    assert all(re.fullmatch(r"(address|link|label|app-log|source-url|trust-add)(-[a-z]+)+", code) for code in table)
+    assert sorted(table) == sorted([*said.values(), *labels, *lines.values(), *moves.values(), *taken.values()]) and wording.MESSAGES.codes() == sorted(table)
+    assert all(re.fullmatch(r"(address|link|label|app-log|app-taken|source-url|trust-add)(-[a-z]+)+", code) for code in table)
     # a label is its words alone, and a fault's text is its label, given as a value, and then the fault's own words
     for code, words in labels.items():
         assert wording.MESSAGES.names(code) == set() and wording.say(code) == words == table[code]
@@ -113,7 +118,7 @@ def test_every_code_has_its_words_in_the_one_table_and_the_table_holds_nothing_n
     assert len({wording.say(code, label="X") for code in said.values() if code.startswith("link-")}) == 8
     # the order a value's faults are told in is the table's
     assert wording.codes("address-")[:2] == ("address-required", "address-no-form") and wording.codes("link-")[0] == "link-required"
-    assert wording.codes("address-") + wording.codes("link-") + wording.codes("label-") == tuple(c for c in table if c not in labels and c not in lines.values() and c not in moves.values()) + tuple(labels)
+    assert wording.codes("address-") + wording.codes("link-") + wording.codes("label-") == tuple(c for c in table if c not in labels and c not in lines.values() and c not in moves.values() and c not in taken.values()) + tuple(labels)
     # each fault a line, after its label by its code, and never only the first
     assert wording.faults(wording.TRUST_ADDRESS, ["address-required"]) == "Trust address is required"
     assert wording.faults(wording.ADDRESS, ["address-space", "address-query"]) == 'Address must have no space\nAddress must have no "?"'

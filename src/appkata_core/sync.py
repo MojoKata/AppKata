@@ -275,6 +275,7 @@ URL_BOTH_INSTALLED = "source-url-both-installed"
 
 # Why Add trust added nothing: the address it was given was never Checked, or its Check is gone
 TRUST_NOT_CHECKED = "trust-add-not-checked"
+TRUST_ALREADY_ADDED = "trust-add-already-added"         # ...or it is a Trust already
 
 
 class SourceNotMoved(ValueError):

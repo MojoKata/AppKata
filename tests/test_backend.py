@@ -6468,8 +6468,6 @@ def _toasts_written_in(src):
 
 _TOASTS = [
     ("_install_self", 'AppKata not installed: {}'),
-    ("_taken", '{} is being uninstalled.'),
-    ("_taken", '{} has an install running or waiting: cancel it, or wait for it to end.'),
     ("quitConfirmed", 'Restarting as soon as {} has finished.'),
     ("_restart_self", 'Update starting: the app closes while it installs, and opens again.'),
     ("_restart_self", 'Restart failed: new version not found'),
@@ -6509,7 +6507,6 @@ _TOASTS = [
     ("setSourceSettings", 'Not saved: {}.'),
     ("removeSource", 'Source not removed: built in'),
     ("removeSource", '{} uninstalled.{}'),
-    ("addTrustScored", 'That Trust is already added.'),
     ("removeTrust", '{} removed.{}'),
     ("setSandbox", "That sandbox choice can't be applied: {}."),
     ("setSandbox", 'Not shared: {}. No app is ever given these folders.'),
@@ -6529,7 +6526,7 @@ _TOASTS = [
     ("showAppLog", 'App log not opened: {}'),
 ]
 # ...and how many each function says with a text made elsewhere
-_TOASTS_MADE_ELSEWHERE = {"_say_cancelled": 1, "_say": 1, "_say_stopped": 1, "_say_setup_end": 3, "_tell": 1, "adopt": 1, "_install": 1, "_uninstall": 1, "openApp": 1, "_open_link": 1, "setPinned": 1, "addSourceWith": 1, "removeSource": 1, "updateSourceUrl": 2, "addTrustScored": 1, "_tell_sandboxed": 1, "openFolder": 1, "importFrom": 1}
+_TOASTS_MADE_ELSEWHERE = {"_say_cancelled": 1, "_taken": 2, "_say": 1, "_say_stopped": 1, "_say_setup_end": 3, "_tell": 1, "adopt": 1, "_install": 1, "_uninstall": 1, "openApp": 1, "_open_link": 1, "setPinned": 1, "addSourceWith": 1, "removeSource": 1, "updateSourceUrl": 2, "addTrustScored": 2, "_tell_sandboxed": 1, "openFolder": 1, "importFrom": 1}
 
 
 def test_every_toast_the_backend_writes_is_held_to_its_words():
@@ -6713,6 +6710,28 @@ def test_no_text_of_the_code_names_the_app_but_where_it_is_kept():
     assert "and the app never named as the speaker" in " ".join(reqdocs.item("R5.5.2").split())
 
 
+# PR #1096's review, P1-14: R5.5.2's sentence says why Add trust added none and why a Source didn't take its new
+# URL are made from codes, and three of those messages were written where they were said: "That Trust is already
+# added." and the two an app that is taken says (Update URL asks it of both addresses). How it slipped past: the
+# test beside the sentence looked at the table's prefixes, which a message written in place doesn't change. The
+# class is a sentence about every message of a kind held by the ones that were coded: this reads the functions
+# the sentence names and holds every toast they say to the table.
+def test_every_message_add_trust_and_update_url_say_is_made_from_a_code():
+    from appkata_core import sync, wording
+    here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    with open(os.path.join(here, "src", "appkata", "backend.py"), encoding="utf-8") as f:
+        tree = ast.parse(f.read())
+    said = {}
+    for f in (n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name in ("addTrustScored", "updateSourceUrl", "_taken")):
+        for call in (n for n in ast.walk(f) if isinstance(n, ast.Call) and ast.unparse(n.func) in ("self._toast.emit", "self.toast.emit", "self._tell", "self._say")):
+            said.setdefault(f.name, []).append(ast.unparse(call.args[-1]))
+    assert {name: len(texts) for name, texts in said.items()} == {"addTrustScored": 2, "updateSourceUrl": 2, "_taken": 2}
+    assert all(text.startswith("wording.say(") for texts in said.values() for text in texts), said
+    assert wording.say(sync.TRUST_ALREADY_ADDED) == "Trust not added: added already"
+    assert wording.say(wording.APP_UNINSTALLING, name="Demo") == "Demo is being uninstalled."
+    assert wording.say(wording.APP_INSTALLING, name="{x} <b>'Demo'") == "{x} <b>'Demo' has an install running or waiting: cancel it, or wait for it to end."
+
+
 # The rule for a message is the owner's shared one since agents#49 ("Messages an app shows", agents/CLAUDE.md), and by
 # that file's "Rules that belong here" a project's own copy of a rule goes once its pin includes it. R5.5.2 held the
 # copy: the reason, the action's form with examples in an older one ("... missing. Update again", where the rule has
@@ -6731,7 +6750,8 @@ def test_r5_5_2_cites_the_shared_rules_for_a_message_and_keeps_only_what_is_appk
     # far: the rest is a gap, cited where the claim is made, so the requirement says no more than is built (the
     # owner's decision of Dec 30). When the gap closes, the sentence goes, and this line with it.
     assert ("Only the faults of a Trust's address (R7.6.1) and of a link (R1.3), the App log's line for its level (R14.6.3), "
-            "why a Source didn't take its project's new URL (R2.10), and why Add trust added none (R7.6.2), are made from codes; "
+            "why a Source didn't take its project's new URL (R2.10), why Add trust added none (R7.6.2), and that an app has an "
+            "install or an uninstall running, are made from codes; "
             "every other message is a gap, "
             "[G#1071](https://github.com/MojoKata/AppKata/issues/1071).") in r
     from appkata_core import wording
@@ -7953,7 +7973,7 @@ def test_a_check_another_takes_the_place_of_is_dropped_and_the_one_added_leaves_
     be.previewTrust(TRUST)
     assert wait(lambda: len(checks.shown) == 3) and len(checks.left()) == 1
     be.addTrustScored(TRUST, 4)
-    assert toasts == [("error", "That Trust is already added.")] and checks.left() == [] and be._previews == {}
+    assert toasts == [("error", "Trust not added: added already")] and checks.left() == [] and be._previews == {}
     assert os.path.isdir(os.path.join(clone, ".git"))        # the Trust's own clone is as it was
 
 

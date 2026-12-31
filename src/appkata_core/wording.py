@@ -11,7 +11,8 @@ What a template makes is text, never markup: a QML `Text` that shows it sets `te
 
 Here are the messages that have codes: each fault of a Trust's address (R7.6.1, `gitsig.address_faults`) and of a
 link's text (R1.3, `desktop.link_faults`), the labels they are told after, and the App log's line of the level it
-keeps (R14.6, `applog.set_level`)."""
+keeps (R14.6, `applog.set_level`), why a Source didn't take its project's new URL (R2.10.1) and why Add trust added
+none (R7.6.2), and that an app is taken by an install or an uninstall (`Backend._taken`)."""
 
 from __future__ import annotations
 
@@ -25,6 +26,12 @@ from .messages import Messages
 ADDRESS = "label-address"                   # under Add trust's field
 TRUST_ADDRESS = "label-trust-address"       # apart from the field: a Trust's problem (R10.8), an import's (R11.2)
 LINK_ADDRESS = "label-link-address"         # a link has no field: where it was clicked (R1.3)
+
+# What an action that installs, uninstalls, removes or moves something of an app says where the app is taken by
+# another: its uninstall runs, or an install of it runs or waits (Backend._taken). Among them Update URL
+# (R2.10.1), for the Source and for the address it would move to.
+APP_UNINSTALLING = "app-taken-uninstalling"
+APP_INSTALLING = "app-taken-installing"
 
 # Each fault says what a correct value is or has ("must ..."), never what this one is over or lacks, and a value
 # that is missing says that alone. A value's faults are here in the order they are told (`codes`): for an
@@ -80,8 +87,13 @@ TABLE = {
     "source-url-taken": "Source URL not updated: {url} is a Source already (remove this one)",
     "source-url-both-installed": "Source URL not updated: the app at {url} is installed too (uninstall one of them)",
 
-    # (Add trust, R7.6.2: the address handed over is one no Check previewed)
+    # (Add trust, R7.6.2: the address handed over is one no Check previewed, or is a Trust already)
     "trust-add-not-checked": "Trust not added: address not checked (press Check)",
+    "trust-add-already-added": "Trust not added: added already",
+
+    # (an app that another action has: its name, then what runs)
+    APP_UNINSTALLING: "{name} is being uninstalled.",
+    APP_INSTALLING: "{name} has an install running or waiting: cancel it, or wait for it to end.",
 
     # (a line of the App log, which names a level as Settings' control does)
     "app-log-level": "App log level: {level, select, debug {Debug} other {Info}}",

@@ -539,14 +539,15 @@ class Backend(QObject):
         app's buttons; an uninstall was in no list an app's actions read, so a second Uninstall ran a
         second uninstaller beside the first, and an Install went ahead under it (CR1, #862).
         `say_install`: an install asking about an install says nothing, as it never did."""
+        from appkata_core import wording
         a = self._app(url)
         name = a["name"] if a else "The app"
         if url in self._uninstalling:
-            self._toast.emit("info", f"{name} is being uninstalled.")
+            self._toast.emit("info", wording.say(wording.APP_UNINSTALLING, name=name))
             return True
         if url in self._busy:
             if say_install:
-                self._toast.emit("info", f"{name} has an install running or waiting: cancel it, or wait for it to end.")
+                self._toast.emit("info", wording.say(wording.APP_INSTALLING, name=name))
             return True
         return False
 
@@ -2939,7 +2940,7 @@ class Backend(QObject):
             return
         if self.db.one("SELECT 1 FROM trusts WHERE url=?", (p.url,)):
             sync.drop_preview(p)
-            self._toast.emit("error", "That Trust is already added.")
+            self._toast.emit("error", wording.say(sync.TRUST_ALREADY_ADDED))
             return
         tid = sync.add_trust(self.db, p)
         self.db.x("UPDATE trusts SET score=? WHERE id=?", (max(1, min(5, int(score))), tid))
