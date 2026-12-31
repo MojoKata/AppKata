@@ -4333,6 +4333,41 @@ def test_a_metainfo_whose_name_is_a_placeholder_leaves_the_forges_name(tmp_path,
     assert rows(db)[w.source]["name"] == "widget" and rows(db)[w.source]["summary"] == SUMMARY
 
 
+@pytest.mark.parametrize("held", ["@NAME@", "{{ name }}"])
+def test_a_template_metainfo_gives_no_name_summary_or_id_and_a_stored_id_goes_with_it(tmp_path, monkeypatch, held):
+    """CR1 #291: a template's placeholders were stored as the app's name and its AppStream ID, and an ID
+    was never cleared once stored. The rest of the template still counts: its icon and screenshot."""
+    w = widget("github")
+    db, _ = sync_of(tmp_path, monkeypatch, w)
+    assert db.one("SELECT appstream_id FROM app_meta WHERE url=?", (w.source,))["appstream_id"] == "org.acme.widget"
+    template = WIDGET_METAINFO.replace("org.acme.widget", held).replace("Widget Pro", held).replace("From the metainfo", held)
+    db, _ = sync_of(tmp_path, monkeypatch, w, {**w.routes, w.raw + "data/org.acme.widget.metainfo.xml": template.encode(), w.raw + "README.md": b""}, db=db)
+    app = rows(db)[w.source]
+    assert (app["error_code"], app["name"], app["summary"]) == (None, "widget", DESCRIPTION)          # the forge's own, for both
+    assert kept(tmp_path, app, "icon") == picture(w.icons[0]) and kept(tmp_path, app, "hero") == picture(w.heroes[0])
+    assert db.one("SELECT * FROM app_meta WHERE url=?", (w.source,)) is None
+
+
+def test_a_metainfo_that_cant_be_fetched_leaves_the_id_an_earlier_sync_read(tmp_path, monkeypatch):
+    w = widget("forgejo")
+    db, _ = sync_of(tmp_path, monkeypatch, w)
+    db, asked = sync_of(tmp_path, monkeypatch, w, {**w.routes, w.raw + "data/org.acme.widget.metainfo.xml": _status(503)}, db=db)
+    assert rows(db)[w.source]["error_code"] is None and w.raw + "data/org.acme.widget.metainfo.xml" in asked
+    assert db.one("SELECT appstream_id FROM app_meta WHERE url=?", (w.source,))["appstream_id"] == "org.acme.widget"
+    # ...and one that is gone from the repository takes it away
+    gone = widget("forgejo", paths=[p for p in WIDGET_PATHS if not p.endswith(".metainfo.xml")])
+    db, _ = sync_of(tmp_path, monkeypatch, gone, db=db)
+    assert db.one("SELECT * FROM app_meta WHERE url=?", (w.source,)) is None
+
+
+def test_a_sync_reads_the_finished_metainfo_where_a_template_is_there_too(tmp_path, monkeypatch):
+    w = widget("gitlab", paths=["a/org.acme.widget.metainfo.xml.in"] + WIDGET_PATHS)
+    w.routes[w.raw + "a/org.acme.widget.metainfo.xml.in"] = b"<component><id>@APP_ID@</id><name>@NAME@</name></component>"
+    db, asked = sync_of(tmp_path, monkeypatch, w)
+    assert rows(db)[w.source]["name"] == "Widget Pro" and w.raw + "a/org.acme.widget.metainfo.xml.in" not in asked
+    assert db.one("SELECT appstream_id FROM app_meta WHERE url=?", (w.source,))["appstream_id"] == "org.acme.widget"
+
+
 # ---- the project's own manifest (R2.7; CR1 #271: nothing read it. tests/test_core.py has what the file may say and where it is used)
 WIDGET_MANIFEST = r"""name = "Widget Studio"
 icon = "data/widget.png"

@@ -109,13 +109,14 @@ def sync_app(db: DB, http: Http, url: str, root: str | None = None) -> None:
         icon = os.path.join(root or data_dir(), old["icon"]) if old.get("icon") else ""
         hero = ""
         meta_info: dict = {}
+        unread = False          # a metainfo file that is there and couldn't be fetched: what it says isn't known
         for mp in metadata.metainfo_paths(paths)[:2]:
             try:
                 meta_info = metadata.parse_metainfo(f.raw(mp, info.default_branch).decode("utf-8", "replace"))
                 if meta_info:
                     break
             except SourceError:
-                pass
+                unread = True
         # The project's own manifest (R2.7), from the tree's root: what it declares comes before
         # what is worked out below. One that can't be fetched or read is no manifest. Its images
         # are files of the repository, and only ones the tree lists.
@@ -154,7 +155,7 @@ def sync_app(db: DB, http: Http, url: str, root: str | None = None) -> None:
         # written as one: in the lists, and in the app-menu entry (CR1.3-7).
         summary = one_line(metadata.summary(readme, meta_info.get("summary") or info.description))
         meta_name = one_line(meta_info.get("name") or "")
-        name = one_line(declared.get("name") or "") or (meta_name if meta_name and "@@" not in meta_name else one_line(info.name))
+        name = one_line(declared.get("name") or "") or meta_name or one_line(info.name)
         with db.tx():
             db.x("""INSERT OR REPLACE INTO apps(url, name, description, summary, readme, raw_base, icon, hero, forge,
                     host, repo, releases, archived, fetched_at, error, error_code, error_extra)
@@ -165,14 +166,19 @@ def sync_app(db: DB, http: Http, url: str, root: str | None = None) -> None:
                   int(info.archived), now()))
             if src and not src.get("forge"):
                 db.x("UPDATE sources SET forge=? WHERE url=?", (kind, url))
-            if meta_info.get("id"):          # links a Flatpak or package by its AppStream ID (R16.1.3)
-                db.x("""INSERT INTO app_meta(url, appstream_id) VALUES(?,?)
-                        ON CONFLICT(url) DO UPDATE SET appstream_id=excluded.appstream_id""", (url, meta_info["id"]))
-            # what the manifest declares for the file choice, the install and a foreign install's
-            # match (R4.2, R4.2.1, R4.5), as this Sync read it: one that is gone declares nothing
+            # The AppStream ID links a Flatpak or package (R16.1.3), and the manifest declares what
+            # the file choice, the install and a foreign install's match read (R4.2, R4.2.1, R4.5):
+            # each as this Sync read it. An ID the metainfo no longer gives, or a manifest that is
+            # gone, is kept no longer: a stored ID was never cleared (CR1 #291). Only a metainfo
+            # that couldn't be fetched leaves the ID an earlier Sync read.
+            appstream_id = meta_info.get("id") or ""
+            if not appstream_id and unread:
+                appstream_id = (db.one("SELECT appstream_id FROM app_meta WHERE url=?", (url,)) or {}).get("appstream_id") or ""
             kept = json.dumps(declared, sort_keys=True) if declared else ""
-            if kept or db.one("SELECT 1 FROM app_meta WHERE url=?", (url,)):
-                db.x("INSERT INTO app_meta(url, manifest) VALUES(?,?) ON CONFLICT(url) DO UPDATE SET manifest=excluded.manifest", (url, kept))
+            if appstream_id or kept:
+                db.x("INSERT OR REPLACE INTO app_meta(url, appstream_id, manifest) VALUES(?,?,?)", (url, appstream_id, kept))
+            else:
+                db.x("DELETE FROM app_meta WHERE url=?", (url,))
     except SourceError as e:
         log.warning("%s: %s (%s)", url, e, e.code)
         _failed(db, url, repo, str(e), e.code, dict(e.extra))

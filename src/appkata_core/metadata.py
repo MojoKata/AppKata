@@ -173,11 +173,21 @@ def hero_candidates(paths: list[str]) -> list[str]:
 
 
 def metainfo_paths(paths: list[str]) -> list[str]:
-    return [p for p in paths if re.search(r"\.(metainfo|appdata)\.xml(\.in)?$", p, re.I) and not SKIP_PATHS.search(p)]
+    """The repository's AppStream metainfo files, a finished one before a template (`.in`) the build
+    fills in: a Sync reads the first of them that can be read (R3.2), and a template says less."""
+    found = [p for p in paths if re.search(r"\.(metainfo|appdata)\.xml(\.in)?$", p, re.I) and not SKIP_PATHS.search(p)]
+    return sorted(found, key=lambda p: p.lower().endswith(".in"))
+
+
+# What a build fills in, in a template: @NAME@ (meson, CMake, autotools) and {{ name }}. A value
+# that still holds one is no value: `<id>@app-id@</id>` was stored as the app's AppStream ID, which
+# then matched no Flatpak or package, and `<name>@NAME@</name>` became the app's name (CR1 #291).
+PLACEHOLDER = re.compile(r"@[A-Za-z_][A-Za-z0-9_.-]*@|\{\{[^{}]*\}\}")
 
 
 def parse_metainfo(xml: str) -> dict:
-    """name, summary, icon (remote URL), screenshot URL and id from AppStream metainfo."""
+    """name, summary, icon (remote URL), screenshot URL and id from AppStream metainfo. A name, a
+    summary or an id that still holds a template's placeholder is "", as one that isn't there."""
     out: dict = {}
     try:
         root = ET.fromstring(re.sub(r"<\?xml[^>]*\?>", "", xml, count=1).strip())
@@ -186,7 +196,8 @@ def parse_metainfo(xml: str) -> dict:
     def first(tag):      # the component's own element, not <developer><name> and the like
         for el in root.findall(tag):
             if not el.attrib.get("{http://www.w3.org/XML/1998/namespace}lang"):
-                return (el.text or "").strip()
+                text = (el.text or "").strip()
+                return "" if PLACEHOLDER.search(text) else text         # a template's value, not filled in yet
         return ""
     out["id"] = first("id")
     out["name"] = first("name")

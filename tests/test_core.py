@@ -1990,6 +1990,33 @@ def test_metainfo():
     assert m["name"] == "LocalSend" and m["summary"] == "Share files" and m["screenshot"] == "https://e.com/s1.png"
 
 
+# CR1 #291: a metainfo template (`.metainfo.xml.in`) was read like a finished file, and its
+# placeholders stored: `@NAME@` as the app's name, `@app-id@` as its AppStream ID, which then links
+# no Flatpak or package (R16.1.3). The guard that was there looked for "@@", which no build system
+# writes, and only in the name. How it slipped past: the one test of a placeholder used "@@APP_NAME@@",
+# the form the guard was written for. The class is a value taken from a file that is another
+# program's input. So every form a build fills in is tried on every value a Sync keeps.
+@pytest.mark.parametrize("held", ["@NAME@", "@app-id@", "@APP_ID@", "@PROJECT_NAME@", "@@APP_NAME@@", "{{ name }}", "{{app.id}}",
+                                  "org.acme.@APP@", "Widget @VERSION@", "@a.b_c-d@", "{{}}"])
+def test_a_templates_placeholder_is_no_name_summary_or_id(held):
+    for tag in ("id", "name", "summary"):
+        others = {"id": "org.acme.Widget", "name": "Widget", "summary": "Boxes for your files", tag: held}
+        xml = "<component>" + "".join(f"<{t}>{v}</{t}>" for t, v in others.items()) + f'<{tag} xml:lang="de">Übersetzt</{tag}></component>'
+        assert metadata.parse_metainfo(xml) == {**others, tag: ""}, (tag, held)
+
+
+def test_a_value_that_only_looks_like_a_placeholder_is_kept():
+    for value in ("Chat with @alice and @bob", "user@example.org", "a@b", "@", "@@", "{ name }", "{{ unclosed", "50% @ 20 fps", "@ @"):
+        assert metadata.parse_metainfo(f"<component><name>{value}</name></component>")["name"] == value, value
+
+
+def test_a_finished_metainfo_is_read_before_a_template():
+    paths = ["data/org.acme.Widget.metainfo.xml.in", "data/org.acme.Widget.appdata.xml.IN", "build/org.acme.Widget.metainfo.xml",
+             "data/widget.appdata.xml", "tests/data/x.metainfo.xml", "README.md"]
+    assert metadata.metainfo_paths(paths) == ["build/org.acme.Widget.metainfo.xml", "data/widget.appdata.xml",
+                                              "data/org.acme.Widget.metainfo.xml.in", "data/org.acme.Widget.appdata.xml.IN"]
+
+
 # ---------------------------------------------------------------- AppKata.md (R10)
 SAMPLE = """# Mara's FOSS picks
 
