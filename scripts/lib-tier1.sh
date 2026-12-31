@@ -18,7 +18,8 @@
 # 1001, nobody's. OpenSSH looks its user up before anything else and stops where there is none ("No
 # user exists for uid 1001"), so no test could run the real ssh or ssh-keygen in CI (#1057's
 # review, P5-1). The entry is the same wherever tier 1 runs: the name `tier1`, in place of any the
-# image has for the uid, no real name, and the home the run is given (HOME, /tmp/home).
+# image has for the uid, no real name, and the home the run is given (HOME, /tmp/home). Its group
+# has an entry too, in the group database the scripts mount over the container's /etc/group.
 tier1_setup() {
     . "$1/packaging/versions.env"
     PYT=$(sh "$1/scripts/python-standalone.sh")
@@ -57,14 +58,28 @@ RUN printf "<?xml version=\"1.0\"?><!DOCTYPE fontconfig SYSTEM \"fonts.dtd\"><fo
 # tier1_user HERE -- after tier1_setup: the user database of a run's container (above), which is
 # the image's own with one line for the user the container runs as, in place of any line the image
 # has for that uid or that name. Sets PASSWD, the file, for `-v "$PASSWD:/etc/passwd:ro"`.
+#
+# And the group database likewise, for the group the container runs as (the gid that started it):
+# the image's own with one line for it, named `tier1` and with no members listed, in place of any
+# line the image has for that gid or that name. Sets GROUP, for `-v "$GROUP:/etc/group:ro"`. The
+# user's entry names that gid as its group, and every user of every system AppKata runs on has a
+# group with an entry; the container's had a number that `id`, `ls -l` and Python's `grp` found
+# no name for (the owner's decision of Dec 30, the walk thru's item 17).
 tier1_user() {
     PASSWD="$1/build/tier1.passwd"
+    GROUP="$1/build/tier1.group"
     _pw=$(docker run --rm "$IMG" cat /etc/passwd) && [ -n "$_pw" ] || { echo "tier1: $IMG's /etc/passwd can't be read" >&2; return 1; }
+    _gr=$(docker run --rm "$IMG" cat /etc/group) && [ -n "$_gr" ] || { echo "tier1: $IMG's /etc/group can't be read" >&2; return 1; }
     mkdir -p "$1/build"
     # written beside the file, then moved over it: a run under way keeps the one it was started with
     {
         printf '%s\n' "$_pw" | awk -F: -v uid="$(id -u)" '$3 != uid && $1 != "tier1"'
         echo "tier1:x:$(id -u):$(id -g)::/tmp/home:/bin/sh"
     } > "$PASSWD.$$"
+    {
+        printf '%s\n' "$_gr" | awk -F: -v gid="$(id -g)" '$3 != gid && $1 != "tier1"'
+        echo "tier1:x:$(id -g):"
+    } > "$GROUP.$$"
     mv "$PASSWD.$$" "$PASSWD"
+    mv "$GROUP.$$" "$GROUP"
 }

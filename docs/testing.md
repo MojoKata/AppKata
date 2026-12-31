@@ -26,7 +26,10 @@ every user AppKata has (`scripts/lib-tier1.sh`, for `scripts/test-tier1.sh` and
 `scripts/test-mutate.sh`): a runtime folder (`/run/user/<uid>`, where gpg keeps a home's sockets,
 below), and an entry in the user database, the same wherever tier 1 runs (the name `tier1`, and
 the home the run is given). Without the entry OpenSSH doesn't start ("No user exists for uid
-1001", on CI's runner), and no test could run the real `ssh` or `ssh-keygen` there.
+1001", on CI's runner), and no test could run the real `ssh` or `ssh-keygen` there. Its group
+has an entry in the group database too, by the same name: the container runs as the gid that
+started it, which the image may have no group for either, and every user AppKata has is in a
+group that has a name.
 
 ### What each run may skip
 

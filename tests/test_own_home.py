@@ -725,6 +725,11 @@ def test_gpg_works_in_a_home_longer_than_a_sockets_name_wherever_a_tier_runs(tmp
 # folder, now the entry. Held three ways: the file the setup writes, with docker stood in for, for a uid the image
 # knows and one it doesn't; what the two runs' containers are given; and, in tier 1 itself, who the user is there
 # and that OpenSSH starts.
+#
+# The owner's decision of Dec 30 (the walk thru's item 17): the user's group had no entry, since OpenSSH asks for
+# none and nothing had failed for it, so the container's user was in a group with a number and no name. The same
+# class once more, closed before something fails for it: the group database is the image's with one line for the
+# container's gid, made, mounted and held the same three ways.
 @pytest.mark.skipif(os.name == "nt", reason="tier 1 runs on Linux")
 @pytest.mark.parametrize("known", [False, True], ids=["a uid the image has no user for", "a uid the image has a user for"])
 def test_tier_1s_user_database_is_the_images_with_one_entry_for_the_user_its_container_runs_as(tmp_path, known):
@@ -733,35 +738,45 @@ def test_tier_1s_user_database_is_the_images_with_one_entry_for_the_user_its_con
     # the image's: its own users, one of them with the name the run's user is given, and in one case one with its uid
     images = [others[0], f"tier1:x:{uid + 3}:{gid}::/home/tier1:/bin/sh", *([f"ubuntu:x:{uid}:{gid}:Ubuntu:/home/ubuntu:/bin/bash"] if known else []), others[1]]
     (tmp_path / "image").write_text("".join(line + "\n" for line in images))
+    # ...and its groups: one with the name the run's group is given, and in one case one with its gid
+    other_groups = [f"root:x:{gid + 1}:", f"nogroup:x:{gid + 2}:"]
+    groups = [other_groups[0], f"tier1:x:{gid + 3}:someone", *([f"ubuntu:x:{gid}:"] if known else []), other_groups[1]]
+    (tmp_path / "image-groups").write_text("".join(line + "\n" for line in groups))
     (tmp_path / "bin").mkdir()
-    (tmp_path / "bin" / "docker").write_text('#!/bin/sh\nprintf \'%s\\n\' "$*" >> "$ASKED"\ncase $ANSWERS in fails) exit 1 ;; nothing) exit 0 ;; esac\ncat "$IMAGE"\n')
+    (tmp_path / "bin" / "docker").write_text('#!/bin/sh\nprintf \'%s\\n\' "$*" >> "$ASKED"\ncase $ANSWERS in fails) exit 1 ;; nothing) exit 0 ;; esac\n'
+                                             'case "$*" in */etc/group) [ "$ANSWERS" != no-groups ] || exit 1; cat "$IMAGE-groups" ;; *) cat "$IMAGE" ;; esac\n')
     (tmp_path / "bin" / "docker").chmod(0o755)
 
     def setup(answers):
         env = {**os.environ, "PATH": f"{tmp_path / 'bin'}{os.pathsep}{os.environ['PATH']}", "ASKED": str(tmp_path / "asked"), "IMAGE": str(tmp_path / "image"),
                "ANSWERS": answers}
-        return subprocess.run(["sh", "-c", 'set -eu; . "$1"; IMG=img; tier1_user "$2"; printf %s "$PASSWD"', "sh",
+        return subprocess.run(["sh", "-c", 'set -eu; . "$1"; IMG=img; tier1_user "$2"; printf "%s %s" "$PASSWD" "$GROUP"', "sh",
                                os.path.join(conftest.ROOT, "scripts", "lib-tier1.sh"), str(checkout)], env=env, capture_output=True, text=True, timeout=60)
     # an image that can't be asked, or says nothing: the setup stops and says so, and no file is left for a run to take
-    for answers in ("fails", "nothing"):
+    for answers in ("fails", "nothing", "no-groups"):                # (the last: its users are read, its groups can't be)
         ran = setup(answers)
-        assert ran.returncode != 0 and ran.stdout == "" and "tier1: img's /etc/passwd can't be read" in ran.stderr, (answers, ran)
+        assert ran.returncode != 0 and ran.stdout == "", (answers, ran)
+        assert f"tier1: img's /etc/{'group' if answers == 'no-groups' else 'passwd'} can't be read" in ran.stderr, (answers, ran)
         assert not checkout.exists() or os.listdir(checkout / "build") == []
     ran = setup("")
-    assert (ran.returncode, ran.stdout, ran.stderr) == (0, str(checkout / "build" / "tier1.passwd"), ""), ran
-    assert (tmp_path / "asked").read_text().splitlines() == ["run --rm img cat /etc/passwd"] * 3
+    assert (ran.returncode, ran.stdout, ran.stderr) == (0, f"{checkout / 'build' / 'tier1.passwd'} {checkout / 'build' / 'tier1.group'}", ""), ran
+    users, its_groups = "run --rm img cat /etc/passwd", "run --rm img cat /etc/group"
+    assert (tmp_path / "asked").read_text().splitlines() == [users, users, users, its_groups, users, its_groups]
     # the image's other users as they were, and one line for this uid and for the name: the run's own, last
     assert (checkout / "build" / "tier1.passwd").read_text().splitlines() == [*others, f"tier1:x:{uid}:{gid}::/tmp/home:/bin/sh"]
-    assert os.listdir(checkout / "build") == ["tier1.passwd"]
+    # ...and its other groups as they were, and one line for this gid and for the name, which lists no member
+    assert (checkout / "build" / "tier1.group").read_text().splitlines() == [*other_groups, f"tier1:x:{gid}:"]
+    assert sorted(os.listdir(checkout / "build")) == ["tier1.group", "tier1.passwd"]
 
 
-def test_tier_1s_container_and_a_mutation_runs_are_given_the_user_database_and_tier_1s_user_is_in_it():
+def test_tier_1s_container_and_a_mutation_runs_are_given_the_user_and_group_databases_and_tier_1s_user_is_in_them():
     for name in ("test-tier1.sh", "test-mutate.sh"):
         with open(os.path.join(conftest.ROOT, "scripts", name), encoding="utf-8") as f:
             text = f.read()
         (run,) = [line for line in text.splitlines() if line.startswith("exec docker run ")]
         # mounted over the container's own, read-only, and the entry's home (lib-tier1.sh's) is the HOME the run is given
         assert ' --user "$(id -u):$(id -g)" ' in run and ' -v "$PASSWD:/etc/passwd:ro" ' in run and " -e HOME=/tmp/home " in text[text.index(run):], run
+        assert ' -v "$GROUP:/etc/group:ro" ' in run, run
         assert text.count('\ntier1_user "$HERE"\n') == 1 and text.index('\ntier1_setup "$HERE"\n') < text.index('\ntier1_user "$HERE"\n') < text.index(run)
     if os.environ.get("APPKATA_SKIPS") != "tier1":           # tier 1's container (scripts/test-tier1.sh): who its user is
         return
@@ -769,6 +784,11 @@ def test_tier_1s_container_and_a_mutation_runs_are_given_the_user_database_and_t
     me = pwd.getpwuid(os.getuid())                           # (a KeyError where the user has no entry)
     assert (me.pw_name, me.pw_gid, me.pw_gecos, me.pw_dir) == ("tier1", os.getgid(), "", "/tmp/home"), me
     assert [user.pw_name for user in pwd.getpwall() if user.pw_uid == os.getuid() or user.pw_name == "tier1"] == ["tier1"]
+    import grp
+    mine = grp.getgrgid(me.pw_gid)                           # (a KeyError where the group has no entry)
+    assert (mine.gr_name, mine.gr_gid, mine.gr_mem) == ("tier1", os.getgid(), []), mine
+    assert [group.gr_name for group in grp.getgrall() if group.gr_gid == os.getgid() or group.gr_name == "tier1"] == ["tier1"]
+    assert subprocess.run(["id", "-gn"], capture_output=True, text=True, timeout=60).stdout.strip() == "tier1"
     ran = subprocess.run(["ssh", "-V"], capture_output=True, text=True, timeout=60)
     assert ran.returncode == 0 and "OpenSSH" in ran.stderr, ran      # it was "No user exists for uid 1001", and 255
 
