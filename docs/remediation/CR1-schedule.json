@@ -1420,6 +1420,7 @@
     "src/appkata_core/manifest.py",
     "src/appkata_core/metadata.py",
     "src/appkata_core/sync.py",
+    "src/appkata_core/trustfile.py",
     "src/appkata_core/windows.py",
     "src/appkata_core/wording.py",
     "tests/qml/SourcesHarness.qml",

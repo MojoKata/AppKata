@@ -2914,10 +2914,10 @@ class Backend(QObject):
         from appkata_core import wording
         path = self._prefs.get("reviewPath") or ""
         try:
-            moved = review.move(path, old, new)
+            moved = sync.move_own_review(path, old, new)
         except (OSError, ValueError) as e:
             log.warning("the review of %s wasn't moved to %s in %s: %s", old, new, path, e)
-            self._toast.emit("error", wording.say(review.NOT_MOVED, path=path, cause=getattr(e, "strerror", None) or str(e)))
+            self._toast.emit("error", wording.say(sync.REVIEW_NOT_MOVED, path=path, cause=getattr(e, "strerror", None) or str(e)))
             return False
         if moved:
             sync.sync_own(self.db, sync.own_trust(self.db, path))

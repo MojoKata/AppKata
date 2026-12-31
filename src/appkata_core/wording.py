@@ -12,7 +12,7 @@ What a template makes is text, never markup: a QML `Text` that shows it sets `te
 Here are the messages that have codes: each fault of a Trust's address (R7.6.1, `gitsig.address_faults`) and of a
 link's text (R1.3, `desktop.link_faults`), the labels they are told after, and the App log's line of the level it
 keeps (R14.6, `applog.set_level`), why a Source didn't take its project's new URL (R2.10.1), that the user's own
-review didn't follow one that did (`review.NOT_MOVED`), and why Add trust added
+review didn't follow one that did (`sync.REVIEW_NOT_MOVED`), and why Add trust added
 none (R7.6.2), that an app is taken by an install or an uninstall (`Backend._taken`), and what a move to the other
 of Just me and Everyone says where it left the app uninstalled or its old copy in place (R15.4.1, `install.install`)."""
 

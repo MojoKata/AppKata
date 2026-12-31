@@ -378,6 +378,31 @@ def move_source(db: DB, old: str, new: str, root: str | None = None) -> None:
             log.warning("couldn't record that the private home %s is now the app's at %s: %s", app_id, new, e)
 
 
+# What Update URL says where the user's own review couldn't follow its Source (R2.10.1), by its code
+# (wording.TABLE has the words)
+REVIEW_NOT_MOVED = "review-not-moved"
+
+
+def move_own_review(path: str, old: str, new: str) -> bool:
+    """Move the user's own review of the app at `old` to `new`, its Source's new address (R2.10.1's Update
+    URL), in the review file at `path`: the file is written as a review's save writes it (review.save),
+    whole and then put in its place, and is not committed, which a save does only where the user asks.
+    Whether there was a review to move. An OSError, or a ValueError for a file that isn't UTF-8, when the
+    file can't be read or written: it is then as it was. It is no part of :func:`move_source`'s
+    transaction: the caller moves the Source first, and a review that can't follow leaves it moved."""
+    if not path or not os.path.lexists(path):
+        return False
+    with open(path, encoding="utf-8") as f:
+        text = trustfile.move_review(f.read(), old, new)
+    if text is None:
+        return False
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        f.write(text)
+    os.replace(tmp, path)
+    return True
+
+
 def _failed(db: DB, url: str, repo: urls.Repo, error: str, code: str, extra: dict) -> None:
     """An app's last error, on its row (R2.10). What an earlier sync stored stays."""
     db.x("""INSERT INTO apps(url, name, host, repo, fetched_at, error, error_code, error_extra) VALUES(?,?,?,?,?,?,?,?)
