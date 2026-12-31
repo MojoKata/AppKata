@@ -2336,7 +2336,7 @@ STARTUP_APPROVED = r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupA
 
 def autostart_enabled(command: str, approved: bytes | None) -> bool:
     """Whether AppKata really starts at login (R15.14): its Run value is there, and Windows' own switch for
-    it (`approved`: the StartupApproved value, None where there is none) doesn't say off. Only the Run value
+    it (`approved`: the StartupApproved value, where there is one) doesn't say off. Only the Run value
     was read, which Task Manager leaves alone: Settings showed "Start in the tray at login" on for an entry
     the user had turned off there, and turning it on in Settings changed nothing (CR1, #349)."""
     return bool(command) and not (approved and approved[0] % 2)
