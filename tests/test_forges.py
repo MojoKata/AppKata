@@ -3830,7 +3830,7 @@ ANSWERS = [
     answer("200-empty", (200, {}, b""), raises=Unreachable, says="git.example.org didn't return JSON"),
     answer("200-not-utf-8-as-text", (200, {}, b"caf\xe9"), call="text", gives="caf\ufffd"),
     answer("200-as-large-as-allowed", (200, {}, b"x" * 100), call="bytes", max_bytes=100, gives=b"x" * 100),
-    answer("200-a-byte-too-large", (200, {}, b"x" * 101), call="bytes", max_bytes=100, raises=Unreachable,
+    answer("200-a-byte-too-large", (200, {}, b"x" * 101), call="bytes", max_bytes=100, raises=http_.TooLong,
            says="Response unsupported: must be at most 100 bytes (git.example.org)"),
     # a failing status that says nothing about when: its own kind, and no retry but for 502, 503 and 504
     answer("404", (404, {}, b""), raises=http_.NotFound, says=ASKED + " not found"),
@@ -5271,7 +5271,7 @@ REDIRECTED_TO = {       # what the host a redirect led to does: the error's kind
     "/half-a-chunk": (half_a_chunk, Unreachable, "localhost cut its answer short"),
     "/garbage": (garbage, Unreachable, "couldn't read localhost's answer (BadStatusLine: "),
     "/not-json": (cut_off(b"<html>Sign in</html>", 20), Unreachable, "localhost didn't return JSON"),
-    "/too-large": (cut_off(b"x" * 2000, 2000), Unreachable, "Response unsupported: must be at most "),
+    "/too-large": (cut_off(b"x" * 2000, 2000), http_.TooLong, "Response unsupported: must be at most "),
     "/a-byte-at-a-time": (a_byte_at_a_time, Unreachable, "localhost hadn't finished its answer after 0.3 seconds"),
     "/headers-a-byte-at-a-time": (headers_a_byte_at_a_time, Unreachable, "localhost hadn't finished its answer after 0.3 seconds"),
 }
