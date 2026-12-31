@@ -424,11 +424,14 @@ def run(args) -> int:
         print(f"going on from {resume(Path(args.resume))} outcomes of an earlier run")
     dropped: dict[str, dict] = {}
     (WORK / DROPPED_FILE).write_text("{}\n")
+    debug = args.debug
     while True:
-        configure(only_mutate(args.modules), selected, args.debug, dropped)
+        configure(only_mutate(args.modules), selected, debug, dropped)
         rc, stopped = mutmut(args)
         text = (WORK / "mutmut.log").read_text(errors="replace")
         if not rc or stopped or not FIRST_PASS_FAILED.search(text):
+            if debug and not args.debug and not rc:
+                print("mutmut's first pass passed this time: what failed in it before fails only now and then, and wasn't named")
             break
         # A test fails in mutmut's first pass, which doesn't say which: one that reads a module's
         # source, which in the copy is mutmut's, say. Each such test is run once on the checkout
@@ -438,17 +441,33 @@ def run(args) -> int:
         failing, shown_ = first_failure(selected, dropped)
         print(shown_)
         new = [t for t in failing if t not in dropped]
-        if not new or len(dropped) + len(new) > DROPPED:
+        only_there = not new
+        if only_there:
+            # No test fails in pytest's own run on the copy, so what failed did so only in mutmut's
+            # pass: in its session alone, or only now and then (#1057's trial on d815afc stopped
+            # here with no test named, after 23 minutes of pytest that found none). mutmut names it
+            # where it is told to put its pytest runs in its log, so the pass is run once more, told so.
+            if not debug:
+                print("no test fails in pytest's own run on the copy; mutmut's first pass once more, with its pytest runs in its log:")
+                debug = True
+                continue
+            new = [t for t in failed_in_first_pass(text) if t not in dropped]
+            if not new:
+                print("mutmut's log names no test that failed in its first pass")
+                break
+            print(f"failing in mutmut's own first pass, and not in pytest's on the copy: {' '.join(new)}")
+        if len(dropped) + len(new) > DROPPED:
             break
         real = [t for t in new if not passes_as_written(t)]
         if real:
             print(f"failing on the checkout too, so a real failure, not the copy's: {' '.join(real)}")
             return 3
         for t in new:
-            trace = traceback_of(t)
-            dropped[t] = {"kind": kind_of(trace), "trace": trace}
+            trace = IN_MUTMUTS_PASS_TRACE if only_there else traceback_of(t)
+            dropped[t] = {"kind": IN_MUTMUTS_PASS if only_there else kind_of(trace), "trace": trace}
         (WORK / DROPPED_FILE).write_text(json.dumps(dropped, indent=1) + "\n")
         print(f"left out of this run, and run again (each passes on the checkout): {' '.join(new)}")
+        debug = args.debug
     if rc:
         print("its log's last lines:\n" + "\n".join(log_lines(text)[-30:]))
     if dropped:
@@ -689,6 +708,26 @@ KINDS = (
     ("leaks into processes tests start", r"subprocess|CalledProcessError|returncode|Popen|MUTANT_UNDER_TEST"),
 )
 UNKNOWN = "unknown"
+# ...and the kind of a test that fails in mutmut's own first pass and passes in pytest's own run on the
+# copy, so it has no traceback of pytest's to read: mutmut's log names it, and shows none.
+IN_MUTMUTS_PASS = "in mutmut's own pass only"
+IN_MUTMUTS_PASS_TRACE = ("failed in mutmut's first pass, which names it in its log and shows no traceback; "
+                         "passes in pytest's own run on the copy, and on the checkout")  # fmt: skip
+
+
+def failed_in_first_pass(text: str) -> list[str]:
+    """The tests mutmut's log names as failing in a first pass that failed, where it was told to put
+    its pytest runs there (`debug`): pytest's own line for each, `<test id> FAILED` or `ERROR`,
+    before mutmut's word that the pass failed. (A log of a run that went on has such lines too, for
+    the pass mutmut makes every test fail in on purpose.)"""
+    stopped = FIRST_PASS_FAILED.search(text)
+    if not stopped:
+        return []
+    out = []
+    for line in log_lines(text[: stopped.start()]):
+        if (m := re.match(r"(\S+\.py::.+?) (?:FAILED|ERROR)(?:\s+\[ *\d+%\])?$", line)) and m.group(1) not in out:
+            out.append(m.group(1))
+    return out
 
 
 def kind_of(trace: str) -> str:

@@ -831,6 +831,79 @@ def test_a_test_failing_on_the_checkout_too_stops_the_run_and_one_failing_in_the
                                                   "trace": "E   AttributeError: 'Constant' object has no attribute 'elts'"}}
 
 
+# #1057's trial on d815afc (run 52868008730): mutmut's first pass failed, pytest on the copy named three tests, which
+# were left out; the pass failed again ten minutes in, and pytest on the copy then passed every test, so the run
+# ended on "failed to collect stats" with no test named, 23 minutes of pytest later. How it slipped past: the run
+# took a failure of mutmut's pass to be one pytest's own run on the copy shows too, and every one had been. The
+# class is a failure only mutmut's own session has (or one that comes now and then), which only mutmut's log can
+# name, and only when told to keep its pytest runs. So the pass is run once more, told so, and what its log names
+# is left out as the others are, with its own kind.
+def first_passes(work, monkeypatch, logs, copy_fails=()):
+    """`run` over a made-up module whose mutmut leaves these logs in turn, a failed first pass where a log says
+    so; pytest on the copy fails `copy_fails`. How each mutmut was configured (its debug, the tests left out), and
+    how the run ended."""
+    configured, logs = [], iter(logs)
+    monkeypatch.setattr(mutate, "modules", lambda: {"src/appkata_core/urls.py": ("sources", 10)})
+    for name in ("make_copy", "link_mutmut"):
+        monkeypatch.setattr(mutate, name, lambda *a, **k: None)
+    monkeypatch.setattr(mutate, "configure", lambda m, selected, debug, dropped: configured.append((debug, sorted(dropped))))
+    monkeypatch.setattr(mutate, "tests", lambda: ["tests/test_a.py"])
+    monkeypatch.setattr(mutate, "summary", lambda _a: 0)
+    monkeypatch.setattr(mutate, "first_failure", lambda selected, dropped: ([t for t in copy_fails if t not in dropped], "pytest's summary"))
+    monkeypatch.setattr(mutate, "passes_as_written", lambda t: True)
+    monkeypatch.setattr(mutate, "traceback_of", lambda t: "E   assert 1 == 2")
+
+    def mutmut(args):
+        text = next(logs)
+        (work / "mutmut.log").write_text(text)
+        return (1 if mutate.FIRST_PASS_FAILED.search(text) else 0), False
+
+    monkeypatch.setattr(mutate, "mutmut", mutmut)
+    return configured, mutate.main(["run", "src/appkata_core/urls.py"])
+
+
+QUIET = "⠋ Running stats\r⠙ Running stats\nfailed to collect stats. runner returned 1\n"
+NAMED = ("⠋ Running stats\rtests/test_a.py::test_x PASSED [ 40%]\ntests/test_b.py::test_y[a bus that never answers] FAILED [ 41%]\n"
+         "failed to collect stats. runner returned 1\n")
+WENT_ON = "tests/test_a.py::test_x PASSED [  0%]\n    done\ntests/test_a.py::test_x FAILED [  0%]\n    done\nRunning mutation testing\n"
+
+
+def test_a_test_that_fails_only_in_mutmuts_own_first_pass_is_named_from_its_log_and_left_out(work, monkeypatch, capsys):
+    only_there = "tests/test_b.py::test_y[a bus that never answers]"
+    assert mutate.failed_in_first_pass(NAMED) == [only_there] and mutate.failed_in_first_pass(QUIET) == []
+    assert mutate.failed_in_first_pass(WENT_ON) == []          # (the pass mutmut makes every test fail in, of a run that went on)
+    # the pass fails, pytest on the copy fails nothing: once more with its pytest runs in its log, which names the test;
+    # it passes on the checkout, so it is left out, and the run goes on as it was asked to (no debug of its own)
+    configured, ended = first_passes(work, monkeypatch, [QUIET, NAMED, WENT_ON])
+    out = capsys.readouterr().out
+    assert ended == 0 and configured == [(False, []), (True, []), (False, [only_there])]
+    assert "no test fails in pytest's own run on the copy; mutmut's first pass once more, with its pytest runs in its log:" in out
+    assert f"failing in mutmut's own first pass, and not in pytest's on the copy: {only_there}" in out
+    kept = json.loads((work / mutate.DROPPED_FILE).read_text())
+    assert kept == {only_there: {"kind": "in mutmut's own pass only", "trace": mutate.IN_MUTMUTS_PASS_TRACE}}
+    assert mutate.unfit_entries(kept) == [f'    "{only_there}": "in mutmut\'s own pass only: <why, in a line>",']
+    # after the tests the copy itself fails were left out, as on d815afc: the same road
+    in_copy = "tests/test_core.py::test_reads_the_source"
+    configured, ended = first_passes(work, monkeypatch, [QUIET, QUIET, NAMED, WENT_ON], copy_fails=[in_copy])
+    assert ended == 0 and configured == [(False, []), (False, [in_copy]), (True, [in_copy]), (False, sorted([in_copy, only_there]))]
+    kinds = {t: why["kind"] for t, why in json.loads((work / mutate.DROPPED_FILE).read_text()).items()}
+    assert kinds == {in_copy: "unknown", only_there: "in mutmut's own pass only"}
+    capsys.readouterr()
+    # a failure that doesn't come again: the run goes on, and says that what failed wasn't named
+    configured, ended = first_passes(work, monkeypatch, [QUIET, WENT_ON])
+    out = capsys.readouterr().out
+    assert ended == 0 and configured == [(False, []), (True, [])] and "fails only now and then, and wasn't named" in out
+    # one its log doesn't name: the run ends failed, saying so, as it did with no word
+    configured, ended = first_passes(work, monkeypatch, [QUIET, QUIET])
+    out = capsys.readouterr().out
+    assert ended == 1 and configured == [(False, []), (True, [])] and "mutmut's log names no test that failed in its first pass" in out
+    # one that fails on the checkout too is a real failure, whoever named it
+    monkeypatch.setattr(mutate, "passes_as_written", lambda t: False)
+    logs = iter([QUIET, NAMED])
+    monkeypatch.setattr(mutate, "mutmut", lambda args: ((work / "mutmut.log").write_text(next(logs)), (1, False))[1])
+    assert mutate.main(["run", "src/appkata_core/urls.py"]) == 3 and "a real failure" in capsys.readouterr().out
+
+
 def a_run(work, monkeypatch, codes):
     """`run` over a made-up module whose mutmut ends well, leaving these exit codes."""
     monkeypatch.setattr(mutate, "modules", lambda: {"src/appkata_core/urls.py": ("sources", 10)})

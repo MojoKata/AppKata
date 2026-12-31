@@ -266,7 +266,12 @@ pytest over the copy itself and runs each test that fails there once more on the
 1 does. A test that fails on the checkout too is a real failure, and stops the run. The others are
 left out of the run, and mutmut starts again; the run's export and the area's baseline name each
 (`dropped`) with its short traceback and the kind of failure it looks like: reads the mutated source,
-git or links in the copy, leaks into processes tests start, or unknown. `summary` and `gather`
+git or links in the copy, leaks into processes tests start, or unknown. Where pytest's own run
+on the copy fails none, the test failed only in mutmut's pass: in its session alone, or only now
+and then. mutmut names it only where its pytest runs are in its log, so the run starts mutmut once
+more with them there (as `--debug` does): the test its log names is left out as the others are,
+its kind "in mutmut's own pass only", and a pass that doesn't fail again lets the run go on,
+saying that what failed wasn't named. `summary` and `gather`
 print, for each one `UNFIT` doesn't name, the line to add there. A committed baseline has none left
 (`tests/test_mutate.py`): each is settled first, by adding it to `UNFIT` with its real reason or by
 changing the test so it doesn't depend on the copy, never by weakening what it checks. A test that
