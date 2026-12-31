@@ -1618,10 +1618,11 @@ def test_a_run_time_older_than_the_app_needs_counts_as_missing_and_what_it_needs
     none.mkdir()
     make_pe(none / "rg.exe", ["KERNEL32.dll"])
     assert w.msvcrt_needed(str(none)) == "" and not w.needs_msvcrt(str(none))
-    # the installed one against it: as the registry writes its Version, and System32's copy with none
+    # the installed one against it: as the DLL's version reads (and as the registry wrote one), and a DLL with none
     for installed, needed, state in [
             ("", "14.38", "missing"), ("", "", "missing"),
-            ("v14.0.24215.01", "14.38", "older"), ("v14.29.30139.00", "14.38", "older"), ("14.37.32822", "14.38", "older"),
+            ("v14.0.24215.01", "14.38", "older"), ("14.29.30139.0", "14.38", "older"), ("14.37.32822", "14.38", "older"),
+            ("14.38.33135.0", "14.38", ""), ("14.44.35211.0", "14.38", ""),
             ("v14.38.33135.00", "14.38", ""), ("v14.40.33810.00", "14.38", ""), ("v14.44.35211.00", "14.0", ""),
             ("v14.9.1.0", "14.10", "older"), ("v14.10.1.0", "14.9", ""),          # numbers, not text
             ("v15.0.1.0", "14.44", ""),
@@ -1630,7 +1631,7 @@ def test_a_run_time_older_than_the_app_needs_counts_as_missing_and_what_it_needs
     rule = " ".join(reqdocs.item("R15.18.2").split())
     assert ('A run-time older than the app needs counts as missing: the chip warns, its tooltip says "Microsoft Visual C++ Run-time: '
             'older than this app needs", and the install is offered.') in rule
-    assert "A copy found only in `System32` has no version AppKata reads, and serves any app." in rule
+    assert "A DLL with no version resource has no version AppKata reads, and serves any app." in rule
     assert "missing, or older than the app needs (R15.18.2), AppKata offers **Install the Visual C++ run-time**" in " ".join(reqdocs.item("R15.18.3").split())
     # the chip, on the row and in the panel, and the dialog's reason
     here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -1661,6 +1662,61 @@ def test_an_install_records_the_run_time_its_app_needs(tmp_path):
     assert source.count("_note_msvcrt(rec)") == 2 and "windows.needs_msvcrt(" not in source      # both placings of a portable app
 
 
+# The walk thru of Dec 31, item 26 (D). The run-time's version came from the registry's `VC\\Runtimes\\x64` key, the
+# redistributable's record of its own last install, and System32's DLL was only looked for without that key
+# ("present", no version). So the version compared was not always the one of the file Windows gives an app: a DLL
+# another product replaced, or removed, changed nothing the chip read. How it slipped past: #650 asked for a version
+# and took the first place that had one, and no test named which file an app is served. The class is a fact read from
+# a record about a thing in place of the thing. So the one source is the DLL Windows loads, read by a stand-in here
+# (and by Windows itself in test_runtime_on_real_programs, and on the VM against the installed redistributable).
+def test_the_run_times_version_comes_only_from_the_dll_windows_loads(tmp_path, monkeypatch):
+    import ntpath
+    import sys
+    import reqdocs
+    system = str(tmp_path / "System32")
+    dll = ntpath.join(system, "vcruntime140.dll")
+    read, files = [], set()
+    here = {"version": "14.44.35211.0"}
+
+    def file_version(path):
+        read.append(path)
+        return here["version"]
+
+    def no_folder():
+        raise OSError("Windows names no system folder")
+    with monkeypatch.context() as m:
+        m.setattr(w, "IS_WINDOWS", True)
+        m.setattr(w, "system_folder", lambda: system)
+        m.setattr(w, "file_version", file_version)
+        m.setattr(os.path, "isfile", lambda p: p in files)
+        m.setitem(sys.modules, "winreg", None)                  # the registry isn't read: importing it fails here
+        assert w.msvcrt_installed() == "" and read == []        # no DLL: not installed, whatever else says
+        assert w.msvcrt_state(w.msvcrt_installed(), "14.38") == "missing"
+        files.add(dll)
+        assert w.msvcrt_installed() == "14.44.35211.0" and read == [dll]
+        assert w.msvcrt_state(w.msvcrt_installed(), "14.38") == "" and w.msvcrt_state(w.msvcrt_installed(), "14.50") == "older"
+        here["version"] = "14.29.30139.0"                       # the DLL is another: so is the answer, at once
+        assert w.msvcrt_state(w.msvcrt_installed(), "14.38") == "older"
+        here["version"] = ""                                    # a DLL with no version resource serves any app
+        assert w.msvcrt_installed() == "present" and w.msvcrt_state("present", "14.50") == ""
+        m.setattr(w, "system_folder", no_folder)
+        assert w.msvcrt_installed() == ""
+        m.setattr(w, "system_folder", lambda: system)
+        m.setattr(w, "IS_WINDOWS", False)
+        assert w.msvcrt_installed() == ""
+    assert not hasattr(w, "VC_RUNTIME_KEY")
+    with open(w.__file__, encoding="utf-8") as f:
+        source = f.read()
+    reader = source[source.index("def msvcrt_installed("):source.index("def msvcrt_state(")]
+    assert "import winreg" not in reader and "SystemRoot" not in reader
+    rule = " ".join(reqdocs.item("R15.18.2").split())
+    assert ("The installed run-time is the DLL Windows loads for an app, `vcruntime140.dll` in `System32`, and its version is that "
+            "file's own (its version resource's file version): AppKata reads no other record of it, and without that DLL the run-time "
+            "is missing.") in rule
+    assert "Runtimes" not in rule and "it is compared with the first two numbers of the DLL's version." in rule
+    assert "After it AppKata reads the installed version again, from the same DLL:" in " ".join(reqdocs.item("R15.18.3").split())
+
+
 @on_windows
 def test_runtime_on_real_programs(tmp_path):
     import shutil
@@ -1671,20 +1727,35 @@ def test_runtime_on_real_programs(tmp_path):
     assert not w.needs_msvcrt(home)
     shutil.copy(os.path.join(home, dll), tmp_path / dll)  # the same library without the run-time beside it
     assert w.needs_msvcrt(str(tmp_path))
-    w.msvcrt_installed()                              # reads the registry without failing
+    # the walk thru of Dec 31, item 26, on real files: Windows' own reading of a version resource is what .NET reads
+    # of the same file, for a library of Windows' and for the run-time this Python carries; a file with no version
+    # resource has none; and this computer's run-time is read without failing, as a version or as none
+    def net_says(file):
+        said = subprocess.run([os.path.join(w.system_folder(), "WindowsPowerShell", "v1.0", "powershell.exe"), "-NoProfile", "-Command",
+                               "$v = (Get-Item -LiteralPath $env:READ).VersionInfo; "
+                               "'{0}.{1}.{2}.{3}' -f $v.FileMajorPart, $v.FileMinorPart, $v.FileBuildPart, $v.FilePrivatePart"],
+                              env={**os.environ, "READ": file}, capture_output=True, text=True, timeout=120).stdout.strip()
+        return said
+    import re
+    import subprocess
+    kernel = os.path.join(w.system_folder(), "kernel32.dll")
+    assert re.fullmatch(r"\d+\.\d+\.\d+\.\d+", w.file_version(kernel)) and w.file_version(kernel) == net_says(kernel)
+    (tmp_path / "plain.dll").write_bytes(b"MZ" + b"\0" * 200)
+    assert w.file_version(str(tmp_path / "plain.dll")) == "" and w.file_version(str(tmp_path / "missing.dll")) == ""
+    system = os.path.join(w.system_folder(), "vcruntime140.dll")
+    assert w.msvcrt_installed() == ((w.file_version(system) or "present") if os.path.isfile(system) else "")
+    if os.path.isfile(system):
+        assert w.msvcrt_installed() == net_says(system)
     # CR1, #650, on real files: the library names the toolset that made it, a 14.x, and that is what the app needs
     made = w.pe_linker(os.path.join(home, dll))
     assert made and made[0] == 14, made
     assert w.msvcrt_needed(str(tmp_path)) == "%d.%d" % made
     # the run-time this Python carries is at least as new as the toolset that made it (Microsoft's own rule, which
     # is what makes the linker's version a floor), read from the carried DLL's version resource by PowerShell
-    import subprocess
     carried = os.path.join(home, "vcruntime140.dll")
     if os.path.isfile(carried):
-        said = subprocess.run([os.path.join(w.system_folder(), "WindowsPowerShell", "v1.0", "powershell.exe"), "-NoProfile", "-Command",
-                               "(Get-Item -LiteralPath $env:CARRIED).VersionInfo.FileVersion"],
-                              env={**os.environ, "CARRIED": carried}, capture_output=True, text=True, timeout=120).stdout.strip()
-        assert w.msvcrt_state("v" + said, "%d.%d" % made) == "", (said, made)
+        said = w.file_version(carried)
+        assert said == net_says(carried) and w.msvcrt_state(said, "%d.%d" % made) == "", (said, made)
 
 
 # ---------------------------------------------------------------- an installer run with administrator rights (R15.7.5; CR1, #327)

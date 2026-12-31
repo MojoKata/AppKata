@@ -8311,7 +8311,7 @@ def test_a_run_time_the_offered_install_left_older_is_said_once_and_no_longer_of
     # a run-time that is missing is offered whatever was kept
     here["runtime"] = ""
     assert chips()["Newer"] == (True, False)
-    assert ('After it AppKata reads the installed version again: where it is still older than an app needs (Microsoft\'s download has none '
+    assert ('After it AppKata reads the installed version again, from the same DLL: where it is still older than an app needs (Microsoft\'s download has none '
             'newer for that app\'s toolset), it says so once, "Visual C++ run-time still older than <App> needs: Microsoft\'s download has no '
             "newer one\", and the install is no longer offered for that app, whose chip keeps its tooltip without the warning color, until "
             "the computer's run-time is another version.") in " ".join(reqdocs.item("R15.18.3").split())
@@ -8321,6 +8321,7 @@ def test_a_run_time_the_offered_install_left_older_is_said_once_and_no_longer_of
 # needs is missing (R15.18.2), and the row says which of the two it is. tests/test_windows.py has the reading of
 # the files and the comparison; here the catalog's row, from the install's record and the computer's run-time.
 @pytest.mark.parametrize("installed, missing, older", [("", True, False), ("v14.29.30139.00", True, True), ("v14.38.33135.00", False, False),
+                                                       ("14.29.30139.0", True, True), ("14.38.33135.0", False, False),
                                                        ("present", False, False)])
 def test_an_app_row_says_whether_the_run_time_it_needs_is_missing_or_older_than_it_needs(be, installed, missing, older, monkeypatch):
     from appkata_core import catalog, platform, windows

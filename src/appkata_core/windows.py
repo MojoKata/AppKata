@@ -2647,7 +2647,6 @@ def inventory() -> dict[str, tuple[str, str]]:
 # ---------------------------------------------------------------- the Visual C++ run-time (R15.18)
 MSVC_DLL = re.compile(r"^(vcruntime140(_\d+)?|msvcp140(_\w+)?|concrt140|vcomp140|vccorlib140)\.dll$", re.I)
 VC_REDIST_URL = "https://aka.ms/vs/17/release/vc_redist.x64.exe"
-VC_RUNTIME_KEY = r"SOFTWARE\Microsoft\VisualStudio\14.0\VC\Runtimes\x64"
 
 
 def pe_imports(path: str) -> list[str]:
@@ -2769,21 +2768,55 @@ def msvcrt_needed(folder: str) -> str:
     return "%d.%d" % floor if floor else ""
 
 
+def file_version(path: str) -> str:
+    """A Windows program's or library's own version, as "14.44.35211.0": the file version of its version
+    resource's fixed part (VS_FIXEDFILEINFO), read by Windows (GetFileVersionInfoW, VerQueryValueW). "" for
+    a file with no version resource, with one that names no version (all zeros), or that Windows can't read."""
+    import ctypes
+    import struct
+    from ctypes import wintypes
+    api = ctypes.WinDLL("version", use_last_error=True)
+    api.GetFileVersionInfoSizeW.argtypes = [wintypes.LPCWSTR, ctypes.POINTER(wintypes.DWORD)]
+    api.GetFileVersionInfoSizeW.restype = wintypes.DWORD
+    api.GetFileVersionInfoW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, ctypes.c_void_p]
+    api.GetFileVersionInfoW.restype = wintypes.BOOL
+    api.VerQueryValueW.argtypes = [ctypes.c_void_p, wintypes.LPCWSTR, ctypes.POINTER(ctypes.c_void_p), ctypes.POINTER(wintypes.UINT)]
+    api.VerQueryValueW.restype = wintypes.BOOL
+    size = api.GetFileVersionInfoSizeW(path, ctypes.byref(wintypes.DWORD()))
+    if not size:
+        return ""
+    held = ctypes.create_string_buffer(size)
+    if not api.GetFileVersionInfoW(path, 0, size, held):
+        return ""
+    fixed, length = ctypes.c_void_p(), wintypes.UINT()
+    if not api.VerQueryValueW(held, "\\", ctypes.byref(fixed), ctypes.byref(length)) or not fixed.value or length.value < 16:
+        return ""
+    signature, _, high, low = struct.unpack("<IIII", ctypes.string_at(fixed.value, 16))
+    if signature != 0xFEEF04BD or not (high or low):
+        return ""
+    return "%d.%d.%d.%d" % (high >> 16, high & 0xFFFF, low >> 16, low & 0xFFFF)
+
+
 def msvcrt_installed() -> str:
-    """The installed Visual C++ 2015–2022 run-time's version (x64), or "" when it's missing. From the
-    registry (as "v14.40.33810.00"), or, where the registry has none, "present" for a `vcruntime140.dll`
-    in System32: a copy another product put there, of a version nothing says."""
+    """The Visual C++ 2015–2022 run-time on this computer (x64): its version, as "14.44.35211.0", "present"
+    for one of a version nothing says, or "" when there is none. The one source is the DLL Windows loads for
+    an app, `vcruntime140.dll` in Windows' system folder, and its own version resource (file_version): no
+    DLL is no run-time, and a DLL with no version resource still serves any app (msvcrt_state).
+
+    The registry's run-time key (`VC\\Runtimes\\x64`) was read first, and the DLL only looked for without it: the key
+    is the redistributable's own record of its last install, which a copy another product put in System32,
+    or a DLL replaced or removed since, doesn't change. So the version compared was not always that of the
+    file an app is given (the owner's decision in the walk thru of Dec 31, item 26)."""
     if not IS_WINDOWS:
         return ""
-    import winreg
+    import ntpath
     try:
-        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, VC_RUNTIME_KEY, 0, winreg.KEY_READ | winreg.KEY_WOW64_64KEY) as k:
-            if winreg.QueryValueEx(k, "Installed")[0] == 1:
-                return str(winreg.QueryValueEx(k, "Version")[0])
+        dll = ntpath.join(system_folder(), "vcruntime140.dll")
     except OSError:
-        pass
-    sysdir = os.path.join(os.environ.get("SystemRoot", "C:\\Windows"), "System32")
-    return "present" if os.path.isfile(os.path.join(sysdir, "vcruntime140.dll")) else ""
+        return ""
+    if not os.path.isfile(dll):
+        return ""
+    return file_version(dll) or "present"
 
 
 def msvcrt_state(installed: str, needed: str) -> str:
@@ -2792,7 +2825,7 @@ def msvcrt_state(installed: str, needed: str) -> str:
     none, and "older" when it is older than the app needs, which counts as missing (R15.18.2, the owner's
     decision of 2026-11-23): the chip warns and the install is offered, since such an app fails at its start
     with a missing entry point. Only the first two numbers are compared, which is all a program's header
-    says. A run-time of no known version (System32's copy alone) serves any app: nothing says it is older."""
+    says. A run-time of no known version (a DLL with no version resource) serves any app: nothing says it is older."""
     if not installed:
         return "missing"
     have, want = re.search(r"(\d+)\.(\d+)", installed), re.fullmatch(r"(\d+)\.(\d+)", needed or "")

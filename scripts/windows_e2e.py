@@ -15,6 +15,7 @@ Prints one line per check and exits non-zero on the first failure."""
 from __future__ import annotations
 
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -52,6 +53,21 @@ def microsoft_reachable() -> bool:
         return True
     except OSError:
         return False
+
+
+def redistributable_version() -> tuple[int, ...] | None:
+    """The version Microsoft's redistributable recorded of its own install (major, minor, build), or None
+    where it recorded none. Read here only to check AppKata's reading against it: AppKata itself reads the
+    DLL Windows loads, never this key (R15.18.2)."""
+    import winreg
+    try:
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\Microsoft\VisualStudio\14.0\VC\Runtimes\x64", 0,
+                            winreg.KEY_READ | winreg.KEY_WOW64_64KEY) as k:
+            if winreg.QueryValueEx(k, "Installed")[0] != 1:
+                return None
+            return tuple(int(winreg.QueryValueEx(k, n)[0]) for n in ("Major", "Minor", "Bld"))
+    except OSError:
+        return None
 
 
 def uninstall_after(db, url: str, rec: dict) -> None:
@@ -113,6 +129,11 @@ def main() -> int:
                         check(not windows.msvcrt_installed(), "nothing was installed")
                         uninstall_after(db, repo.url, rec)
                         continue
+                # the version AppKata reads, from System32's DLL, is the installed redistributable's own
+                read, recorded = windows.msvcrt_installed(), redistributable_version()
+                numbers = re.match(r"(\d+)\.(\d+)\.(\d+)", read)
+                check(numbers is not None and tuple(int(n) for n in numbers.groups()) == recorded,
+                      f"the run-time's version is read from the DLL Windows loads ({read}); the redistributable recorded {recorded}")
             else:
                 check(not rec.get("msvcrt"), "doesn't need the Visual C++ run-time")
             out = subprocess.run(["cmd", "/c", shim, "--version"], capture_output=True, text=True)
