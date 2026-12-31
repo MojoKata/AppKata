@@ -427,6 +427,9 @@ change (`check` takes it), its file, function and line, and the lines it `remove
 `scripts/mutate.py stale` names each module whose content (its git blob) isn't what its area's
 latest record mutated, and each module an area holds that no record covers; the hardening page
 marks those areas "baseline, changed since". Their counts are out of date until the area runs again.
+The page shows each area's survivors of its changes, and beside them how many changes are `not run`
+where there are any: those have no outcome, so nothing says whether a test catches them, until the
+area runs again.
 
 The baseline records the survivors; it doesn't settle them. Each area settles its own (the shared
 `mutation` skill, [`agents/skills/mutation/SKILL.md`](../agents/skills/mutation/SKILL.md)): a test
