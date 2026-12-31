@@ -5002,28 +5002,46 @@ def whole(path, text, mode=0o644):
     os.replace(part, path)
 
 
-def given_to_ssh(url, folder):
-    """What git starts ssh with for the address `url`, None when it starts none: `git ls-remote` with a stand-in for
-    ssh that writes down what it was started with and connects to nothing. git reads the text itself (connect.c),
-    before anything of the platform's is asked. The stand-in is a shell script where there is a shell, as it is
-    started once an address and a Python one cost a tenth of a second each (#881's review, D5-2), and each call
-    writes to a file of its own, so calls can run side by side."""
+_one_writer = threading.Lock()
+
+
+def ssh_stand_in(folder):
+    """The command of a stand-in for ssh in `folder`, which writes down what it was started with (in the file
+    `SEEN` names) and connects to nothing; the stand-in is made if the folder has none. A shell script where
+    there is a shell, as it is started once an address and a Python one cost a tenth of a second each (#881's
+    review, D5-2).
+
+    It is written once, by one caller, whatever calls start together. Each call of given_to_ssh wrote it where it
+    found none, and the test that asks git four addresses at a time had four threads find none and write it, each
+    over the others'. On Windows a file can't be replaced while a program has it open, and git had started the
+    first one's Python on it by then: "PermissionError: [WinError 5] Access is denied: 'ssh.py.3972' -> 'ssh.py'",
+    now and then (#1057's Windows VM run on d815afc). How it slipped past: POSIX replaces a file a program has
+    open, so the race showed nowhere else, and on Windows only when the threads met. The class is a file every
+    caller makes for itself where they share it."""
     import sys
-    import uuid
-    seen = folder / f"seen-{uuid.uuid4().hex}"
-    if os.name == "nt":
-        stand_in = folder / "ssh.py"
-        if not stand_in.exists():
-            # (written as UTF-8, and read so below: in Windows' own code page a user or a host of another script
-            # couldn't be written at all, the file stayed empty, and the tests of such addresses failed there on
-            # an answer of no words: #1042's Windows VM run, item 5; CR1 #1058)
-            whole(stand_in, "import os, sys\nopen(os.environ['SEEN'], 'w', encoding='utf-8').write('\\0'.join(sys.argv[1:]))\nsys.exit(1)\n")
-        command = f'"{sys.executable}" "{stand_in}"'.replace("\\", "/")
-    else:
+    with _one_writer:
+        if os.name == "nt":
+            stand_in = folder / "ssh.py"
+            if not stand_in.exists():
+                # (written as UTF-8, and read so below: in Windows' own code page a user or a host of another script
+                # couldn't be written at all, the file stayed empty, and the tests of such addresses failed there on
+                # an answer of no words: #1042's Windows VM run, item 5; CR1 #1058)
+                whole(stand_in, "import os, sys\nopen(os.environ['SEEN'], 'w', encoding='utf-8').write('\\0'.join(sys.argv[1:]))\nsys.exit(1)\n")
+            return f'"{sys.executable}" "{stand_in}"'.replace("\\", "/")
         stand_in = folder / "ssh.sh"
         if not stand_in.exists():
             whole(stand_in, '#!/bin/sh\nfor a in "$@"; do printf \'%s\\0\' "$a"; done > "$SEEN"\nexit 1\n', 0o755)
-        command = f'"{stand_in}"'
+        return f'"{stand_in}"'
+
+
+def given_to_ssh(url, folder):
+    """What git starts ssh with for the address `url`, None when it starts none: `git ls-remote` with a stand-in for
+    ssh that writes down what it was started with and connects to nothing (ssh_stand_in). git reads the text itself
+    (connect.c), before anything of the platform's is asked. Each call writes to a file of its own, so calls can
+    run side by side."""
+    import uuid
+    seen = folder / f"seen-{uuid.uuid4().hex}"
+    command = ssh_stand_in(folder)
     env = {**os.environ, "GIT_SSH_COMMAND": command, "GIT_SSH_VARIANT": "ssh", "GIT_TERMINAL_PROMPT": "0", "SEEN": str(seen)}
     subprocess.run(["git", "ls-remote", "--", url], env=env, capture_output=True, timeout=60)
     if not seen.exists():
@@ -5031,6 +5049,30 @@ def given_to_ssh(url, folder):
     text = seen.read_text(encoding="utf-8")
     seen.unlink()
     return text.rstrip("\0").split("\0") if os.name != "nt" else text.split("\0")
+
+
+def test_the_stand_in_for_ssh_is_written_once_whatever_calls_start_together(tmp_path, monkeypatch):
+    import sys
+    from concurrent.futures import ThreadPoolExecutor
+    wrote, real, together = [], whole, threading.Barrier(4)
+
+    def watched(path, text, mode=0o644):
+        wrote.append(path.name)
+        # Every caller that got as far as writing waits here for the others. Where each writes for itself all four
+        # arrive, and go on to write over one another. Where one writes, it waits alone: a wait for what must
+        # not come, which is the one place a test waits out a length of time.
+        with contextlib.suppress(threading.BrokenBarrierError):
+            together.wait(1)
+        real(path, text, mode)
+    monkeypatch.setattr(sys.modules[__name__], "whole", watched)
+    with ThreadPoolExecutor(4) as pool:
+        commands = list(pool.map(lambda _: ssh_stand_in(tmp_path), range(4)))
+    name = "ssh.py" if os.name == "nt" else "ssh.sh"
+    assert wrote == [name] and len(set(commands)) == 1 and str(tmp_path / name).replace("\\", "/") in commands[0]
+    assert sorted(os.listdir(tmp_path)) == [name]                 # and no part of another's left beside it
+    # a call after it finds the one that is there, and git is started with it
+    assert given_to_ssh("git@example.org:jo/reviews.git", tmp_path)[-2:] == ["git@example.org", "git-upload-pack 'jo/reviews.git'"]
+    assert wrote == [name]
 
 
 @pytest.mark.parametrize("url", list(IPV6_SHORT) + ["git@example.org:jo/reviews.git", "git@c:jo/reviews.git"])
@@ -5107,8 +5149,10 @@ def test_git_starts_ssh_for_the_user_host_and_port_an_address_is_read_as(tmp_pat
             continue
         port = after[1:] if form.startswith("ssh") and after[1:].isdigit() else ""
         taken.append((url, (user[:-1], host.strip("[]"), port)))         # as its reader has it: what it starts with
-    # git is asked about each, four at a time (D5-2: one at a time, under CI's coverage, took 104 s)
+    # git is asked about each, four at a time (D5-2: one at a time, under CI's coverage, took 104 s); the stand-in
+    # for ssh that the four share is made first, before any of them starts
     from concurrent.futures import ThreadPoolExecutor
+    ssh_stand_in(tmp_path)
     with ThreadPoolExecutor(4) as pool:
         asked = list(pool.map(lambda url: given_to_ssh(url, tmp_path), [url for url, _ in taken]))
     for (url, read), args in zip(taken, asked):
