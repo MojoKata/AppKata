@@ -3932,7 +3932,7 @@ def test_what_http_makes_of_each_answer(clock, c):
 def test_the_table_has_a_row_for_each_kind_of_error_and_each_thing_a_retry_turns_on():
     # the table is only as whole as its rows: every kind Http itself gives, every reason it asks again, each status it tells apart
     rows_ = [p.values[0] for p in ANSWERS]
-    assert {c.raises for c in rows_ if c.raises} == {Unreachable, http_.NotFound, RateLimited}
+    assert {c.raises for c in rows_ if c.raises} == {Unreachable, http_.NotFound, RateLimited, http_.TooLong}
     assert {k for c in rows_ for k in c.extra} == {"status", "retry_after", "timeout", "no_answer", "cut", "host"}
     statuses = {a[0] for c in rows_ for a in c.answers if isinstance(a, tuple)}
     assert statuses >= {200, 401, 403, 404, 429, 500, 502, 503, 504}
@@ -4387,6 +4387,8 @@ def test_a_project_that_names_no_hero_any_more_has_none(tmp_path, monkeypatch):
     bare = widget("github", paths=["src/main.c"])
     db, _ = sync_of(tmp_path, monkeypatch, bare, db=db)
     assert rows(db)[w.source]["hero"] == "" and rows(db)[w.source]["error_code"] is None
+    # ...and its file goes with it, the icon's stays (PR #1096's review, P1-9: the file stayed in the cache, named by no row)
+    assert os.listdir(sync.cache_dir(w.source, str(tmp_path))) == [os.path.basename(rows(db)[w.source]["icon"])]
 
 
 @pytest.mark.parametrize("which", ["icon", "hero"])

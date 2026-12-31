@@ -83,18 +83,21 @@ def _save_image(http: Http, url: str, dest_base: str, token_host: str | None = N
     return path
 
 
-def _drop_older(kept: str) -> None:
+def _drop_older(kept: str, folder: str, which: str) -> None:
     """Remove the earlier files of an image (`icon.png` beside the `icon.svg` that is kept), once
-    the app's row names the one kept. One that can't be removed stays, and is no error of the Sync's."""
-    if not kept:
+    the app's row names the one kept. One that can't be removed stays, and is no error of the Sync's.
+    `which` is the image, "icon" or "hero", in the app's cache `folder`. With none kept (the row
+    names no image any more) every file of it goes: a hero that became none left its file in the
+    cache with no row naming it (PR #1096's review, P1-9)."""
+    name = os.path.basename(kept) if kept and os.path.dirname(os.path.abspath(kept)) == os.path.abspath(folder) else ""
+    if kept and not name:       # the row names a file of another folder (a moved app's, R2.10.1): nothing here is known to be older
         return
-    folder, name = os.path.split(kept)
     try:
         names = os.listdir(folder)
     except OSError:
         return
     for other in names:
-        if other != name and other.startswith(os.path.splitext(name)[0] + "."):
+        if other != name and other.startswith(which + "."):
             try:
                 os.remove(os.path.join(folder, other))
             except OSError as e:
@@ -245,8 +248,8 @@ def sync_app(db: DB, http: Http, url: str, root: str | None = None) -> None:
             else:
                 db.x("DELETE FROM app_meta WHERE url=?", (url,))
         # the row names these two files now: the earlier ones of each go (CR1 #696)
-        _drop_older(icon)
-        _drop_older(hero)
+        _drop_older(icon, d, "icon")
+        _drop_older(hero, d, "hero")
     except SourceError as e:
         log.warning("%s: %s (%s)", url, e, e.code)
         _failed(db, url, repo, str(e), e.code, dict(e.extra))
