@@ -2768,6 +2768,59 @@ def test_another_accounts_app_for_everyone_keeps_its_shortcut_whatever_an_edited
         assert ASKER_OWNER() == read, answer
 
 
+# CR1, #811 (#780's review, P1-4). The shortcut's place was made from the app's name as it is at each update, and
+# the recorded place counted only when the new name gives it: a renamed app's update made the all-users shortcut
+# again and deleted the old one, two prompts, for a program with the same file name. How it slipped past: #799's
+# three causes of a shortcut made again were all in the program's path, and no test changed the app's name between
+# two versions. The class is a place AppKata recorded, worked out anew from something that can change.
+def test_a_renamed_app_for_everyone_keeps_its_shortcut_at_an_update_and_asks_for_nothing(everyone_road, env, server, tmp_path):
+    import re
+    import reqdocs
+    from appkata_core import install
+    root, base = server
+    a1, a2 = (Asset(_plain_zip(root, v), f"{base}/tool-{v}-win-x64.zip") for v in ("1.0", "2.0"))
+    p = install.Portable(folder_everyone=str(tmp_path / "Programs"), scope="everyone", app_menu=True, command_dir="")
+    rec = install.install(env, {**APP, "name": "Tool", "installVersion": "1.0"}, a1, "zip", [a1], portable=p)
+    menu = w.start_menu("everyone")
+    old, new = os.path.join(menu, "Tool.lnk"), os.path.join(menu, "Tool Pro.lnk")
+    assert rec["shortcuts"] == [{"path": old, "elevated": True, "target": _through_run(rec)}]
+    asked = len(everyone_road["elevated"])
+    rec = install.install(env, {**APP, "name": "Tool Pro", "installVersion": "2.0"}, a2, "zip", [a2], portable=p)     # the project renamed it
+    assert len(everyone_road["elevated"]) == asked, [_said(s["args"]).get("name") for s in everyone_road["elevated"][asked:]]
+    assert rec["shortcuts"] == [{"path": old, "elevated": True, "target": _through_run(rec)}] and os.path.exists(old) and not os.path.exists(new)
+    # a shortcut at the recorded place that is no longer the app's own is not kept: the new name's place is used
+    with open(old, "w", encoding="utf-8") as f:
+        f.write(str(tmp_path / "elsewhere" / "other.exe"))
+    assert install._shortcut_path({**rec, "shortcuts": [{"path": old, "elevated": True, "target": "x"}]}, "Tool Pro", "tool", "everyone",
+                                  rec["target"], _through_run(rec)) == new
+    with open(old, "w", encoding="utf-8") as f:
+        f.write(_through_run(rec))
+    # installed again, it has the new name
+    install.uninstall(env, APP["url"])
+    assert not os.path.exists(old)
+    rec = install.install(env, {**APP, "name": "Tool Pro", "installVersion": "2.0"}, a2, "zip", [a2], portable=p)
+    assert [x["path"] for x in rec["shortcuts"]] == [new] and os.path.exists(new)
+    install.uninstall(env, APP["url"])
+    said = re.sub(r"\s+", " ", reqdocs.item("R15.5"))
+    assert ("An app its project renames keeps the all-users shortcut it has, under the name it was installed by, while that shortcut is "
+            "the app's own: its update makes none under the new name and deletes none, so it asks for nothing. The shortcut takes the "
+            "new name when the app is installed again.") in said
+
+
+def test_a_renamed_app_for_just_me_has_its_shortcut_follow_the_name(windows_road, env, server, tmp_path):
+    # (#811's other half: in the user's own Start menu nothing asks, so the shortcut is the app's name as it is now)
+    from appkata_core import install
+    root, base = server
+    a1, a2 = (Asset(_plain_zip(root, v), f"{base}/tool-{v}-win-x64.zip") for v in ("1.0", "2.0"))
+    p = install.Portable(folder=str(tmp_path / "apps"), app_menu=True, stable_name=True, command_dir="")
+    rec = install.install(env, {**APP, "name": "Tool", "installVersion": "1.0"}, a1, "zip", [a1], portable=p)
+    (old,) = [x["path"] for x in rec["shortcuts"]]
+    rec = install.install(env, {**APP, "name": "Tool Pro", "installVersion": "2.0"}, a2, "zip", [a2], portable=p)
+    (new,) = [x["path"] for x in rec["shortcuts"]]
+    assert os.path.basename(old) == "Tool.lnk" and os.path.basename(new) == "Tool Pro.lnk" and os.path.exists(new) and not os.path.exists(old)
+    install.uninstall(env, APP["url"])
+
+
 # How it slipped past (the first run on Windows after #780): #784's test of this gave Windows a stand-in off Windows
 # (a SHGetFolderPathW that answers whatever `ProgramData` names) and on Windows asked the real one in a process that had asked
 # before, whose first answer the shell keeps. Asked first with another `ProgramData`, as the test alone does, it failed:
@@ -3093,6 +3146,19 @@ def test_the_all_users_shortcuts_prompt_declined_cancels_and_its_step_failing_is
 # to be in the record that is taken back, and the take-back is the stored record's own, under
 # nothing of the cancelled action's. `code` takes the answers in turn now, and the one action
 # found with two prompts (an update under a new name of the app, #811) is stopped at each.
+#
+# Since #811's fix a renamed app keeps its shortcut, and no action of AppKata's has two such steps. The take-back
+# is still held to an action that would, here and in the test below: the shortcut's place is made to follow the
+# app's name as it did (_place_follows_the_name), which gives the same two steps.
+def _place_follows_the_name(monkeypatch):
+    from appkata_core import install
+    real = install._shortcut_path
+
+    def by_name(rec, *more):        # the record's shortcuts as no all-users ones, which is all #811's rule keeps
+        return real({**rec, "shortcuts": [{**x, "elevated": False} for x in rec.get("shortcuts", [])]}, *more)
+    monkeypatch.setattr(install, "_shortcut_path", by_name)
+
+
 @pytest.mark.parametrize("answers, asked, left", [
     # the prompt to make the shortcut under the new name, declined: nothing was made, and nothing more is asked
     ([1223], ["make Tool Pro.lnk"], ["Tool.lnk"]),
@@ -3102,13 +3168,14 @@ def test_the_all_users_shortcuts_prompt_declined_cancels_and_its_step_failing_is
     ([0, 1223, 1223], ["make Tool Pro.lnk", "delete Tool.lnk", "delete Tool Pro.lnk"], ["Tool Pro.lnk", "Tool.lnk"]),
 ])
 def test_a_prompt_declined_at_an_update_leaves_the_shortcut_the_app_had_and_asks_only_to_delete_one_the_update_made(everyone_road, env, server, tmp_path,
-                                                                                                                 answers, asked, left):
+                                                                                                                 answers, asked, left, monkeypatch):
     """An app for everyone is updated to a version under another name of the app, the program's
     file name the same: one prompt for the shortcut of the new name, one to delete the old one.
     Each is declined in turn. The update is cancelled, the app is the version it was with the
     shortcut its record names, which the user declined to have deleted, and after a "no" Windows
     is asked for administrator rights only to delete the shortcut the update had made."""
     import json
+    _place_follows_the_name(monkeypatch)
     import re
     import reqdocs
     from appkata_core import install
@@ -3165,13 +3232,14 @@ def _named_as_stored(env) -> tuple:
 
 @pytest.mark.parametrize("answers", [[1223], [1223, 0, 1223]])
 def test_a_switch_to_a_kept_version_stores_the_apps_new_name_so_a_cancelled_update_after_it_is_taken_back_without_a_prompt(everyone_road, env, server,
-                                                                                                                         tmp_path, answers):
+                                                                                                                         tmp_path, answers, monkeypatch):
     """K1-1's case: the project renames its app, and the user switches to a kept version, which
     gives the app the shortcut of its new name. An update to a version whose program has another
     file name then asks to make the shortcut again (R15.5), and that prompt is declined. The
     update is cancelled, the app keeps the shortcut its record names, and Windows is asked for
     nothing more: no shortcut of the old name is made, and the recorded one isn't deleted."""
     import json
+    _place_follows_the_name(monkeypatch)
     import re
     import reqdocs
     from appkata_core import install

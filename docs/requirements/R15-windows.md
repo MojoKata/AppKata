@@ -172,6 +172,7 @@ R15.5. **Shortcuts and the stable name** (R4.3.1.1, R4.3.1.2).
   administrator rights for it (R15.4.2): not when the archive's own folder is named after its
   version, not with the stable name off, and not for an app that updates itself. Only a
   version whose program has another file name has the shortcut made again, with a prompt.
+  An app its project renames keeps the all-users shortcut it has, under the name it was installed by, while that shortcut is the app's own: its update makes none under the new name and deletes none, so it asks for nothing. The shortcut takes the new name when the app is installed again. (In the user's own Start menu the shortcut follows the name at the update.)
   The script makes the shortcut itself, from the program's path and the
   description: it is handed no file from a folder the user's other programs can change. The
   app's name is never part of a command line, and the shortcut's file name keeps the name's

@@ -1742,7 +1742,16 @@ def _shortcut_path(rec: dict, name: str, app_id: str, scope: str, target: str, r
     folder (windows.shortcut_is_for), and AppKata writes only where nothing is or such a one is.
     The place its record names comes first, so an app keeps the name it was given, also once the
     other app of that name is gone: one that is there and starts `run`, as the record says, is
-    not written again, and so not read."""
+    not written again, and so not read.
+
+    For everyone, the shortcut the record names is kept whatever the app is called now, while it
+    is there and the app's own. The place was made from the name as it is at each update, and
+    the recorded one counted only as one of the two places that name gives: an app its project
+    renamed ("Tool" to "Tool Pro") had `Tool Pro.lnk` made and `Tool.lnk` deleted at its next
+    update, each with a prompt for administrator rights, for a program with the same file name,
+    where R15.4.2 has UAC at install and uninstall only (CR1, #811). It takes the new name when
+    the app is installed again. A shortcut of the user's own Start menu follows the name: making
+    and removing one there asks for nothing."""
     from . import windows
     try:        # the all-users Start menu is where Windows says it is, never where the environment does (CR1, #784)
         menu = windows.start_menu(scope)
@@ -1750,6 +1759,11 @@ def _shortcut_path(rec: dict, name: str, app_id: str, scope: str, target: str, r
         raise InstallError(f"couldn't add the Start-menu shortcut: {e}") from None
     places = [os.path.join(menu, windows.shortcut_name(n, scope) + ".lnk") for n in (name, f"{name} ({app_id})")]
     had = {x["path"]: x for x in rec.get("shortcuts", [])}
+    if scope == "everyone":
+        for lnk, x in had.items():
+            if (x.get("elevated") and lnk not in places and os.path.normcase(os.path.dirname(lnk)) == os.path.normcase(menu)
+                    and os.path.lexists(lnk) and (x.get("target") == run or windows.shortcut_is_for(lnk, target))):
+                return lnk
     for lnk in [p for p in places if p in had] + places:
         if not os.path.lexists(lnk) or (lnk in had and had[lnk].get("target") == run) or windows.shortcut_is_for(lnk, target):
             return lnk
