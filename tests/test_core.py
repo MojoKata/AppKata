@@ -13,6 +13,8 @@ from appkata_core import assets, metadata, scoring, trustfile, urls, versions
 from appkata_core.catalog import eligible_release
 from appkata_core.forges import Asset
 
+import written
+
 
 # ---------------------------------------------------------------- urls (R2.3, R2.5)
 @pytest.mark.parametrize("given,want", [
@@ -1827,9 +1829,11 @@ def _patterns_not_the_codes_own(path):
 
 
 def test_no_pattern_from_outside_runs_on_pythons_re():
+    # the code as written (tests/written.py): in a mutation run the copy's module is mutmut's, every change at
+    # once, where a call of `re` with its pattern replaced is no longer one of the code's own
     found = {}
-    for path in sorted(glob.glob(os.path.join(ROOT, "src", "**", "*.py"), recursive=True)):
-        rel = os.path.relpath(path, ROOT).replace(os.sep, "/")
+    for path in sorted(glob.glob(os.path.join(written.root(), "src", "**", "*.py"), recursive=True)):
+        rel = os.path.relpath(path, written.root()).replace(os.sep, "/")
         for pattern, line in _patterns_not_the_codes_own(path):
             found.setdefault((rel, pattern), []).append(line)
     new = {k: v for k, v in found.items() if k not in ITS_OWN}

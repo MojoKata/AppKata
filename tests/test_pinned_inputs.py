@@ -20,6 +20,8 @@ import subprocess
 
 import pytest
 
+import written
+
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
 
 # the files the builds and CI run, and the local desktop tiers' (no test script is a release input, but
@@ -350,11 +352,12 @@ RUNS_APPKATA = {"scripts/build-appimage.sh": ("linux", True), "scripts/build-win
 
 
 def _imported():
-    """The top-level modules src/ imports that are neither the standard library's nor AppKata's."""
+    """The top-level modules src/ imports that are neither the standard library's nor AppKata's. The code as
+    written (tests/written.py): in a mutation run the copy's module is mutmut's, which imports mutmut."""
     import ast
     import sys
     found = set()
-    for path in glob.glob(os.path.join(ROOT, "src", "**", "*.py"), recursive=True):
+    for path in glob.glob(os.path.join(written.root(), "src", "**", "*.py"), recursive=True):
         with open(path, encoding="utf-8") as f:
             tree = ast.parse(f.read())
         for n in ast.walk(tree):
@@ -421,14 +424,14 @@ def test_appkatas_core_loads_on_the_standard_library_alone():
                 yield from as_it_loads(child)
 
     found = {}
-    for path in sorted(glob.glob(os.path.join(ROOT, "src", "appkata_core", "**", "*.py"), recursive=True)):
+    for path in sorted(glob.glob(os.path.join(written.root(), "src", "appkata_core", "**", "*.py"), recursive=True)):       # as written, as _imported reads it
         with open(path, encoding="utf-8") as f:
             tree = ast.parse(f.read())
         for n in as_it_loads(tree):
             names = [a.name for a in n.names] if isinstance(n, ast.Import) else \
                 [n.module] if isinstance(n, ast.ImportFrom) and n.level == 0 and n.module else []
             for top in {name.split(".")[0] for name in names} - set(sys.stdlib_module_names) - {"appkata_core"}:
-                found.setdefault(os.path.relpath(path, ROOT).replace(os.sep, "/"), set()).add(top)
+                found.setdefault(os.path.relpath(path, written.root()).replace(os.sep, "/"), set()).add(top)
     assert not found, f"imported as the module loads, which a system's own python3 can't: {found} (import it where it is used)"
     assert "re2" in _imported()          # and RE2's binding is imported: where a filter is run
 

@@ -904,6 +904,38 @@ def test_a_test_that_fails_only_in_mutmuts_own_first_pass_is_named_from_its_log_
     assert mutate.main(["run", "src/appkata_core/urls.py"]) == 3 and "a real failure" in capsys.readouterr().out
 
 
+# The three tests that trial left out, as every run since they were written had to: each reads every module of
+# src/ for what its source says (what it imports, which patterns it gives `re`), and read it from the folder the
+# test file is in, which in a run is the copy. There the module being mutated is mutmut's file: it imports mutmut,
+# which AppKata doesn't, and holds every change at once, where a call of `re` with its pattern replaced is no longer
+# the code's own. So each failed in every run of any module, cost the run pytest's whole pass to find, and would have
+# stood in every baseline as a test left out. They read the code as written (tests/written.py), as the other
+# tests that read source do. Held on a stand-in for a copy: a root whose module is such a file.
+def test_the_tests_that_read_every_module_of_src_read_it_as_written_so_a_run_keeps_them(tmp_path, monkeypatch):
+    import test_core
+    import test_pinned_inputs
+    import written
+
+    copy = tmp_path / "copy"
+    (copy / "src" / "appkata_core").mkdir(parents=True)
+    (copy / "src" / "appkata_core" / "versions.py").write_text(
+        "from mutmut.mutation.trampoline import wrap_in_trampoline as _mutmut_mutated, MutantDict\nimport re\n\n\n"
+        "def x_key__mutmut_1(name):\n    return re.sub(None, '', name)\n")
+    monkeypatch.setenv("APPKATA_WRITTEN_ROOT", os.path.abspath(written.root()))       # as a run names the checkout
+    for module in (test_core, test_pinned_inputs):
+        monkeypatch.setattr(module, "ROOT", str(copy))
+    assert test_pinned_inputs._imported() == set(test_pinned_inputs.IMPORTED)         # no mutmut among them
+    test_pinned_inputs.test_appkatas_core_loads_on_the_standard_library_alone()
+    test_core.test_no_pattern_from_outside_runs_on_pythons_re()
+    # ...and the stand-in is one they would fail on: read from the copy, it imports mutmut and gives `re` what isn't its own
+    monkeypatch.setenv("APPKATA_WRITTEN_ROOT", str(copy))
+    assert test_pinned_inputs._imported() == {"mutmut"}
+    with pytest.raises(AssertionError, match="imported as the module loads"):
+        test_pinned_inputs.test_appkatas_core_loads_on_the_standard_library_alone()
+    with pytest.raises(AssertionError, match="a pattern that isn't the code's own"):
+        test_core.test_no_pattern_from_outside_runs_on_pythons_re()
+
+
 def a_run(work, monkeypatch, codes):
     """`run` over a made-up module whose mutmut ends well, leaving these exit codes."""
     monkeypatch.setattr(mutate, "modules", lambda: {"src/appkata_core/urls.py": ("sources", 10)})
