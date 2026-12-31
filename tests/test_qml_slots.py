@@ -140,6 +140,10 @@ def moved_source(be, settings=None, installed=False):
             (URL, "Demo", "github.com", "example/demo", "[]", "moved", "Renamed", json.dumps({"new_url": MOVED + "/"})))
     be.db.x("INSERT INTO app_settings(url, pinned, install) VALUES(?,?,?)", (URL, "1.0", json.dumps({"kind": "appimage"})))
     be.db.x("INSERT INTO app_meta(url, appstream_id) VALUES(?,?)", (URL, "org.example.Demo"))
+    # ...and a row in every other table that keeps something by an app's URL (tables_by_url holds the list to the schema)
+    be.db.x("INSERT INTO foreign_installs(url, location, version, checked_at) VALUES(?,?,?,?)", (URL, "/opt/demo/demo", "0.9", now()))
+    be.db.x("INSERT INTO channel_checks(url, kind, value, state, checked_at) VALUES(?,?,?,?,?)", (URL, "flathub", "org.example.Demo", "verified", now()))
+    be.db.x("INSERT INTO forge_answers(url, asked, answer, kept, asked_at) VALUES(?,?,?,?,?)", (URL, "example/demo-lib", "moved", 1, now()))
     if installed:
         be.db.x("INSERT INTO installs(url, name, version, kind, record, installed_at) VALUES(?,?,?,?,?,?)",
                 (URL, "Demo", "1.0", "appimage", json.dumps({"id": "demo"}), now()))
@@ -162,11 +166,34 @@ def row_of(be, url=URL):
     return next(s for s in be.sourceItems if s["url"] == url)
 
 
+# Tables with a `url` column that is not an app's own to move: a Trust's address, a Trust's reviews (the Trust's
+# own, naming the address its file names), and the Audit, which is never rewritten (sync.KEPT_BY_URL's comment).
+NOT_THE_APPS = {"trusts", "reviews", "audit"}
+
+
+def tables_by_url(be):
+    """Every table of the database that has a `url` column, read from the database itself."""
+    tables = [r["name"] for r in be.db.all("SELECT name FROM sqlite_master WHERE type='table'")]
+    return {t for t in tables if any(c["name"] == "url" for c in be.db.all(f"PRAGMA table_info({t})"))}
+
+
 def kept_by(be, url):
-    """Everything the database keeps by this URL, by table."""
-    from appkata_core import sync
-    return {t: be.db.all(f"SELECT * FROM {t} WHERE url=?", (url,)) for t in ("sources", "apps") + sync.KEPT_BY_URL
+    """Everything the database keeps by this URL, by table: every table of the schema that keeps something by an
+    app's URL, never the list the code moves by (it read sync.KEPT_BY_URL, so a table left out of that list was
+    left out of the check too: PR #1096's review, P1-16)."""
+    return {t: be.db.all(f"SELECT * FROM {t} WHERE url=?", (url,)) for t in sorted(tables_by_url(be) - NOT_THE_APPS)
             if be.db.one(f"SELECT 1 FROM {t} WHERE url=?", (url,))}
+
+
+def test_every_table_that_keeps_something_by_an_apps_url_is_one_update_url_moves(be):
+    """PR #1096's review, P1-16. The class is a list of tables kept by hand beside the schema: a table keyed by an
+    app's URL that is added later and not listed fails here, and moved_source() seeds each, so one that is listed
+    and not moved fails the test of the move."""
+    from appkata_core import sync
+    assert tables_by_url(be) == {"sources", "apps", *sync.KEPT_BY_URL} | NOT_THE_APPS
+    assert len(sync.KEPT_BY_URL) == len(set(sync.KEPT_BY_URL)) == 6
+    moved_source(be, installed=True)
+    assert set(kept_by(be, URL)) == {"sources", "apps", *sync.KEPT_BY_URL}          # each has a row to move
 
 
 # CR1 #300: R2.10's `Renamed` row is "Moved to …" with an Update URL button, and the row had the words
@@ -199,6 +226,7 @@ def test_update_url_gives_a_moved_source_its_new_address_with_its_settings_pins_
     click(ui, button)
     # the Source is at its new address, as it was: its settings, its pin and install choice, what was kept of the app, its install
     assert kept_by(be, URL) == {} and set(kept_by(be, MOVED)) == set(before)
+    assert set(before) == {"sources", "apps", *sync.KEPT_BY_URL} - (set() if installed else {"installs"})
     after = kept_by(be, MOVED)
     assert after["sources"] == [{**before["sources"][0], "url": MOVED, "input_url": MOVED}] and json.loads(after["sources"][0]["settings"]) == settings
     for table in set(before) - {"sources", "apps"}:
