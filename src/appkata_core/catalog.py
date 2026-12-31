@@ -449,7 +449,15 @@ def effective_source(ss: dict, rec: dict, rec_by: dict, os_name: str, cpu: str, 
     """A Source's settings as they apply (R2.6, R10.3.1): yours, else a Trust's
     recommendation, else the default. `by` says where each came from ("you", a Trust's name, "").
     `declared` is the project's own manifest (R2.7): its pattern for this platform's file is
-    `manifestFilter`, which stands behind both filters and ahead of AppKata's own choice (R4.2)."""
+    `manifestFilter`, which stands behind both filters and ahead of AppKata's own choice (R4.2).
+
+    `sourceFilter` is the download filter set in Source settings, "" with none: the one filter that
+    chooses no file where it matches none (:func:`offered_with`). `assetFilter` is the filter that
+    applies, that one or else a recommended one, and `by` says whose it is; "you" there is said of the
+    Source's own filter and of one the user's own review recommends alike, so it tells neither from
+    the other. It was what told them: a filter of the user's own review that matched nothing here (it
+    is written for every computer the file is read on) left the app with no file, and the manifest's
+    pattern untried (PR #1096's review, question 4; the walk thru of Dec 31, item 60)."""
     own_filter = (ss.get("asset_filters") or {}).get(f"{os_name}-{cpu}") or ss.get("asset_filter", "")
     def pick(own_key, rec_key, default):
         if own_key in ss:
@@ -462,6 +470,7 @@ def effective_source(ss: dict, rec: dict, rec_by: dict, os_name: str, cpu: str, 
     forge, forge_by = pick("forge", "forge", "")
     filt, filt_by = (own_filter, "you") if own_filter else (rec.get("assetFilter", ""), rec_by.get("assetFilter", ""))
     return {"trackOnly": bool(track), "prereleases": bool(pre), "forge": forge or "", "assetFilter": filt or "",
+            "sourceFilter": own_filter or "",
             "by": {"trackOnly": track_by, "prereleases": pre_by, "forge": forge_by, "assetFilter": filt_by if filt else ""},
             "recommended": {k: rec[k] for k in ("forge", "assetFilter") if k in rec},
             "recommendedBy": {k: rec_by[k] for k in ("forge", "assetFilter") if k in rec_by},
@@ -470,18 +479,20 @@ def effective_source(ss: dict, rec: dict, rec_by: dict, os_name: str, cpu: str, 
 
 def offered_with(eff: dict, assets: list, os_name: str, cpu: str, family: str) -> tuple[list, str]:
     """assets.offered() with the Source's download filter: the files this computer can install, or
-    none and why. A Trust's recommended filter that leaves no file here is ignored; your own filter
-    is not (R2.6.4, R10.3.1). The catalog, the install plan and the install all choose from this
+    none and why. A Trust's recommended filter that leaves no file here is ignored; your own filter,
+    the one set in Source settings (`sourceFilter`), is not (R2.6.4, R10.3.1). A filter the user's own
+    review recommends is a Trust's here, as every review's is. The catalog, the install plan and the install all choose from this
     one list (:func:`choose_with`, :func:`candidates_with`; CR1 #788).
 
     R4.2's three steps, in its order: the Source's filter, or the Trust's where it leaves a file;
     else the pattern of the project's manifest (R2.7), where it leaves a file; else AppKata's own
     choice. Only your own filter can leave an app with no file: a manifest's pattern that matches
     nothing here, or that isn't a filter that can be read, is passed over like a Trust's."""
-    own = bool(eff.get("assetFilter")) and eff.get("by", {}).get("assetFilter") in ("you", "")
+    if eff.get("sourceFilter"):
+        return offered(assets, os_name, cpu, family, eff["sourceFilter"])
     if eff.get("assetFilter"):
         got = offered(assets, os_name, cpu, family, eff["assetFilter"])
-        if got[0] or own:
+        if got[0]:
             return got
     if eff.get("manifestFilter"):
         got = offered(assets, os_name, cpu, family, eff["manifestFilter"])

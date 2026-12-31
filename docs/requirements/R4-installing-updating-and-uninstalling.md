@@ -16,7 +16,7 @@ SHA-256.
 
 R4.2. **Choosing an asset.** For the current OS and architecture:
 
-1. The Source's download filter (R2.6.4), if set. A filter of your own that matches no file
+1. The Source's download filter (R2.6.4), if set in Source settings. One that matches no file
    chooses none: the app has no download for this computer (R2.10, `NoMatchingAsset`), and neither
    of the next two steps is tried. If none is set, the filter a Trust recommends for the app
    (R10.3.1), unless it matches no file here.
@@ -40,7 +40,7 @@ R4.2. **Choosing an asset.** For the current OS and architecture:
 
 Only your own filter can leave an app with no file. A Trust's filter, or a manifest's pattern,
 that matches no file here, or none this computer can install, is passed over, and so is a
-manifest's pattern that isn't a valid filter: the next step chooses.
+manifest's pattern that isn't a valid filter: the next step chooses. Your own filter is the one set in Source settings. A filter your own review recommends (R10.3.1) is a Trust's here, since a review is written for every computer its file is read on.
 
 A release's side files are never the download, with a filter or without one: a checksum, a
 signature or a list, by its extension (`.sha256`, `.asc`, `.sig`, `.txt`, `.json`, `.yml`,
