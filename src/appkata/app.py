@@ -701,7 +701,7 @@ def main(argv: list[str] | None = None) -> int:
     # The level Settings stores, before this start's first line (R14.6): every start's, the one that only hands over
     # too. It is read from the settings file alone, which needs no database and no Backend.
     from . import prefs
-    applog.set_level(prefs.load().get("appLogLevel"))
+    applog.set_level(prefs.load(say=False).get("appLogLevel"))      # (the Backend's read says what the file has wrong)
     from PySide6.QtCore import QtMsgType
     qtlog = logging.getLogger("appkata.qt")
     levels = {QtMsgType.QtDebugMsg: logging.DEBUG, QtMsgType.QtInfoMsg: logging.INFO, QtMsgType.QtWarningMsg: logging.WARNING,

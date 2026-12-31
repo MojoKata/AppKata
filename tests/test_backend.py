@@ -6287,7 +6287,7 @@ _TOASTS = [
     ("_say_setup_end", "Update not installed: Windows' prompt declined. Restart to try again"),
     ("_say_setup_end", 'Restart to finish update'),
     ("setupStopped", '{|Update not installed: setup ended without installing. Restart to try again}'),
-    ("setPref", "Couldn't change start at login: {}"),
+    ("_take_prefs", "Couldn't change start at login: {}"),
     ("setToken", 'Token not kept ({}): {} ({})'),
     ("syncNow", 'Sync failed: {}'),
     ("installWith", "That sandbox choice can't be applied: {}."),

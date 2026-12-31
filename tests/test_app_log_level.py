@@ -197,7 +197,7 @@ def test_the_level_is_this_computers_own_neither_exported_nor_taken_from_a_file(
     none, and an export, which another computer's import reads, holds none."""
     from appkata import prefs
     from appkata_core import sync, transfer
-    assert transfer.SKIP_PREFS == {"reviewPath", "appLogLevel"}
+    assert {"reviewPath", "appLogLevel"} <= transfer.SKIP_PREFS         # (the table's sort: tests/test_settings.py has them all)
     assert transfer.export(be.db, {"theme": "dark", "appLogLevel": "debug", "reviewPath": "/home/me/AppKata.md"})["settings"] == {"theme": "dark"}
     monkeypatch.setattr(sync, "sync_all", lambda db, http, progress=None, **k: None)        # (the sync after an import: no Source, nothing asked)
     toasts = []
@@ -365,7 +365,9 @@ def test_the_requirements_say_the_setting_as_it_is_built():
     assert f'"{row[1]}"' in said["R11.1.8"]
     # this computer's own: in no export, and taken from no file
     assert "appLogLevel" in transfer.SKIP_PREFS
-    assert "the App log's level (R14.6) are not exported, and an import takes no level from a file" in said["R11.2"]
+    assert ("neither are the settings that are this computer's own: the review file path, the install folders (for me and for everyone), "
+            "the command links folder, the App log's level (R14.6)") in said["R11.2"]
+    assert "An import takes none of these from a file: each stays as it is on this computer." in said["R11.2"]
     assert "an export holds none, and an import takes none (R11.2)" in said["R14.6.2"]
     # the two files' room, between one file's limit and two, in lines of 133 bytes, which is what a line was with every
     # category of Qt's on (25,374 lines in 3,363,758 bytes, measured for this unit); and a day's lines, one every six

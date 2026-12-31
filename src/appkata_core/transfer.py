@@ -9,7 +9,7 @@ import os
 import shutil
 import tempfile
 
-from . import assets, gitsig, sync, trustfile, urls, wording
+from . import assets, gitsig, settings, sync, trustfile, urls, wording
 from .db import DB, now
 from .http import Http
 from .install import one_line
@@ -19,10 +19,9 @@ log = logging.getLogger("appkata.transfer")
 
 FORMAT = "appkata-export"
 VERSION = 1
-# The settings that are this computer's own, neither exported nor taken from a file: where the review file is, and
-# the App log's level (R14.6), which is chosen to look into this AppKata and is set only by a start and by Settings
-# (applog.set_level), so that what is stored is what holds.
-SKIP_PREFS = {"reviewPath", "appLogLevel"}
+# The settings that are this computer's own, neither exported nor taken from a file: the table's sort of them
+# (`settings.TABLE`), which has why each is. It was a list of this module's own, of two.
+SKIP_PREFS = settings.OWN
 
 
 def export(db: DB, prefs: dict) -> dict:
@@ -37,7 +36,14 @@ def export(db: DB, prefs: dict) -> dict:
                         for s in db.all("SELECT * FROM sources ORDER BY added_at, url")],
             "app_settings": [{k: r[k] for k in ("url", "pinned", "min_age")} for r in db.all("SELECT * FROM app_settings")],
             "trusts": trusts,
-            "settings": {k: v for k, v in prefs.items() if k not in SKIP_PREFS}}
+            "settings": {k: v for k, v in prefs.items() if k in settings.PORTABLE}}
+
+
+def settings_of(data: dict) -> tuple[dict, list[str]]:
+    """The settings an import takes from the file, each as it is stored, and the problems of the ones it doesn't
+    (`settings.from_file`), each as the import returns a problem (`_said`)."""
+    taken, problems = settings.from_file(data.get("settings"))
+    return taken, [_said(problem) for problem in problems]
 
 
 def write(path: str, data: dict) -> None:

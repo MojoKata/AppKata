@@ -3,7 +3,12 @@
 R11.1. **Settings** (from ⋮) is a scrolling dialog. Each setting is a row: its name and a short
 hint on the left, its control on the right. Every control (switches, fields, folder buttons,
 selects, list buttons) ends on the same right edge. Changes apply immediately; the dialog has only a
-**Close** button. The groups, in order:
+**Close** button. The settings are kept in one file in the data folder (R1.8), read at each start.
+Each setting has a kind and a range, which is what its control takes: on or off, one of its
+choices, a whole number between two ends (the minimum age 0 to 365 days, Keep older versions 0 to
+20), text, or a list of relay addresses. A stored value that isn't one its setting takes (a file
+edited by hand) is the setting's default at that start, and the App log (R14) names the setting.
+The groups, in order:
 
 R11.1.1. **General**: the theme (Match system, Dark, Light; the same choice as in ⋮), **Start in
 the tray at login** (R1.7.4; an autostart entry that runs `appkata --tray`; on Windows, R15.14), and **Open
@@ -77,9 +82,17 @@ R11.1.8. **Data**: where AppKata keeps its files (R1.8), each with an icon-only 
 - **Import and export** (R11.2): **Import…** (download icon) and **Export…** (floppy-disk icon).
 
 R11.2. **Import and export.** Sources (with their settings), pins, Trusts (with
-their Authorities and Scores) and settings are exported to a JSON file. Tokens, the review file path
-and the App log's level (R14.6) are not exported, and an import takes no level from a file: the
-level stays as it is on this computer. Importing adds what isn't already there and leaves existing Sources and
+their Authorities and Scores) and settings are exported to a JSON file. Tokens are not exported,
+and neither are the settings that are this computer's own: the review file path, the install
+folders (for me and for everyone), the command links folder, the App log's level (R14.6), and
+whether AppKata's own install and the sandbox's setup were declined here. An import takes none of
+these from a file: each stays as it is on this computer. Every other setting is portable: an
+export holds it, and an import takes it where its value is one the setting takes (R11.1). One
+whose value isn't is a problem of the import, which names the setting, and it stays as it is; a
+file's settings that aren't an object are a problem too, and none of them is read. A setting
+taken that differs from this computer's is applied as a change in Settings is: the interval of
+Check for updates, pre-releases, the minimum age and Start in the tray at login hold from the
+import on. Importing adds what isn't already there and leaves existing Sources and
 Trusts as they are. An imported Trust is accepted only if each of its files, its `AppKata.md`
 and each key file, passes with its exported Authorities as it would at a sync (R10.7); when one
 doesn't, the import's problem names the file and the commit. An imported Trust whose file names

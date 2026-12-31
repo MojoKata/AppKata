@@ -17,6 +17,7 @@ from PySide6.QtCore import Property, QObject, QTimer, Signal, Slot
 import logging
 
 from appkata_core import applog, audit, catalog, desktop, explore, foreign, install, review, sandbox, selfinstall, sync, transfer, trustfile, urls
+from appkata_core import settings as settings_table
 from appkata_core import versions as vcmp
 from appkata_core.catalog import authority_view, short_fp
 from appkata_core.db import DB, now
@@ -252,6 +253,7 @@ class Backend(QObject):
     _msvcrtNeeded = Signal("QVariant")
     auditChanged = Signal()
     _refresh = Signal()
+    _prefsTaken = Signal(object)                 # settings were stored, here or on a worker's thread: their names (_prefs_taken)
     _synced = Signal(object)                     # a sync's worker is done: what was to follow the sync (a callable, or None)
     _toast = Signal(str, str)
     _quitStopped = Signal(str)                   # a worker's: its install ended as one a Quit stopped (_say_stopped)
@@ -322,6 +324,7 @@ class Backend(QObject):
         self._provide_note, self._provide_opening, self._provide_answered = "", 0, 0
         self._passwordServiceAnswered.connect(self._password_service_answered)
         self._refresh.connect(self.reload)
+        self._prefsTaken.connect(self._prefs_taken)
         self._synced.connect(self._after_sync)
         self._toast.connect(self._say)
         self._quitStopped.connect(self._say_stopped)
@@ -1561,31 +1564,60 @@ class Backend(QObject):
 
     @Slot(str, "QVariant")
     def setPref(self, key: str, value) -> None:
-        value = _plain(value)
-        if key == "appLogLevel":        # at once, for the AppKata that runs, with a line that says so (R14.6); a start
-            value = applog.set_level(value, said=True)      # sets what is stored itself (app.main)
-        self._prefs[key] = value
+        """A change in Settings, or by a choice made elsewhere in the window: stored and applied at once (R11.1).
+        The value is held to what the setting takes (`settings.checked`), as a start's read of the settings file
+        and an import are; one refused changes nothing, and the App log says which. No control gives one."""
+        value, fault = settings_table.checked(key, _plain(value))
+        if fault:
+            log.warning("setting %s not changed: it %s", key, fault)
+            return
+        self._take_prefs({key: value})
+
+    def _take_prefs(self, values: dict) -> None:
+        """Store settings and apply them: the one road a value takes into the settings, for a change in Settings
+        (`setPref`) and for an import (`importFrom`), with values that passed the table's check.
+
+        An import wrote the settings it brought into the settings file and did nothing else, so the minimum age
+        and pre-releases it brought were shown in Settings and not used (the catalog reads the database's copy,
+        which only `setPref` wrote), Start in the tray was on with no autostart entry, and the timer kept the
+        interval it had until the next start (#1079's review, P1-4).
+
+        On any thread, for an import's worker: what is stored and what is written (the settings file, the
+        database's copies, the autostart entry, the App log's lines) is done here, so it is finished before a
+        quit that waits for the import (R1.7.3). What needs the window's thread follows on it (`_prefs_taken`):
+        at once for a change in Settings, which is on it, and queued from a worker."""
+        for key, value in values.items():
+            if key == "appLogLevel":        # at once, for the AppKata that runs, with a line that says so (R14.6); a start
+                value = applog.set_level(value, said=True)      # sets what is stored itself (app.main)
+            self._prefs[key] = value
+            if key == "prereleases":
+                self.db.put("prereleases", bool(value))
+            if key == "minAgeDefault":
+                self.db.put("min_age_default", int(value or 0))
+            if key == "startInTray":
+                try:
+                    desktop.set_autostart(bool(value))
+                except OSError as e:
+                    self._toast.emit("error", f"Couldn't change start at login: {e}")
+            if key in ("installDir", "installDirEveryone", "installFor", "appMenu", "stableName", "commandLinks", "commandDir", "relays", "startInTray",
+                       "prereleases", "minAgeDefault", "syncHours", "notifications"):
+                log.info("setting %s = %r", key, value)
+            if key == "reviewPath" and value:
+                self._audit("you", "setting", "chose the review file", str(value))
         prefs_mod.save(self._prefs)
+        self._prefsTaken.emit(sorted(values))
+
+    def _prefs_taken(self, keys: list) -> None:
+        """Settings were stored (`_take_prefs`): what the window's thread does of it. The window reads them again,
+        the catalog is sorted or read again where one of them decides it, and the timer runs at its interval."""
         self.prefsChanged.emit()
-        if key == "sort":
+        if "sort" in keys:
             self.changed.emit()
-        if key == "syncHours":
+        if "syncHours" in keys:
             self._arm_timer()
-        if key == "prereleases":
-            self.db.put("prereleases", bool(value)); self.reload()
-        if key == "minAgeDefault":
-            self.db.put("min_age_default", int(value or 0)); self.reload()
-        if key == "startInTray":
-            try:
-                desktop.set_autostart(bool(value))
-            except OSError as e:
-                self._toast.emit("error", f"Couldn't change start at login: {e}")
-        if key in ("installDir", "installDirEveryone", "installFor", "appMenu", "stableName", "commandLinks", "commandDir", "relays", "startInTray",
-                   "prereleases", "minAgeDefault", "syncHours", "notifications"):
-            log.info("setting %s = %r", key, value)
-        if key == "reviewPath" and value:
-            self._audit("you", "setting", "chose the review file", str(value))
+        if "reviewPath" in keys and self._prefs.get("reviewPath"):
             self._ensure_own_trust()
+        if {"prereleases", "minAgeDefault"} & set(keys) or ("reviewPath" in keys and self._prefs.get("reviewPath")):
             self.reload()
 
     @Slot(str, str, result=bool)
@@ -4047,17 +4079,20 @@ class Backend(QObject):
             try:
                 data = transfer.read(path)
                 res = transfer.apply(self.db, self.http, data)
-                for k, v in (data.get("settings") or {}).items():
-                    if k in prefs_mod.DEFAULTS and k not in transfer.SKIP_PREFS:        # this computer's own stay as they are
-                        self._prefs[k] = v
-                prefs_mod.save(self._prefs)
+                # The portable settings the file brings, each held to what its setting takes; one refused is a
+                # problem of the import. Each that differs from this computer's is stored and applied as a change
+                # in Settings is (_take_prefs); this computer's own stay as they are (R11.2).
+                brought, refused = transfer.settings_of(data)
+                res["problems"] = res["problems"] + refused
+                differ = {k: v for k, v in brought.items() if self._prefs.get(k) != v}
+                if differ:
+                    self._take_prefs(differ)
                 self._audit("you", "setting", "imported settings from", path, "",
                             {"sources": res["sources"], "trusts": res["trusts"], "skipped": res["skipped"], "problems": len(res["problems"])})
                 for p in res["problems"]:
                     log.warning("import: %s", p)
                 msg = f"Imported {res['sources']} sources and {res['trusts']} trusts" + (f"; {res['skipped']} already here" if res["skipped"] else "")
                 self._toast.emit("error" if res["problems"] else "info", msg + (f"; {len(res['problems'])} problems (see the app log)" if res["problems"] else "."))
-                self.prefsChanged.emit()
             except (OSError, ValueError) as e:
                 self._toast.emit("error", f"Import failed: {e}")
                 self._refresh.emit()

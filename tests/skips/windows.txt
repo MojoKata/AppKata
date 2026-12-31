@@ -155,6 +155,7 @@ tests/test_sandbox_two_apps.py::*  # could not import 'PySide6': No module named
 tests/test_sandbox_ui_surfaces.py::*  # could not import 'PySide6': No module named 'PySide6'
 tests/test_sandbox_user_shaped.py::*  # needs xdg-dbus-proxy and dbus-daemon; the sandbox and its launchers are Linux-only (R17.1)
 tests/test_selfinstall.py::*  # AppImages are Linux only
+tests/test_settings.py::*  # could not import 'PySide6': No module named 'PySide6'
 tests/test_theme_shown.py::*  # could not import 'PySide6': No module named 'PySide6'
 tests/test_tier_args.py::test_launcher_vm_hands_pytest_each_argument_whole  # runs the scripts' POSIX shell steps
 tests/test_time_shown.py::*  # could not import 'PySide6': No module named 'PySide6'
