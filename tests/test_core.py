@@ -1562,7 +1562,6 @@ def test_a_catalog_build_compiles_each_filter_once_whatever_the_cache_keeps_and_
 
 
 def test_a_filter_re2_runs_in_its_slow_way_costs_a_trusts_apps_once_and_not_at_every_build(asked, fresh, tmp_path):
-    import time
     from appkata_core import catalog
     compiled, searched = asked
     # the finding's filter, valid and 18 characters, for every app of a Trust's table; it finds no
@@ -1574,24 +1573,23 @@ def test_a_filter_re2_runs_in_its_slow_way_costs_a_trusts_apps_once_and_not_at_e
                                                     "1.x86_64.rpm", "amd64.deb", "arm64.deb", "linux-riscv64.tar.gz", "src.tar.gz"))
     db, names, release = _catalog(tmp_path, [slow] * 150, files)
     del compiled[:], searched[:]
-    start = time.perf_counter()
     first = catalog.build(db, "linux", "x86_64")
-    took_first = time.perf_counter() - start
     assert _chosen(first) == [n[0] for n in names]
     assert compiled == [] and len(searched) == 150 * 14 and len(set(searched)) == 150 * 14
+    # The next build, and the one after it, ask RE2 nothing. The slow way's cost is RE2's own, paid at each
+    # search (0.14 ms a name for this filter, where a plain one takes a hundredth of that), so a build that
+    # searches nothing pays none of it. Measured: 0.30 s the first build, then 0.02 s, as with a plain filter; it
+    # was 0.30 s at every build. It is counted here and never timed: this compared the second build's time with a
+    # plain filter's second, 0.02 s each, and one stall in a window that short failed it on a busy runner (0.19 s
+    # against 0.03 s, in #1057's CI run on a41345f, whose changes reach no part of a build).
     del searched[:]
-    start = time.perf_counter()
-    again = catalog.build(db, "linux", "x86_64")
-    took_again = time.perf_counter() - start
-    assert again == first and searched == []
-    plain = fresh + r"-linux-x86_64\.AppImage$"
-    db2, names2, _ = _catalog(tmp_path / "plain", [plain] * 150, files)
-    catalog.build(db2, "linux", "x86_64")
-    start = time.perf_counter()
-    catalog.build(db2, "linux", "x86_64")
-    took_plain = time.perf_counter() - start
-    # measured: 0.30 s the first build, then 0.02 s, as with a plain filter; it was 0.30 s at every build
-    assert took_again < took_plain * 3 + 0.05, (took_first, took_again, took_plain)
+    for _ in range(2):
+        assert catalog.build(db, "linux", "x86_64") == first
+    assert (compiled, searched) == ([], [])
+    # a release that came in is asked about, in the slow way too, and nothing else is
+    new = release(db, 7, "1.1")
+    assert _chosen(catalog.build(db, "linux", "x86_64"))[7] == new[0]
+    assert compiled == [] and searched == [(slow, n) for n in new]
     with open(os.path.join(ROOT, "docs", "requirements", "R2-apps-and-sources.md"), encoding="utf-8") as f:
         said = " ".join(f.read().split()).split("R2.6.4.")[1].split("R2.6.5.")[0]
     assert "is still the filter's to set" in said and "keeps what a filter answered for a name" in said
