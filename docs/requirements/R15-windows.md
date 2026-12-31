@@ -27,6 +27,8 @@ when the file supports both. **Install options…** can change it later: AppKata
 installed version in the new place, then removes the old copy. Trusts don't recommend it
 (R10.3.1), because it describes this computer, not the app.
 
+A new install that fails or is declined leaves the old copy installed, and AppKata's record of it as it was. Where the new copy is installed and the old one can't be removed, a portable new copy is taken back (R4.6), so the app is as it was; an installer's can't be, so it stays, it is the one AppKata records, and the install says "Earlier copy not removed: <cause> (uninstall it from Windows Settings → Apps)", or "(delete <folder>)" for a portable old copy. An installer that removes its own copy for the other scope, or installs over it, leaves no old copy, and no uninstaller is run. One move goes the other way round, an `.msi`'s to an `.msi`, which Windows Installer keeps as one product: the old copy is uninstalled first, and where the new install then fails or is declined, nothing is installed, AppKata keeps no record of the app, and the message says "<App> uninstalled: its install for everyone didn't run (install it again)" (or "for you alone").
+
 R15.4.2. What each means:
 
 | | Just me | Everyone |

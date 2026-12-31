@@ -16,7 +16,7 @@ import re
 import pytest
 
 import written
-from appkata_core import applog, desktop, gitsig, messages, sync, wording
+from appkata_core import applog, desktop, gitsig, install, messages, sync, wording
 
 # (every file here is read as written, tests/written.py: in a mutation run the copy's file of a module is mutmut's)
 HERE = os.path.normpath(written.root())
@@ -105,9 +105,17 @@ def test_every_code_has_its_words_in_the_one_table_and_the_table_holds_nothing_n
     taken = _constants(wording, "app-taken-")
     assert taken == {"APP_UNINSTALLING": "app-taken-uninstalling", "APP_INSTALLING": "app-taken-installing"}
     assert all(wording.MESSAGES.names(code) == {"name"} for code in taken.values())
+    # (what a move to the other of Just me and Everyone says where it left the app uninstalled, or its old copy in place, R15.4.1)
+    scope_moves = _constants(install, "install-")
+    assert sorted(scope_moves.values()) == ["install-earlier-copy-not-deleted", "install-earlier-copy-not-uninstalled", "install-moved-out"]
+    assert [wording.say(install.MOVED_OUT, name="Widget", scope=scope) for scope in ("me", "everyone")] == [
+        "Widget uninstalled: its install for you alone didn't run (install it again)",
+        "Widget uninstalled: its install for everyone didn't run (install it again)"]
+    assert wording.say(install.EARLIER_NOT_UNINSTALLED, cause="cancelled") == "Earlier copy not removed: cancelled (uninstall it from Windows Settings → Apps)"
+    assert wording.say(install.EARLIER_NOT_DELETED, cause="in use", folder="C:\\Programs\\widget") == "Earlier copy not removed: in use (delete C:\\Programs\\widget)"
     # each code a module names has its template, and the table has no other but the labels
-    assert sorted(table) == sorted([*said.values(), *labels, *lines.values(), *moves.values(), *taken.values()]) and wording.MESSAGES.codes() == sorted(table)
-    assert all(re.fullmatch(r"(address|link|label|app-log|app-taken|source-url|trust-add)(-[a-z]+)+", code) for code in table)
+    assert sorted(table) == sorted([*said.values(), *labels, *lines.values(), *moves.values(), *taken.values(), *scope_moves.values()]) and wording.MESSAGES.codes() == sorted(table)
+    assert all(re.fullmatch(r"(address|link|label|app-log|app-taken|source-url|trust-add|install)(-[a-z]+)+", code) for code in table)
     # a label is its words alone, and a fault's text is its label, given as a value, and then the fault's own words
     for code, words in labels.items():
         assert wording.MESSAGES.names(code) == set() and wording.say(code) == words == table[code]
@@ -118,7 +126,7 @@ def test_every_code_has_its_words_in_the_one_table_and_the_table_holds_nothing_n
     assert len({wording.say(code, label="X") for code in said.values() if code.startswith("link-")}) == 8
     # the order a value's faults are told in is the table's
     assert wording.codes("address-")[:2] == ("address-required", "address-no-form") and wording.codes("link-")[0] == "link-required"
-    assert wording.codes("address-") + wording.codes("link-") + wording.codes("label-") == tuple(c for c in table if c not in labels and c not in lines.values() and c not in moves.values() and c not in taken.values()) + tuple(labels)
+    assert wording.codes("address-") + wording.codes("link-") + wording.codes("label-") == tuple(c for c in table if c not in labels and c not in lines.values() and c not in moves.values() and c not in taken.values() and c not in scope_moves.values()) + tuple(labels)
     # each fault a line, after its label by its code, and never only the first
     assert wording.faults(wording.TRUST_ADDRESS, ["address-required"]) == "Trust address is required"
     assert wording.faults(wording.ADDRESS, ["address-space", "address-query"]) == 'Address must have no space\nAddress must have no "?"'

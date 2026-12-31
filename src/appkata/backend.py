@@ -2427,6 +2427,10 @@ class Backend(QObject):
                 log.info("install %s %s waits: running from %s", a["name"], target, e.programs)
                 self._inUse.emit({"url": url, "name": a["name"], "action": "install", "version": version,
                                   "programs": [os.path.basename(x) for x in e.programs]})
+            except install.MovedOut as e:
+                # a move that left the app uninstalled (R15.4.1): its words are whole, the app's name among them
+                log.warning("install %s %s failed: %s", a["name"], target, e)
+                self._toast.emit("error", str(e))
             except install.OwnSetupRefused as e:
                 # said as it is: after the app's name, as below, it read "AppKata: Update not installed: ...", the
                 # name a message leaves out, and not the sentence R2.11.5 gives (PR #970's review, P1-8; the VM run)
