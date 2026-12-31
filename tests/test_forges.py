@@ -27,7 +27,7 @@ import pytest
 from appkata_core import channels, explore, forges, gitsig, metadata, sync, urls
 from appkata_core import http as http_
 from appkata_core.db import DB, now
-from appkata_core.http import Http, RateLimited, SourceError, Unreachable
+from appkata_core.http import Cancelled, Http, RateLimited, SourceError, Unreachable
 import reqdocs
 
 
@@ -4312,6 +4312,111 @@ def test_an_app_keeps_the_icon_it_had_when_none_answers(tmp_path, monkeypatch):
     app = rows(db)[w.source]
     assert [url for url in asked if url in w.icons] == w.icons
     assert app["error_code"] is None and app["icon"] == first["icon"] and kept(tmp_path, app, "icon") == picture(w.icons[0])
+
+
+# CR1 #284 and #696, one pass over how an image is kept. #284: what an address answered was taken for an image
+# by the address's own extension wherever its bytes were none, so a forge's HTML page for a file was kept as
+# `hero.png`; and the hero started empty at each Sync, so one failed request wrote "" over a good one. #696: the
+# image's earlier files were removed before the new one was written, and the row that names it later still, so a
+# Sync that ended in between left the row naming a file that was gone. How they slipped past: every image a
+# test served was an image, at an address with its extension, and no test ran a second Sync over what a first
+# one kept. The class is what a Sync does to what it already has. So these run a Sync twice, and serve what
+# isn't an image at an image's address.
+NOT_IMAGES = {
+    "a-page": b"<!DOCTYPE html>\n<html><head><title>shot.png</title></head><body><img src='x'></body></html>",
+    "a-page-with-an-svg-in-it": b"<!doctype html><html><body><svg xmlns='http://www.w3.org/2000/svg'></svg></body></html>",
+    "an-xml-page-with-an-svg-in-it": b"<?xml version='1.0'?><html xmlns='http://www.w3.org/1999/xhtml'><body><svg/></body></html>",
+    "json": b'{"message": "Not Found"}', "text": b"shot.png", "nothing": b"", "a-cut-png": b"\x89PN", "riff-that-is-no-webp": b"RIFF\0\0\0\0WAVEfmt ",
+}
+IMAGES = {
+    ".png": PNG, ".jpg": b"\xff\xd8\xff\xe0\0\x10JFIF", ".webp": b"RIFF\x24\0\0\0WEBPVP8 ", ".gif": b"GIF89a\x01\0\x01\0",
+    ".svg": b'\xef\xbb\xbf<?xml version="1.0"?>\n<!-- drawn by hand -->\n<!DOCTYPE svg PUBLIC "-//W3C//DTD SVG 1.1//EN" "x.dtd">\n<SVG xmlns="http://www.w3.org/2000/svg"/>',
+}
+
+
+@pytest.mark.parametrize("what", sorted(NOT_IMAGES))
+@pytest.mark.parametrize("address", ["https://git.example.org/o/r/-/blob/main/shot.png", "https://cdn.example/shot.svg", "https://cdn.example/a.gif",
+                                     "https://cdn.example/b.webp", "https://cdn.example/c.jpg", "https://cdn.example/assets/1234-abcd"])
+def test_only_its_bytes_make_an_answer_an_image(tmp_path, what, address):
+    assert sync._ext(NOT_IMAGES[what]) == ""
+    with pytest.raises(Unreachable, match="not an image"):
+        sync._save_image(names(Http(opener=opener({address: NOT_IMAGES[what]}))), address, str(tmp_path / "hero"), token_host="git.example.org")
+    assert list(tmp_path.iterdir()) == []
+
+
+@pytest.mark.parametrize("ext", sorted(IMAGES))
+@pytest.mark.parametrize("address", ["https://cdn.example/assets/1234-abcd", "https://cdn.example/shot.png", "https://cdn.example/shot.svg?raw=true"])
+def test_an_image_is_kept_under_what_its_bytes_are_whatever_its_address_ends_in(tmp_path, ext, address):
+    saved = sync._save_image(names(Http(opener=opener({address: IMAGES[ext]}))), address, str(tmp_path / "hero"), token_host="git.example.org")
+    assert saved == str(tmp_path / ("hero" + ext)) and (tmp_path / ("hero" + ext)).read_bytes() == IMAGES[ext]
+    assert [p.name for p in tmp_path.iterdir()] == ["hero" + ext]                  # and nothing else is left beside it
+
+
+@pytest.mark.parametrize("which", ["icon", "hero"])
+@pytest.mark.parametrize("what", ["a-page", "json"])
+def test_a_page_at_an_images_address_is_passed_over_for_the_next_in_the_list(tmp_path, monkeypatch, which, what):
+    w = widget("gitlab")
+    wanted = w.icons if which == "icon" else w.heroes
+    db, asked = sync_of(tmp_path, monkeypatch, w, {**w.routes, wanted[0]: NOT_IMAGES[what], wanted[1]: NOT_IMAGES[what]})
+    app = rows(db)[w.source]
+    assert app["error_code"] is None and kept(tmp_path, app, which) == picture(wanted[2])
+    assert [url for url in asked if url in wanted] == wanted[:3]
+
+
+@pytest.mark.parametrize("which", ["icon", "hero"])
+@pytest.mark.parametrize("fails", ["404", "a-page", "refused"])
+def test_an_app_keeps_the_image_it_had_when_no_address_gives_one(tmp_path, monkeypatch, which, fails):
+    """R9.1: what was cached stays through a Sync that could fetch no image. The hero was written over with none."""
+    w = widget("forgejo")
+    db, _ = sync_of(tmp_path, monkeypatch, w)
+    first = rows(db)[w.source]
+    wanted = w.icons if which == "icon" else w.heroes
+    answer = {"404": _status(404), "a-page": NOT_IMAGES["a-page"], "refused": urllib.error.URLError(OSError(111, "Connection refused"))}[fails]
+    db, asked = sync_of(tmp_path, monkeypatch, w, {**w.routes, **{url: answer for url in wanted}}, db=db)
+    app = rows(db)[w.source]
+    assert [url for url in asked if url in wanted] == wanted
+    assert app["error_code"] is None and app[which] == first[which] and kept(tmp_path, app, which) == picture(wanted[0])
+    other = "hero" if which == "icon" else "icon"
+    assert kept(tmp_path, app, other) == picture((w.heroes if which == "icon" else w.icons)[0])
+
+
+def test_a_project_that_names_no_hero_any_more_has_none(tmp_path, monkeypatch):
+    w = widget("github")
+    db, _ = sync_of(tmp_path, monkeypatch, w)
+    assert rows(db)[w.source]["hero"]
+    bare = widget("github", paths=["src/main.c"])
+    db, _ = sync_of(tmp_path, monkeypatch, bare, db=db)
+    assert rows(db)[w.source]["hero"] == "" and rows(db)[w.source]["error_code"] is None
+
+
+@pytest.mark.parametrize("which", ["icon", "hero"])
+@pytest.mark.parametrize("ends_in", ["an-error", "cancel"])
+def test_a_sync_that_ends_before_the_row_is_written_leaves_the_rows_image_there(tmp_path, monkeypatch, which, ends_in):
+    """CR1 #696: an image whose kind changed (a .png, now an .svg), in a Sync that ends between the image's save and the row's write."""
+    w = widget("forgejo")
+    db, _ = sync_of(tmp_path, monkeypatch, w)
+    first = rows(db)[w.source]
+    assert first[which].endswith(which + ".png")
+    wanted = (w.icons if which == "icon" else w.heroes)[0]
+    svg = b'<svg xmlns="http://www.w3.org/2000/svg"><!-- the new one --></svg>'
+    real = sync.release_dict
+
+    def ends(release):          # what a Sync runs after it has kept the images and before it writes the row
+        raise (Cancelled() if ends_in == "cancel" else KeyError("assets"))
+    monkeypatch.setattr(sync, "release_dict", ends)
+    try:
+        sync_of(tmp_path, monkeypatch, w, {**w.routes, wanted: svg}, db=db)
+    except Cancelled:
+        pass
+    app = rows(db)[w.source]
+    assert app[which] == first[which] and kept(tmp_path, app, which) == picture(wanted)         # the row's file is still there, as it was
+    # ...and the Sync that does write the row names the new file, and only then does the old one go
+    monkeypatch.setattr(sync, "release_dict", real)
+    db, _ = sync_of(tmp_path, monkeypatch, w, {**w.routes, wanted: svg}, db=db)
+    app = rows(db)[w.source]
+    assert app["error_code"] is None and app[which].endswith(which + ".svg") and kept(tmp_path, app, which) == svg
+    folder = os.path.dirname(os.path.join(str(tmp_path), app[which]))
+    assert sorted(os.listdir(folder)) == sorted(["icon.svg", "hero.png"] if which == "icon" else ["icon.png", "hero.svg"])
 
 
 @pytest.mark.parametrize("forge", sorted(WIDGETS))

@@ -30,7 +30,12 @@ def cache_dir(url: str, root: str | None = None) -> str:
     return d
 
 
-def _ext(name: str, data: bytes) -> str:
+def _ext(data: bytes) -> str:
+    """The kind of image these bytes are, as the extension its file is kept under; "" for what is
+    no image AppKata shows. Only the bytes say: the address's own extension stood in where they
+    didn't, so a forge's HTML page for a file (`…/-/blob/main/shot.png`) was kept as `hero.png`,
+    and the app showed a broken image where the next in the list would have done (CR1 #284).
+    An address needs no extension either (a README's `…/user-attachments/assets/<id>`)."""
     if data[:4] == b"\x89PNG":
         return ".png"
     if data[:3] == b"\xff\xd8\xff":
@@ -39,28 +44,61 @@ def _ext(name: str, data: bytes) -> str:
         return ".webp"
     if data[:6] in (b"GIF87a", b"GIF89a"):
         return ".gif"
-    head = data[:512].lstrip().lower()
-    if head.startswith(b"<svg") or b"<svg" in head:
+    # an SVG is text: its root element, after at most a byte order mark, an XML declaration, a
+    # doctype of its own and comments. A page that only has an <svg> somewhere in it is a page.
+    head = data[:4096].lstrip(b"\xef\xbb\xbf \t\r\n").lower()
+    if head.startswith(b"<svg") or (head.startswith((b"<?xml", b"<!--", b"<!doctype svg")) and b"<svg" in head
+                                    and b"<html" not in head and b"<!doctype html" not in head):
         return ".svg"
-    return os.path.splitext(name)[1].lower() or ".img"
+    return ""
 
 
 def _save_image(http: Http, url: str, dest_base: str, token_host: str | None = None) -> str:
     """Fetch an image and keep it. The address may be one the project wrote (its metainfo, its
     README) or the forge gave (an avatar), so `token_host` is always the Source's host: Http sends
     that host's token to no other (R9.2.2), opens only http and https, and refuses an address on
-    this computer or its local network unless it is that host's."""
+    this computer or its local network unless it is that host's.
+
+    The file is written whole or not at all, beside the image's earlier files, which stay: the
+    app's row still names one of them until the row that names this one is stored
+    (:func:`_drop_older`). They were removed here, first, so a Sync that ended before its row was
+    written, by Cancel or an error, left the row naming a file that was gone wherever the new
+    image had another extension (CR1 #696)."""
     data = http.bytes(url, token_host=token_host, max_bytes=MAX_IMAGE)
-    ext = _ext(url, data)
-    if ext not in (".png", ".jpg", ".svg", ".webp", ".gif"):
+    ext = _ext(data)
+    if not ext:
         raise Unreachable("not an image")
-    for old in os.listdir(os.path.dirname(dest_base)):
-        if old.startswith(os.path.basename(dest_base) + "."):
-            os.remove(os.path.join(os.path.dirname(dest_base), old))
     path = dest_base + ext
-    with open(path, "wb") as f:
-        f.write(data)
+    fd, part = tempfile.mkstemp(dir=os.path.dirname(dest_base), prefix=".part-")
+    try:
+        with os.fdopen(fd, "wb") as f:
+            f.write(data)
+        os.replace(part, path)
+    except BaseException:
+        try:
+            os.unlink(part)
+        except OSError:
+            pass
+        raise
     return path
+
+
+def _drop_older(kept: str) -> None:
+    """Remove the earlier files of an image (`icon.png` beside the `icon.svg` that is kept), once
+    the app's row names the one kept. One that can't be removed stays, and is no error of the Sync's."""
+    if not kept:
+        return
+    folder, name = os.path.split(kept)
+    try:
+        names = os.listdir(folder)
+    except OSError:
+        return
+    for other in names:
+        if other != name and other.startswith(os.path.splitext(name)[0] + "."):
+            try:
+                os.remove(os.path.join(folder, other))
+            except OSError as e:
+                log.warning("couldn't remove an earlier image %s: %s", os.path.join(folder, other), e)
 
 
 def rel_to_root(path: str, root: str | None) -> str:
@@ -106,8 +144,10 @@ def sync_app(db: DB, http: Http, url: str, root: str | None = None) -> None:
         readme, readme_path = f.readme(info.default_branch, paths) if paths else ("", "")
         raw_base = f.raw_url("", info.default_branch).rstrip("/")
         d = cache_dir(url, root)
+        # each starts as the one an earlier Sync kept, and stays that where none of its addresses
+        # gives an image now: the hero started empty, so one failed request wrote over a good one (CR1 #284)
         icon = os.path.join(root or data_dir(), old["icon"]) if old.get("icon") else ""
-        hero = ""
+        hero = os.path.join(root or data_dir(), old["hero"]) if old.get("hero") else ""
         meta_info: dict = {}
         unread = False          # a metainfo file that is there and couldn't be fetched: what it says isn't known
         for mp in metadata.metainfo_paths(paths)[:2]:
@@ -142,6 +182,8 @@ def sync_app(db: DB, http: Http, url: str, root: str | None = None) -> None:
         hero_urls = ([own["hero"]] if "hero" in own else []) + ([meta_info["screenshot"]] if meta_info.get("screenshot") else []) + \
             [f.raw_url(p, info.default_branch) for p in metadata.hero_candidates(paths)[:2]] + \
             [metadata.resolve(u, raw_base, os.path.dirname(readme_path)) for u in metadata.readme_images(readme)[:3]]
+        if not hero_urls:           # the project names no image for one any more: it has none (the generated banner, R3.3)
+            hero = ""
         for hu in hero_urls:
             if not hu.startswith("http"):
                 continue
@@ -162,7 +204,7 @@ def sync_app(db: DB, http: Http, url: str, root: str | None = None) -> None:
                     VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,NULL,NULL,'{}')""",
                  (url, name, info.description, summary, readme[:200000], raw_base,
                   rel_to_root(icon, root) if icon and os.path.isabs(icon) else icon,
-                  rel_to_root(hero, root) if hero else "", kind, repo.host, repo.path, json.dumps([release_dict(r) for r in rels[:30]]),
+                  rel_to_root(hero, root) if hero and os.path.isabs(hero) else hero, kind, repo.host, repo.path, json.dumps([release_dict(r) for r in rels[:30]]),
                   int(info.archived), now()))
             if src and not src.get("forge"):
                 db.x("UPDATE sources SET forge=? WHERE url=?", (kind, url))
@@ -179,6 +221,9 @@ def sync_app(db: DB, http: Http, url: str, root: str | None = None) -> None:
                 db.x("INSERT OR REPLACE INTO app_meta(url, appstream_id, manifest) VALUES(?,?,?)", (url, appstream_id, kept))
             else:
                 db.x("DELETE FROM app_meta WHERE url=?", (url,))
+        # the row names these two files now: the earlier ones of each go (CR1 #696)
+        _drop_older(icon)
+        _drop_older(hero)
     except SourceError as e:
         log.warning("%s: %s (%s)", url, e, e.code)
         _failed(db, url, repo, str(e), e.code, dict(e.extra))
