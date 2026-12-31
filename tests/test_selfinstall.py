@@ -108,7 +108,7 @@ def test_every_entry_that_handles_appkata_links_puts_the_two_dashes_before_the_l
     assert shipped.startswith("[Desktop Entry]\n") and "\nExec=appkata %U\n" in shipped       # (the entry inside the AppImage, as the build writes it)
     handlers = _entries_that_handle_links(*written, shipped)
     assert len(handlers) == 1, handlers           # the handler's own entry, and no other
-    assert all(h.endswith(" -- %U") for h in handlers), handlers
+    assert all(h.endswith(" -- %u") for h in handlers), handlers        # one link for each start (PR #1085's review, P1-1)
     # ...and the check sees one that hasn't: the menu's entry as it was written before
     was = "[Desktop Entry]\nType=Application\nExec=/opt/AppKata.AppImage %U\nMimeType=text/plain;x-scheme-handler/appkata;\n"
     assert _entries_that_handle_links(was, "[Desktop Entry]\nExec=x %U\nMimeType=x-scheme-handler/appkatax;\n") == ["Exec=/opt/AppKata.AppImage %U"]

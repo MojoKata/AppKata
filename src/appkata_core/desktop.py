@@ -41,10 +41,10 @@ def _win_command(extra: list[str]) -> str:
     return subprocess.list2cmdline(launch_command() + extra)
 
 
-def _entry_exec(*words: str) -> str:
+def _entry_exec(*words: str, field: str = "%U") -> str:
     """`Exec=` of a desktop entry that starts AppKata itself with `words`, written as every entry AppKata
     writes is (install.desktop_exec), in the form its own menu entry has: `/bin/sh -c 'exec "$0" "$@"'
-    "<AppKata>" <words> %U`. Both entries here quoted their command as a shell does (`shlex.quote`), which
+    "<AppKata>" <words> %U`, or with `field` in the place of `%U`. Both entries here quoted their command as a shell does (`shlex.quote`), which
     is not how an entry is read: single quotes for a path with a space, and a `%` or a backslash as it
     is, so from a folder named `100% apps` neither started ("not found in $PATH"), and with a backslash
     GLib loaded neither (CR1, #686; #689's review, pass 5). GLib refuses a `%` in the entry's own program
@@ -53,7 +53,7 @@ def _entry_exec(*words: str) -> str:
     from .install import desktop_exec
     cmd = launch_command()
     try:
-        return desktop_exec(cmd[0], *cmd[1:], *words, sh_exec=True)
+        return desktop_exec(cmd[0], *cmd[1:], *words, sh_exec=True, field=field)
     except ValueError as e:
         raise OSError(str(e)) from None
 
@@ -141,8 +141,10 @@ def register_scheme(on: bool) -> bool:
         if os.path.exists(p):
             os.remove(p)
         return False
-    # exactly one argument after `--`, the link (app.arguments; CR1, #376): a desktop hands this entry one link
-    _write_entry(p, "[Desktop Entry]\nType=Application\nName=AppKata\nExec=" + _entry_exec("--") + "\nIcon=appkata\n"
+    # exactly one argument after `--`, the link (app.arguments; CR1, #376). `%u` is the field code that promises it:
+    # a launch with several links starts this entry once for each. With `%U`, every entry's ending until then, one
+    # start got them all, which app.arguments refuses: each link was lost, with nothing said (PR #1085's review, P1-1)
+    _write_entry(p, "[Desktop Entry]\nType=Application\nName=AppKata\nExec=" + _entry_exec("--", field="%u") + "\nIcon=appkata\n"
                     "NoDisplay=true\nMimeType=x-scheme-handler/appkata;\n")
     if shutil.which("xdg-mime"):
         subprocess.run(["xdg-mime", "default", os.path.basename(p), "x-scheme-handler/appkata"], capture_output=True)

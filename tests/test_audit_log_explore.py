@@ -220,7 +220,7 @@ def test_autostart_and_links(tmp_path, monkeypatch):
     desktop.set_autostart(False)
     assert not os.path.exists(p)
     assert desktop.register_scheme(True) and "x-scheme-handler/appkata" in open(desktop.scheme_entry_path()).read()
-    assert open(desktop.scheme_entry_path()).read().split("Exec=")[1].split("\n")[0].endswith(" -- %U")    # (CR1, #376)
+    assert open(desktop.scheme_entry_path()).read().split("Exec=")[1].split("\n")[0].endswith(" -- %u")    # (CR1, #376; P1-1, below)
     assert desktop.parse_link("appkata://add/https%3A%2F%2Fgithub.com%2Flocalsend%2Flocalsend") == "https://github.com/localsend/localsend"
     assert desktop.parse_link("https://x") == ""
     # CR1, #686: both entries wrote Exec= quoted as a shell quotes, which is not how an entry is read. From a folder
@@ -229,12 +229,12 @@ def test_autostart_and_links(tmp_path, monkeypatch):
     from appkata_core import install
     odd = str(tmp_path / "100% apps" / "back\\slash" / "App Kata.AppImage")
     monkeypatch.setattr(desktop, "launch_command", lambda: [odd])
-    for path, words, write in ((p, ("--tray",), lambda: desktop.set_autostart(True)),
-                               (desktop.scheme_entry_path(), ("--",), lambda: desktop.register_scheme(True))):
+    for path, words, field, write in ((p, ("--tray",), "%U", lambda: desktop.set_autostart(True)),
+                                      (desktop.scheme_entry_path(), ("--",), "%u", lambda: desktop.register_scheme(True))):
         write()
         (line,) = [x for x in open(path, encoding="utf-8").read().split("\n") if x.startswith("Exec=")]
-        assert line == "Exec=" + install.desktop_exec(odd, *words, sh_exec=True)
-        assert line == 'Exec=/bin/sh -c "exec \\\\"\\\\$0\\\\" \\\\"\\\\$@\\\\"" "' + odd.replace("\\", "\\\\\\\\").replace("%", "%%") + '" ' + words[0] + " %U"
+        assert line == "Exec=" + install.desktop_exec(odd, *words, sh_exec=True, field=field)
+        assert line == 'Exec=/bin/sh -c "exec \\\\"\\\\$0\\\\" \\\\"\\\\$@\\\\"" "' + odd.replace("\\", "\\\\\\\\").replace("%", "%%") + '" ' + words[0] + " " + field
         try:
             import gi
             gi.require_version("Gio", "2.0")
@@ -250,6 +250,53 @@ def test_autostart_and_links(tmp_path, monkeypatch):
         with pytest.raises(OSError, match="a menu entry can't start"):
             write()
         assert (open(p, "rb").read(), open(desktop.scheme_entry_path(), "rb").read()) == before
+    with pytest.raises(ValueError, match="no field code"):
+        install.desktop_exec("/opt/AppKata.AppImage", "--", field="%F")
+
+
+# PR #1085's review, P1-1. #376 gave the handler's entry its `--`, after which goes exactly one argument, the link
+# (app.arguments), and wrote the entry with the ending every entry AppKata writes has: `%U`, a list. A launch that
+# hands the handler two links then started one AppKata with both, which refused them: both links lost, nothing said.
+# How it slipped past: the entry was tested for its `--` and never started with more than one link. The class is an
+# entry whose field code promises more than its program takes. So the entry says `%u`, one link for each start, and
+# GLib itself is asked what it starts for two, where a system python3 has it (tier 1's container does).
+@pytest.mark.skipif(os.name == "nt", reason="Linux desktop files; Windows: tests/test_windows.py")
+def test_a_launch_with_two_links_starts_the_handler_once_for_each_with_its_one_link(tmp_path, monkeypatch):
+    import shutil
+    import subprocess
+    import time
+    from appkata import app
+    from appkata_core import desktop
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "cfg"))
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "data"))
+    monkeypatch.setenv("PATH", "/usr/bin:/bin")                     # (an xdg-mime that is there writes in the folders above)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    seen, stand_in = tmp_path / "seen", tmp_path / "an AppKata"
+    seen.mkdir()
+    stand_in.write_text(f'#!/bin/sh\nprintf "%s|" "$@" > "{seen}/$$.part" && mv "{seen}/$$.part" "{seen}/$$"\n')   # its arguments, one file a start
+    stand_in.chmod(0o755)
+    monkeypatch.setattr(desktop, "launch_command", lambda: [str(stand_in)])
+    assert desktop.register_scheme(True)
+    (line,) = [x for x in open(desktop.scheme_entry_path(), encoding="utf-8").read().split("\n") if x.startswith("Exec=")]
+    assert line.endswith(" -- %u") and "%U" not in line
+    links = ["appkata://add/https%3A%2F%2Fexample.org%2Fa", "appkata://add/https%3A%2F%2Fexample.org%2Fb"]
+    for link in links:                                              # what each start is given is what AppKata takes: one link
+        assert app.arguments(["--", link])[0].link == link
+    with pytest.raises(SystemExit):
+        app.arguments(["--", *links])                               # ...and both in one start is what it refuses
+    py = shutil.which("python3", path="/usr/bin:/bin")
+    if not py or subprocess.run([py, "-c", "import gi"], capture_output=True).returncode:
+        pytest.skip("no system python3 with python3-gi to ask GLib")
+    code = ("import sys, gi\ngi.require_version('Gio', '2.0')\nfrom gi.repository import Gio\n"
+            "entry = Gio.DesktopAppInfo.new_from_filename(sys.argv[1])\n"
+            "sys.exit(0 if entry.launch_uris(sys.argv[2:], None) else 3)\n")
+    ran = subprocess.run([py, "-c", code, desktop.scheme_entry_path(), *links], capture_output=True, text=True, timeout=120)
+    assert ran.returncode == 0, ran.stderr
+    deadline, got = time.monotonic() + 120, []
+    while len(got) < 2 and time.monotonic() < deadline:             # the starts are GLib's own processes: waited for by what they write
+        got = sorted(f.read_text() for f in seen.iterdir() if f.name.isdigit())
+        time.sleep(0.05)
+    assert got == [f"--|{link}|" for link in links], f"waited for two starts of the handler, each with one link: {got}"
 
 
 @pytest.mark.skipif(os.name == "nt", reason="Linux desktop files; Windows: tests/test_windows.py")

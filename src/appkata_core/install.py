@@ -784,9 +784,10 @@ def _exec_word(text: str) -> str:
     return '"' + re.sub(r'([\\$`"])', r"\\\1", text).replace("%", "%%") + '"'
 
 
-def desktop_exec(exec_path: str, *words: str, through_sh: bool = False, sh_exec: bool = False) -> str:
+def desktop_exec(exec_path: str, *words: str, through_sh: bool = False, sh_exec: bool = False, field: str = "%U") -> str:
     """The value of `Exec=` that starts `exec_path` with AppKata's own `words` and the opened files
-    (`%U`), written as the Desktop Entry Specification asks: the path in double quotes with `\\`, `$`
+    (`field`: `%U`, every one of them in one start, or `%u`, one start for each, which an entry that
+    takes exactly one asks for), written as the Desktop Entry Specification asks: the path in double quotes with `\\`, `$`
     and a backtick escaped, a `%` doubled, and then every backslash doubled again, as in any string
     value. With `through_sh`, the entry's program is `/bin/sh` (:data:`MENU_SHELL`) and `exec_path`,
     a script, its first argument. With `sh_exec`, the program is `/bin/sh` too, and `exec_path`, a
@@ -802,7 +803,9 @@ def desktop_exec(exec_path: str, *words: str, through_sh: bool = False, sh_exec:
     if _NOT_UTF8.search(exec_path):
         raise ValueError(f"{exec_path!r} has a byte that isn't UTF-8 in it, which a menu entry can't hold")
     lead = [MENU_SHELL, "-c", _exec_word(SH_EXEC)] if sh_exec else [MENU_SHELL] if through_sh else []
-    return " ".join([*lead, _exec_word(exec_path), *words, "%U"]).replace("\\", "\\\\")
+    if field not in ("%U", "%u"):
+        raise ValueError(f"{field!r} is no field code for what an entry opens")
+    return " ".join([*lead, _exec_word(exec_path), *words, field]).replace("\\", "\\\\")
 
 
 def _menu_exec(exec_path: str, *words: str) -> str:
