@@ -793,6 +793,22 @@ def test_tier_1s_container_and_a_mutation_runs_are_given_the_user_and_group_data
     assert ran.returncode == 0 and "OpenSSH" in ran.stderr, ran      # it was "No user exists for uid 1001", and 255
 
 
+# The walk thru's item 19 (the owner's decision of Dec 30): `single._user` said that a user with no entry "is how CI
+# runs the tests", which stopped being true of tier 1 the day its container gave its user one (above), and a comment
+# that says what was true is how the next reader gets it wrong. It says who such a user is now. The module is in a
+# mutation baseline, which reads stale for the edit: accepted with the decision.
+def test_the_note_on_a_user_with_no_entry_says_what_is_true_now_that_tier_1s_has_one():
+    import written
+    with open(written.path("src/appkata/single.py"), encoding="utf-8") as f:
+        (user,) = [node for node in ast.parse(f.read()).body if isinstance(node, ast.FunctionDef) and node.name == "_user"]
+    said = " ".join(ast.get_docstring(user).split())
+    assert "which is how CI runs the tests" not in said
+    assert ("a container run as a bare uid, with no entry and no USER or LOGNAME, which is how some containers and service accounts run "
+            "AppKata (CI ran the tests so, until tier 1's container gave its user an entry: scripts/lib-tier1.sh)") in said
+    with open(os.path.join(conftest.ROOT, "scripts", "lib-tier1.sh"), encoding="utf-8") as f:
+        assert 'echo "tier1:x:$(id -u):$(id -g)::/tmp/home:/bin/sh"' in f.read()         # the entry the note speaks of
+
+
 # ---- the real system, read before any test stands in for another (#1057's round 3; the owner's decision of Dec 30) ----
 # How it slipped past, and the class: conftest.READS_THE_SYSTEM's comment. Held three ways: a reading of the source
 # for every module that reads the system as it loads, each of which conftest loads; what each of them says in this

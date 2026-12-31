@@ -22,7 +22,9 @@ def _user() -> str:
     """Who the socket is for: the user's name, or the system's number for the user where it has no
     name for it. getpass reads the environment, then the password database, and raises when neither
     has the user: a container run as a bare uid, with no entry and no USER or LOGNAME, which is how
-    CI runs the tests. Every start but the tour's asks for the socket's name before anything else,
+    some containers and service accounts run AppKata (CI ran the tests so, until tier 1's container
+    gave its user an entry: scripts/lib-tier1.sh). Every start but the tour's asks for the socket's
+    name before anything else,
     so there AppKata ended at every start with Python's own error and no window (a KeyError; an
     OSError since Python 3.13; an ImportError where there is no password database). The number is
     as much one user's as the name is. Where there is neither (Windows with no USERNAME), the data
