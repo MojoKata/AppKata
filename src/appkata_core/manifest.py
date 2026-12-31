@@ -169,6 +169,13 @@ def exe_kind(manifest: dict, probed: str, name: str, release: list[str] | tuple,
     return probed if probed not in ("", "portable", "unknown") else "installer"
 
 
+def says_portable(manifest: dict, name: str, release: list[str] | tuple, cpu: str) -> bool:
+    """Whether the manifest says this file is a portable program: then nothing of the file needs
+    reading to know what it is (:func:`exe_kind` gives "portable" whatever was found). Its
+    "installer" doesn't say which installer, so the file is still looked at."""
+    return (manifest.get("install") or {}).get("type") == "portable" and describes(manifest, name, release, cpu)
+
+
 def silent(manifest: dict, name: str, release: list[str] | tuple, cpu: str) -> list[str]:
     """The arguments the manifest gives for a silent run of the project's installer `.exe`, for the
     file they are said of (:func:`describes`); [] with none, and for any other file."""

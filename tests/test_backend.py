@@ -1209,6 +1209,41 @@ def test_installing_a_card_of_the_plan_downloads_that_cards_file_and_the_update_
     assert cards_of(be.planFor(URL))[be.planFor(URL)["chosen"]] == later
 
 
+@linux_files
+@pytest.mark.parametrize("declared, files, read, cards", [
+    # no manifest: every .exe is looked at
+    ({}, TWO_EXES, ["tool-1.0-portable.exe", "tool-1.0-setup.exe"], None),
+    # "portable", of the file its pattern picks: nothing of it is read
+    ({"assets": {"windows": r"-portable\.exe$"}, "install": {"type": "portable"}}, TWO_EXES, [], [("tool-1.0-portable.exe", "exe", "portable")]),
+    # ...and of a release's only .exe, though its name says installer
+    ({"install": {"type": "portable"}}, ("tool-1.0-setup.exe", "tool-1.0-x64.msi"), [], [("tool-1.0-x64.msi", "msi", ""), ("tool-1.0-setup.exe", "exe", "portable")]),
+    # "installer" doesn't say which one: the file is read for it
+    ({"install": {"type": "installer"}}, ("tool-1.0-setup.exe", "tool-1.0-x64.msi"), ["tool-1.0-setup.exe"],
+     [("tool-1.0-x64.msi", "msi", ""), ("tool-1.0-setup.exe", "exe", "inno")]),
+    # "portable" said of another file than these: each is read
+    ({"install": {"type": "portable"}}, TWO_EXES, ["tool-1.0-portable.exe", "tool-1.0-setup.exe"], None),
+], ids=["no-manifest", "portable-by-its-pattern", "portable-the-only-exe", "installer", "portable-of-neither"])
+def test_an_exe_the_manifest_says_is_portable_is_not_downloaded_to_see_what_it_is(be, windows, handed, monkeypatch, declared, files, read, cards):
+    """R4.2.1 (PR #1096's review, P1-10): "What the project's manifest says it is. With none, probed." The megabyte was
+    asked for before the manifest was looked at, in the dialog's plan and in the install."""
+    from appkata_core import install
+    asked = []
+    monkeypatch.setattr(install, "head_bytes", lambda url: asked.append(url.rsplit("/", 1)[-1]) or (b"MZ Inno Setup" if "setup" in url else b"MZ"))
+    source(be, release("1.0", *files))
+    if declared:
+        be.db.x("INSERT INTO app_meta(url, manifest) VALUES(?,?)", (URL, json.dumps(declared)))
+        be.reload()
+    plan = be._plan(URL, "1.0")
+    assert sorted(asked) == read
+    if cards:
+        assert cards_of(plan) == cards
+    del asked[:]
+    exe = next(c for c in plan["cards"] if c["kind"] == "exe")
+    be.installWith(URL, {**answer(exe), "exeKind": ""})            # an answer that doesn't say what the file is: the install finds out
+    assert wait(lambda: handed and not be.busy)
+    assert handed == [(exe["name"], "exe", exe["exeKind"])] and asked == [n for n in read if n == exe["name"]]
+
+
 def next_start_on_windows(be):
     """next_start(), which the `windows` fixture's catalog builds as it builds this Backend's."""
     return next_start(be)

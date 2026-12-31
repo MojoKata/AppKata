@@ -1888,8 +1888,22 @@ class Backend(QObject):
         except ValueError:
             return ""
 
+    @staticmethod
+    def _exe_kind(a: dict, asset, assets: list) -> str:
+        """What a release's `.exe` is (R4.2.1): what the project's manifest says of it, else what its
+        first megabyte and its name show. The file is read only where that can change the answer: a
+        manifest's "portable" settles it, and the megabyte was downloaded all the same, at each
+        opening of the install dialog and each install, and thrown away (PR #1096's review, P1-10)."""
+        from appkata_core import manifest
+        from appkata_core.assets import exe_type
+        from appkata_core.platform import arch
+        declared, names = a.get("manifest") or {}, [x.name for x in assets]
+        if manifest.says_portable(declared, asset.name, names, arch()):
+            return "portable"
+        return manifest.exe_kind(declared, exe_type(asset.name, install.head_bytes(asset.url), names), asset.name, names, arch())
+
     def _plan(self, url: str, version: str) -> dict:
-        from appkata_core.assets import category, exe_type, same_card
+        from appkata_core.assets import category, same_card
         from appkata_core.platform import OS, arch, linux_family
         a = self._app(url) or {}
         out = {"url": url, "name": a.get("name", ""), "version": version, "candidates": [], "chosen": 0, "ask": False,
@@ -1906,10 +1920,7 @@ class Backend(QObject):
             ek = ""
             if ch.kind == "exe":        # look inside the file for an installer's markers (R4.2.1); the project's manifest says first,
                                         # of the file it describes (R2.7.1)
-                from appkata_core import manifest
-                names = [x.name for x in assets]
-                ek = manifest.exe_kind(a.get("manifest") or {}, exe_type(ch.asset.name, install.head_bytes(ch.asset.url), names),
-                                       ch.asset.name, names, arch())
+                ek = self._exe_kind(a, ch.asset, assets)
             cat = category(ch.kind, ek)
             from appkata_core.windows import scopes
             offered = scopes(ch.kind, ek) if OS == "windows" else []
@@ -2317,12 +2328,8 @@ class Backend(QObject):
                     raise install.InstallError(f"no download for this computer in {target}")
                 ek = exe_kind_saved(saved, ch.asset.name)
                 if ch.kind == "exe" and not ek:
-                    from appkata_core import manifest
-                    from appkata_core.assets import exe_type
                     # the install dialog's answer, then the project's manifest, then what the file shows (R4.2.1, R2.7)
-                    names = [x.name for x in assets]
-                    ek = manifest.exe_kind(a.get("manifest") or {}, exe_type(ch.asset.name, install.head_bytes(ch.asset.url), names),
-                                           ch.asset.name, names, arch())
+                    ek = self._exe_kind(a, ch.asset, assets)
                 port = self._app_options(url, choice)
                 sbx = self._sandbox_for_install(url, kind=ch.kind)    # the grant set to bake in (R17.4, R17.11)
                 refused = self._command_refused(url)      # before: a refusal is said when it is news (R4.3.1.3)
