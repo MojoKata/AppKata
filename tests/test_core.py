@@ -2760,14 +2760,14 @@ def test_a_manifest_says_what_an_exe_is_and_how_its_installer_runs_silently(tmp_
     # Inno Setup: each argument quoted as Windows' programs read one, then the scope's; `/D=` is no folder to it
     ("exe", "inno", "me", ["/VERYSILENT", "/DIR=C:\\My Tools\\Widget", '/X=say "hi"', "/E=ends\\"],
      '/VERYSILENT "/DIR=C:\\My Tools\\Widget" "/X=say \\"hi\\"" /E=ends\\ /CURRENTUSER', False),
-    ("exe", "inno", "everyone", ["/SILENT", "/D=C:\\My Tools"], '/SILENT "/D=C:\\My Tools" /ALLUSERS', True),
+    ("exe", "inno", "everyone", ["/SILENT", "/SP-"], "/SILENT /SP- /ALLUSERS", True),
     # NSIS: `/D=` last and as it stands, with a space too, wherever the manifest wrote it
     ("exe", "nsis", "me", ["/S", "/D=C:\\My Tools\\Widget"], "/S /D=C:\\My Tools\\Widget", False),
     ("exe", "nsis", "everyone", ["/D=C:\\My Tools\\Widget", "/S", "/NCRC"], "/S /NCRC /D=C:\\My Tools\\Widget", False),
     ("exe", "nsis", "me", ["/S", "/X=a b"], '/S "/X=a b"', False),
     # electron-builder's NSIS: the scope's argument before `/D=`, never after it
     ("exe", "electron", "me", ["/S", "/D=C:\\Tools\\W"], "/S /currentuser /D=C:\\Tools\\W", False),
-    ("exe", "electron", "everyone", ["/S", "/D=C:\\My Tools\\W"], "/S /allusers /D=C:\\My Tools\\W", True),
+    ("exe", "electron", "me", ["/S", "/D=C:\\My Tools\\W"], "/S /currentuser /D=C:\\My Tools\\W", False),
     ("exe", "electron", "everyone", ["/S", "--updated"], "/S --updated /allusers", True),
     # an installer that isn't recognized: one given `/D=` is taken for NSIS
     ("exe", "installer", "me", ["/S", "/D=C:\\My Tools\\Widget"], "/S /D=C:\\My Tools\\Widget", False),
@@ -2788,6 +2788,47 @@ def test_a_manifests_silent_arguments_reach_each_installer_as_it_reads_its_comma
     if kind == "exe" and exe_kind not in w.NOT_NSIS and any(a.startswith("/D=") for a in declared):
         folder = next(a for a in declared if a.startswith("/D="))
         assert args.endswith(" " + folder) and '"' + folder not in args      # NSIS's rule: last, and no quotes
+
+
+# PR #1096's review, P1-11: an installer AppKata elevates was given the manifest's arguments as they
+# were, `/LOG=<path>` and `/DIR=<path>` among them, which it then writes as an administrator, against
+# run_elevated's rule that its arguments name no file. How it slipped past: the manifest's arguments
+# were tested on the road that isn't elevated (run_held) alone. The class is a rule a function states
+# of its input and a new caller that doesn't keep it: this drives each elevated road (asked for
+# Everyone, and an installer learned to install for everyone) to run_elevated and reads what it got.
+ELEVATED_OWN = {"inno": "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /ALLUSERS", "electron": "/S /allusers"}
+
+
+@pytest.mark.parametrize("exe_kind", sorted(ELEVATED_OWN))
+@pytest.mark.parametrize("declared, passed", [
+    (["/SILENT", "/SP-", "--force-run", "/NOCANCEL"], True),
+    (["/VERYSILENT", "/LOG=C:\\Users\\Public\\x.log"], False), (["/VERYSILENT", "/SAVEINF=C:\\Users\\Public\\x.inf"], False),
+    (["/S", "/DIR=C:\\Users\\Public\\W"], False), (["/S", "/D=C:\\Users\\Public\\W"], False), (["/S", "C:\\Users\\Public\\x"], False),
+    (["/S", "/LOG:x.log"], False), (["/S", "/TASKS=a,b"], False), (["/S", "x y"], False), (["/S", "/LOG=x", "/SP-"], False),
+    (["/S", "/"], False), (["/S", "\\\\host\\share\\x"], False), (["/S", "/L\"og"], False),
+])
+@pytest.mark.parametrize("road", ["asked-for-everyone", "learned"])
+def test_an_installer_started_with_administrator_rights_is_given_no_argument_that_names_a_file(tmp_path, monkeypatch, exe_kind, declared, passed, road):
+    """R2.7.1, R15.7.5: the manifest's arguments reach an elevated installer only where each is a bare switch."""
+    import types
+    import reqdocs
+    from appkata_core import install
+    from appkata_core import windows as w
+    ran = []
+    monkeypatch.setattr(w, "uninstall_entries", lambda: {})
+    monkeypatch.setattr(w, "run_elevated", lambda file, sha256, args, **how: ran.append(("elevated", args, how)) or 0)
+    monkeypatch.setattr(w, "run_held", lambda file, sha256, prog, args="": ran.append(("held", args)) or 0)
+    app = {"name": "Widget", "repo": "acme/widget", **({"installerScope": "everyone"} if road == "learned" else {})}
+    scope = types.SimpleNamespace(scope="me" if road == "learned" else "everyone")
+    install._run_installer(app, str(tmp_path / "widget-setup.exe"), "0" * 64, "exe", exe_kind, scope, {}, str(tmp_path), declared)
+    own_scope = ELEVATED_OWN[exe_kind].rsplit(" ", 1)[-1]
+    assert ran == [("elevated", " ".join(declared + [own_scope]) if passed else ELEVATED_OWN[exe_kind], {"msi": False, "log_file": ""})]
+    # the same list, for the same installer run as the user: all of it, as before
+    del ran[:]
+    install._run_installer({"name": "Widget", "repo": "acme/widget"}, str(tmp_path / "widget-setup.exe"), "0" * 64, "exe", exe_kind,
+                           types.SimpleNamespace(scope="me"), {}, str(tmp_path), declared)
+    assert [r[0] for r in ran] == ["held"] and all(a in ran[0][1] or a.startswith("/D=") or '"' in a for a in declared)
+    assert "takes the manifest's arguments only where each of them is a bare switch" in " ".join(reqdocs.item("R2.7.1").split())
 
 
 # PR #1096's review, P1-1: the manifest's one `[install]` was said of every `.exe` of every release.

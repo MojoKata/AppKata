@@ -163,6 +163,7 @@ SCOPE_ARGS = {      # exe kind → (just me, everyone); "" where the installer d
     "electron": ("/currentuser", "/allusers"),
 }
 ONLY_FOR_ME = {"squirrel", "msix"}
+BARE_SWITCH = re.compile(r"[-/]{1,2}[A-Za-z0-9][A-Za-z0-9_+-]*")      # an argument with no value: it can name no file (installer_command)
 NOT_NSIS = {"inno", "wix", "installshield", "squirrel"}     # the kinds whose command line has no NSIS `/D=` (installer_command)
 
 
@@ -198,15 +199,26 @@ def installer_command(kind: str, exe_kind: str, file: str, scope: str, log_file:
     folder's name and never read the scope (PR #1096's review, P1-2, and its Windows run).
 
     They are the installer's own: an `.msi` runs through msiexec, Windows' program and not the
-    project's, and takes none."""
+    project's, and takes none.
+
+    An installer AppKata itself starts with administrator rights (`elevate`, R15.7.5) is given
+    nothing that names a file or a folder for it to write (:func:`run_elevated`): it would write
+    there as an administrator, at a path the project chose, which another account may be able to
+    change (`/LOG=<path>`, `/SAVEINF=`, `/DIR=`, `/D=`). So for that run the
+    declared arguments count only where each is a bare switch (`/SILENT`, `/SP-`, `--silent`:
+    BARE_SWITCH); with any other among them, the installer runs with the arguments AppKata knows
+    for its kind, as with no manifest. Every argument of an elevated installer was AppKata's own
+    constant before the manifest's were passed (PR #1096's review, P1-11)."""
     if kind == "msi":
         args = f'/i "{file}" ' + msi_arguments(scope, log_file)
         return "msiexec.exe", args, scope == "everyone"
     declared = list(declared or [])
-    if not declared and not SILENT.get(exe_kind):
-        return file, "", False
     me, everyone = SCOPE_ARGS.get(exe_kind, ("", ""))
     extra = everyone if scope == "everyone" else me
+    if scope == "everyone" and everyone and not all(BARE_SWITCH.fullmatch(a) for a in declared):
+        declared = []           # the kinds that are elevated each have arguments of AppKata's own (SILENT)
+    if not declared and not SILENT.get(exe_kind):
+        return file, "", False
     folder = [a for a in declared if a.startswith("/D=")] if exe_kind not in NOT_NSIS else []
     silent = subprocess.list2cmdline([a for a in declared if a not in folder]) if declared else SILENT[exe_kind]
     return file, " ".join(w for w in (silent, extra, *folder) if w), bool(scope == "everyone" and everyone)
