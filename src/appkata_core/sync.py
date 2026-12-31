@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import os
@@ -282,16 +283,50 @@ class SourceNotMoved(ValueError):
     """Why a Source can't take a new URL (:func:`move_source`), as the code of its message."""
 
 
-def move_source(db: DB, old: str, new: str) -> None:
+def _images_at(db: DB, old: str, new: str, root: str | None) -> tuple[dict, list[str]]:
+    """Copies of a moving app's icon and hero in its new address's cache folder: ({"icon": path, "hero": path} as
+    its row is to name them, the files copied from). An image is kept in its app's cache folder, by its
+    address (:func:`cache_dir`), and the moved row went on naming the old address's folder: a different
+    project that later answers at the old address keeps its images there, and its Sync removes the
+    moved app's file of another extension (PR #1096's review, P1-17). One that isn't a file of the old
+    folder, or can't be copied, is named as it was."""
+    row = db.one("SELECT icon, hero FROM apps WHERE url=?", (old,)) or {}
+    base, here, there = root or data_dir(), cache_dir(old, root), cache_dir(new, root)
+    named, copied = {}, []
+    for which in ("icon", "hero"):
+        named[which], stored = row.get(which), row.get(which) or ""
+        path = os.path.join(base, stored)
+        if not stored or os.path.dirname(os.path.abspath(path)) != os.path.abspath(here) or not os.path.isfile(path):
+            continue
+        try:
+            fd, part = tempfile.mkstemp(dir=there, prefix=".part-")
+            os.close(fd)
+            try:
+                shutil.copyfile(path, part)
+                os.replace(part, os.path.join(there, os.path.basename(path)))
+            except BaseException:
+                with contextlib.suppress(OSError):
+                    os.unlink(part)
+                raise
+        except OSError as e:
+            log.warning("couldn't keep %s at the app's new address: %s", path, e)
+            continue
+        named[which] = rel_to_root(os.path.join(there, os.path.basename(path)), root)
+        copied.append(path)
+    return named, copied
+
+
+def move_source(db: DB, old: str, new: str, root: str | None = None) -> None:
     """Give a Source its project's new URL (R2.10's Update URL), as one transaction: the Source
     itself with its settings, and everything kept of the app by its URL (its pins and install
     choice, its install, its package links), so the app that was at `old` is the app at `new`.
     What was synced of it goes with it, less its error, until the Sync that follows reads the
-    new address. SourceNotMoved, and nothing changed, when `new` is a Source already, or both
+    new address: its icon and hero too, as files of the new address's cache folder. SourceNotMoved, and nothing changed, when `new` is a Source already, or both
     addresses have an install: one of the two would be lost.
 
     Where the new address already has something of its own and no install (a Trust lists it, so
     it was synced, or has a pin), the Source's own is what is kept: it is the app the user has."""
+    images, left = {}, []
     with db.tx():
         if db.one("SELECT 1 FROM sources WHERE url=?", (new,)):
             raise SourceNotMoved(URL_TAKEN)
@@ -308,8 +343,19 @@ def move_source(db: DB, old: str, new: str) -> None:
         if db.one("SELECT 1 FROM apps WHERE url=?", (new,)):        # synced at its new address already
             db.x("DELETE FROM apps WHERE url=?", (old,))
         else:
-            db.x("UPDATE apps SET url=?, error=NULL, error_code=NULL, error_extra='{}' WHERE url=?", (new, old))
+            images, left = _images_at(db, old, new, root)
+            db.x("UPDATE apps SET url=?, icon=?, hero=?, error=NULL, error_code=NULL, error_extra='{}' WHERE url=?",
+                 (new, images["icon"], images["hero"], old))
         db.x("UPDATE sources SET url=?, input_url=? WHERE url=?", (new, new, old))
+    # the row names the copies now: the files they were made from go, and what an earlier app at the new address left
+    for which in ("icon", "hero") if images else ():
+        if images[which]:
+            _drop_older(os.path.join(root or data_dir(), images[which]), cache_dir(new, root), which)
+    for path in left:
+        try:
+            os.remove(path)
+        except OSError as e:
+            log.warning("couldn't remove an earlier image %s: %s", path, e)
     # A sandboxed app's private home is its app's, by its URL (R17.6), and outlives an uninstall
     # that keeps it: each home that was this app's stays this app's, at its new address.
     from . import sandbox

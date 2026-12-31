@@ -268,7 +268,8 @@ R2.10. **Errors.** Each Source records its last error, which is shown on its row
 
 R2.10.1. **Update URL.** A project that moved is found by its forge's answer, which names it at
 another address. **Update URL** gives the Source that address: the Source keeps its settings
-(R2.6), the app its pins and the install dialog's answer (R4.9.3), and an installed app stays
+(R2.6), the app its pins and the install dialog's answer (R4.9.3), and its icon and hero image
+(R3.2, R3.3) until the next Sync, and an installed app stays
 installed and is updated from the new address. The change is recorded in the Audit, with both
 addresses, and the Source is synced again. The built-in Source (R2.11.1) has no such button.
 The button is offered only for a move a forge's rename makes: to a forge's address (R2.2) on the

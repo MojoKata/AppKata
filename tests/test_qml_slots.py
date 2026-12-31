@@ -284,6 +284,43 @@ def test_update_url_goes_through_where_a_private_homes_owner_cant_be_rewritten(u
     assert len(said) == 2 and all(MOVED in line for line in said) and {"demo", "demo-two"} == {line.split("private home ")[1].split(" ")[0] for line in said}
 
 
+def test_a_moved_apps_icon_and_hero_move_to_its_new_addresss_cache_folder(be, threads, monkeypatch):
+    """PR #1096's review, P1-17: the moved row kept naming files of the old address's cache folder, which a Sync of
+    another project at the old address may empty. How it slipped past: the moved app of the tests had no image. The
+    class is a file kept by a key that changed: the row is held to files of its own address's folder."""
+    import reqdocs
+    from appkata_core import sync
+    from appkata_core.platform import data_dir
+    moved_source(be)
+    old = sync.cache_dir(URL)
+    for name, data in (("icon.svg", b"<svg/>"), ("hero.png", b"PNG the hero"), ("hero.jpg", b"an earlier hero")):
+        with open(os.path.join(old, name), "wb") as f:
+            f.write(data)
+    new = sync.cache_dir(MOVED)
+    with open(os.path.join(new, "icon.png"), "wb") as f:           # what something earlier at the new address left
+        f.write(b"another's")
+    be.db.x("UPDATE apps SET icon=?, hero=? WHERE url=?", (os.path.relpath(os.path.join(old, "icon.svg"), data_dir()),
+                                                           os.path.relpath(os.path.join(old, "hero.png"), data_dir()), URL))
+    monkeypatch.setattr(sync, "sync_app", lambda *a, **k: None)
+    be.updateSourceUrl(URL)
+    app = be.db.one("SELECT icon, hero FROM apps WHERE url=?", (MOVED,))
+    assert (app["icon"], app["hero"]) == tuple(os.path.relpath(os.path.join(new, n), data_dir()) for n in ("icon.svg", "hero.png"))
+    assert sorted(os.listdir(new)) == ["hero.png", "icon.svg"] and os.listdir(old) == ["hero.jpg"]      # moved; what no row named stays
+    with open(os.path.join(new, "icon.svg"), "rb") as f, open(os.path.join(new, "hero.png"), "rb") as g:
+        assert (f.read(), g.read()) == (b"<svg/>", b"PNG the hero")
+    # another project's Sync at the old address, with images of its own, takes nothing from the moved app
+    sync._drop_older(os.path.join(old, "icon.png"), old, "icon")
+    sync._drop_older("", old, "hero")
+    assert sorted(os.listdir(new)) == ["hero.png", "icon.svg"]
+    assert "and its icon and hero image (R3.2, R3.3) until the next Sync" in " ".join(reqdocs.item("R2.10.1").split())
+    # an image the row names that is no file of the app's folder, or is gone, is named as it was
+    be.db.x("UPDATE apps SET icon=?, hero=?, error_code='Renamed', error_extra=? WHERE url=?",
+            ("elsewhere/icon.png", os.path.relpath(os.path.join(new, "gone.png"), data_dir()), json.dumps({"new_url": URL}), MOVED))
+    be.updateSourceUrl(MOVED)
+    app = be.db.one("SELECT icon, hero FROM apps WHERE url=?", (URL,))
+    assert (app["icon"], app["hero"]) == ("elsewhere/icon.png", os.path.relpath(os.path.join(new, "gone.png"), data_dir()))
+
+
 def test_only_a_moved_sources_row_has_update_url(ui, be, threads):
     """R2.10: of the table's errors, `Renamed` alone has the button."""
     from PySide6.QtCore import QObject
