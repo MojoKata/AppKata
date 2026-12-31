@@ -80,6 +80,8 @@ var
   { How far this Setup got: Installing from the step that closes the programs using AppKata's files
     (Restart Manager's pass) and then replaces them, Installed once every file is in place. }
   Installing, Installed: Boolean;
+  { Whether Open's last listing of the running programs failed: its "no" is then no answer (CR1, #901). }
+  CouldNotList: Boolean;
 
 function WantRelaunch: Boolean;
 begin
@@ -109,7 +111,9 @@ end;
 
 { Whether an appkata.exe of the folder Setup installs to is running: anywhere, or (Elsewhere) only
   in a session that isn't Setup's. Without administrator rights Windows names no other account's
-  program, and none is counted. }
+  program, and none is counted. Where Windows can't be asked (its WMI service stopped or broken)
+  the answer is False with CouldNotList set: "can't tell", which its callers don't take for "not
+  open". It was plain False, and Setup went on as if no AppKata were open (CR1, #901). }
 function Open(Elsewhere: Boolean): Boolean;
 var
   Mine: DWORD;
@@ -119,9 +123,12 @@ var
   I: Integer;
 begin
   Result := False;
+  CouldNotList := False;
   Exe := ExpandConstant('{app}\appkata.exe');
   try
-    if ProcessIdToSessionId(GetCurrentProcessId, Mine) then
+    if not ProcessIdToSessionId(GetCurrentProcessId, Mine) then
+      CouldNotList := True
+    else
     begin
       Locator := CreateOleObject('WbemScripting.SWbemLocator');
       Services := Locator.ConnectServer('', 'root\CIMV2');
@@ -141,8 +148,29 @@ begin
       end;
     end;
   except
+    CouldNotList := True;
     Log('Could not list the running programs: ' + GetExceptionMessage);
   end;
+end;
+
+{ Whether no program runs from the installed appkata.exe, in any session, asked of the file itself
+  and of nothing that lists programs: Windows lets nobody open a running program's file for
+  writing. True too when there is no such file, which is a first install. }
+function NotRunning: Boolean;
+var
+  Exe: String;
+  Opened: TFileStream;
+begin
+  Exe := ExpandConstant('{app}\appkata.exe');
+  Result := not FileExists(Exe);
+  if not Result then
+    try
+      Opened := TFileStream.Create(Exe, fmOpenReadWrite or fmShareExclusive);
+      Opened.Free;
+      Result := True;
+    except
+      Log('An AppKata is open, or its file can''t be opened: ' + GetExceptionMessage);
+    end;
 end;
 
 { An Everyone install is every account's AppKata (R15.4.4). One open in another account (fast user
@@ -162,8 +190,8 @@ end;
   AppKata still open. }
 procedure DeleteOlder;
 begin
-  if Open(False) then
-    Log('AppKata is still open: the older version''s files are left.')
+  if Open(False) or CouldNotList then
+    Log('AppKata is still open, or Windows can''t say: the older version''s files are left.')
   else
     DelTree(ExpandConstant('{app}\_internal'), True, True, True);
 end;
@@ -184,6 +212,17 @@ begin
               'Quit AppKata in that account (or sign that account out), then run this setup again.';
     if WantRelaunch then
       ExecAsOriginalUser(ExpandConstant('{app}\appkata.exe'), '--setup-stopped=other-account' + DataDirArgument(''), '',
+                         SW_SHOWNORMAL, ewNoWait, Code);
+  end
+  { Windows couldn't list the running programs, so whether an AppKata is open in another account
+    isn't known. The file itself is asked: with no AppKata of this folder open anywhere, Setup goes
+    on; with one open, which may be another account's, it changes nothing, as above (CR1, #901). }
+  else if CouldNotList and not NotRunning then
+  begin
+    Result := 'Windows didn''t say which programs are running, so this setup can''t tell whether AppKata is open in another ' +
+              'account on this computer. Quit AppKata in every account, yours too, then run this setup again.';
+    if WantRelaunch then
+      ExecAsOriginalUser(ExpandConstant('{app}\appkata.exe'), '--setup-stopped=not-listed' + DataDirArgument(''), '',
                          SW_SHOWNORMAL, ewNoWait, Code);
   end;
 end;

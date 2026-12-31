@@ -1997,6 +1997,7 @@ def own_setup_arguments(args: str) -> str:
 SETUP_STOPPED = {
     "other-account": "Update not installed: open in another account. Quit it there, then Restart to try again",
     "failed": "Update not installed: setup failed. Restart to try again",
+    "not-listed": "Update not installed: Windows didn't say whether the app is open in another account. Quit it in every account, then run the new version's setup yourself",
 }
 # The reasons of a setup that stopped after it had closed AppKata (Restart Manager's pass comes before the first
 # file): the AppKata that waited for it is gone, so the start that brings such a reason is the one that opens

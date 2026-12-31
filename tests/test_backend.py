@@ -3263,6 +3263,46 @@ def test_the_setup_says_that_it_failed_only_once_it_has_begun_to_install_and_to_
     assert "other-account" not in install.SETUP_CLOSED_APPKATA and "--setup-stopped=other-account" in iss
 
 
+# CR1, #901 (#845's pass 1, read from the script). Setup asks Windows (WMI) which appkata.exe runs, and in which
+# session, before it changes anything. A query that failed was caught and answered "none": Setup went on as if no
+# AppKata were open. How it slipped past: the check's test read what it does with an AppKata it finds, and its
+# `except` had no case. The class is a question whose failure is read as "no". So the failure is its own answer
+# (CouldNotList), neither caller takes it for "not open", and the file itself is asked what the list couldn't say.
+def test_the_setup_doesnt_take_a_list_of_programs_it_couldnt_read_for_no_appkata_open():
+    import re
+    import reqdocs
+    from appkata import app
+    from appkata_core import install
+    iss = _setup_script()
+    check = re.search(r"^function Open\(Elsewhere: Boolean\): Boolean;.*?^end;", iss, re.M | re.S).group(0)
+    # each call starts from "it could be listed", and both ways the listing can fail say so
+    assert check.index("Result := False;") < check.index("CouldNotList := False;") < check.index("try")
+    assert re.search(r"if not ProcessIdToSessionId\(GetCurrentProcessId, Mine\) then\s+CouldNotList := True\s+else", check)
+    assert re.search(r"except\s+CouldNotList := True;\s+Log\('Could not list the running programs: ' \+ GetExceptionMessage\);", check)
+    assert iss.count("CouldNotList := True") == 2 and iss.count("CouldNotList := False") == 1
+    # the older version's files are left when Windows can't say that no AppKata is open
+    older = re.search(r"^procedure DeleteOlder;.*?^end;", iss, re.M | re.S).group(0)
+    assert re.search(r"if Open\(False\) or CouldNotList then\s+Log\(", older) and older.count("DelTree(") == 1
+    # ...and before anything is changed, the file itself is asked: no stop when no AppKata of the folder is open anywhere
+    step = re.search(r"^function PrepareToInstall\(var NeedsRestart: Boolean\): String;.*?^end;", iss, re.M | re.S).group(0)
+    stop = re.search(r"else if CouldNotList and not NotRunning then\s+begin(.*?)^  end;", step, re.M | re.S)
+    assert stop and step.index("if OpenInAnotherAccount then") < stop.start()        # asked after the listing, whose failure it reads
+    assert re.search(r"Result := '[^']*Windows didn''t say which programs are running", stop.group(1))
+    again = re.search(r"if WantRelaunch then\s+ExecAsOriginalUser\(ExpandConstant\('\{app\}\\appkata\.exe'\), '([^']*)' \+ DataDirArgument\(''\)", stop.group(1))
+    a, rest = app.parser().parse_known_args([again.group(1)])
+    assert rest == [] and a.setup_stopped == "not-listed" and a.setup_stopped not in install.SETUP_CLOSED_APPKATA     # AppKata is open then
+    assert install.SETUP_STOPPED["not-listed"] == ("Update not installed: Windows didn't say whether the app is open in another account. "
+                                                    "Quit it in every account, then run the new version's setup yourself")
+    asks = re.search(r"^function NotRunning: Boolean;.*?^end;", iss, re.M | re.S).group(0)
+    assert "Result := not FileExists(Exe);" in asks and "TFileStream.Create(Exe, fmOpenReadWrite or fmShareExclusive)" in asks
+    assert asks.index("Opened.Free;") < asks.index("Result := True;") < asks.index("except")
+    rule = " ".join(reqdocs.item("R15.10").split())
+    assert ("Where Windows can't list the running programs (its WMI service stopped or broken), the setup can't tell whether an AppKata is "
+            "open in another account, and asks the installed `appkata.exe` itself, which Windows lets nobody open for writing while it "
+            "runs: with none open in any account it goes on, and with one open, whose it can't tell, it changes nothing and says") in rule
+    assert install.SETUP_STOPPED["not-listed"] in rule
+
+
 # The setup's reason for a failure comes to an AppKata it left open as PrepareToInstall's does, by a whole start of
 # appkata.exe after the setup has ended, so the codes it ends with then get the refusal's wait (#845's review, U01-5).
 @pytest.mark.parametrize("code", [4, 5])
@@ -5080,7 +5120,7 @@ def test_the_first_thing_the_setup_changes_is_the_file_windows_wont_replace_unde
     older = re.search(r"^procedure DeleteOlder;.*?^end;", iss, re.M | re.S)
     assert older, "the setup has no DeleteOlder"
     body = older.group(0)
-    assert re.search(r"if Open\(False\) then\s+Log\([^;]*\)\s+else\s+DelTree\(ExpandConstant\('\{app\}\\_internal'\), True, True, True\);", body)
+    assert re.search(r"if Open\(False\) or CouldNotList then\s+Log\([^;]*\)\s+else\s+DelTree\(ExpandConstant\('\{app\}\\_internal'\), True, True, True\);", body)
     # this one, and the uninstaller's: Qt's caches in their two places, which are no data of the user's (CR1 #1026), and
     # the user's data, which asks
     assert iss.count("DelTree(") == 4 and iss.count("DelTree(Data") == 3 and iss.index("procedure DeleteOlder;") < iss.index("DelTree(Data")
