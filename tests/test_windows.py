@@ -788,6 +788,61 @@ def test_on_windows_no_command_link_is_made_for_a_name_that_is_a_command_or_a_re
     assert install.WINDOWS_RESERVED_COMMANDS.isdisjoint(n for n in install.WINDOWS_RESERVED_COMMANDS if n != n.lower())
 
 
+# The walk thru of Dec 31, item 28 (B). Windows' list of names no command link takes had its shells and tools, and
+# not the optional parts of Windows a user reaches by name in a terminal: its OpenSSH tools, the Linux subsystem's
+# commands and the terminal. Five of the eight were refused all the same, through R4.3.1.3's list, which is Linux's
+# and holds them for Linux's reasons; `ssh-keygen`, `wsl` and `wt` were free, so on a computer without that part an
+# app of the name got the command, and answered for a part of Windows that isn't installed.
+# How it slipped past: #687's list was written from the commands AppKata itself runs and the Command Prompt's own,
+# and what is kept "whether or not they are installed" was never asked of Windows' optional parts. So Windows' own
+# list holds all eight by itself, and a link made before a name was kept goes at AppKata's next start.
+WINDOWS_OPTIONAL_PARTS = ("ssh", "scp", "sftp", "ssh-keygen", "ssh-agent", "wsl", "bash", "wt")
+
+
+def test_on_windows_no_command_link_takes_the_name_of_its_ssh_tools_its_linux_subsystem_or_its_terminal(windows_road, env, server, tmp_path,
+                                                                                                         monkeypatch):
+    import json
+    import re
+    import reqdocs
+    from appkata_core import install
+    monkeypatch.setattr(install, "RESERVED_COMMANDS", frozenset())      # Windows' own list holds them, whatever Linux's does
+
+    def ask(name):
+        return install.command_link_refusal_windows(name, os.path.join("c:\\links", name + ".cmd"), "C:\\Empty", ".COM;.EXE;.BAT;.CMD",
+                                                    lambda p: False, lambda a, b: False)
+    for name in WINDOWS_OPTIONAL_PARTS:
+        assert name in install.WINDOWS_RESERVED_COMMANDS, name
+        for said in (name, name.upper(), name.capitalize()):    # none of them is installed here: kept all the same
+            assert ask(said) == f"{said} is a name kept for the system's own command", said
+    assert ask("ssh-copy-id") == "" and ask("wtf") == ""        # the names themselves, and nothing that starts with one
+    # the start-time check (#687): a link of such a name, made while the name was free, goes at AppKata's next start
+    root, base = server
+    monkeypatch.setattr(w, "new_process_variable", lambda name: {"path": str(tmp_path / "none"), "pathext": ".COM;.EXE;.CMD"}[name.lower()])
+    a = Asset(_plain_zip(root, "1.0", "wt.exe"), f"{base}/tool-1.0-win-x64.zip")
+    p = install.Portable(folder=str(tmp_path / "apps"), app_menu=True, stable_name=True, command_dir=str(tmp_path / "bin"))
+    app = {**APP, "name": "wt", "installVersion": "1.0"}
+    link = str(tmp_path / "bin" / "wt.cmd")
+    with monkeypatch.context() as before:
+        before.setattr(install, "WINDOWS_RESERVED_COMMANDS", install.WINDOWS_RESERVED_COMMANDS - set(WINDOWS_OPTIONAL_PARTS))
+        rec = install.install(env, app, a, "zip", [a], portable=p)
+        assert rec["shims"] == [link] and w.is_shim(link) and "commandRefused" not in rec
+        assert not install.refresh_command_link(env, app, p)    # as it was: the link stays
+
+    def record():
+        return json.loads(env.one("SELECT record FROM installs WHERE url=?", (APP["url"],))["record"])
+    assert install.refresh_command_link(env, app, p)
+    assert record()["shims"] == [] and not os.path.exists(link)
+    assert record()["commandRefused"] == "wt is a name kept for the system's own command"
+    assert record()["options"]["commandLink"] is True and not install.refresh_command_link(env, app, p)
+    install.uninstall(env, APP["url"])
+    rule = " ".join(reqdocs.item("R15.6").split())
+    assert ("and on Windows also the Command Prompt's built-in commands (`dir`, `copy`, `start`), the shells and tools of Windows (`cmd`, "
+            "`powershell`, `winget`, `reg`), its OpenSSH tools, its Linux subsystem's commands and its terminal (`ssh`, `scp`, `sftp`, "
+            "`ssh-keygen`, `ssh-agent`, `wsl`, `bash`, `wt`) and the device names (`con`, `nul`).") in rule
+    listed = rule[rule.index("its OpenSSH tools"):rule.index("and the device names")]
+    assert set(re.findall(r"`([^`]+)`", listed)) == set(WINDOWS_OPTIONAL_PARTS)
+
+
 ME = "S-1-5-21-1-2-3-1001"
 
 

@@ -1165,12 +1165,16 @@ def command_link_refusal(name: str, link: str) -> str:
 # Windows' own, beside the names above (R15.6): the Command Prompt's built-in commands, for which it never runs a
 # file, the shells and the tools AppKata starts by name there, the ones that give or take rights, and the
 # device names, which no file can have. Compared without regard to case, as Windows reads a command.
+# Windows' OpenSSH tools, the Linux subsystem's commands and the terminal are here by themselves, whatever the
+# list above holds for Linux: they are optional parts of Windows, so on a computer without one the name was free,
+# and a link of that name answered for a part of Windows that isn't installed (the walk thru of Dec 31, item 28).
 WINDOWS_RESERVED_COMMANDS = frozenset({
     "assoc", "break", "call", "cd", "chdir", "cls", "color", "copy", "date", "del", "dir", "echo", "endlocal", "erase", "exit",
     "for", "ftype", "goto", "if", "md", "mkdir", "mklink", "move", "path", "pause", "popd", "prompt", "pushd", "rd", "rem", "ren",
     "rename", "rmdir", "set", "setlocal", "shift", "start", "time", "title", "type", "ver", "verify", "vol",
     "cmd", "powershell", "pwsh", "explorer", "winget", "msiexec", "reg", "regedit", "schtasks", "where", "tar", "curl",
     "wscript", "cscript", "rundll32", "regsvr32", "runas", "icacls", "takeown", "net", "sc",
+    "ssh", "scp", "sftp", "ssh-keygen", "ssh-agent", "wsl", "bash", "wt",
     "con", "prn", "aux", "nul", *(f"com{n}" for n in range(1, 10)), *(f"lpt{n}" for n in range(1, 10))})
 
 
