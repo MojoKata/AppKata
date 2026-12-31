@@ -481,6 +481,32 @@ def test_the_windows_tier_copies_every_file_the_tests_read():
     assert "&& { git ls-files -co --exclude-standard; git ls-files --recurse-submodules; } | sort -u |" in zip_line, zip_line
 
 
+# #1057's Windows VM run on d815afc: three tests of tests/test_windows.py failed with "the folder
+# C:\Users\Public\appkata-test\src\temp\tests above it can be renamed or replaced by another account (S-1-5-4)".
+# They make a folder for everyone's apps in tmp_path and AppKata refuses one whose parents another account can
+# replace; a run's temp place is in its checkout since ef113e9, the VM's checkout was a copy under C:\Users\Public,
+# and every folder from there down gives each signed-in user that right. How it slipped past: the temp place moved
+# on Linux, where the change was run, and where the Windows copy is was nothing a test on Linux held. The class is
+# a tier's own place for the sources deciding what its tests see. So the copy is under the VM account's own
+# profile, and this holds the script to it: where it unpacks, where both of its runs start, and what the
+# documents say.
+def test_the_windows_runs_copy_of_the_sources_is_under_the_vm_accounts_own_profile():
+    text = _read("scripts/test-windows-vm.sh")
+    code = [line for line in text.splitlines() if not line.lstrip().startswith("#")]
+    assert "D=C:/Users/Public/appkata-test" in code and "P='$env:USERPROFILE/appkata-test'" in code      # (PowerShell reads the name, in the VM)
+    (unpack,) = [line for line in code if "Expand-Archive" in line and "src.zip" in line]
+    assert unpack.rstrip().endswith('Expand-Archive $D/src.zip $P/src"') and "New-Item -ItemType Directory -Force $P " in unpack, unpack
+    # both runs start in the copy, and nothing runs in a copy under Public: that one is only removed, for a VM that has an older run's
+    assert [line.split("cd ", 1)[1].split(";", 1)[0] for line in code if '"cd ' in line] == ["$P/src", "$P/src"]
+    assert [line for line in code if "$D/src" in line.replace("$D/src.zip", "")] == [unpack]
+    assert "Remove-Item -Recurse -Force $P/src, $D/src " in unpack
+    assert "its place is that copy's `temp\\tests` (`%USERPROFILE%\\appkata-test\\src\\temp\\tests`)" in " ".join(_read("docs/testing.md").split())
+    said = " ".join(_read("docs/build.md").split())
+    assert "into the VM account's own profile (`%USERPROFILE%\\appkata-test\\src`:" in said
+    assert "and the copy of the sources the tests run in under the VM account's profile (`appkata-test\\src`)" in said
+    assert "C:\\Users\\Public\\appkata-test\\src" not in _read("docs/testing.md") + _read("docs/build.md")
+
+
 def test_the_image_pins_in_versions_env_are_the_ones_deps_json_declares():
     """packaging/versions.env (what the scripts read) and .coworker/deps.json's container_images
     (what coworker reads) name the same pinned images (the 11-07 walk thru, step 5, item 3): a bump

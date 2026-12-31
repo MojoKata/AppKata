@@ -475,8 +475,10 @@ It uses the shared VM (below), starting it if needed, and:
    `C:\Users\Public\appkata-py`, adds pytest as `PYTEST` pins it, colorama, truststore and
    google-re2, each pinned, and stops unless that Python is `PYTHON_BUILD`'s version. It makes them again when a pin
    moves (`pin.txt` there). It copies every file git lists but the screenshots' images, the submodules'
-   files too (`agents/`, `coworker/`: a test reads `agents/skills/pr-stack/same_tree.py`), and runs
-   the whole suite. `tests/test_windows.py` has tests that run
+   files too (`agents/`, `coworker/`: a test reads `agents/skills/pr-stack/same_tree.py`), into the
+   VM account's own profile (`%USERPROFILE%\appkata-test\src`: the tests' temp place is in the copy,
+   and under `C:\Users\Public` any signed-in user can replace a folder above a test's, which three
+   tests of an install for everyone refuse), and runs the whole suite there. `tests/test_windows.py` has tests that run
    only on Windows: a portable app with its junction, Start-menu shortcut, `.cmd` command link
    on the PATH and a running copy that blocks its update; an app for everyone in locked-down
    folders; the registry entries; Authenticode and the Mark of the Web; which programs need the
@@ -608,7 +610,8 @@ under `vms run`: it claims the VM under the checkout directory's name (`AppKata`
 later), refuses if another project needs something that can't also hold, holds the VM's lock for the
 whole run (another project's run waits, or AppKata's waits for it), starts it if it isn't running
 and checks the guest, and stops it at the end if this run started it (`--keep-vm` leaves it
-running). AppKata's files go in `C:\Users\Public\appkata-test` and `appkata-py`, the screen size it
+running). AppKata's files go in `C:\Users\Public\appkata-test` and `appkata-py`, and the copy of
+the sources the tests run in under the VM account's profile (`appkata-test\src`); the screen size it
 sets is put back and not saved, and what it installs it uninstalls, except Git for Windows and the
 Visual C++ run-time from `--e2e`.
 

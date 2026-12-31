@@ -109,8 +109,10 @@ checkout's tests left there failed another's run.
 - A run fails when the place gained a folder of Add trust's Check (`appkata-trust-*`) while it
   ran, which a program a test started left there, or another run in the same checkout.
 - The Windows tier runs the same tests in the VM's copy of the sources, so its place is that
-  copy's `temp\tests` (`C:\Users\Public\appkata-test\src\temp\tests`), removed with the copy at
-  the next run.
+  copy's `temp\tests` (`%USERPROFILE%\appkata-test\src\temp\tests`), removed with the copy at
+  the next run. The copy is under the VM account's own profile for that: some tests ask that no
+  other account can rename or replace a folder above theirs, and every folder under
+  `C:\Users\Public`, where the copy was, lets each signed-in user do so.
 - Where a run can't write its checkout it keeps the system's temp place, and says so before its
   count ("temp place: ..."): the sandbox tiers' containers (`scripts/test-sandbox.sh launcher`) see
   the checkout read-only, run as a user of their own, and are removed with all they wrote when
