@@ -2693,6 +2693,13 @@ def test_the_manifests_pattern_is_the_file_choices_second_step():
     assert manifest.asset_pattern({}, "linux", "x86_64") == ""
 
 
+def test_r2_7_1_says_a_manifests_id_matches_any_install_known_by_it():
+    """The owner's answer to pass 1's question 6 on PR #1096 (A): the match stays by the ID alone, and R2.7.1 says so."""
+    import reqdocs
+    said = " ".join(reqdocs.item("R2.7.1").split())
+    assert "A manifest's ID matches any install known by it (R4.5), whatever that install's name" in said and "and adopts nothing by it" in said
+
+
 def test_a_manifest_says_what_an_exe_is_and_how_its_installer_runs_silently(tmp_path, monkeypatch):
     """R4.2.1, R15.7.2: the install dialog's saved answer, then the manifest, then what AppKata finds."""
     import json

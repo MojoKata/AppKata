@@ -215,6 +215,10 @@ a control character in it, an image that is an address, that leaves the reposito
 that the repository doesn't have, a platform that is none of these. An image is a path and never
 an address, so a manifest sends no request anywhere but the Source's own repository.
 
+A manifest's ID matches any install known by it (R4.5), whatever that install's name: a project
+that lists another program's ID shows that program's install as its app's install made outside,
+and adopts nothing by it.
+
 `[install]` is said of one file of a release, the project's Windows `.exe`: the file the
 manifest's own `[assets]` pattern for Windows matches, or, where it gives no such pattern, the
 release's only `.exe`. Every other `.exe` is probed (R4.2.1) and run as if the manifest had no
