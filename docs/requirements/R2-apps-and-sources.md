@@ -217,7 +217,11 @@ one is never run as an installer, nor the installer placed as a portable program
 whose releases hold more than one `.exe` gives the pattern of the one it describes. A manifest's
 `"installer"` keeps the kind of an installer AppKata recognizes, which gives the scopes it can be
 asked for (R15.7.2). Each silent argument is one argument of the installer's own command line:
-none of them is read by a shell, and an `.msi`, which Windows' own msiexec installs, takes none.
+none of them is read by a shell. The scope's argument (R15.7.2) follows them. An NSIS installer
+reads `/D=`, the folder to install to, to the end of its line: for one (electron-builder's too,
+and an installer AppKata doesn't recognize) a `/D=` argument is written last, after the scope's
+argument, and as it stands, with no quotes though its path has a space. An `.msi`, which
+Windows' own msiexec installs, takes none.
 
 R2.9. **Origins.** Every app records where it comes from.
 

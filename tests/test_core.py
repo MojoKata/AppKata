@@ -2672,7 +2672,7 @@ def test_a_manifest_says_what_an_exe_is_and_how_its_installer_runs_silently(tmp_
     setup = ("widget-1.0-setup.exe", ["widget-1.0-setup.exe", "widget-1.0-portable.exe"], "x86_64")
     silent = manifest.silent(DECLARED, *setup)
     assert silent == ["/S", "/D=C:\\My Tools\\Widget"] and manifest.silent({}, *setup) == [] and manifest.silent(portable, *setup) == []
-    assert w.installer_command("exe", "installer", "s.exe", "me", declared=silent) == ("s.exe", '/S "/D=C:\\My Tools\\Widget"', False)
+    assert w.installer_command("exe", "installer", "s.exe", "me", declared=silent) == ("s.exe", "/S /D=C:\\My Tools\\Widget", False)
     assert w.installer_command("exe", "unknown", "s.exe", "everyone", declared=["/quiet"]) == ("s.exe", "/quiet", False)
     assert w.installer_command("exe", "inno", "s.exe", "everyone", declared=["/SILENT"]) == ("s.exe", "/SILENT /ALLUSERS", True)
     assert w.installer_command("exe", "inno", "s.exe", "me", declared=['a"b', "c d", "e&f|g", "%PATH%"])[1] == r'a\"b "c d" e&f|g %PATH% /CURRENTUSER'
@@ -2686,7 +2686,7 @@ def test_a_manifest_says_what_an_exe_is_and_how_its_installer_runs_silently(tmp_
     for declared in (silent, None):
         install._run_installer({"name": "Widget", "repo": "acme/widget", "manifest": DECLARED}, str(tmp_path / "widget-setup.exe"), "0" * 64,
                                "exe", "installer", types.SimpleNamespace(scope="me"), {}, str(tmp_path), declared)
-    assert ran == [(str(tmp_path / "widget-setup.exe"), '/S "/D=C:\\My Tools\\Widget"'), (str(tmp_path / "widget-setup.exe"), "")]
+    assert ran == [(str(tmp_path / "widget-setup.exe"), "/S /D=C:\\My Tools\\Widget"), (str(tmp_path / "widget-setup.exe"), "")]
     # the catalog: an .exe is what the manifest says, unless the install dialog's saved answer says otherwise (R2.7's last line)
     db = DB(str(tmp_path / "a.db"))
     url = "https://github.com/acme/widget"
@@ -2708,6 +2708,46 @@ def test_a_manifest_says_what_an_exe_is_and_how_its_installer_runs_silently(tmp_
     assert built()[:2] == ("nsis", "system")
     db.x("UPDATE app_meta SET manifest='not json' WHERE url=?", (url,))        # what can't be read back declares nothing
     assert built()[2] == {} and catalog.manifest_for(db, url) == {} and catalog.manifest_for(db, "https://github.com/no/such") == {}
+
+
+# PR #1096's review, P1-2: the manifest's arguments were all quoted by one rule and AppKata's scope
+# argument was put after them, which is not how NSIS reads `/D=`: between quotes it was ignored
+# (Notepad++ installed to its default folder), and before `/currentuser` it took that word into the
+# folder's name (MarkText installed into "...\ElectronDir currentuser"), both seen on Windows. How
+# it slipped past: the test held the command line AppKata wrote, quotes and all, and no installer
+# was asked what it read. These are the exact lines, by installer, as the Windows run proved them.
+@pytest.mark.parametrize("kind, exe_kind, scope, declared, line, elevated", [
+    # Inno Setup: each argument quoted as Windows' programs read one, then the scope's; `/D=` is no folder to it
+    ("exe", "inno", "me", ["/VERYSILENT", "/DIR=C:\\My Tools\\Widget", '/X=say "hi"', "/E=ends\\"],
+     '/VERYSILENT "/DIR=C:\\My Tools\\Widget" "/X=say \\"hi\\"" /E=ends\\ /CURRENTUSER', False),
+    ("exe", "inno", "everyone", ["/SILENT", "/D=C:\\My Tools"], '/SILENT "/D=C:\\My Tools" /ALLUSERS', True),
+    # NSIS: `/D=` last and as it stands, with a space too, wherever the manifest wrote it
+    ("exe", "nsis", "me", ["/S", "/D=C:\\My Tools\\Widget"], "/S /D=C:\\My Tools\\Widget", False),
+    ("exe", "nsis", "everyone", ["/D=C:\\My Tools\\Widget", "/S", "/NCRC"], "/S /NCRC /D=C:\\My Tools\\Widget", False),
+    ("exe", "nsis", "me", ["/S", "/X=a b"], '/S "/X=a b"', False),
+    # electron-builder's NSIS: the scope's argument before `/D=`, never after it
+    ("exe", "electron", "me", ["/S", "/D=C:\\Tools\\W"], "/S /currentuser /D=C:\\Tools\\W", False),
+    ("exe", "electron", "everyone", ["/S", "/D=C:\\My Tools\\W"], "/S /allusers /D=C:\\My Tools\\W", True),
+    ("exe", "electron", "everyone", ["/S", "--updated"], "/S --updated /allusers", True),
+    # an installer that isn't recognized: one given `/D=` is taken for NSIS
+    ("exe", "installer", "me", ["/S", "/D=C:\\My Tools\\Widget"], "/S /D=C:\\My Tools\\Widget", False),
+    ("exe", "unknown", "everyone", ["/D=C:\\T W", "/quiet"], "/quiet /D=C:\\T W", False),
+    # the others read no `/D=`: an argument like any other
+    ("exe", "wix", "me", ["/quiet", "/D=C:\\My Tools"], '/quiet "/D=C:\\My Tools"', False),
+    ("exe", "squirrel", "me", ["--silent", "/D=x y"], '--silent "/D=x y"', False),
+    # an .msi: none of them is passed
+    ("msi", "", "me", ["/S", "/D=C:\\My Tools", "TRANSFORMS=x.mst"], '/i "s.exe" /qn /norestart ALLUSERS=2 MSIINSTALLPERUSER=1', False),
+    ("msi", "", "everyone", ["/a"], '/i "s.exe" /qn /norestart ALLUSERS=1', True),
+])
+def test_a_manifests_silent_arguments_reach_each_installer_as_it_reads_its_command_line(kind, exe_kind, scope, declared, line, elevated):
+    """R2.7.1, R15.7.2: NSIS's `/D=` last and unquoted, the scope's argument never after it."""
+    from appkata_core import windows as w
+    prog, args, elevate = w.installer_command(kind, exe_kind, "s.exe", scope, declared=declared)
+    assert (args, elevate) == (line, elevated)
+    assert prog == ("msiexec.exe" if kind == "msi" else "s.exe")
+    if kind == "exe" and exe_kind not in w.NOT_NSIS and any(a.startswith("/D=") for a in declared):
+        folder = next(a for a in declared if a.startswith("/D="))
+        assert args.endswith(" " + folder) and '"' + folder not in args      # NSIS's rule: last, and no quotes
 
 
 # PR #1096's review, P1-1: the manifest's one `[install]` was said of every `.exe` of every release.

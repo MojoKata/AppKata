@@ -163,6 +163,7 @@ SCOPE_ARGS = {      # exe kind → (just me, everyone); "" where the installer d
     "electron": ("/currentuser", "/allusers"),
 }
 ONLY_FOR_ME = {"squirrel", "msix"}
+NOT_NSIS = {"inno", "wix", "installshield", "squirrel"}     # the kinds whose command line has no NSIS `/D=` (installer_command)
 
 
 def scopes(kind: str, exe_kind: str = "") -> list[str]:
@@ -181,21 +182,34 @@ def installer_command(kind: str, exe_kind: str, file: str, scope: str, log_file:
     """(program, arguments, elevate) to run an installer silently for a scope (R15.7.2).
     An installer AppKata doesn't recognize runs interactively and decides for itself.
 
-    `declared` is the silent-install arguments of the project's manifest (R2.7): they stand in
+    `declared` is the silent-install arguments of the project's manifest (R2.7.1): they stand in
     place of the ones AppKata knows for the installer's kind, and make a silent run of an
     installer it doesn't recognize. Each is one argument of the installer's own command line,
     quoted as Windows' programs read one (list2cmdline), so none of them ends one argument and
-    starts another, and nothing reads them as a shell would. They are the installer's own: an
-    `.msi` runs through msiexec, Windows' program and not the project's, and takes none."""
+    starts another, and nothing reads them as a shell would.
+
+    All but one: NSIS reads `/D=`, the folder to install to, to the end of its line, quotes and
+    all. It "must be the last parameter used in the command line and must not contain any quotes,
+    even if the path contains spaces". So for an NSIS installer, electron-builder's too, and for
+    one AppKata doesn't recognize (a project that gives it `/D=` says it is one), a declared
+    `/D=` is written last and as it stands, after the scope's argument, which comes after every
+    other declared one. Between quotes, NSIS installed to its default folder; and written before
+    the scope's argument, an electron-builder installer took `/currentuser` as part of the
+    folder's name and never read the scope (PR #1096's review, P1-2, and its Windows run).
+
+    They are the installer's own: an `.msi` runs through msiexec, Windows' program and not the
+    project's, and takes none."""
     if kind == "msi":
         args = f'/i "{file}" ' + msi_arguments(scope, log_file)
         return "msiexec.exe", args, scope == "everyone"
-    silent = subprocess.list2cmdline(declared) if declared else SILENT.get(exe_kind, "")
-    if not silent:
+    declared = list(declared or [])
+    if not declared and not SILENT.get(exe_kind):
         return file, "", False
     me, everyone = SCOPE_ARGS.get(exe_kind, ("", ""))
     extra = everyone if scope == "everyone" else me
-    return file, (silent + " " + extra).strip(), bool(scope == "everyone" and everyone)
+    folder = [a for a in declared if a.startswith("/D=")] if exe_kind not in NOT_NSIS else []
+    silent = subprocess.list2cmdline([a for a in declared if a not in folder]) if declared else SILENT[exe_kind]
+    return file, " ".join(w for w in (silent, extra, *folder) if w), bool(scope == "everyone" and everyone)
 
 
 def msi_arguments(scope: str, log_file: str = "") -> str:
