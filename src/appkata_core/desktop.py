@@ -114,9 +114,18 @@ def scheme_entry_path() -> str:
 
 def scheme_registered() -> bool:
     if OS == "windows":
-        from . import windows
-        return bool(windows.scheme_get())
+        return bool(scheme_state())
     return os.path.exists(scheme_entry_path())
+
+
+def scheme_state() -> str:
+    """Whose appkata:// handler is registered: "" for none, "me" for the user's own, and on Windows
+    "everyone" where the only one is all users', as an Everyone setup registers it, which Settings
+    shows as on and can't turn off (windows.scheme_state; R15.14; CR1, #374)."""
+    if OS == "windows":
+        from . import windows
+        return windows.scheme_state(windows.scheme_get(), windows.scheme_get(everyone=True))
+    return "me" if os.path.exists(scheme_entry_path()) else ""
 
 
 def register_scheme(on: bool) -> bool:

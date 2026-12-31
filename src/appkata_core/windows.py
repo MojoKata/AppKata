@@ -2399,13 +2399,28 @@ def autostart_set(command: str) -> None:
     _hkcu_delete_value(STARTUP_APPROVED, "AppKata")
 
 
-def scheme_get() -> str:
+def scheme_get(everyone: bool = False) -> str:
+    """The command of the appkata:// handler (R15.14): the user's own, under HKCU, or with `everyone`
+    the one registered for all users, under HKLM, which is where AppKata's setup writes it when it
+    installs for Everyone (appkata.iss, HKA). "" where there is none. Windows runs the user's own
+    where both are there. Only HKCU was read: after an Everyone setup the handler worked and
+    Settings showed it off (CR1, #374)."""
     import winreg
     try:
-        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\Classes\appkata\shell\open\command") as k:
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE if everyone else winreg.HKEY_CURRENT_USER,
+                            r"Software\Classes\appkata\shell\open\command") as k:
             return winreg.QueryValueEx(k, None)[0]
     except OSError:
         return ""
+
+
+def scheme_state(mine: str, everyones: str) -> str:
+    """What Settings shows of the appkata:// handler (R15.14), from the two commands (scheme_get):
+    "" when no handler is registered; "me" when the user has one of their own, which the setting
+    removes; "everyone" when the only one is all users', which is on and which the setting can't
+    remove (HKLM takes administrator rights). With both, the user's own is the one Windows runs and
+    the one that goes: what is left then is all users'."""
+    return "me" if mine else "everyone" if everyones else ""
 
 
 def scheme_set(command: str) -> None:

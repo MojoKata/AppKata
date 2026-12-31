@@ -407,7 +407,8 @@ like any other Windows window:
 
 Closing still leaves AppKata in the tray (R1.7.1). On Windows, as on every system, AppKata draws its window with the graphics card's backend, Qt Quick's default (Direct3D 11 on Windows), unless `QT_QUICK_BACKEND`, or Qt's older name for it, `QMLSCENE_DEVICE`, is set in the environment, which chooses another. An app AppKata starts is given no backend the user didn't set. How text is drawn with the graphics card's backend is R5.2.2's.
 
-R15.14. **Registering with Windows.** All of this is under HKCU and needs no UAC prompt.
+R15.14. **Registering with Windows.** What AppKata itself writes of this is under HKCU and needs no
+UAC prompt; an Everyone setup registers the link handler under HKLM.
 
 - **Start in the tray at login** (R1.7.4): an `AppKata` value under
   `Software\Microsoft\Windows\CurrentVersion\Run` that runs `"…\appkata.exe" --tray`. Settings
@@ -417,8 +418,12 @@ R15.14. **Registering with Windows.** All of this is under HKCU and needs no UAC
   whose program is no longer there (an AppKata uninstalled from another account, R15.10) is
   removed when an AppKata next starts in that account.
 - **Open appkata:// links** (R11.3): `Software\Classes\appkata`, with `URL Protocol` and
-  `shell\open\command` set to `"…\appkata.exe" -- "%1"`. The setup registers it (R15.10); the
-  setting does it for other builds. AppKata takes exactly one argument after `--`, the link, and
+  `shell\open\command` set to `"…\appkata.exe" -- "%1"`. The setup registers it (R15.10), under
+  HKCU for Just me and under HKLM for Everyone; the setting does it for other builds, under HKCU.
+  Settings reads both. A handler registered for all users alone shows as on, with "On for all
+  users: turning it off needs administrator rights." in the row's hint, and the switch can't be
+  changed. Where the user has a handler of their own as well, Windows runs that one and the
+  setting removes that one, after which the row shows all users'. AppKata takes exactly one argument after `--`, the link, and
   starts nothing when there is any other: Windows writes a link into the command as the program
   it was clicked in hands it over, and a `"` in one would end the link and add options of its
   own. With a link, Qt is given nothing from the command line.

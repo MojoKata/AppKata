@@ -8111,3 +8111,18 @@ def test_the_review_dialog_is_busy_as_for_a_save_while_amend_with_signing_runs(b
         root.deleteLater()
         engine.deleteLater()
         QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)      # before the backend goes
+
+
+# CR1, #374: the appkata:// handler an Everyone setup registers is all users' (HKLM), which no AppKata can remove
+# without administrator rights. Settings is told so (its toggle is off for it), and the slot itself changes
+# nothing for such a handler, whoever calls it. tests/test_windows.py has the two keys' reading.
+@pytest.mark.parametrize("state", ["everyone", "me", ""])
+def test_the_link_handler_registered_for_all_users_is_shown_as_such_and_isnt_this_users_to_remove(be, state, monkeypatch):
+    from appkata_core import desktop
+    did = []
+    monkeypatch.setattr(desktop, "scheme_state", lambda: state)
+    monkeypatch.setattr(desktop, "scheme_registered", lambda: bool(state))
+    monkeypatch.setattr(desktop, "register_scheme", lambda on: did.append(on) or on)
+    assert (be.locations["linksRegistered"], be.locations["linksEveryone"]) == (bool(state), state == "everyone")
+    be.registerLinks(False)
+    assert did == ([] if state == "everyone" else [False])

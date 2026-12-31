@@ -4076,7 +4076,8 @@ class Backend(QObject):
                 "logFile": os.path.join(applog.log_dir(), applog.CURRENT), "defaultInstallDir": apps_dir(),
                 "installDir": self.portable().root, "home": os.path.expanduser("~"),
                 "sandboxDir": sandbox.sandboxes_root(),
-                "linksRegistered": desktop.scheme_registered(), "autostartFile": desktop.autostart_path()}
+                "linksRegistered": desktop.scheme_registered(), "linksEveryone": desktop.scheme_state() == "everyone",
+                "autostartFile": desktop.autostart_path()}
 
     @Property("QVariant", notify=prefsChanged)
     def tokenHosts(self):
@@ -4113,6 +4114,9 @@ class Backend(QObject):
 
     @Slot(bool)
     def registerLinks(self, on: bool) -> None:
+        if not on and desktop.scheme_state() == "everyone":     # all users' (R15.14): not this user's to remove, and Settings' toggle is off for it
+            self.prefsChanged.emit()
+            return
         ok = desktop.register_scheme(on)
         self._audit("you", "setting", "registered appkata:// links" if ok else "unregistered appkata:// links", "appkata://")
         self.prefsChanged.emit()

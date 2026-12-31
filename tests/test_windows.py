@@ -950,6 +950,59 @@ def test_start_at_login_is_on_when_its_run_value_is_there_and_task_manager_hasnt
     assert "`Explorer\\StartupApproved\\Run`" in reqdocs.item("R15.14")
 
 
+# CR1, #374 (the owner's decision, 2026-11-24). The setup registers the appkata:// handler under HKA, which is HKLM
+# for Everyone, and Settings read HKCU alone: with an Everyone install the handler worked and Settings showed it
+# off. How it slipped past: the handler was tested where AppKata writes it (HKCU), and the setup's own key was
+# read by nothing. The class is a state two writers make and one of them is read for. So the state is a function
+# of both keys, each case of the two sorted once, and Settings is given it.
+_HANDLER = r'"C:\Program Files\AppKata\appkata.exe" -- "%1"'
+
+
+@pytest.mark.parametrize("mine, everyones, state", [(_HANDLER, "", "me"), ("", _HANDLER, "everyone"), (_HANDLER, _HANDLER, "me"), ("", "", "")],
+                         ids=["the user's own", "all users' alone", "both", "neither"])
+def test_settings_reads_the_all_users_link_handler_too_and_shows_it_as_one_it_cant_turn_off(mine, everyones, state, monkeypatch):
+    import sys
+    import types
+    import reqdocs
+    from appkata_core import desktop
+    keys = {("HKCU", r"Software\Classes\appkata\shell\open\command"): mine, ("HKLM", r"Software\Classes\appkata\shell\open\command"): everyones}
+
+    class Key:
+        def __init__(self, at):
+            self.at = at
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+    def open_key(root, sub, *more):
+        if not keys.get((root, sub)):
+            raise FileNotFoundError(2, sub)
+        return Key((root, sub))
+    monkeypatch.setitem(sys.modules, "winreg", types.SimpleNamespace(
+        HKEY_CURRENT_USER="HKCU", HKEY_LOCAL_MACHINE="HKLM", OpenKey=open_key, QueryValueEx=lambda key, name: (keys[key.at], 1)))
+    assert (w.scheme_get(), w.scheme_get(everyone=True)) == (mine, everyones)
+    assert w.scheme_state(mine, everyones) == state
+    monkeypatch.setattr(desktop, "OS", "windows")
+    assert desktop.scheme_state() == state and desktop.scheme_registered() is bool(state)
+    # what Settings is given of it (backend.locations), and what its row does with it
+    here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    with open(os.path.join(here, "src", "appkata", "backend.py"), encoding="utf-8") as f:
+        assert '"linksRegistered": desktop.scheme_registered(), "linksEveryone": desktop.scheme_state() == "everyone",' in f.read()
+    with open(os.path.join(here, "src", "appkata", "qml", "SettingsDialog.qml"), encoding="utf-8") as f:
+        row = f.read().split('SettingRow { label: "Open appkata:// links"')[1].split("SettingRow {")[0]
+    assert "Toggle { checked: !!root.loc.linksRegistered; enabled: !root.loc.linksEveryone;" in row
+    assert '(root.loc.linksEveryone ? " On for all users: turning it off needs administrator rights." : "")' in row
+    rule = " ".join(reqdocs.item("R15.14").split())
+    assert "What AppKata itself writes of this is under HKCU and needs no UAC prompt; an Everyone setup registers the link handler under HKLM." in rule
+    assert ('Settings reads both. A handler registered for all users alone shows as on, with "On for all users: turning it off needs '
+            "administrator rights.\" in the row's hint, and the switch can't be changed.") in rule
+    with open(os.path.join(here, "packaging", "windows", "appkata.iss"), encoding="utf-8") as f:
+        assert r'Root: HKA; Subkey: "Software\Classes\appkata\shell\open\command";' in f.read()
+
+
 # CR1, #603: the uninstaller removes the start-at-login entry of the account it runs as. An Everyone install
 # uninstalled through an administrator's account left the user's own entry, and every other account's, naming an
 # appkata.exe that was gone. As the owner decided, the documents say whose entry goes, and AppKata drops an entry
