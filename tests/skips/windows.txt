@@ -117,6 +117,7 @@ tests/test_launch.py::test_open_starts_a_packages_own_menu_entry_whatever_its_pr
 tests/test_launch.py::test_open_takes_only_an_entry_the_desktops_menu_shows  # system packages are Linux's (R16)
 tests/test_launcher_golden.py::*  # the sandbox and its launchers are Linux-only (R17.1)
 tests/test_layout.py::*  # could not import 'PySide6': No module named 'PySide6'
+tests/test_own_home.py::test_a_run_fails_naming_the_short_folders_it_couldnt_remove  # the stand-in for a file Windows won't remove is of how POSIX removes a folder
 tests/test_own_home.py::test_gpg_works_in_a_home_longer_than_a_sockets_name_wherever_a_tier_runs  # needs gpg
 tests/test_own_home.py::test_removing_a_tests_short_folder_changes_no_mode_outside_it_and_none_through_a_link  # POSIX file modes, and links a user may make
 tests/test_own_home.py::test_tier_1s_user_database_is_the_images_with_one_entry_for_the_user_its_container_runs_as[a uid the image has a user for]  # tier 1 runs on Linux
