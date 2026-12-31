@@ -6470,6 +6470,7 @@ _TOASTS = [
     ("_run_setup", 'Sandbox setup: {}'),
     ("repairSandboxSupport", "Old AppArmor profile removed: sandboxes run under the system's own."),
     ("repairSandboxSupport", 'Sandbox repair: {}'),
+    ("registerLinks", 'appkata:// links not changed: {}'),
     ("exportTo", 'Exported {} sources and {} trusts.'),
     ("exportTo", 'Export failed: {}'),
     ("importFrom", '{}{; {} problems (see the app log)|.}'),
