@@ -2002,6 +2002,36 @@ def test_what_isnt_prose_is_still_no_summary():
     assert "If there isn't one, the summary is the metainfo's summary (R3.2.1), then the forge's project description." in said
 
 
+# PR #1096's review, P1-7: R3.3 says a README image is judged by its name, and the words were looked
+# for in its whole address: a project, an owner or a folder named with one of them left every image
+# out, or put every image first. How it slipped past: every address a test gave was a bare path of
+# two parts. The class is a rule about a file's name run over an address: each address here has the
+# words in its host, owner, project, folder and query, where they must not count.
+@pytest.mark.parametrize("address, a_candidate", [
+    ("https://raw.githubusercontent.com/acme/graph-editor/main/docs/screenshot.png", True),
+    ("https://codeberg.org/acme/photograph/raw/main/docs/window.png", True),
+    ("https://gitlab.com/sponsorship-tools/app/-/raw/main/shot.png", True),
+    ("https://git.example.org/backers/chart-counter/raw/main/window.png?logo=1#icon", True),
+    ("docs/architecture/screenshot.png", True), ("docs/diagrams/window.png", True), ("icons/window.png", True),
+    ("docs/screenshot-with-icons.png", True), ("docs/photograph.png", True), ("docs/telegraph%2Dwindow.png", True),
+    ("docs/iconic.png", True), ("docs/logotype-free.png", True),
+    ("docs/architecture-diagram.png", False), ("art/logo.png", False), ("art/Logo_512.PNG", False), ("art/AppIcon.png", False),
+    ("assets/app-icon.svg", False), ("docs/dependency-graph.png", False), ("docs/graphs.png", False), ("art/icons.png", False),
+    ("docs/class%20hierarchy.png", False), ("a/sponsors.svg", False), ("a/backer-list.png", False), ("a/favicon.png", False),
+    ("a/user-avatar.png", False), ("docs/flowchart.png", False), ("docs/download-chart.png", False), ("a/visit_counter.png?x=shot", False),
+])
+def test_a_readme_image_is_judged_by_its_files_name_not_its_address(address, a_candidate):
+    assert metadata.readme_images(f"# W\n\n![x]({address})\n") == ([address] if a_candidate else [])
+
+
+def test_a_readme_image_comes_first_by_its_files_name_alone():
+    base = "https://raw.githubusercontent.com/acme/my-app-preview/main/"       # a project named like a screenshot ranks nothing
+    md = "".join(f"![x]({base}{p})\n" for p in ("art/window.png", "demo/second.png", "docs/main-screen.png", "app.demo/other.jpg", "a/ui-dark.png",
+                                                 "a/app_main.webp", "a/shot.svg"))
+    assert metadata.readme_images(md) == [base + p for p in ("docs/main-screen.png", "a/ui-dark.png", "a/app_main.webp", "a/shot.svg",
+                                                             "art/window.png", "demo/second.png", "app.demo/other.jpg")]
+
+
 def test_icon_and_images():
     paths = ["assets/img/logo-32.png", "assets/img/logo-512.png", "assets/img/logo.svg", "test/fixtures/icon.png",
              "docs/screenshot-main.png", "linux/data/org.app.metainfo.xml", "assets/icons/tray-symbolic.svg"]
@@ -2094,7 +2124,9 @@ def test_a_readme_image_needs_no_image_extension_and_a_badge_is_none_with_or_wit
     said = " ".join(reqdocs.item("R3.3").split())
     for words in ("2. The first AppStream screenshot, or the one marked as the default.",
                   "Markdown images (`![…](…)`) come before HTML ones (`<img>`)",
-                  "named like a logo, an icon, an avatar, a sponsor's, a diagram, a chart or a counter are left out", "named like a screenshot",
+                  "named like a logo, an icon, an avatar, a sponsor's, a diagram, a chart or a counter (the word is a whole word of the name) are left out",
+                  "named like a screenshot", "Each is judged by its file's name, the last part of its address, and never by the project's name or a folder's",
+                  "unless named like a screenshot too", "or `ui` or `app` before a `-`, `_` or `.`) come first",
                   "come first", "that is no badge, nor a chart or a counter a service draws",
                   "the first three are tried", "needs no image extension"):
         assert words in said, words

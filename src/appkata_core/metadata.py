@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import re
 import xml.etree.ElementTree as ET
-from urllib.parse import quote, urlsplit, urlunsplit
+from urllib.parse import quote, unquote, urlsplit, urlunsplit
 
 # A badge by its address, which often has no extension, so nothing else tells one from a picture:
 # the services that draw them, and the words they are named by. The charts and counters a README
@@ -89,17 +89,43 @@ def summary(markdown: str, fallback: str = "") -> str:
     return fallback
 
 
+# What a README image's file is named like (R3.3 item 5). The words that leave one out are whole
+# words of the name; the ones that mark a screenshot are found anywhere in it.
+_NO_HERO = frozenset(word + s for s in ("", "s") for word in (
+    "logo", "icon", "avatar", "favicon", "sponsor", "backer", "diagram", "architecture", "flowchart", "chart", "graph", "counter")
+) | {"hierarchy", "hierarchies"}
+_A_SCREENSHOT = re.compile(r"screen|shot|preview|demo|showcase")
+_FIRST = re.compile(r"screen|shot|preview|demo|showcase|ui[-_.]|app[-_.]")
+_WORD = re.compile(r"[A-Z]?[a-z]+|[A-Z]+(?![a-z])")
+
+
+def _file_name(url: str) -> str:
+    """The name of the file an address ends in: its last path part, unquoted, with no query or fragment."""
+    return unquote(url.split("#")[0].split("?")[0].rstrip("/").rsplit("/", 1)[-1])
+
+
+def _may_be_the_hero(url: str) -> bool:
+    """Whether a README image is no logo, icon, sponsor's picture, diagram or chart by its file's
+    name: none of those is a whole word of it (`app-icon.svg`, `AppLogo.png`,
+    `architecture-diagram.png`), or it is named like a screenshot too (`screenshot-with-icons.png`)."""
+    name = _file_name(url)
+    return bool(_A_SCREENSHOT.search(name.lower())) or not any(w.lower() in _NO_HERO for w in _WORD.findall(name))
+
+
 def readme_images(markdown: str, hero: bool = True) -> list[str]:
     """The README's images that are no badge, Markdown's before HTML's. hero: the ones that may be
     the hero image, in the order they are tried (R3.3 item 5): none named like a logo, an icon or
-    a diagram, those named like a screenshot first, a vector drawing after a picture."""
+    a diagram, those named like a screenshot first, a vector drawing after a picture.
+
+    Each is judged by its file's name, as R3.3 says, never by the rest of its address: the words
+    were looked for in all of it, so a project named `graph-editor` or `photograph`, an owner
+    `sponsorship-tools` or a folder `docs/architecture/` left every image out, and a project named
+    `my-app-x` had every image first (PR #1096's review, P1-7)."""
     urls = IMG_MD.findall(markdown or "") + IMG_HTML.findall(markdown or "")
     out = [u for u in urls if not BADGE.search(u) and _may_be_an_image(u)]
     if hero:      # a logo, sponsor badge or diagram isn't a hero image; screenshots are
-        out = [u for u in out if not re.search(r"(logo|icon|avatar|favicon)[^/]*$|sponsor|backer|diagram|hierarch|architecture|"
-                                               r"chart|graph|counter", u.split("?")[0], re.I)]
-        out.sort(key=lambda u: (not re.search(r"screen|shot|preview|demo|showcase|ui[-_.]|app[-_.]", u, re.I),
-                                u.lower().split("?")[0].endswith(".svg")))
+        out = [u for u in out if _may_be_the_hero(u)]
+        out.sort(key=lambda u: (not _FIRST.search(_file_name(u).lower()), _file_name(u).lower().endswith(".svg")))
     return out
 
 
