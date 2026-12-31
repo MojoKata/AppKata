@@ -439,7 +439,7 @@ R4.9.2. **The dialog**, titled "Install <App> <version>":
   runs sandboxed it can't update itself, so its updates are installed for it." (R4.10.5)
 - "You can change this later from the app's ⋯ menu.", **Cancel** and **Install**.
 
-R4.9.3. **The answer is saved** with the app (the kind of file and the file's name, what an `.exe`
+R4.9.3. **The answer is saved** with the app (the kind of file and the file's name, what you said an `.exe`
 is, the three portable options, on Linux the app's kind and the sandbox when the card was changed,
 and on Windows who it's for) and recorded in the Audit. Updates use it without asking: an update
 takes the later release's file of that name, else its file of that kind, and where several files
@@ -451,6 +451,8 @@ equal in that, by how much of the two names is the same from the start and from 
 that tells two files apart counts where it stands (an Ubuntu 24.04 and an Ubuntu 26.04 `.deb`),
 and a version's numbers count nowhere else. If a later release lacks that kind of file, the
 preferred one is used; if that is an `.exe`, it is probed again for what it is (R4.2.1).
+
+Of what an `.exe` is, only your own answer is kept: the one to the dialog's question about a file AppKata couldn't classify (R4.9.2). It is said of that file and of each later release's file of its card, and comes before the manifest. What AppKata worked out itself (the project's manifest, the probe, the file's name: R4.2.1) is never kept: it is worked out again at each install and update, so a manifest that says otherwise since counts from the next update. Where nothing says what a later release's `.exe` is, the file of an app installed as a portable program is taken for one. On Windows, an update whose file installs as the other type than the installed copy is (a portable program where an installer's app is installed, or an installer where a portable program is) moves the app to that type as a move to the other of Just me and Everyone goes (R15.4.1): the new copy is installed first, then the old one is removed, and a new install that fails leaves the old copy as it was.
 
 R4.9.4. Apps installed before a choice was saved keep to the kind of file they were installed
 from.

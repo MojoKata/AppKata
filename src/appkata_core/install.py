@@ -2305,6 +2305,15 @@ def _undo_portable(db: DB, app: dict, rec: dict, prev: dict, portable: "Portable
         log.exception("couldn't take back all of %s's failed install in %s", app.get("name"), target)
 
 
+def _other_type(prev: dict, kind: str, exe_kind: str) -> bool:
+    """Whether a Windows file of this kind installs as the other type than the installed copy is (`prev`, its
+    record): a portable program where an installer's app is installed, or an installer where a portable
+    program is (R4.9.3). An `.exe` is what `exe_kind` says, and one nothing classifies is run as an installer."""
+    portable = kind == "zip" or (kind == "exe" and exe_kind == "portable")
+    installer = kind == "msi" or (kind == "exe" and not portable)
+    return (bool(prev.get("installer")) and portable) or (bool(prev.get("current")) and installer)
+
+
 def _was_there(app_id: str, target: str) -> dict:
     """What a first install must leave when it fails (:func:`_undo_portable`): whether the app's
     folder was there before it, and a private home an earlier uninstall kept (R17.14)."""
@@ -2336,8 +2345,13 @@ def install(db: DB, app: dict, asset: Asset, kind: str, assets: list[Asset], pro
     # the install's own id (R6-1): kept across updates, unique among installs for a fresh one
     app_id = prev.get("id") or (app_id_of(prev, app) if prev.get("current") else new_app_id(db, app["url"], app["name"]))
     moving_from = {}
-    if OS == "windows" and prev and prev.get("scope", "me") != portable.scope and not app.get("selfSetup"):
-        moving_from, prev = prev, {}        # for someone else now: install afresh, then remove the old copy (R15.4.1)
+    if OS == "windows" and prev and not app.get("selfSetup") and (prev.get("scope", "me") != portable.scope
+                                                                  or _other_type(prev, kind, app.get("exeKind") or "")):
+        # For someone else now (R15.4.1), or as the other of a portable program and an installer's app, which the
+        # project's file has become since (R4.9.3): install afresh, then remove the old copy. An update that
+        # changed type went on from the old record: an installer's copy stayed installed with no record of it,
+        # beside the portable program, and a portable program's folder, shortcut and links beside the installer's.
+        moving_from, prev = prev, {}
         check_not_running(moving_from.get("target", ""), app["name"])
     # The one move whose old copy goes first: an .msi to an .msi, one product that Windows Installer keeps once.
     # Every other old copy stands beside the new one (another hive's Uninstall entry, another folder) and goes

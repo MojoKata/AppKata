@@ -1192,9 +1192,11 @@ def test_installing_a_card_of_the_plan_downloads_that_cards_file_and_the_update_
     assert wait(lambda: handed and toasts and not be.busy), "the install never got to its file"
     assert handed == [card] and toasts == ["Demo 1.0 installed."]                  # the finding: the portable file, as an installer
     saved = be._install_settings(URL)
-    assert (saved["file"], saved["kind"], saved.get("exeKind", "")) == card         # R4.9.3: saved with the app
+    # R4.9.3: saved with the app, but for what AppKata found an .exe to be, which each install finds again
+    assert (saved["file"], saved["kind"]) == card[:2] and "exeKind" not in saved
     for apps in ({a["url"]: a for a in be._apps}, next_start_on_windows(be)):       # the catalog's file, at the next start too
-        assert (apps[URL]["asset"]["name"], apps[URL]["asset"]["kind"], apps[URL]["asset"]["exeKind"]) == card
+        assert (apps[URL]["asset"]["name"], apps[URL]["asset"]["kind"]) == card[:2]
+        assert apps[URL]["asset"]["category"] == ("portable" if card[2] == "portable" else "system")
     for again in (be._plan(URL, "1.0"), be.planFor(URL)):                           # Install options… opens on that card
         assert cards_of(again)[again["chosen"]] == card
     # the next release: the same card's file there, taken with no dialog and as what the answer said it is
@@ -1266,6 +1268,71 @@ def test_an_update_whose_release_lacks_the_installed_cards_file_takes_the_prefer
     be.install(URL)
     assert wait(lambda: handed and not be.busy)
     assert handed == [("tool-1.1-portable.exe", "exe", "portable")]                 # it was handed over as "inno"
+
+
+@linux_files
+def test_what_appkata_found_an_exe_to_be_is_not_kept_and_the_manifest_counts_at_the_next_update(be, windows, handed):
+    """R4.9.3 (PR #1096's review, question 1; the walk thru of Dec 31, item 57): what an install worked out was
+    saved as if the user had answered it, and then came before the manifest at every update. How it slipped past:
+    the tests of the saved answer (the one above this section's) held that every card's kind comes back at the
+    update, whoever said it, and none changed what the project says between an install and its update."""
+    source(be, release("1.0", "tool-1.0-setup.exe"))
+    plan = be._plan(URL, "1.0")
+    assert cards_of(plan) == [("tool-1.0-setup.exe", "exe", "inno")]
+    handed.ends = True
+    be.installWith(URL, answer(plan["cards"][0]))
+    assert wait(lambda: handed and not be.busy)
+    saved = be._install_settings(URL)
+    assert handed == [("tool-1.0-setup.exe", "exe", "inno")] and "exeKind" not in saved and saved["file"] == "tool-1.0-setup.exe"
+    # Install options… saved with nothing changed keeps none either
+    be.installWith(URL, {**answer(plan["cards"][0]), "install": False})
+    assert "exeKind" not in be._install_settings(URL)
+    # the project says since that its .exe is a portable program: the update takes it as one
+    be.db.x("INSERT INTO app_meta(url, manifest) VALUES(?,?)", (URL, json.dumps({"install": {"type": "portable"}})))
+    synced(be.db, release("1.1", "tool-1.1-setup.exe"), release("1.0", "tool-1.0-setup.exe"))
+    be.reload()
+    del handed[:]
+    be.install(URL)
+    assert wait(lambda: handed and not be.busy)
+    assert handed == [("tool-1.1-setup.exe", "exe", "portable")] and "exeKind" not in be._install_settings(URL)
+
+
+@linux_files
+def test_what_the_user_said_an_exe_is_is_kept_and_comes_before_the_manifest(be, windows, handed):
+    """R4.9.3, R2.7: the one answer about an .exe that is kept is the user's, to the dialog's question about a
+    file AppKata couldn't classify."""
+    source(be, release("1.0", "tool-1.0.exe"))
+    plan = be._plan(URL, "1.0")
+    (card,) = plan["cards"]
+    assert (card["exeKind"], card["category"]) == ("unknown", "unknown") and "exe" in plan["reasons"]
+    handed.ends = True
+    be.installWith(URL, {**answer(card), "exeKind": "portable"})            # "portable or installer?": portable
+    assert wait(lambda: handed and not be.busy)
+    assert handed == [("tool-1.0.exe", "exe", "portable")] and be._install_settings(URL)["exeKind"] == "portable"
+    be.db.x("INSERT INTO app_meta(url, manifest) VALUES(?,?)", (URL, json.dumps({"install": {"type": "installer"}})))
+    synced(be.db, release("1.1", "tool-1.1.exe"), release("1.0", "tool-1.0.exe"))
+    be.reload()
+    del handed[:]
+    be.install(URL)
+    assert wait(lambda: handed and not be.busy)
+    assert handed == [("tool-1.1.exe", "exe", "portable")] and be._install_settings(URL)["exeKind"] == "portable"
+
+
+@linux_files
+@pytest.mark.parametrize("record, taken_as", [({"current": {"path": "1.0", "version": "1.0"}, "target": "demo", "kept": []}, "portable"),
+                                              ({"installer": "inno", "entry": None}, "unknown")],
+                         ids=["installed-as-a-portable-program", "installed-by-its-installer"])
+def test_an_update_whose_exe_nothing_classifies_stays_portable_for_an_app_installed_as_a_portable_program(be, windows, handed, record, taken_as):
+    """R4.9.3: an app installed from `tool-1.0-portable.exe`, whose name said what it is, and a next release
+    whose `tool-1.1.exe` says nothing: with the kind no longer kept, it would be run as an installer."""
+    source(be, release("1.0", "tool-1.0-portable.exe"))
+    installed_from(be, "exe", "tool-1.0-portable.exe", record)
+    synced(be.db, release("1.1", "tool-1.1.exe"), release("1.0", "tool-1.0-portable.exe"))
+    be.reload()
+    handed.ends = True
+    be.install(URL)
+    assert wait(lambda: handed and not be.busy)
+    assert handed == [("tool-1.1.exe", "exe", taken_as)] and "exeKind" not in be._install_settings(URL)
 
 
 @linux_files

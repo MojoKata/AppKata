@@ -8646,3 +8646,68 @@ def test_an_msi_s_move_takes_the_old_copy_out_first_and_says_the_app_is_uninstal
     install.install(env, app, a, "msi", [a], portable=install.Portable(scope="everyone"))
     assert _what_ran(registry_road) == ["install", "uninstall", "install as administrator"]
     assert _installed_by(env) == {"scope": "everyone", "entry": "HKLM\\" + key} and list(registry_road["entries"]) == ["HKLM\\" + key]
+
+
+# ---------------------------------------------------------------- an app whose .exe became the other type (R4.9.3; the walk thru of Dec 31, item 57)
+# How it slipped past: an update was only ever tested with the type its app was installed as (the saved kind made
+# sure of it), so no test installed over a record of the other type, and nothing asked what became of the old
+# copy. The class is the one above, a second install of an app that isn't the first one's update in place, and
+# registry_road holds it the same way: the entries that are there and the files on disk, against the record.
+def _portable_exe_of(server, version="2.0"):
+    root, base = server
+    name = f"tool-{version}-portable.exe"
+    (root / name).write_bytes(b"MZ, and not a program")
+    return Asset(name, f"{base}/{name}")
+
+
+def test_an_installers_app_whose_exe_became_portable_is_placed_and_then_its_installed_copy_uninstalled(registry_road, env, server, tmp_path):
+    import json
+    from appkata_core import install
+    setup, program = _installer_of(server, "exe"), _portable_exe_of(server)
+    p = install.Portable(folder=str(tmp_path / "apps"), command_dir="", scope="me")
+    install.install(env, {**APP, "installVersion": "1.0", "exeKind": "inno"}, setup, "exe", [setup], portable=p)
+    was = _installed_by(env)
+    assert was == {"scope": "me", "entry": "HKCU\\DemoTool_is1"}
+    # its uninstaller declined: the portable copy is taken back, and the app is as it was
+    registry_road["answers"] = [1223]
+    with pytest.raises(install.Cancelled):
+        install.install(env, {**APP, "installVersion": "2.0", "exeKind": "portable"}, program, "exe", [program], portable=p)
+    assert _what_ran(registry_road) == ["install", "uninstall"]
+    assert _installed_by(env) == was and list(registry_road["entries"]) == ["HKCU\\DemoTool_is1"] and not os.path.lexists(tmp_path / "apps" / "demo-tool")
+    assert env.one("SELECT version FROM installs")["version"] == "1.0"
+    # and with it run, the app is the portable program alone
+    rec = install.install(env, {**APP, "installVersion": "2.0", "exeKind": "portable"}, program, "exe", [program], portable=p)
+    assert _what_ran(registry_road)[2:] == ["uninstall"] and registry_road["entries"] == {}
+    stored = json.loads(env.one("SELECT record FROM installs")["record"])
+    assert "installer" not in stored and "entry" not in stored and os.path.isfile(rec["exec"]) and stored["current"] == rec["current"]
+    assert env.one("SELECT version FROM installs")["version"] == "2.0"
+    assert install.uninstall(env, APP["url"]) == [] and not os.path.lexists(rec["target"])
+
+
+def test_a_portable_app_whose_exe_became_an_installer_is_installed_and_then_its_folder_removed(registry_road, env, server, tmp_path):
+    from appkata_core import install
+    setup, program = _installer_of(server, "exe"), _portable_exe_of(server, "1.0")
+    p = install.Portable(folder=str(tmp_path / "apps"), command_dir="", scope="me")
+    was = install.install(env, {**APP, "installVersion": "1.0", "exeKind": "portable"}, program, "exe", [program], portable=p)
+    assert os.path.isfile(was["exec"]) and was["shortcuts"]
+    # its installer fails: the portable copy is there whole, and is what the record holds
+    registry_road["answers"] = [1603]
+    with pytest.raises(install.InstallError):
+        install.install(env, {**APP, "installVersion": "2.0", "exeKind": "inno"}, setup, "exe", [setup], portable=p)
+    assert os.path.isfile(was["exec"]) and os.path.exists(was["shortcuts"][0]["path"]) and registry_road["entries"] == {}
+    assert env.one("SELECT version FROM installs")["version"] == "1.0"
+    # and with it run, the app is the installer's alone
+    rec = install.install(env, {**APP, "installVersion": "2.0", "exeKind": "inno"}, setup, "exe", [setup], portable=p)
+    assert _installed_by(env) == {"scope": "me", "entry": "HKCU\\DemoTool_is1"} and "note" not in rec and "current" not in rec
+    assert not os.path.lexists(was["target"]) and not os.path.exists(was["shortcuts"][0]["path"])
+
+
+def test_a_type_is_another_only_between_a_portable_program_and_an_installer():
+    from appkata_core import install
+    portable, installed = {"current": {"path": "x"}, "target": "t"}, {"installer": "inno", "entry": {}}
+    other = install._other_type
+    assert [other(installed, kind, ek) for kind, ek in (("exe", "portable"), ("zip", ""))] == [True, True]
+    assert [other(installed, kind, ek) for kind, ek in (("exe", "inno"), ("exe", ""), ("exe", "unknown"), ("msi", ""), ("msix", ""))] == [False] * 5
+    assert [other(portable, kind, ek) for kind, ek in (("exe", "nsis"), ("exe", "installer"), ("exe", "unknown"), ("exe", ""), ("msi", ""))] == [True] * 5
+    assert [other(portable, kind, ek) for kind, ek in (("exe", "portable"), ("zip", ""), ("msix", ""))] == [False] * 3
+    assert not other({"msix": "Demo.Tool"}, "exe", "portable") and not other({}, "exe", "inno")

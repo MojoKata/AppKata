@@ -174,7 +174,8 @@ repository root. It may declare:
 - The install type, and silent-install arguments.
 
 When present, its values take priority over heuristics. Source settings (R2.6) take priority
-over the manifest, and so does the answer the install dialog keeps for the app (R4.9.3).
+over the manifest, and so does the answer the install dialog keeps for the app (R4.9.3): the
+file you picked, and what you said an `.exe` is where AppKata asked.
 
 R2.7.1. **What the file says.** The manifest is a TOML file. Each key is optional:
 
@@ -184,7 +185,7 @@ R2.7.1. **What the file says.** The manifest is a TOML file. Each key is optiona
 | `icon`, `hero` | A file of the repository, by its path from the root (`data/widget.svg`) | Item 1 of R3.2 and of R3.3 |
 | `ids` | A list of at most 8 names an install of the app is known by on a computer: its AppStream or Flatpak ID, its package's name, its name in Windows' list of installed apps | Finding a foreign install (R4.5) |
 | `[assets]` | For a platform, a pattern in a download filter's syntax (R2.6.4) that a release's file name matches. A platform is an OS (`linux`, `windows`, `macos`), or an OS and an architecture (`linux-x86_64`, `windows-arm64`: `x86_64` or `arm64`), which comes first | Step 2 of choosing a file (R4.2) |
-| `[install]` `type` | `"portable"` or `"installer"`: what the project's Windows `.exe` is | In place of the probe (R4.2.1), for the one file `[install]` is said of |
+| `[install]` `type` | `"portable"` or `"installer"`: what the project's Windows `.exe` is | In place of the probe (R4.2.1), for the one file `[install]` is said of, at each install and update: what it says is never kept with the app, so an installed app whose `type` changed moves to the other type at its next update (R4.9.3) |
 | `[install]` `silent` | A list of at most 16 arguments that make the project's `.exe` installer run silently | In place of the arguments AppKata knows for the installer's kind, and for an installer it doesn't recognize (R15.7.2), for the one file `[install]` is said of |
 
 ```toml

@@ -2043,6 +2043,26 @@ class Backend(QObject):
     # package's name. A later Install goes through the channel unasked only for that card (R16.3.3; P1-3)
     _CHANNEL_KEYS = ("channel", "updates", "value", "remote")
 
+    @staticmethod
+    def _said_what_the_exe_is(c: dict) -> bool:
+        """Whether an answer of the install dialog says what its `.exe` is as the user's own choice (R4.9.3): the
+        card was one AppKata couldn't classify, where the dialog asks "portable or installer?". Every other card's
+        `exeKind` is what AppKata worked out (the manifest, the probe), which the dialog sends back as it got it.
+
+        Only the user's choice is kept with the app. What was worked out was kept too, as if it were an answer,
+        and then came before the manifest at every update: a project that changed its `.exe` from an installer to
+        a portable program, and said so, had the program run with the installer's arguments from then on
+        (PR #1096's review, question 1; the walk thru of Dec 31, item 57)."""
+        return bool(c.get("exeKind")) and c.get("category") == "unknown"
+
+    def _installed_as_portable_exe(self, url: str) -> bool:
+        """Whether the app is installed from an `.exe` placed as a portable program."""
+        row = self.db.one("SELECT kind, record FROM installs WHERE url=?", (url,))
+        try:
+            return bool(row) and row["kind"] == "exe" and bool(json.loads(row["record"] or "{}").get("current"))
+        except ValueError:
+            return False
+
     def _answer_install_dialog(self, url: str, answer: dict) -> None:
         """Replace the install dialog's keys in the app's settings row with this answer, keeping the
         rest. Regression (A1.12.5, R17.11): the row was rewritten from the dialog's fields alone, so
@@ -2066,6 +2086,8 @@ class Backend(QObject):
         before_options = self._resolved_sandbox(url)          # what the Audit compares a sandbox change with (R17.16)
         settings_before = self._install_settings(url)         # what goes back if it can't be applied (P5-3)
         saved = {k: c[k] for k in self._PORTABLE_KEYS if k in c and not (k == "cliKind" and c[k] not in ("cli", "gui"))}
+        if not self._said_what_the_exe_is(c):
+            saved.pop("exeKind", None)          # what AppKata found the file to be is found again at each install (R4.9.3)
         if c.get("sandbox") is not None and sandbox.config_error(c["sandbox"]):
             self._toast.emit("error", f"That sandbox choice can't be applied: {sandbox.config_error(c['sandbox'])}.")
             c.pop("sandbox")
@@ -2339,9 +2361,17 @@ class Backend(QObject):
                 if not rel or not ch.asset:
                     raise install.InstallError(f"no download for this computer in {target}")
                 ek = exe_kind_saved(saved, ch.asset.name)
+                # what is kept with the app (R4.9.3): the user's own answer, given now or kept from before, and never
+                # what this install worked out, which the next one works out again
+                said = ek if not choice or self._said_what_the_exe_is(saved) else ""
                 if ch.kind == "exe" and not ek:
                     # the install dialog's answer, then the project's manifest, then what the file shows (R4.2.1, R2.7)
+                    from appkata_core.assets import category
                     ek = self._exe_kind(a, ch.asset, assets)
+                    if category("exe", ek) == "unknown" and self._installed_as_portable_exe(url):
+                        # nothing says what this release's file is: it is taken for what the installed one is, a
+                        # portable program, and never run as an installer for want of a name that says so (R4.9.3)
+                        ek = "portable"
                 port = self._app_options(url, choice)
                 sbx = self._sandbox_for_install(url, kind=ch.kind)    # the grant set to bake in (R17.4, R17.11)
                 refused = self._command_refused(url)      # before: a refusal is said when it is news (R4.3.1.3)
@@ -2382,7 +2412,7 @@ class Backend(QObject):
                             self._msvcrtNeeded.emit({"url": url, "name": a["name"], "older": state == "older"})
                 if "appMenu" in (rec.get("options") or {}):       # what install() applied (a tool's menu entry dropped)
                     port.app_menu = bool(rec["options"]["appMenu"])
-                self._save_options(url, port, {"kind": ch.kind, "file": ch.asset.name, **({"exeKind": ek} if ek else {}),
+                self._save_options(url, port, {"kind": ch.kind, "file": ch.asset.name, "exeKind": said,
                                                **({"installerScope": "everyone"} if rec.get("installerScope") == "everyone" else {})})
                 self._settle_sandbox(url, ch.kind, had if was else None)
                 action = "updated" if was and not version else "installed" if pin else "reinstalled"
@@ -3329,6 +3359,8 @@ class Backend(QObject):
         cur = json.loads(row["install"] or "{}") if row and row["install"] else {}
         cur.update({"appMenu": port.app_menu, "commandLink": bool(port.command_dir), "stableName": port.stable_name,
                     "scope": port.scope, "motw": port.motw}, **(extra or {}))
+        if not cur.get("exeKind"):
+            cur.pop("exeKind", None)        # kept only as the user's own answer, and of the file it was said of (R4.9.3)
         self.db.x("INSERT INTO app_settings(url, install) VALUES(?,?) ON CONFLICT(url) DO UPDATE SET install=excluded.install",
                   (url, json.dumps(cur)))
 
