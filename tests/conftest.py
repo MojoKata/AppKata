@@ -24,6 +24,7 @@ import atexit
 import contextlib
 import functools
 import importlib
+import importlib.util
 import json
 import os
 import pathlib
@@ -665,8 +666,15 @@ _temp_left = []      # the Checks' folders the run's temp place gained over the 
 # fixed in the one test (97da766). The class is "a module's one reading of the system, made under a test's
 # stand-in", so each such module is loaded here, as the suite loads, under the real system, whatever files a run
 # selects. tests/test_own_home.py holds the list to a reading of the source.
-# (`appkata.tour` reads `os.name` as it loads too, and needs Qt, which the sandbox tiers' Python has none of: it
-# is loaded only by the tests of the tour, at the top of their file, as a run collects them.)
 READS_THE_SYSTEM = ("platform", "windows", "applog", "catalog", "channels", "desktop", "foreign", "install", "sandbox", "selfinstall")
 for _module in READS_THE_SYSTEM:
     importlib.import_module("appkata_core." + _module)
+# ...and the window's own, wherever there is Qt (the owner's decision of Dec 30; the walk thru's item 5):
+# `appkata.tour` reads `os.name` as it loads too, for the steps Windows alone has, and it needs PySide6, which the
+# sandbox tiers' Python has none of. It was left to the tests of the tour, which load it at the top of their file,
+# so a run of other files whose first test to name it stood in for the system had the other system's steps from
+# then on: the same class, kept open for one module. Where PySide6 is present it is loaded here with the rest.
+READS_THE_SYSTEM_WITH_QT = ("tour",)
+if importlib.util.find_spec("PySide6") is not None:
+    for _module in READS_THE_SYSTEM_WITH_QT:
+        importlib.import_module("appkata." + _module)

@@ -125,13 +125,13 @@ def test_reaches_the_real_home():
 '''
 
 
-def _run(tmp_path, *tests, inner=INNER, checkout=None, name="test_inner.py", system=None, plugin=True):
+def _run(tmp_path, *tests, inner=INNER, checkout=None, name="test_inner.py", system=None, plugin=True, also=()):
     """pytest on INNER's tests (all of them when none is named), in a file of that `name`, with tests/conftest.py
     as its plugin, by a user whose home is tmp_path/real, on a system whose temp place is tmp_path/temp, or the
     folder `system`. With `checkout`, the plugin is a copy of conftest.py in that folder's `tests`, as a checkout
     has it, so the run's own temp place is that folder's `temp/tests`; pytest is then told no place for its own
     folders, and has the run's. Without `plugin`, pytest alone, as a run had it before conftest.py did what is
-    asked about."""
+    asked about. `also` is more folders its Python imports from (where this run's PySide6 is)."""
     real = tmp_path / "real"
     real.mkdir(exist_ok=True)
     system = system or tmp_path / "temp"
@@ -146,7 +146,7 @@ def _run(tmp_path, *tests, inner=INNER, checkout=None, name="test_inner.py", sys
             for plugin_file in ("conftest.py", "parts.py"):
                 shutil.copy(os.path.join(ROOT, "tests", plugin_file), plugins)
     env = {k: v for k, v in os.environ.items() if not k.startswith("APPKATA_")}    # no list, part or measuring of the outer run's
-    env.update(HOME=str(real), USERPROFILE=str(real), PYTHONDONTWRITEBYTECODE="1", PYTHONPATH=os.pathsep.join([plugins, os.path.join(ROOT, "src")]),
+    env.update(HOME=str(real), USERPROFILE=str(real), PYTHONDONTWRITEBYTECODE="1", PYTHONPATH=os.pathsep.join([plugins, os.path.join(ROOT, "src"), *also]),
                **dict.fromkeys(conftest.TEMP_NAMES, str(system)))
     r = subprocess.run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", *(["-p", "conftest"] if plugin else []), *own,
                         *([f"{name}::{t}" for t in tests] or [name])],
@@ -815,8 +815,8 @@ def test_every_module_that_reads_the_system_as_it_loads_is_loaded_under_the_real
                 found.add((os.path.basename(os.path.dirname(path)), os.path.basename(path)[:-3]))
     assert len(glob.glob(os.path.join(conftest.ROOT, "src", "appkata*", "*.py"))) > 40
     assert {name for package, name in found if package == "appkata_core"} == set(conftest.READS_THE_SYSTEM), sorted(found)
-    # ...and the window's one, which needs Qt and is named in conftest's comment as the one left out
-    assert {name for package, name in found if package == "appkata"} == {"tour"}, sorted(found)
+    # ...and the window's one, which needs Qt and is loaded wherever PySide6 is present (the walk thru's item 5)
+    assert {name for package, name in found if package == "appkata"} == set(conftest.READS_THE_SYSTEM_WITH_QT) == {"tour"}, sorted(found)
     # each is loaded, and says what this system is: none is left believing a test's stand-in
     real = "windows" if os.name == "nt" else "macos" if sys.platform == "darwin" else "linux"
     for name in conftest.READS_THE_SYSTEM:
@@ -835,6 +835,39 @@ def test_stands_in_for_the_system_and_is_the_first_to_name_the_modules(monkeypat
     from appkata_core import install, platform, windows
     assert windows.IS_WINDOWS == real and (platform.OS == "windows") == real and install.OS == platform.OS
 '''
+
+
+# The walk thru's item 5 (the owner's decision of Dec 30): `appkata.tour` was the one module of the class left out
+# of conftest's list, since it needs Qt, and was loaded only by the tests of the tour as a run collected them. A run
+# of other files whose first test to name it stood in for the system then had the other system's steps in it from
+# there on. It is loaded with the rest wherever PySide6 is present. Held as the others are: what it says in this
+# run, and a run of one test that stands in for the system and is the first to name it, with conftest and without.
+INNER_TOUR = '''import os
+
+
+def test_stands_in_for_the_system_and_is_the_first_to_name_the_tour(monkeypatch):
+    real = os.name == "nt"
+    monkeypatch.setattr(os, "name", "posix" if real else "nt")
+    from appkata import tour
+    assert any(name == "W01-close-app" for name, _, _ in tour.STEPS) == real      # the steps Windows alone has
+    assert any(name == "A21-sandbox-dialog" for name, _, _ in tour.STEPS) != real    # ...and Linux's own
+'''
+
+
+def test_the_tour_is_loaded_under_the_real_system_as_the_suite_loads_wherever_qt_is(tmp_path):
+    import importlib.util
+    if importlib.util.find_spec("PySide6") is None:              # a Python without Qt (the sandbox tiers'): nothing to load
+        assert "appkata.tour" not in sys.modules
+        return
+    tour = sys.modules["appkata.tour"]                           # loaded by conftest, whatever files this run selected
+    assert any(name == "W01-close-app" for name, _, _ in tour.STEPS) == (os.name == "nt")
+    import PySide6
+    qt = [os.path.dirname(os.path.dirname(PySide6.__file__))]    # this run's PySide6, for the run inside it
+    rc, out, _ = _run(tmp_path, inner=INNER_TOUR, also=qt)
+    assert rc == 0 and "1 passed" in out, out
+    # ...where pytest alone, with nothing loaded beforehand, has the tour read the stand-in (or fail to load under it)
+    rc, out, _ = _run(tmp_path, inner=INNER_TOUR, plugin=False, also=qt)
+    assert rc == 1 and "1 failed" in out, out
 
 
 def test_a_test_that_stands_in_for_the_system_first_leaves_no_module_believing_it(tmp_path):
