@@ -1871,9 +1871,20 @@ class Backend(QObject):
         first, as every option of a review is read. So a first install on this computer already offers
         everyone alone, where it would otherwise be learned by an install asked for Just me that Windows
         then prompts for (the walk thru of Dec 31, item 43). The line's one value narrows the choice and
-        can't widen it, and it is about Windows' installers: nothing on another system."""
+        can't widen it, and it is about Windows' installers: nothing on another system.
+
+        Nor for an app that is installed here for this account alone by its installer: this computer then saw
+        the installer do what the line says it doesn't, and what it saw stands. Without that, the app's next
+        update was asked for everyone, and put a second copy beside the one the account has."""
         from appkata_core.platform import OS
         if OS != "windows":
+            return ""
+        row = self.db.one("SELECT record FROM installs WHERE url=?", (url,))
+        try:
+            rec = json.loads(row["record"] or "{}") if row else {}
+        except ValueError:
+            rec = {}
+        if rec.get("installer") and rec.get("scope") == "me":
             return ""
         return "everyone" if catalog.recommended_for(self.db, url, OS)[0].get("installsFor") == "everyone" else ""
 

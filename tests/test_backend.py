@@ -8390,6 +8390,25 @@ def test_an_installers_scope_travels_in_the_users_review_and_a_trusts_line_narro
     assert got == [(setup, "everyone", ""), (archive, "me", "")]
     assert "installerScope" not in be._install_settings(URL) and be._installer_scope_learned(URL) == ""
     assert "installsFor" not in be.reviewData(URL)["installSettings"]       # a review's line alone is not passed on
+    # what this computer saw stands over the line: an app its installer installed here for this account alone keeps
+    # both choices, and its update is asked for that account (it was asked for everyone: a second copy beside the first)
+    def installed(record):
+        be.db.x("DELETE FROM installs WHERE url=?", (URL,))
+        be.db.x("INSERT INTO installs(url, name, version, kind, record, installed_at) VALUES(?,?,?,?,?,?)",
+                (URL, "Demo", "1.0", "exe", json.dumps(record), now()))
+        be.reload()
+    installed({"installer": "inno", "scope": "me", "entry": {"hive": "HKCU"}})
+    assert be._installer_scope_told(URL) == "" and offered()[setup] == ["me", "everyone"]
+    del got[:]
+    be.installWith(URL, answer(cards[setup]))
+    assert wait(lambda: toasts and not be.busy and not be._install_lock.locked()), toasts
+    toasts.clear()
+    assert got == [(setup, "me", "")]
+    installed({"installer": "inno", "scope": "everyone", "entry": {"hive": "HKLM"}})     # (installed for everyone: the line holds)
+    assert be._installer_scope_told(URL) == "everyone" and offered()[setup] == ["everyone"]
+    installed({"scope": "me", "current": {"path": "C:\\apps\\demo\\1.0"}})                 # (a portable copy says nothing of the installer)
+    assert be._installer_scope_told(URL) == "everyone" and offered()[setup] == ["everyone"]
+    be.db.x("DELETE FROM installs WHERE url=?", (URL,))
     # what this computer learned is written into the user's review when they save it, as Windows' line
     be.db.x("DELETE FROM reviews")
     be.reload()
@@ -8415,7 +8434,8 @@ def test_an_installers_scope_travels_in_the_users_review_and_a_trusts_line_narro
     assert ("What was learned travels in the user's review: saving one writes `- Installs for (windows): everyone` into its Settings "
             "(R10.3.1), and where the review of a Trust the user follows has that line, a first install already offers everyone alone "
             "and asks the installer for everyone, as a learned scope does. A review can only narrow the choice to everyone, and Windows' "
-            "own prompt for administrator rights still shows:") in rule
+            "own prompt for administrator rights still shows; and what this computer saw stands over it: an app its installer has "
+            "installed here for one account keeps both choices:") in rule
 
 
 # PR #1085's review, P1-18 (the owner's away decision 44). The offered install downloads Microsoft's newest run-time of
