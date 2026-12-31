@@ -1511,6 +1511,7 @@ def _elevated_values(args: str) -> dict:
 
 
 SYSTEM_FOLDER, SHELL_EXECUTE, POWERSHELL, HANDLE_OF = w.system_folder, w.shell_execute, w.powershell, getattr(w, "handle_of", None)
+ASKER_OWNER = w.asker_owner
 
 
 @pytest.fixture(autouse=True)
@@ -2382,7 +2383,8 @@ def everyone_road(winenv, monkeypatch):
     folders have no drive: each counts as on `C:\\`, and a path Windows writes is read as it is."""
     from appkata_core import install
     road = {"elevated": [], "started": [], "powershell": [], "code": 0, "folder_step": lambda v: 0, "drives": {}, "waiting": lambda: None,
-            "for_everyone": lambda top: os.path.isdir(top) and not os.path.islink(top) and not w.is_junction(top)}
+            "for_everyone": lambda top: os.path.isdir(top) and not os.path.islink(top) and not w.is_junction(top),
+            "owner_of": lambda app: ME}           # who owns an app's folder: the asking account, unless a test says another (#810)
 
     def drive_root(path):
         return DRIVE_ROOT(path) or ("C:\\" if os.name != "nt" and path.startswith("/") and not path.startswith("//") else "")
@@ -2432,6 +2434,10 @@ def everyone_road(winenv, monkeypatch):
             app = v["in"].rstrip(os.sep)
             if not app or not fixed(app) or not starts.startswith(app + os.sep) or os.path.dirname(os.path.dirname(app)) == os.path.dirname(app):
                 return w.NOT_OURS                               # it starts no program in the app's folder, or that is on no fixed disk
+            import re
+            asker = re.search(r"\.GetOwner\(\$sid\)\.Value -ne '([^']*)'\)\) \{ throw 'not the apps' \}", v["script"]).group(1)
+            if not asker or not os.path.isdir(app) or road["owner_of"](app) != asker:
+                return w.NOT_OURS                               # or that folder isn't the asking account's own (#810)
             if not road["for_everyone"](os.path.dirname(app)):
                 return w.NOT_OURS                               # or that folder is in no folder for everyone's apps
             os.remove(dest)
@@ -2448,6 +2454,7 @@ def everyone_road(winenv, monkeypatch):
 
     monkeypatch.setattr(w, "powershell", powershell)
     monkeypatch.setattr(w, "shell_execute", shell_execute)
+    monkeypatch.setattr(w, "asker_owner", lambda: ME)
     monkeypatch.setattr(w, "secure_folder", lambda path, root, recorded=False: None)
     monkeypatch.setattr(w, "processes_in", lambda folder: [])
     monkeypatch.setattr(w, "drive_root", drive_root, raising=False)
@@ -2680,20 +2687,85 @@ def test_another_programs_shortcut_in_the_all_users_start_menu_is_neither_delete
         f.write(str(mine / "tool.exe"))
     assert w.remove_shortcut(own, elevate=True, folder=str(mine)) == 0 and not os.path.exists(own)
     # what the script's text does, in its order: which program the shortcut starts is read and compared as text, then the
-    # folder above the app's is looked at, and only then is anything deleted; the folder it is told is opened for nothing
+    # folder it is told is asked whose it is (#810), the folder above it is looked at, and only then is anything deleted
     script = w.all_users_script("Firefox.lnk", folder=str(theirs))
     order = [script.index(step) for step in (
         "if ([IO.File]::Exists($dest)) {", f"$code = {w.NOT_OURS}", "$starts = [string]$shell.CreateShortcut($dest).TargetPath",
         "if ((-not $starts) -or (-not (Fixed $in))) { throw", "$app = [IO.DirectoryInfo]::new([IO.Path]::GetFullPath($in))", "$top = $app.Parent",
         "if ((-not $top) -or (-not $top.Parent)) { throw",
         "if (-not [IO.Path]::GetFullPath($starts).StartsWith($app.FullName.TrimEnd('\\') + '\\', [StringComparison]::OrdinalIgnoreCase)) { throw",
+        f"if ((-not '{ME}') -or (-not $app.Exists) -or ($app.GetAccessControl([Security.AccessControl.AccessControlSections]'Owner')"
+        f".GetOwner($sid).Value -ne '{ME}')) {{ throw 'not the apps' }}",
         "if ((-not $top.Exists) -or (([int]$top.Attributes -band 0x400) -ne 0)) { throw", "$sec = $top.GetAccessControl(",
         f"if (@('{w.ADMINS}', '{w.SYSTEM}', '{w.TRUSTED_INSTALLER}') -notcontains $sec.GetOwner($sid).Value) {{ throw",
         f"if (($r.IdentityReference.Value -eq '{w.USERS}') -and ([int]$r.AccessControlType -eq 0) -and ([int]$r.InheritanceFlags -eq 0) -and "
         "(([int]$r.FileSystemRights -band 4) -ne 0)) { $may = $true }",
         "if ((-not $sec.AreAccessRulesProtected) -or (-not $may)) { throw",
         "$code = 1\n        [IO.File]::SetAttributes($dest, [IO.FileAttributes]::Normal)\n        [IO.File]::Delete($dest)", "if ($target) {", "$code = 0")]
-    assert order == sorted(order) and script.count("::Delete(") == 1 and script.count("$in") == 3 and script.count("$app.") == 2
+    assert order == sorted(order) and script.count("::Delete(") == 1 and script.count("$in") == 3 and script.count("$app.") == 4
+
+
+# CR1, #810 (#780's review, P1-3: what was left of #784). The script's test of "the app's own shortcut" was that it
+# starts a program in the folder it is told, in a folder for everyone's apps: every app for everyone passes it for
+# its own folder, whichever account installed it, and both the shortcut's name and the folder come from a record
+# any program of the user's can write. How it slipped past: #784's cases were shortcuts of other programs, and no
+# case was another account's app, which is an app for everyone like the asker's own. The class is "one of ours"
+# asked where "mine" was meant. So the folder is held to its owner, which a record can't write: the account whose
+# AppKata asks. Here Beta is another account's app, and Alpha's record is edited to name Beta's shortcut and folder.
+def test_another_accounts_app_for_everyone_keeps_its_shortcut_whatever_an_edited_record_names(everyone_road, env, server, tmp_path, caplog, monkeypatch):
+    import json
+    import logging
+    import re
+    import reqdocs
+    from appkata_core import install
+    caplog.set_level(logging.WARNING, logger="appkata.windows")
+    root, base = server
+    programs = tmp_path / "Programs"
+    a = Asset(_plain_zip(root, "1.0"), f"{base}/tool-1.0-win-x64.zip")
+    p = install.Portable(folder_everyone=str(programs), scope="everyone", app_menu=True, command_dir="")
+    rec = install.install(env, {**APP, "name": "Alpha", "installVersion": "1.0"}, a, "zip", [a], portable=p)
+    menu = w.start_menu("everyone")
+    alpha = os.path.join(menu, "Alpha.lnk")
+    assert rec["shortcuts"][0]["path"] == alpha and os.path.exists(alpha)
+    beta, theirs = programs / "beta", os.path.join(menu, "Beta.lnk")       # installed for everyone by another account
+    beta.mkdir()
+    (beta / "beta.exe").write_text("MZ")
+    with open(theirs, "w", encoding="utf-8") as f:
+        f.write(str(beta / "beta.exe"))
+    other = "S-1-5-21-9-9-9-1002"
+    everyone_road["owner_of"] = lambda app: other if os.path.samefile(app, beta) else ME
+    # the step itself, told Beta's shortcut and Beta's folder: it leaves the shortcut, to delete and to replace
+    assert w.remove_shortcut(theirs, elevate=True, folder=str(beta)) == 0 and os.path.exists(theirs)
+    assert f"{theirs} wasn't removed: by what the step with administrator rights found" in caplog.text
+    with pytest.raises(OSError, match="a shortcut of that name that isn't this app's is in the all-users Start menu; not replacing it"):
+        w.make_shortcut(theirs, str(beta / "evil.exe"), elevate=True, folder=str(beta))
+    assert open(theirs, encoding="utf-8").read() == str(beta / "beta.exe")
+    # ...and an AppKata that can't say whose its own things are has nothing deleted for it
+    asked = len(everyone_road["elevated"])
+    script = w.all_users_script("Alpha.lnk", folder=rec["target"])
+    assert f".GetOwner($sid).Value -ne '{ME}')) {{ throw 'not the apps' }}" in script
+    monkeypatch.setattr(w, "asker_owner", lambda: "")
+    assert w.remove_shortcut(alpha, elevate=True, folder=rec["target"]) == 0 and os.path.exists(alpha)
+    monkeypatch.setattr(w, "asker_owner", lambda: ME)
+    assert len(everyone_road["elevated"]) == asked + 1
+    # the finding's case, whole: Alpha's record names Beta's shortcut and Beta's folder, and Alpha is uninstalled
+    rec["shortcuts"] = [{"path": theirs, "elevated": True, "target": str(beta / "beta.exe")}]
+    rec["target"] = str(beta)
+    env.x("UPDATE installs SET record=? WHERE url=?", (json.dumps(rec), APP["url"]))
+    try:
+        install.uninstall(env, APP["url"])
+    except (install.InstallError, OSError):
+        pass                    # what an uninstall of such a record does as the user is not asked here
+    assert os.path.exists(theirs) and open(theirs, encoding="utf-8").read() == str(beta / "beta.exe")
+    assert ("Nor is another account's app's: the script also leaves a shortcut when the app's folder isn't owned as what the asking "
+            "account's AppKata makes is (by that account, or by Administrators for an AppKata run with administrator rights), so an "
+            "app another account installed for everyone is never taken for this account's.") in re.sub(r"\s+", " ", reqdocs.item("R15.5"))
+    # only a SID's own characters go into the script, whatever PowerShell is made to answer
+    monkey = {"S-1-5-21-1-2-3-1001\r\n": ME, "S-1-5-32-544": "S-1-5-32-544", "'; Remove-Item C:\\ -Recurse #": "", "": "", "S-1-": "", "Everyone": ""}
+    monkeypatch.setattr(w, "IS_WINDOWS", True)
+    for answer, read in monkey.items():
+        monkeypatch.setattr(w, "powershell", lambda script, env=None, timeout=120, answer=answer: answer)
+        assert ASKER_OWNER() == read, answer
 
 
 # How it slipped past (the first run on Windows after #780): #784's test of this gave Windows a stand-in off Windows
@@ -2876,6 +2948,7 @@ def test_the_all_users_shortcut_is_made_by_the_step_with_administrator_rights_fr
         return
     monkeypatch.setattr(w, "shell_execute", SHELL_EXECUTE)       # Windows itself, from here: its own all-users Start menu (#784),
     monkeypatch.setattr(w, "powershell", POWERSHELL)            # under a name of this test's own, removed whatever happens
+    monkeypatch.setattr(w, "asker_owner", ASKER_OWNER)          # (the stand-in road names a made-up account)
     monkeypatch.setattr(w, "all_users_programs", ALL_USERS_PROGRAMS)
     import shutil
     menu = w.start_menu("everyone")
@@ -2924,6 +2997,19 @@ def test_the_all_users_shortcut_is_made_by_the_step_with_administrator_rights_fr
         assert w.remove_shortcut(other, elevate=True, folder=app) == 0 and os.path.exists(other)       # and AppKata doesn't ask for it
         with pytest.raises(OSError, match="a shortcut of that name that isn't this app's is in the all-users Start menu; not replacing it"):
             w.make_shortcut(other, program, elevate=True, folder=app)
+        # CR1, #810: the app's own shortcut, once its folder is another account's (here Windows' own, SYSTEM): left, to
+        # delete and to replace, and the app's again when the folder is owned as what this process makes is
+        import subprocess
+        asker = w.asker_owner()
+        assert asker and asker != w.SYSTEM
+        try:
+            assert subprocess.run(["icacls", app, "/setowner", "*" + w.SYSTEM], capture_output=True).returncode == 0
+            assert w.run_script_elevated(w.all_users_script(os.path.basename(lnk), folder=app)) == w.NOT_OURS
+            assert w.remove_shortcut(lnk, elevate=True, folder=app) == 0 and os.path.exists(lnk)
+            with pytest.raises(OSError, match="a shortcut of that name that isn't this app's is in the all-users Start menu; not replacing it"):
+                w.make_shortcut(lnk, program, elevate=True, folder=app)
+        finally:
+            assert subprocess.run(["icacls", app, "/setowner", "*" + asker], capture_output=True).returncode == 0
         assert w.remove_shortcut(lnk, elevate=True, folder=app) == 0
         assert not os.path.exists(lnk) and os.path.exists(other) and os.path.exists(third)
     finally:
@@ -4429,6 +4515,7 @@ def test_the_everyone_folder_is_made_by_a_script_with_administrator_rights_that_
         return
     monkeypatch.setattr(w, "shell_execute", SHELL_EXECUTE)       # Windows itself, from here
     monkeypatch.setattr(w, "powershell", POWERSHELL)
+    monkeypatch.setattr(w, "asker_owner", ASKER_OWNER)          # (the stand-in road names a made-up account)
     monkeypatch.setattr(w, "secure_folder", SECURE_FOLDER)
     me = _the_users_own(tmp_path)
     mine, _ = w.read_acl(str(tmp_path))
@@ -5581,6 +5668,7 @@ def test_each_script_with_administrator_rights_holds_every_path_it_is_told_to_a_
         return
     monkeypatch.setattr(w, "shell_execute", SHELL_EXECUTE)       # Windows itself, from here
     monkeypatch.setattr(w, "powershell", POWERSHELL)
+    monkeypatch.setattr(w, "asker_owner", ASKER_OWNER)          # (the stand-in road names a made-up account)
     monkeypatch.setattr(w, "secure_folder", SECURE_FOLDER)
     monkeypatch.setattr(w, "all_users_programs", ALL_USERS_PROGRAMS)
     monkeypatch.setattr(w, "drive_root", DRIVE_ROOT)

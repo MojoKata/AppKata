@@ -1094,8 +1094,10 @@ try {
         $top = $app.Parent
         if ((-not $top) -or (-not $top.Parent)) { throw 'no folder for everyone' }
         if (-not [IO.Path]::GetFullPath($starts).StartsWith($app.FullName.TrimEnd('\') + '\', [StringComparison]::OrdinalIgnoreCase)) { throw 'not the apps' }
-        if ((-not $top.Exists) -or (([int]$top.Attributes -band 0x400) -ne 0)) { throw 'no folder for everyone' }
         $sid = [Security.Principal.SecurityIdentifier]
+        # ...and the app's folder is the asking account's own: owned as what that account's AppKata makes is (asker_owner)
+        if ((-not '@OWNER@') -or (-not $app.Exists) -or ($app.GetAccessControl([Security.AccessControl.AccessControlSections]'Owner').GetOwner($sid).Value -ne '@OWNER@')) { throw 'not the apps' }
+        if ((-not $top.Exists) -or (([int]$top.Attributes -band 0x400) -ne 0)) { throw 'no folder for everyone' }
         $sec = $top.GetAccessControl([Security.AccessControl.AccessControlSections]'Access, Owner')
         if (@('@ADMINS@', '@SYSTEM@', '@INSTALLER@') -notcontains $sec.GetOwner($sid).Value) { throw 'no folder for everyone' }
         $may = $false
@@ -1128,11 +1130,36 @@ def all_users_script(name: str, target: str = "", description: str = "", folder:
     deletes the shortcut of that name. It is told no folder to do that in. `folder` is the app's
     own folder: a shortcut already at the name is deleted, to be made again or for good, only
     when it starts a program in that folder, and the folder is in a folder for everyone's apps.
-    Exits with 0 when done, and with NOT_OURS when it left a shortcut that isn't the app's."""
+    Exits with 0 when done, and with NOT_OURS when it left a shortcut that isn't the app's.
+
+    The folder is also held to the account that asks: it is owned as what this AppKata makes is
+    (asker_owner). Both the shortcut's name and the folder come from an install's record, which
+    any program of the user's can write, and every app for everyone that any account installed
+    passed the tests above for its own folder: a record edited to name another account's app had
+    that app's shortcut deleted, in every account's Start menu, with administrator rights (CR1,
+    #810, what was left of #784). The owner is this process's own word, in the script's text, and
+    nothing the record says."""
     values = {"NAME": _b64(name), "TARGET": _b64(target), "DESC": _b64(description), "IN": _b64(os.path.abspath(folder) if folder else ""),
+              "OWNER": asker_owner(),
               "NOT_OURS": str(NOT_OURS), "ADMINS": ADMINS, "SYSTEM": SYSTEM, "INSTALLER": TRUSTED_INSTALLER, "USERS": USERS, "FIXED": _FIXED,
               "SHELL_FOLDERS": SHELL_FOLDERS, "PROFILE_LIST": PROFILE_LIST}
     return re.sub(r"@([A-Z_]+)@", lambda m: values[m.group(1)], _ALL_USERS)
+
+
+def asker_owner() -> str:
+    """The SID that owns what this AppKata makes, as Windows writes one, or "" when it can't be read:
+    the account's own, or Administrators' for an AppKata that runs with administrator rights (the
+    owner Windows gives what such a process makes). An app's folder is made by the AppKata of the
+    account that installs it, so its owner says whose app it is, which nothing in an install's
+    record does (all_users_script; CR1, #810). Only a SID's own characters are ever handed on."""
+    if not IS_WINDOWS:
+        return ""
+    try:
+        said = powershell("[Security.Principal.WindowsIdentity]::GetCurrent().Owner.Value").strip()
+    except (OSError, subprocess.SubprocessError) as e:
+        log.warning("couldn't read which account owns what AppKata makes: %s", e)
+        return ""
+    return said if re.fullmatch(r"S-1-[0-9]+(-[0-9]+)+", said) else ""
 
 
 def all_users_name(lnk: str) -> str:
