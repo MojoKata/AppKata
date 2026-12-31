@@ -286,8 +286,9 @@ reads a module's source rather than running it reads it as written (`tests/writt
 from the checkout, since the copy's file holds every change at once.
 Two things make the copy behave as the checkout for the rest (`scripts/mutate_plugin.py`): a script
 runs under the module name mutmut gives its changes (`scripts.areas`), whatever name a test imports
-it by, so its changes run at all; and a process a test starts runs the code unchanged during the
-first pass, where it couldn't count its calls.
+it by, so its changes run at all; and a Python a test starts runs the code as written during the
+first pass, where it couldn't count its calls, with the environment it was given, every name of
+it (a test that holds a program it starts to its own environment reads them all).
 
 ### A run by hand
 
@@ -374,6 +375,11 @@ changes end in it:
 | `unreached` | no tests | no test calls it |
 | `looping` | timeout | each change loops until mutmut's limit ends it, about 15 seconds |
 | `unstartable` | not run | its one test has an id that holds its process, which pytest can't find again in the process of a change's run, so no run starts (mutmut's exit 255) |
+
+One more test of the trial's starts a Python of its own, away from the run's copy, and holds it to
+this process's environment and to the module's code as written: what a run's first pass owes
+every Python a test starts. It reaches no function in the test's own process, so it is in no
+change's run.
 
 The trial fails unless every function's outcomes are exactly those, in two places:
 

@@ -179,7 +179,7 @@ def test_the_trials_own_test_passes_on_the_module_as_written_and_tier_1_doesnt_c
             for args in ([(v,) for v in marks[0].args[1]] if marks else [()]):
                 test(*args)
                 ran.append(name)
-    assert len(ran) == 4
+    assert len(ran) == 5
     # the id that can't be found again is the collecting process's own
     marks = trial.test_unstartable_has_an_id_of_the_process_that_collected_it.pytestmark
     assert marks[0].args == ("collected_by", [os.getpid()])
@@ -849,7 +849,9 @@ def first_passes(work, monkeypatch, logs, copy_fails=()):
     monkeypatch.setattr(mutate, "configure", lambda m, selected, debug, dropped: configured.append((debug, sorted(dropped))))
     monkeypatch.setattr(mutate, "tests", lambda: ["tests/test_a.py"])
     monkeypatch.setattr(mutate, "summary", lambda _a: 0)
-    monkeypatch.setattr(mutate, "first_failure", lambda selected, dropped: ([t for t in copy_fails if t not in dropped], "pytest's summary"))
+    first_passes.asked_of_the_copy = asked = []
+    monkeypatch.setattr(mutate, "first_failure", lambda selected, dropped: asked.append(sorted(dropped)) or (
+        [t for t in copy_fails if t not in dropped], "pytest's summary"))
     monkeypatch.setattr(mutate, "passes_as_written", lambda t: True)
     monkeypatch.setattr(mutate, "traceback_of", lambda t: "E   assert 1 == 2")
 
@@ -877,6 +879,7 @@ def test_a_test_that_fails_only_in_mutmuts_own_first_pass_is_named_from_its_log_
     configured, ended = first_passes(work, monkeypatch, [QUIET, NAMED, WENT_ON])
     out = capsys.readouterr().out
     assert ended == 0 and configured == [(False, []), (True, []), (False, [only_there])]
+    assert first_passes.asked_of_the_copy == [[]]              # pytest's own pass over the copy is made once: the pass that names isn't asked of it again
     assert "no test fails in pytest's own run on the copy; mutmut's first pass once more, with its pytest runs in its log:" in out
     assert f"failing in mutmut's own first pass, and not in pytest's on the copy: {only_there}" in out
     kept = json.loads((work / mutate.DROPPED_FILE).read_text())
@@ -1050,12 +1053,26 @@ def test_a_script_runs_under_the_name_mutmut_gives_it_whatever_it_is_imported_as
         sys.modules.pop("scripts.sandbox.probe", None)
 
 
-def test_a_tests_own_python_runs_mutmuts_first_pass_unchanged(tmp_path):
-    for value, want in (("stats", ""), ("appkata_core.urls.x_parse__mutmut_1", "appkata_core.urls.x_parse__mutmut_1")):
-        env = {**os.environ, "MUTANT_UNDER_TEST": value}
-        code = mutate.USERCUSTOMIZE + "print(repr(os.environ['MUTANT_UNDER_TEST']))"
-        r = subprocess.run([sys.executable, "-c", code], env=env, capture_output=True, text=True, check=True)
-        assert r.stdout.strip() == repr(want)
+# #1057's trial on d815afc, the test its second first pass failed on and didn't name:
+# tests/test_install_review.py::test_once_appkata_has_started_a_command_it_runs_to_its_end_is_given_the_users_environment,
+# which starts a Python and holds every name of its environment to this process's. The run's usercustomize set
+# MUTANT_UNDER_TEST back to "" in every Python a test starts during the first pass, so the started one had "" where
+# the test's process had "stats". How it slipped past, and the class: USERCUSTOMIZE's comment. A started Python
+# keeps the environment it was given, and is given settings of mutmut's that ask nothing of where it runs; the
+# trial's own test holds both with the real mutmut, and this holds what the file does, with a stand-in for it.
+def test_a_python_a_test_starts_in_the_first_pass_keeps_its_environment_and_is_given_settings_of_its_own(tmp_path):
+    (tmp_path / "mutmut").mkdir()
+    (tmp_path / "mutmut" / "__init__.py").write_text("")
+    (tmp_path / "mutmut" / "configuration.py").write_text("_config = None\n\n\ndef config():\n    return _config\n")
+    asks = ("import json, sys\nloaded = 'mutmut.configuration' in sys.modules\nimport mutmut.configuration as c\n"
+            "given = c.config()\nprint(json.dumps([os.environ['MUTANT_UNDER_TEST'], loaded, given and vars(given)]))\n")
+    for value, settings in (("stats", {"max_stack_depth": -1, "resolved_mutated_source_paths": [], "track_dependencies": False}),
+                            ("appkata_core.urls.x_parse__mutmut_1", None), ("fail", None), ("", None)):
+        env = {**os.environ, "MUTANT_UNDER_TEST": value, "PYTHONPATH": str(tmp_path)}
+        r = subprocess.run([sys.executable, "-c", mutate.USERCUSTOMIZE + asks], env=env, capture_output=True, text=True, check=True)
+        # the name as it was given, whatever it is; mutmut's settings only in the first pass, and mutmut not loaded otherwise
+        assert json.loads(r.stdout) == [value, value == "stats", settings], (value, r.stdout)
+    assert 'os.environ["MUTANT_UNDER_TEST"] =' not in mutate.USERCUSTOMIZE and "os.environ[" not in mutate.USERCUSTOMIZE.replace("os.environ.get", "")
 
 
 # --- stale ------------------------------------------------------------------------------------------

@@ -277,12 +277,26 @@ def link_mutmut(package: Path | None = None) -> None:
 
 # Run by every Python the tests start (the user site's usercustomize): mutmut's first pass counts
 # which tests call each function, with MUTANT_UNDER_TEST=stats, which a test's own processes
-# inherit; there a changed function would count its call in mutmut's settings, which a process
-# started elsewhere can't read, and fail. Such a process runs the code unchanged instead, as its
-# calls can't be counted anyway.
+# inherit; there a changed function counts its call by mutmut's settings, which a process started
+# elsewhere can't read (they are the copy's pyproject.toml, looked for where the process runs),
+# and the function failed. Such a process is given settings that ask nothing of where it runs, so
+# its calls are counted to nowhere and the code runs as written: they can't be counted anyway.
+#
+# Its environment is left as it was given. This set the name back to "" there, which did the same
+# for the code and changed what the process holds: a test that starts a Python and holds every name
+# of its environment to its own (tests/test_install_review.py's, of the environment AppKata gives a
+# command) then failed in mutmut's first pass alone, "{'MUTANT_UNDER_TEST': ''} != {'MUTANT_UNDER_TEST':
+# 'stats'}", and passed in pytest's own run on the copy, whose pytest is itself a Python the name
+# was set back in. That is how #1057's trial on d815afc ended twice on "failed to collect stats",
+# the second time with no test named. How it slipped past: the test is newer than the last whole
+# run, and the pass over the copy was taken to be the same as mutmut's. The class is a run that
+# changes what its tests can see of themselves; the trial's own test holds a started Python to this
+# process's environment, in mutmut's own pass (tests/mutate_trial/trial.py).
 USERCUSTOMIZE = """import os
 if os.environ.get("MUTANT_UNDER_TEST") == "stats":
-    os.environ["MUTANT_UNDER_TEST"] = ""
+    import types
+    import mutmut.configuration
+    mutmut.configuration._config = types.SimpleNamespace(max_stack_depth=-1, resolved_mutated_source_paths=[], track_dependencies=False)
 """
 
 
@@ -437,10 +451,12 @@ def run(args) -> int:
         # source, which in the copy is mutmut's, say. Each such test is run once on the checkout
         # itself: one that fails there too is a real failure, and stops the run; the others are
         # left out of this run, each with its traceback and the kind of failure it looks like.
-        print("mutmut's first pass over the tests failed, and says no more; pytest on the copy:")
-        failing, shown_ = first_failure(selected, dropped)
-        print(shown_)
-        new = [t for t in failing if t not in dropped]
+        new = []
+        if not (debug and not args.debug):      # (a pass made to name what pytest on the copy didn't show isn't asked of it again)
+            print("mutmut's first pass over the tests failed, and says no more; pytest on the copy:")
+            failing, shown_ = first_failure(selected, dropped)
+            print(shown_)
+            new = [t for t in failing if t not in dropped]
         only_there = not new
         if only_there:
             # No test fails in pytest's own run on the copy, so what failed did so only in mutmut's
