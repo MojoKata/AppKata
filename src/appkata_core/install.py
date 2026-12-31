@@ -1904,14 +1904,20 @@ def _run_installer(app: dict, file: str, sha256: str, kind: str, exe_kind: str, 
         except OSError as e:
             log.warning("couldn't read msiexec's log %s: %s", msi_log, e)
         raise InstallError(f"the installer exited with code {code}")
-    entry = windows.changed_entry(before, windows.uninstall_entries(), [app["name"], app.get("repo", "").rsplit("/", 1)[-1]],
-                                  prev.get("entry"))
+    after = windows.uninstall_entries()
+    entry = windows.changed_entry(before, after, [app["name"], app.get("repo", "").rsplit("/", 1)[-1]], prev.get("entry"))
+    # Whether this run made or changed that entry (new, or with a new version): only then does the entry say what
+    # this installer did. One that was there untouched is the app's by its name or its record alone, and an all-users
+    # one of those made AppKata say the installer "installs for no single account" and ask for administrator rights
+    # at every later install, of an installer that did as it was asked (PR #1085's review, P1-17).
+    at = next((k for k, e in after.items() if e is entry), "")
+    wrote = bool(at) and (at not in before or before[at].get("DisplayVersion") != entry.get("DisplayVersion"))
     entry = entry or prev.get("entry")
     rec = {"installer": exe_kind if kind == "exe" else "msi", "entry": entry, "restart": meaning == "restart"}
     if entry:
         rec["scope"] = "everyone" if entry["hive"] == "HKLM" else "me"
         rec["reported"] = str(entry.get("DisplayVersion") or "")
-        if decides or (scope == "me" and rec["scope"] == "everyone" and "everyone" in windows.scopes(kind, exe_kind)):
+        if decides or (wrote and scope == "me" and rec["scope"] == "everyone" and "everyone" in windows.scopes(kind, exe_kind)):
             rec["installerScope"] = "everyone"
     else:
         log.warning("%s can't be uninstalled here: no Uninstall entry found (uninstall it from Windows Settings → Apps)", app["name"])
