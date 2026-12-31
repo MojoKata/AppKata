@@ -105,3 +105,18 @@ images and HTML-only blocks are skipped. A heading, an image or an HTML-only lin
 paragraph is passed over, and the prose under it counts: a description may follow its heading
 with no blank line between. If there isn't one, the summary is the metainfo's summary (R3.2.1),
 then the forge's project description.
+
+R3.5. **Name.** An app has one name wherever it is shown: its tile, its rows, the App Detail
+panel, Audit entries, and, for a new install, its folder, launcher and command link (an
+installed app keeps the ones it was installed with). It is the first of:
+
+1. The App name your own review gives it (R10.1.1).
+2. The App name a Trust gives it: of the Trusts that list it and whose reviews count (R10.5),
+   the first in their order, by Score and then by name (R7.6.7).
+3. The project's own name: its manifest's (R2.7.1), else its AppStream metainfo's `<name>`
+   (R3.2.1), else its repository's name on its forge.
+4. Before its first Sync, the name it was installed by.
+5. The last part of its URL.
+
+So a Trust's name for an app comes before the project's own, for a Source of your own too, and
+a Trust that changes the name renames the app at the next Sync.

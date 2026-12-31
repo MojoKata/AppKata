@@ -219,8 +219,10 @@ def _build(db: DB, os_name: str, cpu: str | None, runs_sandboxed: Callable[[str,
         chains = [review_chain(r, os_name, dates) for r in revs]
         inst = installs.get(url)
         is_self = url == APPKATA_REPO
-        # a reviewer's App column is a curated name; then the forge's (R10.1.1). Before any
-        # sync, the name it was installed by, and AppKata its own, not its URL's last part (review 3, R3-36)
+        # R3.5, in its order: the App name of the first Trust that lists it, in Trust order (your
+        # own review first, then by Score); then the project's own, as its Sync stored it; then,
+        # before any Sync, the name it was installed by, and AppKata its own, not its URL's last
+        # part (review 3, R3-36)
         name = ((revs[0]["app"] if revs else "") or meta.get("name") or (inst["name"] if inst else "")
                 or ("AppKata" if is_self else "") or url.rsplit("/", 1)[-1])
         ssettings = json.loads(src["settings"]) if src and src.get("settings") else {}

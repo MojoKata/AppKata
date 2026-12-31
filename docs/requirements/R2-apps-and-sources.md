@@ -180,7 +180,7 @@ R2.7.1. **What the file says.** The manifest is a TOML file. Each key is optiona
 
 | Key | Value | Used for |
 |---|---|---|
-| `name` | Text, at most 100 characters | The app's name |
+| `name` | Text, at most 100 characters | The project's own name for the app (R3.5) |
 | `icon`, `hero` | A file of the repository, by its path from the root (`data/widget.svg`) | Item 1 of R3.2 and of R3.3 |
 | `ids` | A list of at most 8 names an install of the app is known by on a computer: its AppStream or Flatpak ID, its package's name, its name in Windows' list of installed apps | Finding a foreign install (R4.5) |
 | `[assets]` | For a platform, a pattern in a download filter's syntax (R2.6.4) that a release's file name matches. A platform is an OS (`linux`, `windows`, `macos`), or an OS and an architecture (`linux-x86_64`, `windows-arm64`: `x86_64` or `arm64`), which comes first | Step 2 of choosing a file (R4.2) |

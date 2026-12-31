@@ -2574,6 +2574,51 @@ def test_what_a_manifest_declares():
     assert len(manifest.parse("ids = [" + ", ".join(["'a'"] * 20) + "]")["ids"]) == manifest.IDS
 
 
+def test_an_apps_name_is_your_reviews_then_a_trusts_by_score_then_the_projects_then_the_installs(tmp_path):
+    """R3.5 (CR1 #462, #146; the owner's decision of 2026-11-23: today's order, written down). The order was in
+    the code alone, under a comment that cited R10.1.1, which only defines the App column."""
+    import json
+    import reqdocs
+    from appkata_core import catalog
+    from appkata_core.db import DB, now
+    db = DB(str(tmp_path / "a.db"))
+    url = "https://github.com/acme/widget-app"
+
+    def trust(name, score, own=0):
+        return db.x("INSERT INTO trusts(url, name, path, own, enabled, score, added_at, verified_commit) VALUES(?,?,?,?,1,?,?,?)",
+                    (f"https://example.org/{name}", name, "AppKata.md", own, score, now(), None if own else "c0ffee")).lastrowid
+
+    def named():
+        return next(a for a in catalog.build(db, "linux", "x86_64") if a["url"] == url)["name"]
+    db.x("INSERT INTO sources(url, settings, added_at) VALUES(?,?,?)", (url, "{}", now()))
+    assert named() == "widget-app"                                      # 5: the last part of its URL
+    db.x("INSERT INTO installs(url, name, version, kind, record, installed_at) VALUES(?,?,?,?,?,?)", (url, "Installed As", "1.0", "appimage", "{}", now()))
+    assert named() == "Installed As"                                    # 4: before its first Sync
+    db.x("INSERT INTO apps(url, name, releases) VALUES(?,?,?)", (url, "The Project's", "[]"))
+    assert named() == "The Project's"                                   # 3: the project's own, a Source of your own too
+    low, high = trust("Zed", 2), trust("Abe", 2)
+    db.x("INSERT INTO reviews(trust_id, url, app, trust, rating) VALUES(?,?,?,?,?)", (low, url, "Zed's Name", 4, 4))
+    assert named() == "Zed's Name"                                      # 2: a Trust's, ahead of the project's
+    db.x("INSERT INTO reviews(trust_id, url, app, trust, rating) VALUES(?,?,?,?,?)", (high, url, "Abe's Name", 4, 4))
+    assert named() == "Abe's Name"                                      # ...at one Score, by the Trusts' names
+    db.x("UPDATE trusts SET score=5 WHERE id=?", (low,))
+    assert named() == "Zed's Name"                                      # ...the higher Score first
+    db.x("UPDATE trusts SET enabled=0 WHERE id=?", (low,))
+    assert named() == "Abe's Name"                                      # ...of the Trusts whose reviews count (R10.5)
+    db.x("UPDATE trusts SET enabled=1 WHERE id=?", (low,))
+    mine = trust("Mine", 1, own=1)
+    db.x("INSERT INTO reviews(trust_id, url, app, trust, rating) VALUES(?,?,?,?,?)", (mine, url, "My Name", 4, 4))
+    assert named() == "My Name"                                         # 1: your own review's
+    said = " ".join(reqdocs.item("R3.5").split())
+    order = ["1. The App name your own review gives it (R10.1.1).", "2. The App name a Trust gives it", "by Score and then by name (R7.6.7)",
+             "3. The project's own name: its manifest's (R2.7.1), else its AppStream metainfo's `<name>` (R3.2.1), else its repository's name on its forge.",
+             "4. Before its first Sync, the name it was installed by.", "5. The last part of its URL."]
+    assert [said.index(part) for part in order] == sorted(said.index(part) for part in order)
+    assert "ahead of the project's own name for it (R3.5)" in " ".join(reqdocs.item("R10.1.1").split())
+    with open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "docs", "requirements", "README.md"), encoding="utf-8") as f:
+        assert "an app's icon, name, description, README and images" in " ".join(f.read().split())      # the index's line for R3, true now
+
+
 def test_the_manifests_pattern_is_the_file_choices_second_step():
     """R4.2: the Source's filter, or a Trust's where it leaves a file; else the manifest's pattern,
     where it leaves a file; else AppKata's own choice. Only your own filter leaves an app with none."""
