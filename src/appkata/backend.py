@@ -831,9 +831,14 @@ class Backend(QObject):
         # The entry of the installation this AppKata runs from: Just me and Everyone each have one, under the
         # same key in HKCU and in HKLM, and both can be there. The first found was taken, which is HKCU's.
         mine = [x for x in windows.uninstall_entries().values() if x["key"] == windows.APPKATA_UNINSTALL_KEY]
-        here = os.path.normcase(os.path.dirname(os.path.abspath(sys.executable)))
-        e = next((x for x in mine if x.get("InstallLocation")
-                  and os.path.normcase(os.path.abspath(x["InstallLocation"])) == here), mine[0] if mine else None)
+        # Each folder by the name Windows itself has for it (realpath: its long names, through any link): a start
+        # by a short name, `C:\PROGRA~1\AppKata\appkata.exe`, matched neither entry by its text and took the
+        # first, so the Everyone copy's record said "me", and its next update would have been run with
+        # /CURRENTUSER (CR1, #895).
+        def place(folder: str) -> str:
+            return os.path.normcase(os.path.realpath(folder))
+        here = place(os.path.dirname(os.path.abspath(sys.executable)))
+        e = next((x for x in mine if x.get("InstallLocation") and place(x["InstallLocation"]) == here), mine[0] if mine else None)
         if not e:
             return
         scope = "everyone" if e["hive"] == "HKLM" else "me"

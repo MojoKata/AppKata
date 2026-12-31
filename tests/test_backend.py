@@ -7485,6 +7485,16 @@ def test_with_both_scopes_installed_appkata_is_the_one_whose_folder_it_runs_from
     monkeypatch.setattr(sys, "executable", str(tmp_path / "elsewhere" / "appkata.exe"))     # neither's folder: the first entry, as before
     be._adopt_windows_setup()
     assert own_install(be)[1]["scope"] == "me"
+    # CR1, #895: started by another name for its folder (on Windows an 8.3 short name, `C:\PROGRA~1\AppKata`; here a
+    # link to it, which is another name the same way), the Everyone copy matched no entry by the name's text and
+    # took the first, the Just me one. How it slipped past: each start here was by the name the entry has. The class
+    # is two names of one place compared as text, so both are asked for the name the system itself gives the place.
+    for h in folders:
+        folders[h].mkdir(parents=True)
+    os.symlink(folders["HKLM"], tmp_path / "EVERYO~1", target_is_directory=True)
+    monkeypatch.setattr(sys, "executable", str(tmp_path / "EVERYO~1" / "appkata.exe"))
+    be._adopt_windows_setup()
+    assert (own_install(be)[1]["scope"], own_install(be)[1]["entry"]["hive"]) == ("everyone", "HKLM")
     here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     with open(os.path.join(here, "docs", "requirements", "R2-apps-and-sources.md"), encoding="utf-8") as f:
         req = f.read()
