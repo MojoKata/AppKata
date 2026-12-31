@@ -314,6 +314,31 @@ def systems_own_temp(candidates=("/tmp", "/var/tmp")):
 SHORT_TEMP = systems_own_temp()
 
 
+# ---- what a run keeps in the system's own temp place is under one folder (the owner's decision of Dec 30) ----
+# A run keeps two kinds of thing there, for their short paths: the link that names its place (short_name) and each
+# SHORT_PATHS test's folder (short_base). They were entries of the system's place itself, `akr-<8 characters>` and
+# `ak-<8 characters>` among everything else in `/tmp`, so nothing could name the tests' share of it: a list of the
+# folders a session may work in (`.claude/settings.local.json`'s additionalDirectories) had to name `/tmp` whole or
+# nothing, and looking at a leftover, or removing one, stopped an agent on a question. Now both are in one folder
+# with a fixed name, `<the system's own temp place>/appkata`: the link `run-<8 characters>`, a test's folder
+# `<8 characters>`. The folder is made where it is missing and never removed: other runs' entries are in it.
+SHORT_PARENT = os.path.join(SHORT_TEMP, "appkata")
+
+
+def short_parent(parent=None):
+    """The one folder of the system's own temp place that holds what runs keep there (SHORT_PARENT), made if it
+    is missing, with the system's own mode for such a place (any user's runs make theirs in it, and remove only
+    their own), and never removed. One that is there is taken as it is."""
+    parent = os.fspath(parent or SHORT_PARENT)
+    try:
+        os.mkdir(parent)
+    except OSError:                          # there already, or it can't be made: whoever makes something in it says which
+        return parent
+    with contextlib.suppress(OSError):
+        os.chmod(parent, 0o1777)
+    return parent
+
+
 # ---- the run's place has a short name (#1057's review, P4-4) ----
 # Programs name sockets in the temp place: Qt names a local server's `<TMPDIR>/<name>`, and AppKata's own, by
 # which a second start finds the first, is `appkata-<12 hex>` (single.server_name). With the run's place in its
@@ -323,17 +348,18 @@ SHORT_TEMP = systems_own_temp()
 # checkouts the change was run in were shorter, and the limit was written down as one byte more than Qt takes.
 # The class is SHORT_PATHS's once more, "a socket in a folder whose path is long", for a socket a program names
 # in the temp place it is told. So the variable names the run's place by a link to it in the system's own temp
-# place, `akr-<8 characters>`: what is made there is in the checkout as before, and its path is 17 bytes and a
-# name, whatever the checkout's is. Qt, Python and the programs a test starts take the name as it is given;
-# pytest reads the place behind it, so a test's tmp_path is the checkout's own path.
+# place, `appkata/run-<8 characters>` (short_parent): what is made there is in the checkout as before, and its
+# path is 25 bytes and a name, whatever the checkout's is. Qt, Python and the programs a test starts take the name
+# as it is given; pytest reads the place behind it, so a test's tmp_path is the checkout's own path.
 def short_name(place, short=None):
-    """A short name for `place`: a link to it in the system's own temp place (`short`, SHORT_TEMP), its name the
-    run's alone and gone when this process ends. The place itself on Windows, where a local server's name is no
-    path and a link is an administrator's to make, and where no link can be made."""
+    """A short name for `place`: a link to it in the runs' folder of the system's own temp place (`short`,
+    short_parent()), its name the run's alone and gone when this process ends. The place itself on Windows, where
+    a local server's name is no path and a link is an administrator's to make, and where no link can be made."""
     if os.name == "nt":
         return place
+    short = short or short_parent()
     for _ in range(100):
-        link = os.path.join(short or SHORT_TEMP, "akr-" + secrets.token_hex(4))
+        link = os.path.join(short, "run-" + secrets.token_hex(4))
         try:
             os.symlink(place, link)
         except FileExistsError:              # (another run's)
@@ -472,13 +498,14 @@ def _remove(folder):
 
 @pytest.fixture
 def short_base(request):
-    """The folder a SHORT_PATHS test's folders are in, `<the system's own temp place>/ak-<8 characters>`: its own,
-    as pytest's `pytest-<n>` is a run's, and removed with all it holds when the test ends. None for any other test."""
+    """The folder a SHORT_PATHS test's folders are in, `<the system's own temp place>/appkata/<8 characters>`
+    (short_parent): its own, as pytest's `pytest-<n>` is a run's, and removed with all it holds when the test ends.
+    None for any other test."""
     if not has_short_paths(request.module.__name__):
         yield None
         return
     with outside_on_purpose():
-        base = pathlib.Path(os.path.realpath(tempfile.mkdtemp(prefix="ak-", dir=SHORT_TEMP)))
+        base = pathlib.Path(os.path.realpath(tempfile.mkdtemp(prefix="", dir=short_parent())))
     _places.append(str(base))
     _short_bases.append(str(base))
     try:

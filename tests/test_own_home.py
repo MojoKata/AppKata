@@ -193,14 +193,14 @@ def test_the_runs_temp_place_is_its_checkouts_and_a_tests_own_is_a_folder_in_it(
     assert conftest.RUN_TEMP in (conftest.TESTS_TEMP, conftest.SYSTEM_TEMP)
     if conftest.RUN_TEMP == conftest.TESTS_TEMP:
         assert [os.environ[name] for name in conftest.TEMP_NAMES] == [conftest.RUN_TEMP_NAME] * len(conftest.TEMP_NAMES)
-        # ...by a short name, a link to it in the system's own temp place, which leaves a socket named in it room
-        # whatever the checkout's path (P4-4); on Windows, where a local server's name is no path, by its own
+        # ...by a short name, a link to it in the runs' folder of the system's own temp place, which leaves a socket
+        # named in it room whatever the checkout's path (P4-4); on Windows, where a local server's name is no path, by its own
         named = conftest.RUN_TEMP_NAME
         if os.name == "nt":
             assert named == conftest.TESTS_TEMP
         else:
             assert os.path.islink(named) and os.path.realpath(named) == os.path.realpath(conftest.TESTS_TEMP)
-            assert os.path.dirname(named) == conftest.SHORT_TEMP and re.fullmatch(r"akr-[0-9a-f]{8}", os.path.basename(named))
+            assert os.path.dirname(named) == conftest.SHORT_PARENT and re.fullmatch(r"run-[0-9a-f]{8}", os.path.basename(named))
             assert len(os.fsencode(named)) + len("/appkata-") + 12 <= conftest.SOCKET_MAX == 106
     else:               # a run that can't write its checkout keeps the system's (a sandbox tier's container)
         assert not os.access(conftest.TESTS_TEMP, os.W_OK) and conftest.RUN_TEMP_NAME == conftest.RUN_TEMP
@@ -369,7 +369,8 @@ import conftest
 
 def test_lays_a_session_out_in_its_folder(tmp_path, another_tmp_path):
     base = tmp_path.parent
-    assert (tmp_path.name, str(base.parent), base.name[:3], len(base.name)) == ("t", os.path.realpath(conftest.SHORT_TEMP), "ak-", 11)
+    assert (tmp_path.name, str(base.parent), len(base.name)) == ("t", os.path.realpath(conftest.SHORT_PARENT), 8)
+    assert conftest.SHORT_PARENT == os.path.join(conftest.SHORT_TEMP, "appkata")      # the runs' one folder there, by a fixed name
     if os.name != "nt":                                   # the system's own place, which this run was not started with
         assert conftest.SHORT_TEMP in ("/tmp", "/var/tmp") and not conftest._within(base, conftest.SYSTEM_TEMP)
     assert os.environ["HOME"] == str(tmp_path) and tempfile.gettempdir() == str(tmp_path) + ".temp"
@@ -409,8 +410,10 @@ def test_a_sandbox_tests_folder_is_a_short_one_of_the_systems_that_goes_when_the
         rc, out, _ = _run(tmp_path, "test_lays_a_session_out_in_its_folder", inner=INNER_SHORT, checkout=checkout, name="test_sandbox_inner.py", system=started)
         assert rc == 0 and "1 passed" in out and OUTSIDE_HEADING not in out, out
         base = where.read_text()
-        assert os.path.dirname(base) == systems and not os.path.lexists(base)
-        assert os.listdir(started) == [], os.listdir(started)     # nothing of the run is in the place it was started with: pytest's own folders are in the checkout
+        # in the runs' one folder of the system's place, which stays when the test's own folder goes: other runs' are in it
+        assert os.path.dirname(base) == os.path.join(systems, "appkata") and not os.path.lexists(base) and os.path.isdir(os.path.dirname(base))
+        # nothing of the run is in the place it was started with: pytest's own folders are in the checkout
+        assert os.listdir(started) == ([] if os.name != "nt" else ["appkata"]) and (os.name != "nt" or os.listdir(os.path.dirname(base)) == [])
     finally:
         if os.name == "nt":
             shutil.rmtree(started, ignore_errors=True)
@@ -443,6 +446,40 @@ def test_a_sandbox_tests_folder_is_a_short_one_of_the_systems_that_goes_when_the
         with open(path, encoding="utf-8") as f:
             if "XDG_RUNTIME" + "_DIR" in f.read():                  # (written in two, so this file is none of them)
                 assert conftest.has_short_paths(os.path.basename(path)[:-3]), path
+
+
+# The owner's decision of Dec 30 (the walk thru's item 1): what a run keeps in the system's own temp place was an
+# entry of that place for each thing, `/tmp/ak-<8 characters>` for a test's folder and `/tmp/akr-<8 characters>`
+# for the run's link, so no list of the folders a session may work in could name the tests' share of `/tmp`. Both
+# are under one folder with a fixed name now. Held by the folder: where it is, that it is made where it is missing,
+# as open as the system's place, that one standing there is taken as it is, and that both kinds of thing go in it;
+# the run inside a run above holds that a test's folder goes and the folder stays.
+def test_what_a_run_keeps_in_the_systems_temp_place_is_under_one_folder_made_if_missing(tmp_path, monkeypatch):
+    assert conftest.SHORT_PARENT == os.path.join(conftest.SHORT_TEMP, "appkata")
+    assert os.name == "nt" or conftest.SHORT_PARENT in ("/tmp/appkata", "/var/tmp/appkata")
+    assert conftest.short_parent() == conftest.SHORT_PARENT
+    assert conftest.RUN_TEMP != conftest.TESTS_TEMP or os.path.isdir(conftest.SHORT_PARENT)      # this run's, made for its link
+    parent = tmp_path / "system-temp" / "appkata"
+    parent.parent.mkdir()
+    mode = lambda path: oct(os.stat(path).st_mode & 0o7777)          # noqa: E731
+    assert conftest.short_parent(parent) == str(parent) and parent.is_dir()
+    if os.name != "nt":
+        assert mode(parent) == "0o1777"                              # as /tmp is: any user's runs make theirs in it
+        os.chmod(parent, 0o700)
+    (parent / "another-runs").mkdir()
+    assert conftest.short_parent(parent) == str(parent) and os.listdir(parent) == ["another-runs"]
+    assert os.name == "nt" or mode(parent) == "0o700"                # one that stands there is taken as it is
+    monkeypatch.setattr(conftest, "SHORT_PARENT", str(parent))
+    if os.name != "nt":                                              # the run's link goes in it, by its name
+        link = conftest.short_name(str(tmp_path))
+        assert os.path.dirname(link) == str(parent) and re.fullmatch(r"run-[0-9a-f]{8}", os.path.basename(link)), link
+        assert os.readlink(link) == str(tmp_path)
+        os.unlink(link)
+    # where it can't be made, nothing is, and the place keeps its own name
+    (tmp_path / "a-file").write_text("")
+    monkeypatch.setattr(conftest, "SHORT_PARENT", str(tmp_path / "a-file" / "appkata"))
+    assert conftest.short_parent() == str(tmp_path / "a-file" / "appkata") and not os.path.lexists(conftest.SHORT_PARENT)
+    assert conftest.short_name(str(tmp_path)) == str(tmp_path)
 
 
 # #1057's review, P4-3: the folder's removal set the mode of whatever couldn't be removed and of the folder that
@@ -513,7 +550,7 @@ def test_names_a_socket_in_the_temp_place():
     assert said == [named, named], said                    # a program the test starts has the name, and Python takes it as it is
     if os.name != "nt":
         at = os.path.join(named, name)
-        assert len(os.fsencode(at)) <= conftest.SOCKET_MAX and len(os.fsencode(named)) == len("/akr-12345678") + len(conftest.SHORT_TEMP), at
+        assert len(os.fsencode(at)) <= conftest.SOCKET_MAX and len(os.fsencode(named)) == len("/run-12345678") + len(conftest.SHORT_PARENT), at
         with socket.socket(socket.AF_UNIX) as s:
             s.bind(at)
         assert os.path.exists(os.path.join(conftest.RUN_TEMP, name))       # in the checkout, by the place's own path
@@ -547,15 +584,15 @@ def test_the_runs_temp_place_has_a_name_short_enough_for_a_socket_whatever_its_c
     if os.name == "nt":
         assert named == place
         return
-    # the name was the run's alone, in the system's own temp place, and went with the run
-    assert os.path.dirname(named) == conftest.SHORT_TEMP and re.fullmatch(r"akr-[0-9a-f]{8}", os.path.basename(named)) and not os.path.lexists(named)
+    # the name was the run's alone, in the runs' folder of the system's own temp place, and went with the run
+    assert os.path.dirname(named) == conftest.SHORT_PARENT and re.fullmatch(r"run-[0-9a-f]{8}", os.path.basename(named)) and not os.path.lexists(named)
     # a name: a link in the folder asked for, another where one is taken, and the place itself where none can be made
     short = tmp_path / "short"
     short.mkdir()
     names = iter(["11111111", "11111111", "22222222", "33333333"])
     monkeypatch.setattr(conftest.secrets, "token_hex", lambda n: next(names))
     first, second = conftest.short_name(place, short), conftest.short_name(place, short)
-    assert (first, second) == (str(short / "akr-11111111"), str(short / "akr-22222222")) and os.readlink(first) == os.readlink(second) == place
+    assert (first, second) == (str(short / "run-11111111"), str(short / "run-22222222")) and os.readlink(first) == os.readlink(second) == place
     assert conftest.short_name(place, tmp_path / "no-such-folder") == place
     # ...and it goes when the run's process ends, not when a process a test forked does
     conftest._unlink(first, os.getpid() + 1)

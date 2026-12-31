@@ -52,13 +52,13 @@ checkout's tests left there failed another's run.
   too, which programs read there. `scripts/test-tier1.sh` sets it as well, and mounts the folder
   into its container, which sees the rest of the checkout read-only.
 - The variable names the place by a short name, not by the checkout's path: a link to it in the
-  system's own temp place, `/tmp/akr-<8 characters>`, the run's alone and removed when the run's
-  process ends (`conftest.short_name`; a run that was killed leaves its link, which holds
+  system's own temp place, `/tmp/appkata/run-<8 characters>`, the run's alone and removed when the
+  run's process ends (`conftest.short_name`; a run that was killed leaves its link, which holds
   nothing). Programs name sockets in the temp place, and a socket's path is 106 bytes at most
   as Qt, gpg and its agent take it, one less than Linux does: Qt names a local server's
   `<TMPDIR>/<name>`, AppKata's own is `appkata-<12 hex>`, and by the checkout's path it failed
   to listen ("QLocalServer::listen: Name error") once that path was 75 bytes, which a worktree's
-  soon is. By the link the path is 17 bytes and the name, whatever the checkout's, and what is
+  soon is. By the link the path is 25 bytes and the name, whatever the checkout's, and what is
   made there is in the checkout all the same. On Windows the variables name the place itself:
   a local server's name is no path there.
 - pytest's own folders land there (`pytest-of-<user>/pytest-<n>`, each test's `tmp_path` in one).
@@ -81,11 +81,18 @@ checkout's tests left there failed another's run.
   in the system's own place by its path (`conftest.SHORT_TEMP`: `/tmp`, or `/var/tmp` where that
   can't be written), never in the place a run was started with: `scripts/test-tier1.sh` starts
   its run with `TMPDIR` naming `temp/tests`, which is none of the system's. Each such test's
-  folder, `ak-<8 characters>`, is removed with all it holds when the test ends, and once more
-  when the run does. What a test made read-only in it goes too: the removal changes a mode only
+  folder, `/tmp/appkata/<8 characters>`, is removed with all it holds when the test ends, and once
+  more when the run does. What a test made read-only in it goes too: the removal changes a mode only
   of what is inside the folder, never of the folder or the place it is in, and never through a
   link. A test that asks for one more folder asks `another_tmp_path`, which is as
   short there.
+- What a run keeps in the system's own temp place is under one folder with a fixed name,
+  `/tmp/appkata` (`conftest.SHORT_PARENT`): the run's link and the sandbox tests' folders, and
+  nothing else. So that share of `/tmp` can be named where a list of folders is asked for, as in
+  `.claude/settings.local.json`'s `additionalDirectories`, and a leftover is looked at or removed
+  by its path there (`ls /tmp/appkata`, `rm -rf /tmp/appkata/<its name>`). The folder is made
+  where it is missing, as open as `/tmp` itself (any user's runs make theirs in it), and never
+  removed: other runs' entries are in it.
 - A gpg home's sockets are not in the run's place where the system has a runtime folder for its
   user (`/run/user/<uid>`, which a desktop's login gives): gpg keeps them there, however long
   the home's path is. Where there is none gpg keeps them in the home, and it takes no socket's

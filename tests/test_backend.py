@@ -3211,7 +3211,7 @@ def test_the_socket_one_appkata_finds_another_by_has_a_name_qt_takes_in_the_runs
     # Qt's limit, in a folder of the test's own: a path of SOCKET_MAX bytes listens, and one byte more doesn't
     with conftest.outside_on_purpose():
         import tempfile
-        folder = tempfile.mkdtemp(prefix="ak-", dir=conftest.SHORT_TEMP)
+        folder = tempfile.mkdtemp(prefix="", dir=conftest.short_parent())
     try:
         for size, listens in ((conftest.SOCKET_MAX, True), (conftest.SOCKET_MAX + 1, False)):
             server, path = QLocalServer(), os.path.join(folder, "s" * (size - len(os.fsencode(folder)) - 1))
