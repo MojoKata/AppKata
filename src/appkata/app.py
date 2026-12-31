@@ -868,11 +868,26 @@ def main(argv: list[str] | None = None) -> int:
         QTimer.singleShot(400, lambda: QMetaObject.invokeMethod(win, "openDeepLink", Q_ARG("QVariant", url)))
     if link:
         open_link(link)
-    if not a.tour and applog.unwritable():       # the one thing the App log can't say itself (R14.4; CR1, #886)
-        QTimer.singleShot(1500, lambda: backend._toast.emit("error", f"App log not written: {applog.unwritable()}"))
+    say_log_not_written(applog.unwritable(), a.tour, backend._toast.emit, QTimer.singleShot)
     if server is not None:
         server.received.connect(lambda msg: from_other(msg, backend, show_window, open_link))     # a second start (R1.9)
     return app.exec()
+
+
+def say_log_not_written(why: str, tour, say, later) -> bool:
+    """The one thing the App log can't say itself: that it can't be written, and why (R14.4; CR1, #886).
+    Said once a start, as a message in the window, in R14.4's words, and not on the tour, whose
+    screenshots are of AppKata as it is with nothing wrong. `why` is applog.unwritable()'s answer at
+    the start, "" for a log that can be written. `say` shows a message (the window's toast) and
+    `later(ms, call)` runs a call once the window has had its first moments (QTimer.singleShot):
+    a message said before the window is there is seen by nobody. Returns whether one is to be said.
+
+    It was two lines of main(), which no test starts: their test searched app.py's text for the
+    line (PR #1085's review, P1-6)."""
+    if tour or not why:
+        return False
+    later(1500, lambda: say("error", f"App log not written: {why}"))
+    return True
 
 
 def install_self() -> int:
