@@ -230,7 +230,7 @@ The default command links folder is `%LOCALAPPDATA%\AppKata\bin`.
 
 R15.7. **Installers** (R4.3.3).
 
-R15.7.1. The installer type comes from probing (R4.2.1): markers in the file's first megabyte, in
+R15.7.1. What an `.exe` is comes first from the project's manifest, for the one file its `[install]` is said of (R2.7.1): its `"portable"` is that, and its `"installer"` leaves which installer it is to probing. Otherwise the installer type comes from probing (R4.2.1): markers in the file's first megabyte, in
 ASCII or UTF-16 (Inno Setup 6.3 and later keep only `InnoSetupLdrWindow` and a jrsoftware.org
 link), and the release's other files: `latest.yml` marks electron-builder's NSIS, and a
 `RELEASES` file or `-full.nupkg` packages mark Squirrel. An app installed by Squirrel is marked
@@ -248,6 +248,8 @@ offering a choice. An installer of a kind that can be asked may still install fo
 | Other NSIS, WiX Burn, InstallShield | `/S`, `/quiet /norestart`, `/s` | The installer decides | The installer decides |
 | Squirrel | `--silent` | Always | Not offered |
 | `.msix` | `Add-AppxPackage` | Always | Not offered |
+
+A project's manifest may give its installer's own silent arguments (R2.7.1), for the one file its `[install]` is said of. They stand in place of the Silent column's, and make a silent run of an installer AppKata doesn't recognize, which otherwise runs with its own windows and decides its scope itself. The scope's argument (the Just me or Everyone column) follows them, and an NSIS installer's `/D=` comes last, after it. An `.msi` takes none of them. An installer AppKata starts with administrator rights (the "elevated" cells) takes them only where each is a bare switch; otherwise it runs with this table's own.
 
 An Inno Setup installer accepts `/CURRENTUSER` only when it was built to allow it. AppKata
 learns the real scope from where the app's Uninstall entry appears (R15.8.1) and records that. An

@@ -2831,6 +2831,34 @@ def test_an_installer_started_with_administrator_rights_is_given_no_argument_tha
     assert "takes the manifest's arguments only where each of them is a bare switch" in " ".join(reqdocs.item("R2.7.1").split())
 
 
+def test_an_msi_takes_none_of_a_manifests_arguments_elevated_or_not_and_r15_says_where_they_go(tmp_path, monkeypatch):
+    """PR #1096's review, P1-12: R2.7.1 pointed at R15.7.2 for the manifest's arguments, which said nothing of them, and
+    no test took a declared list down the elevated road: an `.msi` asked for Everyone is run by run_elevated with
+    msi_arguments, never through installer_command, so a change there that passed them on would have passed every test."""
+    import types
+    import reqdocs
+    from appkata_core import install
+    from appkata_core import windows as w
+    ran = []
+    monkeypatch.setattr(w, "uninstall_entries", lambda: {})
+    monkeypatch.setattr(w, "run_elevated", lambda file, sha256, args, **how: ran.append(("elevated", args, how["msi"])) or 0)
+    monkeypatch.setattr(w, "run_held", lambda file, sha256, prog, args="": ran.append(("held", prog, args)) or 0)
+    declared = ["/a", "TRANSFORMS=x.mst", "INSTALLDIR=C:\\Manifest Proof", "/qb"]
+    file = str(tmp_path / "widget.msi")
+    for scope in ("everyone", "me"):
+        install._run_installer({"name": "Widget", "repo": "acme/widget"}, file, "0" * 64, "msi", "", types.SimpleNamespace(scope=scope), {}, str(tmp_path), declared)
+    log = os.path.join(str(tmp_path), "msi.log")
+    assert ran == [("elevated", w.msi_arguments("everyone"), True),
+                   ("held", "msiexec.exe", f'/i "{file}" ' + w.msi_arguments("me", log))]
+    assert not any(a in line for line in (ran[0][1], ran[1][2]) for a in declared)
+    r1571, r1572 = (" ".join(reqdocs.item(i).split()) for i in ("R15.7.1", "R15.7.2"))
+    assert "What an `.exe` is comes first from the project's manifest, for the one file its `[install]` is said of (R2.7.1)" in r1571
+    for words in ("A project's manifest may give its installer's own silent arguments (R2.7.1)", "They stand in place of the Silent column's",
+                  "The scope's argument (the Just me or Everyone column) follows them, and an NSIS installer's `/D=` comes last, after it.",
+                  "An `.msi` takes none of them.", "takes them only where each is a bare switch"):
+        assert words in r1572, words
+
+
 # PR #1096's review, P1-1: the manifest's one `[install]` was said of every `.exe` of every release.
 # A release with a portable `.exe` and an installer had both cards "installer" (so the dialog no
 # longer asked, and the portable program was started with `/S` and waited on), or both "portable"
