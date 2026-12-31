@@ -271,6 +271,10 @@ another address. **Update URL** gives the Source that address: the Source keeps 
 (R2.6), the app its pins and the install dialog's answer (R4.9.3), and an installed app stays
 installed and is updated from the new address. The change is recorded in the Audit, with both
 addresses, and the Source is synced again. The built-in Source (R2.11.1) has no such button.
+The button is offered only for a move a forge's rename makes: to a forge's address (R2.2) on the
+Source's own host, with a path of URL characters alone. For any other address the forge answers
+(a file of this computer, a `nostr:` address, another host, one that holds a space or `<`), the
+row says "Moved to …" alone, and the Source stays where it is.
 Nothing is changed where a Source or an install would be lost, and a message says why: "Source URL
 not updated: <new URL> is a Source already (remove this one)", and, where the app at the new
 address (one a Trust lists) and this one are both installed, "Source URL not updated: the app at

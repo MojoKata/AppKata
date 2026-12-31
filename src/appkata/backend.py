@@ -1412,19 +1412,30 @@ class Backend(QObject):
             out.append({**a, "trackOnly": bool(st.get("track_only")), "inputUrl": s["input_url"],
                         "errorText": self._error_text(meta), "builtin": builtin,
                         # a project that moved: where to, for the row's Update URL (R2.10); the built-in Source's is the code's own
-                        "newUrl": "" if builtin else self._moved_to(meta)})
+                        "newUrl": "" if builtin else self._moved_to(meta, s["url"])})
         return out
 
     @staticmethod
-    def _moved_to(meta: dict) -> str:
-        """The address a `Renamed` error names, as a Source's own (urls.parse); "" for any other error, or
-        an address that is none."""
+    def _moved_to(meta: dict, url: str) -> str:
+        """The address a `Renamed` error names for the Source at `url`, as a Source's own (urls.parse), where
+        Update URL may take the Source there (R2.10.1); "" for any other error, or an address it may not.
+
+        The address is what the Source's forge answered, and a forge's rename stays on the forge: Update URL
+        takes only a forge's address (as Add source does: no local path, no `nostr:`), on the Source's own
+        host, whose path is URL characters alone. Any address urls.parse read was taken, so one answer
+        from the forge and one click made a path of this computer, another host, or a machine of the user's
+        own network the Source's address, which every later Sync then asked as the Source's own host, the
+        one a redirect is refused (R9.2.2; PR #1096's review, P1-13)."""
         if (meta.get("error_code") or "") != "Renamed":
             return ""
         try:
-            return urls.parse(str(json.loads(meta.get("error_extra") or "{}").get("new_url") or "")).url
-        except ValueError:
+            new = urls.parse(str(json.loads(meta.get("error_extra") or "{}").get("new_url") or ""))
+            own = urls.parse(url)
+        except (ValueError, TypeError, AttributeError):
             return ""
+        if new.kind != "forge" or own.kind != "forge" or new.host != own.host or not re.fullmatch(r"[A-Za-z0-9._~/-]+", new.path):
+            return ""
+        return new.url
 
     def _error_text(self, meta: dict) -> str:
         code = meta.get("error_code") or ""
@@ -2831,7 +2842,7 @@ class Backend(QObject):
         address is the one the last Sync stored, never one the window hands in."""
         from appkata_core import wording
         src = self.db.one("SELECT settings FROM sources WHERE url=?", (url,))
-        new = self._moved_to(self.db.one("SELECT error_code, error_extra FROM apps WHERE url=?", (url,)) or {})
+        new = self._moved_to(self.db.one("SELECT error_code, error_extra FROM apps WHERE url=?", (url,)) or {}, url)
         if not src or not new or new == url:
             return
         if url == APPKATA_REPO or json.loads(src["settings"] or "{}").get("builtin"):

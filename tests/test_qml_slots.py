@@ -244,6 +244,41 @@ def test_only_a_moved_sources_row_has_update_url(ui, be, threads):
         assert kept_by(be, URL) == before and threads == []
 
 
+# PR #1096's review, P1-13: Update URL took whatever address the Source's forge answered that urls.parse
+# could read, which is more than Add source takes: a file of this computer, `nostr:`, another host, a
+# machine of the user's own network. How it slipped past: the tests gave the row a forge's address on the
+# Source's host, or text that is no address at all. The class is an address from outside taken on the
+# check of another road: each kind of address urls.parse reads is here, and none but a rename's has the button.
+@pytest.mark.parametrize("answered", [
+    "file:///home/me/x", "/home/me/x/y", "~/x/y", "nostr://npub1abc", "nostr:npub1abc", "naddr1abc",
+    "https://192.168.1.10/a/b", "https://gitlab.com/example/demo", "https://github.com.evil.example/example/demo", "https://github.com:8443/example/demo",
+    "ssh://git@internal.lan.example/a/b", "git@internal.example:a/b", "https://github.com/example/<img src=x>", "https://github.com/example/de mo",
+    "https://github.com/example/demo%20two", "https://github.com/example/d\"emo", "https://github.com/a",
+    5, None, ["https://github.com/a/b"], {"url": "https://github.com/a/b"},
+])
+def test_update_url_is_offered_only_for_a_move_on_the_sources_own_forge(ui, be, threads, answered):
+    """R2.10.1, R2.2, R9.2.2: the row says where the forge says the project went, and has no button for it."""
+    import reqdocs
+    from PySide6.QtCore import QObject
+    from test_sandbox_ui_surfaces import _seen
+    moved_source(be)
+    be.db.x("UPDATE apps SET error_extra=? WHERE url=?", (json.dumps({"new_url": answered}), URL))
+    row, button = ui.findChild(QObject, "row"), ui.findChild(QObject, "updateUrl")
+    item = row_of(be)
+    ui.setProperty("src", item)
+    assert item["newUrl"] == "" and button.property("visible") is False and "Update URL" not in _seen(row)
+    assert item["errorText"] == f"Moved to {answered}" and any(t.startswith("Moved to") for t in _seen(row))
+    before = kept_by(be, URL)
+    be.updateSourceUrl(URL)
+    assert kept_by(be, URL) == before and threads == [] and row_of(be)["url"] == URL
+    # ...and a rename, as each forge answers one, has it: on the host, as an address or as the forge's page of it
+    for renamed in (MOVED, MOVED + "/", MOVED + ".git", MOVED.replace("https://", "https://GitHub.com/"[:8]).replace("github.com", "GitHub.com"),
+                    "https://github.com/New-Owner_2/demo.app~1"):
+        assert be._moved_to({"error_code": "Renamed", "error_extra": json.dumps({"new_url": renamed})}, URL), renamed
+    said = " ".join(reqdocs.item("R2.10.1").split())
+    assert "The button is offered only for a move a forge's rename makes: to a forge's address (R2.2) on the Source's own host" in said
+
+
 def test_update_url_moves_nothing_where_a_source_or_an_install_would_be_lost(ui, be, threads, monkeypatch):
     from appkata_core import APPKATA_REPO, sync, wording
     from appkata_core.db import now
@@ -277,7 +312,7 @@ def test_update_url_moves_nothing_where_a_source_or_an_install_would_be_lost(ui,
             (APPKATA_REPO, "AppKata", "[]", "Renamed", json.dumps({"new_url": MOVED})))
     be.reload()
     assert next(s for s in be.sourceItems if s["url"] == APPKATA_REPO)["newUrl"] == ""
-    assert be._moved_to(be.db.one("SELECT * FROM apps WHERE url=?", (APPKATA_REPO,))) == MOVED
+    assert be._moved_to(be.db.one("SELECT * FROM apps WHERE url=?", (APPKATA_REPO,)), APPKATA_REPO) == MOVED
     be.updateSourceUrl(APPKATA_REPO)
     assert toasts == [("error", "Source URL not updated: built in")] and kept_by(be, APPKATA_REPO)["sources"][0]["url"] == APPKATA_REPO
     del toasts[:]
