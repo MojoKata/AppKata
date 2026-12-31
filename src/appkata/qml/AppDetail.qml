@@ -275,10 +275,10 @@ Rectangle {
                     color: Theme.track; fg: Theme.muted; u: 0.92 }
                 Pill { visible: root.installed && (root.d.scope === "everyone" || (!!root.ch && root.ch.system)); text: "For everyone"; color: Theme.track; fg: Theme.muted; u: 0.92 }   // R15.4
                 Pill {      // the Visual C++ run-time (R15.18.2)
-                    visible: !!root.d.msvcrt; text: "MSVCRT"; tip: "Microsoft Visual C++ Run-time" + (root.d.msvcrtMissing ? ": not installed" : "")
+                    visible: !!root.d.msvcrt; text: "MSVCRT"; tip: "Microsoft Visual C++ Run-time" + (root.d.msvcrtOlder ? ": older than this app needs" : root.d.msvcrtMissing ? ": not installed" : "")
                     icon: root.d.msvcrtMissing ? "warn" : ""; showTip: !!root.d.tourTip
                     color: root.d.msvcrtMissing ? Theme.warnSoft : Theme.track; fg: root.d.msvcrtMissing ? Theme.warn : Theme.muted; u: 0.92
-                    onClicked: if (root.d.msvcrtMissing) backend.msvcrtNeeded({ url: root.d.url, name: root.d.name })
+                    onClicked: if (root.d.msvcrtMissing) backend.msvcrtNeeded({ url: root.d.url, name: root.d.name, older: !!root.d.msvcrtOlder })
                 }
                 Pill { visible: !!root.d.pinned; text: "Pinned at " + root.d.pinned; icon: "pin"; color: Theme.track; fg: Theme.muted; u: 0.92 }
                 Pill { visible: !!root.d.trackOnly; text: "Track only"; color: Theme.track; fg: Theme.muted; u: 0.92 }

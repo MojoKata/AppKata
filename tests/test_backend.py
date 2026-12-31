@@ -2677,7 +2677,7 @@ def test_whatever_quits_appkata_before_it_said_what_its_setup_ended_with_that_is
 def test_a_quit_keeps_no_exit_code_when_there_is_none_to_say_or_more_was_said(be, slow, pending, what, monkeypatch):
     monkeypatch.setattr(be, "SETUP_REASON_WAIT", 0.2 if what == "it was said in the window" else 20), monkeypatch.setattr(be, "SETUP_REFUSAL_WAIT", 20)
     did = pending("everyone")
-    did.ends = 0 if "exit code 0" in what else 5
+    did.ends = 0 if "exit code 0" in what else 3
     be.windowShown()
     be.restartSelf()
     assert wait(did.runs.is_set)
@@ -2687,7 +2687,7 @@ def test_a_quit_keeps_no_exit_code_when_there_is_none_to_say_or_more_was_said(be
     if "own reason" in what:
         be.setupStopped("other-account")                        # said in the window, which is open
     if what == "it was said in the window":
-        assert wait(lambda: not be._setup_begun) and "(exit code 5)" in slow.toasts[-1][1]
+        assert wait(lambda: not be._setup_begun) and "(exit code 3)" in slow.toasts[-1][1]
     be.finish_installs()
     assert "setupNote" not in own_install(be)[1]
     did.over.set(), be._setup_reason.set()
@@ -2736,9 +2736,9 @@ def _prompt_declined(did, monkeypatch):
 
 
 def _ended_with_5(did, monkeypatch):
-    did.answer = 5
-    return ("INFO", "AppKata's setup ended with exit code 5 and this AppKata is still open", True,
-            "Update not installed: setup failed (exit code 5). Restart to try again")
+    did.answer = 3      # (not 4 or 5, a setup that stopped while it installed: it says why itself, and is waited for: #869)
+    return ("INFO", "AppKata's setup ended with exit code 3 and this AppKata is still open", True,
+            "Update not installed: setup failed (exit code 3). Restart to try again")
 
 
 def _ended_with_0(did, monkeypatch):
@@ -3191,6 +3191,148 @@ def test_a_setups_reason_that_finds_no_appkata_running_opens_no_window_and_is_ke
             "before that start arrives), that start opens no window: it keeps the reason in AppKata's record, in place of what was "
             "kept there for the setup's exit code, and the next start says it once the same way."
             ) in " ".join(req[req.index("R2.11.5. "):req.index("R2.11.6. ")].split())
+
+
+# CR1, #869 (read from the setup's script by #845's VM batch). How it slipped past: every end of the setup that
+# installs nothing was tested from the AppKata that waits for it, open, and the one end that has no such AppKata was
+# asked nowhere: the setup closes it (Restart Manager) and then fails. [Run] starts AppKata only for a setup that
+# installed, so AppKata stayed closed and nothing said why. The class is an outcome whose only teller is the
+# program it ended. So each of the setup's reasons is sorted once (install.SETUP_CLOSED_APPKATA): one that comes
+# from a setup that had closed AppKata opens it again, unless the user's last word was Quit; every other opens
+# nothing. Here the start itself runs, as its own process, for each; the setup's half is read from its script.
+@pytest.mark.parametrize("quit_waited", [False, True], ids=["AppKata was closed by the setup", "a confirmed Quit waited for the setup"])
+def test_a_setup_that_failed_after_it_closed_appkata_starts_it_again_and_its_window_says_why_unless_a_quit_waited(be, pending, tmp_path, monkeypatch, quit_waited):
+    import reqdocs
+    from appkata import backend, single
+    from appkata_core import install
+    did = pending("everyone")
+    monkeypatch.setenv("APPKATA_DATA", str(tmp_path))
+    reason = install.SETUP_STOPPED["failed"]
+    assert reason == "Update not installed: setup failed. Restart to try again"
+    assert install.SETUP_CLOSED_APPKATA == {"failed"} and install.SETUP_CLOSED_APPKATA < set(install.SETUP_STOPPED)
+    if quit_waited:
+        backend.note_quit_waited(be.db, True)
+        ran = _starts(tmp_path, "--setup-stopped=failed")
+        assert ran is not None, "the setup's start opened an AppKata after a Quit the user confirmed, which was still running after 30 s"
+        assert ran.returncode == 0, ran.stderr
+        version, rec = own_install(be)
+        assert rec["setupNote"] == reason and "quitWaited" not in rec and (version, rec["pendingSetup"]) == ("9.9.9", did.file)
+        assert ("AppKata's setup installed nothing: failed. It had closed AppKata: a Quit waited for it, so this start opens nothing "
+                "and it is said at the next start") in _app_log(tmp_path)
+        assert single.be_first() and single.let_go() is None    # its lock went with it
+        return
+    ran = _a_start(tmp_path, "--setup-stopped=failed")
+    try:
+        msg = {"link": "", "tray": True, "setupStopped": ""}    # it is an AppKata now, and takes a start
+        assert wait(lambda: ran.poll() is not None or single.hand_over(msg, timeout_ms=200, answer_ms=1000) == single.TAKEN, 60)
+        assert ran.poll() is None, ran.communicate()
+        said = _app_log(tmp_path)
+        assert "AppKata's setup installed nothing: failed. It had closed AppKata: this start opens it again, and its window says so" in said
+        # kept for its window to say when it opens, which with no tray to start in (this test's platform) is at once
+        version, rec = own_install(be)
+        assert rec.get("setupNote") == reason or f"said as the window opens, why AppKata's setup installed nothing: {reason}" in said
+        assert (version, rec["pendingSetup"]) == ("9.9.9", did.file) and os.path.isfile(did.file)      # the setup still waits
+    finally:
+        ran.kill()
+        ran.communicate()
+    rule = " ".join(reqdocs.item("R2.11.5").split())
+    assert ("A setup that fails after Restart Manager has closed AppKata (a file it can't replace, a full disk) has no AppKata left "
+            "to tell, so it starts the installed AppKata again, as the user who pressed the button, with `--setup-stopped=failed`. "
+            'With no AppKata open, that start opens AppKata, whose window says "Update not installed: setup failed. Restart to try '
+            'again" as a message that stays, and the setup waits for the next restart; when a Quit the user confirmed waited for '
+            "that setup, the start opens nothing and the next start says it.") in rule
+
+
+def test_the_setup_says_that_it_failed_only_once_it_has_begun_to_install_and_to_the_appkata_it_starts_again():
+    import re
+    from appkata import app
+    from appkata_core import install
+    iss = _setup_script()
+    # Inno Setup's ssInstall is the step that closes the programs using the files and then replaces them, and
+    # ssPostInstall follows the last file: between the two AppKata may be closed and nothing installed
+    steps = re.search(r"^procedure CurStepChanged\(CurStep: TSetupStep\);.*?^end;", iss, re.M | re.S).group(0)
+    assert re.search(r"if CurStep = ssInstall then\s+Installing := True;", steps) and re.search(r"if CurStep = ssPostInstall then\s+Installed := True;", steps)
+    assert iss.count("Installing := ") == 1 and iss.count("Installed := ") == 1
+    end = re.search(r"^procedure DeinitializeSetup;.*?^end;", iss, re.M | re.S).group(0)
+    again = re.search(r"if WantRelaunch and Installing and not Installed then\s+ExecAsOriginalUser\(ExpandConstant\('\{app\}\\appkata\.exe'\), "
+                      r"'([^']*)' \+ DataDirArgument\(''\)", end)
+    assert again, "a setup that failed after it began to install doesn't start AppKata again"
+    a, rest = app.parser().parse_known_args([again.group(1)])
+    assert rest == [] and a.setup_stopped in install.SETUP_CLOSED_APPKATA and not a.after_update and not a.tray
+    # the refusal before anything is changed is no such reason: AppKata is open then (PrepareToInstall)
+    assert "other-account" not in install.SETUP_CLOSED_APPKATA and "--setup-stopped=other-account" in iss
+
+
+# CR1, #901 (#845's pass 1, read from the script). Setup asks Windows (WMI) which appkata.exe runs, and in which
+# session, before it changes anything. A query that failed was caught and answered "none": Setup went on as if no
+# AppKata were open. How it slipped past: the check's test read what it does with an AppKata it finds, and its
+# `except` had no case. The class is a question whose failure is read as "no". So the failure is its own answer
+# (CouldNotList), which no caller takes for "not open": each leaves the question to appkata.exe's own file.
+#
+# PR #1085's review, P1-12 and P1-13 (the owner's decision 45). The first fix asked that file before anything was
+# changed and stopped when it was held, which is before Restart Manager closes the AppKata that waits for its own
+# update: on such a computer that update never installed. And DeleteOlder left the older version's files whenever
+# the list couldn't be read, at every update. Now the setup goes on, the first file it replaces is the one Windows
+# refuses under an open AppKata, and DeleteOlder asks that file. How it slipped past: the test held the script's
+# text to the fix's own design, and the design was never run with an AppKata open in the setup's own session
+# until the VM. The class is a reason the setup can send that nothing sends, or sends without a sentence, so
+# each side's list is held to the other's.
+def test_the_setup_doesnt_take_a_list_of_programs_it_couldnt_read_for_no_appkata_open():
+    import re
+    import reqdocs
+    from appkata import app
+    from appkata_core import install
+    iss = _setup_script()
+    check = re.search(r"^function Open\(Elsewhere: Boolean\): Boolean;.*?^end;", iss, re.M | re.S).group(0)
+    # each call starts from "it could be listed", and both ways the listing can fail say so
+    assert check.index("Result := False;") < check.index("CouldNotList := False;") < check.index("try")
+    assert re.search(r"if not ProcessIdToSessionId\(GetCurrentProcessId, Mine\) then\s+CouldNotList := True\s+else", check)
+    assert re.search(r"except\s+CouldNotList := True;\s+Log\('Could not list the running programs: ' \+ GetExceptionMessage\);", check)
+    assert iss.count("CouldNotList := True") == 2 and iss.count("CouldNotList := False") == 1
+    # the older version's files are left only when an AppKata is open: where Windows can't say, the file is asked (P1-12)
+    older = re.search(r"^procedure DeleteOlder;.*?^end;", iss, re.M | re.S).group(0)
+    assert re.search(r"if Open\(False\) or \(CouldNotList and not NotRunning\) then\s+Log\(", older) and older.count("DelTree(") == 1
+    # ...and before anything is changed, a list that couldn't be read stops nothing and starts no AppKata: the setup
+    # goes on to Restart Manager's pass and to appkata.exe, its first file (decision 45)
+    step = re.search(r"^function PrepareToInstall\(var NeedsRestart: Boolean\): String;.*?^end;", iss, re.M | re.S).group(0)
+    assert step.count("Result := ") == 2 and step.count("ExecAsOriginalUser(") == 1 and "NotRunning" not in step
+    listed = re.search(r"^  if CouldNotList then\s+Log\('[^;]*'\);\s+end;\Z", step, re.M)
+    assert listed and step.index("if OpenInAnotherAccount then") < listed.start()        # read after the listing, whose failure it is
+    # the file is asked for write access alone, sharing everything: a program that merely reads it is no AppKata (P1-13)
+    asks = re.search(r"^function NotRunning: Boolean;.*?^end;", iss, re.M | re.S).group(0)
+    assert "Result := not FileExists(Exe);" in asks and "TFileStream.Create(Exe, fmOpenReadWrite or fmShareDenyNone)" in asks
+    assert "fmShareExclusive" not in iss
+    assert asks.index("Opened.Free;") < asks.index("Result := True;") < asks.index("except")
+    # every reason the setup sends is one AppKata has a sentence for, and AppKata keeps none that nothing sends
+    sent = set(re.findall(r"'--setup-stopped=([a-z-]+)'", iss))
+    assert sent == set(install.SETUP_STOPPED) == {"other-account", "failed"}
+    for why in sent:
+        a, rest = app.parser().parse_known_args([f"--setup-stopped={why}"])
+        assert rest == [] and a.setup_stopped == why
+    rule = " ".join(reqdocs.item("R15.10").split())
+    assert ("Where Windows can't list the running programs (its WMI service stopped or broken), the setup can't tell whether an AppKata is "
+            "open in another account, and goes on: one that is open stops it at `appkata.exe` as above, with nothing changed, and the "
+            "older version's files are deleted once that file is replaced, as where the programs were listed.") in rule
+    assert "not-listed" not in rule and "Windows didn't say" not in rule
+
+
+# The setup's reason for a failure comes to an AppKata it left open as PrepareToInstall's does, by a whole start of
+# appkata.exe after the setup has ended, so the codes it ends with then get the refusal's wait (#845's review, U01-5).
+@pytest.mark.parametrize("code", [4, 5])
+def test_a_setup_that_failed_while_installing_and_left_appkata_open_is_given_the_time_its_reason_takes(be, pending, code, monkeypatch):
+    from appkata.backend import Backend
+    from appkata_core import install
+    monkeypatch.setattr(be, "SETUP_REASON_WAIT", 0.05), monkeypatch.setattr(be, "SETUP_REFUSAL_WAIT", 20)
+    did = pending("everyone")
+    did.answer = code
+    be.restartSelf()
+    assert wait(lambda: did.started)
+    assert not wait(lambda: len(did.toasts) > 1, 0.6)           # past every other code's wait: the exit code isn't said meanwhile
+    began = time.monotonic()
+    be.setupStopped("failed")
+    assert wait(lambda: not be._closing) and time.monotonic() - began < 5
+    assert did.toasts[1:] == [("error", install.SETUP_STOPPED["failed"])] and did.quits == []
+    assert Backend.SETUP_FAILED == (4, 5) and Backend.SETUP_REFUSED not in Backend.SETUP_FAILED
 
 
 # #1057's review, P4-4: Qt names the socket in the temp place, which was the checkout's `temp/tests` by its own
@@ -4343,22 +4485,22 @@ def test_qts_own_options_keep_their_values_and_only_a_link_is_the_link():
     from appkata import app
 
     def read(*argv):
-        ours, with_values = app.qt_options(list(argv))
-        a, rest = app.parser().parse_known_args(ours)
-        return a.link, a.tray, with_values + rest
+        a, qt_args = app.arguments(list(argv))
+        return a.link, a.tray, qt_args
     assert read("-style", "fusion") == ("", False, ["-style", "fusion"])
     assert read("-style=fusion") == ("", False, ["-style=fusion"])
-    assert read("--style", "fusion", "--tray", "appkata://add/x") == ("appkata://add/x", True, ["--style", "fusion"])
-    assert read("appkata://add/x", "-platform", "offscreen", "-qwindowtitle", "a b") == ("appkata://add/x", False, ["-platform", "offscreen", "-qwindowtitle", "a b"])
+    # (with a link Qt is given nothing from the command line: CR1, #376, tests/test_audit_log_explore.py)
+    assert read("--style", "fusion", "--tray", "appkata://add/x") == ("appkata://add/x", True, [])
+    assert read("appkata://add/x", "-platform", "offscreen", "-qwindowtitle", "a b") == ("appkata://add/x", False, [])
     for name in sorted(app.QT_TAKES_A_VALUE):
         assert read(f"-{name}", "value") == ("", False, [f"-{name}", "value"]), name
         assert read(f"-{name}=value") == ("", False, [f"-{name}=value"]), name
-    assert read("-reverse", "appkata://add/x") == ("appkata://add/x", False, ["-reverse"])      # an option of Qt's with no value takes none
+    assert read("-reverse", "--tray") == ("", True, ["-reverse"])                                # an option of Qt's with no value takes none
     assert read("-style") == ("", False, ["-style"])                                            # ...and one with none given is Qt's to refuse
     assert read("--", "-style") [0:2] == ("-style", False)                                      # after `--` everything is AppKata's own
     assert app.names_a_style(["-style", "fusion"]) and app.names_a_style(["--style=fusion"]) and not app.names_a_style(["-stylesheet", "x.qss", "style"])
     main = open(app.__file__, encoding="utf-8").read().split("\ndef main(")[1]
-    assert main.index("qt_options(") < main.index("parse_known_args(ours)") < main.index("basic_style(qt_args)") < main.index("QApplication([sys.argv[0]] + qt_args)")
+    assert main.index("a, qt_args = arguments(") < main.index("basic_style(qt_args)") < main.index("QApplication([sys.argv[0]] + qt_args)")
 
 
 # PR #1018's review, P1-11: #1004's list of the options whose value is the next argument was written from Qt's
@@ -4896,10 +5038,10 @@ def test_a_setup_that_refused_is_given_the_time_its_reason_takes_to_arrive_and_o
     be.setupStopped("other-account")                            # the AppKata the setup started gets here at last
     assert wait(lambda: not be._closing) and time.monotonic() - began < 5      # ...and the wait is over with it
     assert did.toasts[1:] == [("error", install.SETUP_STOPPED["other-account"])] and did.quits == []
-    did.answer = 5                                              # any other code has no reason coming: said after the short wait
+    did.answer = 3                                              # any other code has no reason coming: said after the short wait
     be.restartSelf()
     assert wait(lambda: len(did.toasts) == 4 and not be._closing, 3)
-    assert "(exit code 5)" in did.toasts[3][1]
+    assert "(exit code 3)" in did.toasts[3][1]
     did.answer = 7                                              # a refusal whose reason never comes is said by its code, in the end
     monkeypatch.setattr(be, "SETUP_REFUSAL_WAIT", 0.3)
     be.restartSelf()
@@ -4991,7 +5133,7 @@ def test_the_first_thing_the_setup_changes_is_the_file_windows_wont_replace_unde
     older = re.search(r"^procedure DeleteOlder;.*?^end;", iss, re.M | re.S)
     assert older, "the setup has no DeleteOlder"
     body = older.group(0)
-    assert re.search(r"if Open\(False\) then\s+Log\([^;]*\)\s+else\s+DelTree\(ExpandConstant\('\{app\}\\_internal'\), True, True, True\);", body)
+    assert re.search(r"if Open\(False\) or \(CouldNotList and not NotRunning\) then\s+Log\([^;]*\)\s+else\s+DelTree\(ExpandConstant\('\{app\}\\_internal'\), True, True, True\);", body)
     # this one, and the uninstaller's: Qt's caches in their two places, which are no data of the user's (CR1 #1026), and
     # the user's data, which asks
     assert iss.count("DelTree(") == 4 and iss.count("DelTree(Data") == 3 and iss.index("procedure DeleteOlder;") < iss.index("DelTree(Data")
@@ -5531,10 +5673,10 @@ def test_keep_appkata_open_cancels_a_quit_that_waits_and_what_it_waited_for_goes
             QMetaObject_call(win, "requestQuit")                  # Quit asks again, as before it was first answered
             assert wait(lambda: confirm.property("opened"))
             QMetaObject_call(confirm, "close")
-            did.ends = 5
+            did.ends = 3
             did.over.set()                                        # the setup ends, having installed nothing: said in the window
             assert wait(lambda: not be._setup_begun) and did.held == [[did.file]] and did.open == []
-            assert slow.toasts[-1][0] == "error" and "(exit code 5)" in slow.toasts[-1][1] and "setupNote" not in own_install(be)[1]
+            assert slow.toasts[-1][0] == "error" and "(exit code 3)" in slow.toasts[-1][1] and "setupNote" not in own_install(be)[1]
         assert not wait(lambda: did.quits or slow.quits, 0.3)     # and AppKata doesn't quit when what the Quit waited for ends
         assert win.isVisible() and not be._closing
         be.keepOpen()                                             # with no Quit waiting it does nothing
@@ -6299,12 +6441,14 @@ _TOASTS = [
     ("adopt", '{} is now tracked.'),
     ("_install", '{} is installed another way (uninstall that copy first).'),
     ("_install", 'Restart Windows to finish installing {}.'),
+    ("_install", '{} installed for everyone: its installer installs for no single account'),
     ("_install", 'AppKata {} installed. Restart to use it.'),
     ("_install", '{} {} installed{ and pinned.|.}{}{ {}.|}'),
     ("_install", '{}: {}'),
     ("_install", '{}: {}'),
     ("_install", '{}: {}'),
     ("installMsvcrt", 'Microsoft Visual C++ Run-time installed.{ Restart Windows to finish.|}'),
+    ("installMsvcrt", "Visual C++ run-time still older than {} {}: Microsoft's download has no newer one"),
     ("installMsvcrt", 'Visual C++ run-time: cancelled.'),
     ("installMsvcrt", 'Visual C++ run-time: {}'),
     ("update", '{} updates itself.'),
@@ -6327,6 +6471,7 @@ _TOASTS = [
     ("_run_setup", 'Sandbox setup: {}'),
     ("repairSandboxSupport", "Old AppArmor profile removed: sandboxes run under the system's own."),
     ("repairSandboxSupport", 'Sandbox repair: {}'),
+    ("registerLinks", 'appkata:// links not changed: {}'),
     ("exportTo", 'Exported {} sources and {} trusts.'),
     ("exportTo", 'Export failed: {}'),
     ("importFrom", '{}{; {} problems (see the app log)|.}'),
@@ -7485,6 +7630,16 @@ def test_with_both_scopes_installed_appkata_is_the_one_whose_folder_it_runs_from
     monkeypatch.setattr(sys, "executable", str(tmp_path / "elsewhere" / "appkata.exe"))     # neither's folder: the first entry, as before
     be._adopt_windows_setup()
     assert own_install(be)[1]["scope"] == "me"
+    # CR1, #895: started by another name for its folder (on Windows an 8.3 short name, `C:\PROGRA~1\AppKata`; here a
+    # link to it, which is another name the same way), the Everyone copy matched no entry by the name's text and
+    # took the first, the Just me one. How it slipped past: each start here was by the name the entry has. The class
+    # is two names of one place compared as text, so both are asked for the name the system itself gives the place.
+    for h in folders:
+        folders[h].mkdir(parents=True)
+    os.symlink(folders["HKLM"], tmp_path / "EVERYO~1", target_is_directory=True)
+    monkeypatch.setattr(sys, "executable", str(tmp_path / "EVERYO~1" / "appkata.exe"))
+    be._adopt_windows_setup()
+    assert (own_install(be)[1]["scope"], own_install(be)[1]["entry"]["hive"]) == ("everyone", "HKLM")
     here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     with open(os.path.join(here, "docs", "requirements", "R2-apps-and-sources.md"), encoding="utf-8") as f:
         req = f.read()
@@ -7561,7 +7716,7 @@ _MOCKUP_TEXTS = {
     "github.com will be used without a token, with its lower rate limit.": [" will be used without a token, with its lower rate limit."],
     ("Flameshot needs the Microsoft Visual C++ Run-time, which isn't on this computer. It is downloaded from Microsoft and installed for every account on "
      "this computer, so Windows asks for administrator rights once."):
-        [" needs the Microsoft Visual C++ Run-time, which isn't on this computer. It is downloaded",
+        [" needs the Microsoft Visual C++ Run-time, ", "which isn't on this computer. It is downloaded",
          " from Microsoft and installed for every account on this computer, so Windows asks for administrator rights once."],
     ("On X11 the sandbox protects your files, but an app can still capture the screen, read the clipboard and send keystrokes to other windows. "
      "Log into a GNOME Wayland session to close this (KDE's closes all but the clipboard), or accept it per app."):
@@ -8012,3 +8167,169 @@ def test_the_review_dialog_is_busy_as_for_a_save_while_amend_with_signing_runs(b
         root.deleteLater()
         engine.deleteLater()
         QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)      # before the backend goes
+
+
+# CR1, #374: the appkata:// handler an Everyone setup registers is all users' (HKLM), which no AppKata can remove
+# without administrator rights. Settings is told so (its toggle is off for it), and the slot itself changes
+# nothing for such a handler, whoever calls it. tests/test_windows.py has the two keys' reading.
+@pytest.mark.parametrize("state", ["everyone", "me", ""])
+def test_the_link_handler_registered_for_all_users_is_shown_as_such_and_isnt_this_users_to_remove(be, state, monkeypatch):
+    from appkata_core import desktop
+    did = []
+    monkeypatch.setattr(desktop, "scheme_state", lambda: state)
+    monkeypatch.setattr(desktop, "scheme_registered", lambda: bool(state))
+    monkeypatch.setattr(desktop, "register_scheme", lambda on: did.append(on) or on)
+    assert (be.locations["linksRegistered"], be.locations["linksEveryone"]) == (bool(state), state == "everyone")
+    be.registerLinks(False)
+    assert did == ([] if state == "everyone" else [False])
+
+
+# PR #1085's review, P1-2. The handler's entry is written whole or refused since #723 and #686 (a full disk; an
+# AppKata at a path no entry can hold), each an OSError, and Settings' switch was the one caller that caught none:
+# the error left the slot, the switch stayed as it was clicked with no handler registered, and nothing was said or
+# audited. How it slipped past: the slot's tests gave it a register_scheme that answers. The class is a slot that
+# lets an error out, which in Qt is nothing said. So it is caught and said, as start at login's is, the Audit gets
+# no line for a change that didn't happen, and Settings reads again what is registered.
+@pytest.mark.parametrize("on", [True, False])
+@pytest.mark.parametrize("error, said", [(OSError(28, "No space left on device"), "No space left on device"),
+                                         (OSError("'/opt/a\"b' has a quote or a line break in it, which a menu entry can't start"),
+                                          "'/opt/a\"b' has a quote or a line break in it, which a menu entry can't start")])
+def test_settings_switch_for_links_says_an_entry_it_couldnt_write_and_shows_what_is_registered(be, on, error, said, monkeypatch):
+    from appkata_core import desktop
+    toasts, read_again = [], []
+    be.toast.connect(lambda kind, text: toasts.append((kind, text)))
+    be.prefsChanged.connect(lambda: read_again.append(be.locations["linksRegistered"]))
+
+    def refuses(want):
+        raise error
+    monkeypatch.setattr(desktop, "scheme_state", lambda: "" if on else "me")
+    monkeypatch.setattr(desktop, "scheme_registered", lambda: not on)       # as it was before the click, and still is
+    monkeypatch.setattr(desktop, "register_scheme", refuses)
+    lines = be.db.one("SELECT COUNT(*) AS n FROM audit")["n"]
+    be.registerLinks(on)                                        # it raised from here
+    assert wait(lambda: toasts), "the switch said nothing of the entry it couldn't write"
+    assert toasts == [("error", f"appkata:// links not changed: {said}")]
+    assert read_again == [not on] and be.db.one("SELECT COUNT(*) AS n FROM audit")["n"] == lines
+
+
+# PR #1085's review, P1-8 (CR1, #977). What AppKata learns of an installer that installs for everyone when asked for
+# Just me was kept in the install's record alone, which an uninstall deletes: Install options offered Just me again
+# after it, against R15.7.2's "from then on". So it is kept with the app's own options too, which outlive an
+# uninstall, read from there, and told to each install. tests/test_windows.py has what an install does with it.
+def test_what_is_learned_of_an_installer_that_installs_for_everyone_outlives_an_uninstall(be, monkeypatch):
+    from appkata_core import install
+    source(be, release("1.0", APPIMAGE))
+    port = be.portable()
+    assert be._installer_scope(URL) == ""
+    # an install that learned it: the record has it, and the options AppKata keeps for the app get it
+    be.db.x("INSERT INTO installs(url, name, version, kind, record, installed_at) VALUES(?,?,?,?,?,?)",
+            (URL, "Demo", "1.0", "exe", json.dumps({"installerScope": "everyone", "scope": "everyone"}), now()))
+    assert be._installer_scope(URL) == "everyone"
+    be._save_options(URL, port, {"kind": "exe", "file": "demo-setup.exe", "installerScope": "everyone"})
+    # the uninstall deletes the record, and what was learned is still known
+    be.db.x("DELETE FROM installs WHERE url=?", (URL,))
+    assert be._installer_scope(URL) == "everyone" and be._install_settings(URL)["installerScope"] == "everyone"
+    be._save_options(URL, port, {"kind": "exe", "file": "demo-setup.exe"})       # a later install's save keeps it
+    assert be._installer_scope(URL) == "everyone"
+    # ...and the install road itself: each install is told what is known, and saves what its record learned
+    told, handed = [], {"rec": {"installerScope": "everyone", "scope": "everyone"}}
+
+    def install_(db, app, asset, kind, *a, **k):
+        told.append(app.get("installerScope"))
+        return dict(handed["rec"])
+    monkeypatch.setattr(install, "install", install_)
+    be.db.x("DELETE FROM app_settings WHERE url=?", (URL,))
+    assert be._installer_scope(URL) == ""
+    toasts = []
+    be.toast.connect(lambda kind, text: toasts.append((kind, text)))
+    for _ in range(2):
+        be.installWith(URL, answer(be._plan(URL, "1.0")["cards"][0]))
+        assert wait(lambda: not be.busy and not be._install_lock.locked() and toasts), toasts
+        toasts.clear()
+    assert told == ["", "everyone"] and be._install_settings(URL)["installerScope"] == "everyone"
+
+
+# PR #1085's review, P1-18 (the owner's away decision 44). The offered install downloads Microsoft's newest run-time of
+# the 2015 to 2022 line. For an app built with a later toolset that run-time stays older, so the chip warned and the
+# install was offered at every install of the app, changing nothing. How it slipped past: #650's tests compared
+# versions, and none ran the offered install and looked again. The class is an offer whose own result is never read.
+# So the version is read again after it: still older, that is said once, and the offer stops for that app until the
+# computer's run-time is another. Nothing here depends on what Microsoft's download serves.
+def test_a_run_time_the_offered_install_left_older_is_said_once_and_no_longer_offered_for_that_app(be, monkeypatch):
+    import reqdocs
+    from appkata_core import catalog, install, platform, windows
+    new, old, none = "https://example.org/a/new", "https://example.org/a/old", "https://example.org/a/none"
+    rows = [{"url": new, "name": "Newer", "icon": "", "msvcrt": True, "msvcrtNeeds": "14.50"},
+            {"url": old, "name": "Older", "icon": "", "msvcrt": True, "msvcrtNeeds": "14.38"},
+            {"url": none, "name": "None", "icon": "", "msvcrt": False, "msvcrtNeeds": ""}]
+    here = {"runtime": "v14.29.30139.00", "serves": "v14.44.35211.00", "runs": 0}
+
+    def install_msvcrt():                   # Microsoft's download, as it is today: it leaves its own version, and no newer
+        here["runs"] += 1
+        here["runtime"] = max(here["runtime"], here["serves"])
+        return "ok"
+    monkeypatch.setattr(catalog, "build", lambda db, **how: [dict(r) for r in rows])
+    monkeypatch.setattr(platform, "OS", "windows")
+    monkeypatch.setattr(windows, "msvcrt_installed", lambda: here["runtime"])
+    monkeypatch.setattr(install, "install_msvcrt", install_msvcrt)
+    toasts, ended = [], []
+    be.toast.connect(lambda kind, text: toasts.append((kind, text)))
+    be._refresh.connect(lambda: ended.append(len(toasts)))       # the install's last word, after everything it says
+
+    def chips():
+        be.reload()
+        return {a["name"]: (a["msvcrtMissing"], a["msvcrtOlder"]) for a in be._apps}
+
+    def offered():
+        ended.clear()
+        be.installMsvcrt()
+        assert wait(lambda: ended, 60), "waited for the run-time's install to end"
+        said, toasts[:] = list(toasts), []
+        return said
+    assert chips() == {"Newer": (True, True), "Older": (True, True), "None": (False, False)}       # older than both: offered for both
+    installed = ("info", "Microsoft Visual C++ Run-time installed.")
+    still = ("error", "Visual C++ run-time still older than Newer needs: Microsoft's download has no newer one")
+    assert offered() == [installed, still]
+    # the app it serves now is as any other; the one it is still older than keeps its tooltip, and is offered nothing more
+    assert chips() == {"Newer": (False, True), "Older": (False, False), "None": (False, False)}
+    assert be._msvcrt_state(new, here["runtime"], "14.50") == "still-older" and be._msvcrt_state(old, here["runtime"], "14.38") == ""
+    assert be._install_settings(new)["msvcrtStillOlder"] == "v14.44.35211.00" and "msvcrtStillOlder" not in be._install_settings(old)
+    assert offered() == [installed] and here["runs"] == 2       # (asked for all the same, by another app's offer): said once
+    # another app of that toolset, installed since, is offered it once and told the same
+    rows.append({"url": new + "2", "name": "Newest", "icon": "", "msvcrt": True, "msvcrtNeeds": "14.51"})
+    assert chips()["Newest"] == (True, True)
+    assert offered() == [installed, ("error", still[1].replace("Newer", "Newest"))] and chips()["Newest"] == (False, True)
+    # the computer's run-time is another version, still older: the offer is back, and once more it is said once
+    here["runtime"] = here["serves"] = "v14.46.10000.00"
+    assert chips() == {"Newer": (True, True), "Older": (False, False), "None": (False, False), "Newest": (True, True)}
+    assert offered() == [installed, ("error", "Visual C++ run-time still older than Newer and Newest need: Microsoft's download has no newer one")]
+    assert chips()["Newer"] == (False, True)
+    # ...and one that serves the app ends it
+    here["runtime"] = "v14.51.1.00"
+    assert chips() == {"Newer": (False, False), "Older": (False, False), "None": (False, False), "Newest": (False, False)}
+    assert offered() == [installed]
+    # a run-time that is missing is offered whatever was kept
+    here["runtime"] = ""
+    assert chips()["Newer"] == (True, False)
+    assert ('After it AppKata reads the installed version again: where it is still older than an app needs (Microsoft\'s download has none '
+            'newer for that app\'s toolset), it says so once, "Visual C++ run-time still older than <App> needs: Microsoft\'s download has no '
+            "newer one\", and the install is no longer offered for that app, whose chip keeps its tooltip without the warning color, until "
+            "the computer's run-time is another version.") in " ".join(reqdocs.item("R15.18.3").split())
+
+
+# CR1, #650: what the window is given of an app that needs the Visual C++ run-time. A run-time older than the app
+# needs is missing (R15.18.2), and the row says which of the two it is. tests/test_windows.py has the reading of
+# the files and the comparison; here the catalog's row, from the install's record and the computer's run-time.
+@pytest.mark.parametrize("installed, missing, older", [("", True, False), ("v14.29.30139.00", True, True), ("v14.38.33135.00", False, False),
+                                                       ("present", False, False)])
+def test_an_app_row_says_whether_the_run_time_it_needs_is_missing_or_older_than_it_needs(be, installed, missing, older, monkeypatch):
+    from appkata_core import catalog, platform, windows
+    rows = [{"url": "https://example.org/a/tool", "icon": "", "msvcrt": True, "msvcrtNeeds": "14.38"},
+            {"url": "https://example.org/a/other", "icon": "", "msvcrt": False, "msvcrtNeeds": ""}]
+    monkeypatch.setattr(catalog, "build", lambda db, **how: [dict(r) for r in rows])
+    monkeypatch.setattr(platform, "OS", "windows")
+    monkeypatch.setattr(windows, "msvcrt_installed", lambda: installed)
+    be.reload()
+    tool, other = be._apps[0], be._apps[1]
+    assert (tool["msvcrtMissing"], tool["msvcrtOlder"]) == (missing, older)
+    assert (other["msvcrtMissing"], other["msvcrtOlder"]) == (False, False)

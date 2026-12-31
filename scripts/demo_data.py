@@ -323,11 +323,16 @@ def build(d: str) -> None:
     mara = os.path.join(repos, "foss-picks.git")
     subprocess.run(["git", "init", "-q", "-b", "main", mara], check=True)
     home = os.path.join(d, "gnupg-mara")
-    fpr, pub = devtools.gpg_keygen(home, "Mara Lindqvist <mara@lindqvist.se>")
-    write(mara, "# Mara's FOSS picks\n\nApps I use and trust.\n\n" + MARA)
-    write(mara, pub, ".appkata/keys/mara.asc")
-    devtools.commit(mara, "Picks", author="Mara Lindqvist", email="mara@lindqvist.se", gpg_key=fpr, gnupghome=home,
-                    date="2026-03-12T10:00:00Z")
+    try:
+        fpr, pub = devtools.gpg_keygen(home, "Mara Lindqvist <mara@lindqvist.se>")
+        write(mara, "# Mara's FOSS picks\n\nApps I use and trust.\n\n" + MARA)
+        write(mara, pub, ".appkata/keys/mara.asc")
+        devtools.commit(mara, "Picks", author="Mara Lindqvist", email="mara@lindqvist.se", gpg_key=fpr, gnupghome=home,
+                        date="2026-03-12T10:00:00Z")
+    finally:
+        # The key signs this one commit. Its gpg-agent, and that agent's scdaemon, ran on after the build, and
+        # after the test run that made the build: one pair each time, there hours later (CR1, #892).
+        _stop_agent(d)
     demo_trust(db, http, "foss-picks.git", "Mara's FOSS picks")
 
     # The desk collective: six SSH-signing members, one of them disabled, and a new signer (R10.8)
@@ -686,7 +691,7 @@ def carry_over(was: DB, db: DB) -> list[str]:
 def _stop_agent(d: str) -> None:
     # gpg 2.2 finds a key folder's agent by the folder's path: the one build started for d would
     # serve d's new key folder from the old one's files, and the key can't be made (exit 2)
-    subprocess.run(["gpgconf", "--kill", "gpg-agent"], env={**os.environ, "GNUPGHOME": os.path.join(d, "gnupg-mara")},
+    subprocess.run(["gpgconf", "--kill", "all"], env={**os.environ, "GNUPGHOME": os.path.join(d, "gnupg-mara")},
                    capture_output=True)
 
 

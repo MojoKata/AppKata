@@ -784,9 +784,10 @@ def _exec_word(text: str) -> str:
     return '"' + re.sub(r'([\\$`"])', r"\\\1", text).replace("%", "%%") + '"'
 
 
-def desktop_exec(exec_path: str, *words: str, through_sh: bool = False, sh_exec: bool = False) -> str:
+def desktop_exec(exec_path: str, *words: str, through_sh: bool = False, sh_exec: bool = False, field: str = "%U") -> str:
     """The value of `Exec=` that starts `exec_path` with AppKata's own `words` and the opened files
-    (`%U`), written as the Desktop Entry Specification asks: the path in double quotes with `\\`, `$`
+    (`field`: `%U`, every one of them in one start, or `%u`, one start for each, which an entry that
+    takes exactly one asks for), written as the Desktop Entry Specification asks: the path in double quotes with `\\`, `$`
     and a backtick escaped, a `%` doubled, and then every backslash doubled again, as in any string
     value. With `through_sh`, the entry's program is `/bin/sh` (:data:`MENU_SHELL`) and `exec_path`,
     a script, its first argument. With `sh_exec`, the program is `/bin/sh` too, and `exec_path`, a
@@ -802,7 +803,9 @@ def desktop_exec(exec_path: str, *words: str, through_sh: bool = False, sh_exec:
     if _NOT_UTF8.search(exec_path):
         raise ValueError(f"{exec_path!r} has a byte that isn't UTF-8 in it, which a menu entry can't hold")
     lead = [MENU_SHELL, "-c", _exec_word(SH_EXEC)] if sh_exec else [MENU_SHELL] if through_sh else []
-    return " ".join([*lead, _exec_word(exec_path), *words, "%U"]).replace("\\", "\\\\")
+    if field not in ("%U", "%u"):
+        raise ValueError(f"{field!r} is no field code for what an entry opens")
+    return " ".join([*lead, _exec_word(exec_path), *words, field]).replace("\\", "\\\\")
 
 
 def _menu_exec(exec_path: str, *words: str) -> str:
@@ -907,13 +910,31 @@ def _desktop_entry(app_id: str, name: str, exec_path: str, icon: str, summary: s
 
 
 def _find_exe(root: str, names: list[str]) -> str:
-    want = [n.lower().replace(" ", "") for n in names]
+    """The program of an unpacked Windows archive (R15.5): what its shortcut and its command link
+    start. Among its `.exe` files, never an uninstaller, an updater, a crash handler or a helper,
+    in this order, as :func:`_find_executable` ranks a name:
+
+    1. the one named as the app or its repository, compared without case or punctuation;
+    2. one whose name holds such a name, the nearest to it first (the fewest letters more:
+       `WinMergeU.exe` before `WinMerge32BitPluginProxy.exe`);
+    3. one whose name such a name holds;
+    4. then the one nearest the archive's top, then by alphabet.
+
+    Every name that held the app's counted alike, and the first the folder listed won: WinMerge's
+    archive was recorded with `WinMerge32BitPluginProxy.exe`, so Open started a helper (CR1, #1003)."""
+    want = [w for w in map(_squash, names) if w]
     exes = [os.path.join(d, f) for d, _, fs in os.walk(root) for f in fs if f.lower().endswith(".exe")
             and not re.search(r"unins|update|crash|helper", f, re.I)]
     if not exes:
         raise InstallError("couldn't find the program in the archive")
-    exes.sort(key=lambda p: (not any(w in os.path.basename(p).lower() for w in want), p.count(os.sep)))
-    return exes[0]
+
+    def rank(p: str) -> tuple:
+        n = _squash(os.path.splitext(os.path.basename(p))[0])
+        by_name = (0 if n in want else 1 if any(w in n for w in want)
+                   else 2 if len(n) > 2 and any(n in w for w in want) else 3)
+        more = min(len(n) - len(w) for w in want if w in n) if by_name == 1 else 0
+        return by_name, more, p.count(os.sep), p.lower()
+    return min(exes, key=rank)
 
 
 # what comes with a program and is never the program itself: Chromium's sandbox helper and crash
@@ -1138,6 +1159,70 @@ def command_link_refusal(name: str, link: str) -> str:
         if found and not (os.path.realpath(os.path.dirname(found)) == os.path.realpath(os.path.dirname(link))
                           and os.path.basename(found) == os.path.basename(link)):
             return f"{name} is already a command on this computer ({found})"
+    return ""
+
+
+# Windows' own, beside the names above (R15.6): the Command Prompt's built-in commands, for which it never runs a
+# file, the shells and the tools AppKata starts by name there, the ones that give or take rights, and the
+# device names, which no file can have. Compared without regard to case, as Windows reads a command.
+WINDOWS_RESERVED_COMMANDS = frozenset({
+    "assoc", "break", "call", "cd", "chdir", "cls", "color", "copy", "date", "del", "dir", "echo", "endlocal", "erase", "exit",
+    "for", "ftype", "goto", "if", "md", "mkdir", "mklink", "move", "path", "pause", "popd", "prompt", "pushd", "rd", "rem", "ren",
+    "rename", "rmdir", "set", "setlocal", "shift", "start", "time", "title", "type", "ver", "verify", "vol",
+    "cmd", "powershell", "pwsh", "explorer", "winget", "msiexec", "reg", "regedit", "schtasks", "where", "tar", "curl",
+    "wscript", "cscript", "rundll32", "regsvr32", "runas", "icacls", "takeown", "net", "sc",
+    "con", "prn", "aux", "nul", *(f"com{n}" for n in range(1, 10)), *(f"lpt{n}" for n in range(1, 10))})
+
+
+def command_link_refusal_windows(name: str, link: str, path: str | None = None, pathext: str | None = None,
+                                 isfile=os.path.isfile, samefile=os.path.samefile) -> str:
+    """Why AppKata makes no command link `<name>.cmd` at `link` on Windows (R15.6, R4.3.1.3), or "" when it
+    may, in :func:`command_link_refusal`'s words: the name is kept for the system's own commands
+    (:data:`RESERVED_COMMANDS`, :data:`WINDOWS_RESERVED_COMMANDS`), or a file in a folder of the PATH, or in
+    Windows' system folder, already answers to it with one of PATHEXT's endings (`git.exe`, `python3.bat`).
+    The file at `link` itself doesn't count. The owner's decision on #407 names no system, and its check was
+    Linux's alone: Windows wrote `<app>.cmd` for any name. The command links folder is last on the user's
+    PATH there, so such a link shadowed nothing, and it answered for a command that isn't installed (`git`,
+    `python3`) and for the reserved names (CR1, #687).
+
+    The PATH and PATHEXT are the ones Windows gives a program it starts for the user from now on, which
+    is where R15.6 says the command is found (windows.new_process_variable), and not this AppKata's own:
+    a start from a terminal whose PATH held more removed a working link, and the next start from the Start
+    menu wrote it again (PR #1085's review, P1-16).
+
+    The link's own file is told by what it is, not by how its path is spelled: a folder of the PATH that
+    names the command links folder another way (a junction or a `subst` drive to it, a short name) finds
+    the app's own `<name>.cmd`, which is the same file as the one at `link`, as Linux's check takes its
+    own link by where the folders lead. Compared as text alone, each start removed the link and the next
+    wrote it again (P1-3). A link that isn't written yet is the same file as nothing.
+
+    `path` and `pathext` are Windows' own, and `isfile` and `samefile` the disk's, unless a test gives its
+    own."""
+    import ntpath
+    if name.lower() in RESERVED_COMMANDS or name.lower() in WINDOWS_RESERVED_COMMANDS:
+        return f"{name} is a name kept for the system's own command"
+    from . import windows
+    folders = (windows.new_process_variable("Path") if path is None else path).split(";")
+    if path is None:
+        folders.append(windows.system_folder())
+    endings = [e for e in ((windows.new_process_variable("PATHEXT") if pathext is None else pathext) or ".COM;.EXE;.BAT;.CMD").split(";") if e]
+    at = ntpath.normcase(ntpath.normpath(link))
+
+    def the_link(found: str) -> bool:
+        if ntpath.normcase(ntpath.normpath(found)) == at:
+            return True
+        try:
+            return bool(samefile(found, link))
+        except OSError:             # nothing is at `link`, or one of the two can't be asked: not shown to be the link
+            return False
+    for folder in folders:
+        folder = folder.strip().strip('"')
+        if not folder:
+            continue
+        for ending in endings:
+            found = os.path.join(folder, name + ending)
+            if isfile(found) and not the_link(found):
+                return f"{name} is already a command on this computer ({found})"
     return ""
 
 
@@ -1636,11 +1721,23 @@ def _activate_windows(rec: dict, app: dict, portable: "Portable", target: str) -
         _remove_shortcut(x, target)
         rec["shortcuts"] = [y for y in rec["shortcuts"] if y is not x]
     shims = []
+    rec.pop("commandRefused", None)
     if portable.command_dir:
-        try:
-            shims.append(windows.write_shim(portable.command_folder, app_id, run))
-        except FileExistsError as e:
-            raise InstallError(str(e)) from None
+        # No command link for a name that is a command here already, or a reserved one, as on Linux (R4.3.1.3,
+        # R15.6; CR1, #687). A program whose path the Command Prompt's code page can't write, by its short names
+        # either, gets none as well. The record says why, and the app is installed either way, with its
+        # shortcut. Something of the user's at the link's place is an error.
+        if why := command_link_refusal_windows(app_id, os.path.join(portable.command_folder, app_id + ".cmd")):
+            rec["commandRefused"] = why
+            log.info("no command link for %s: %s", app_id, why)
+        else:
+            try:
+                shims.append(windows.write_shim(portable.command_folder, app_id, run))
+            except windows.NoCommandLink as e:
+                rec["commandRefused"] = str(e)
+                log.info("no command link for %s: %s", app_id, e)
+            except FileExistsError as e:
+                raise InstallError(str(e)) from None
     for old in rec.get("shims", []):
         if old not in shims:
             windows.remove_shim(old)
@@ -1687,7 +1784,16 @@ def _shortcut_path(rec: dict, name: str, app_id: str, scope: str, target: str, r
     folder (windows.shortcut_is_for), and AppKata writes only where nothing is or such a one is.
     The place its record names comes first, so an app keeps the name it was given, also once the
     other app of that name is gone: one that is there and starts `run`, as the record says, is
-    not written again, and so not read."""
+    not written again, and so not read.
+
+    For everyone, the shortcut the record names is kept whatever the app is called now, while it
+    is there and the app's own. The place was made from the name as it is at each update, and
+    the recorded one counted only as one of the two places that name gives: an app its project
+    renamed ("Tool" to "Tool Pro") had `Tool Pro.lnk` made and `Tool.lnk` deleted at its next
+    update, each with a prompt for administrator rights, for a program with the same file name,
+    where R15.4.2 has UAC at install and uninstall only (CR1, #811). It takes the new name when
+    the app is installed again. A shortcut of the user's own Start menu follows the name: making
+    and removing one there asks for nothing."""
     from . import windows
     try:        # the all-users Start menu is where Windows says it is, never where the environment does (CR1, #784)
         menu = windows.start_menu(scope)
@@ -1695,6 +1801,11 @@ def _shortcut_path(rec: dict, name: str, app_id: str, scope: str, target: str, r
         raise InstallError(f"couldn't add the Start-menu shortcut: {e}") from None
     places = [os.path.join(menu, windows.shortcut_name(n, scope) + ".lnk") for n in (name, f"{name} ({app_id})")]
     had = {x["path"]: x for x in rec.get("shortcuts", [])}
+    if scope == "everyone":
+        for lnk, x in had.items():
+            if (x.get("elevated") and lnk not in places and os.path.normcase(os.path.dirname(lnk)) == os.path.normcase(menu)
+                    and os.path.lexists(lnk) and (x.get("target") == run or windows.shortcut_is_for(lnk, target))):
+                return lnk
     for lnk in [p for p in places if p in had] + places:
         if not os.path.lexists(lnk) or (lnk in had and had[lnk].get("target") == run) or windows.shortcut_is_for(lnk, target):
             return lnk
@@ -1751,6 +1862,17 @@ def _run_installer(app: dict, file: str, sha256: str, kind: str, exe_kind: str, 
     open and read against it once more, until the installer exits (R15.7.5)."""
     from . import windows
     scope = portable.scope if portable.scope in windows.scopes(kind, exe_kind) else "me"
+    # An installer that was asked for Just me and installed for everyone decides for itself, whatever its kind
+    # offers: WinMerge's Inno Setup takes `/CURRENTUSER` and asks Windows for administrator rights all the same
+    # (its script allows no other scope). AppKata can't read that from the file, so it is learned from what the
+    # installer did and kept with the install: from then on the app is asked for everyone, which is started with
+    # administrator rights from AppKata's own copy (R15.7.5), and the dialog says so before it runs (CR1, #977).
+    # "From then on" (R15.7.2) outlives an uninstall, which deletes the install's record: what was learned is told
+    # here with the app too (`installerScope`, from the options AppKata keeps for the app; PR #1085's review, P1-8).
+    learned = prev.get("installerScope") == "everyone" or app.get("installerScope") == "everyone"
+    decides = learned and "everyone" in windows.scopes(kind, exe_kind)
+    if decides:
+        scope = "everyone"
     msi_log = os.path.join(tmpdir, "msi.log") if kind == "msi" else ""
     prog, args, elevate = windows.installer_command(kind, exe_kind, file, scope, msi_log)
     before = windows.uninstall_entries()
@@ -1782,13 +1904,21 @@ def _run_installer(app: dict, file: str, sha256: str, kind: str, exe_kind: str, 
         except OSError as e:
             log.warning("couldn't read msiexec's log %s: %s", msi_log, e)
         raise InstallError(f"the installer exited with code {code}")
-    entry = windows.changed_entry(before, windows.uninstall_entries(), [app["name"], app.get("repo", "").rsplit("/", 1)[-1]],
-                                  prev.get("entry"))
+    after = windows.uninstall_entries()
+    entry = windows.changed_entry(before, after, [app["name"], app.get("repo", "").rsplit("/", 1)[-1]], prev.get("entry"))
+    # Whether this run made or changed that entry (new, or with a new version): only then does the entry say what
+    # this installer did. One that was there untouched is the app's by its name or its record alone, and an all-users
+    # one of those made AppKata say the installer "installs for no single account" and ask for administrator rights
+    # at every later install, of an installer that did as it was asked (PR #1085's review, P1-17).
+    at = next((k for k, e in after.items() if e is entry), "")
+    wrote = bool(at) and (at not in before or before[at].get("DisplayVersion") != entry.get("DisplayVersion"))
     entry = entry or prev.get("entry")
     rec = {"installer": exe_kind if kind == "exe" else "msi", "entry": entry, "restart": meaning == "restart"}
     if entry:
         rec["scope"] = "everyone" if entry["hive"] == "HKLM" else "me"
         rec["reported"] = str(entry.get("DisplayVersion") or "")
+        if decides or (wrote and scope == "me" and rec["scope"] == "everyone" and "everyone" in windows.scopes(kind, exe_kind)):
+            rec["installerScope"] = "everyone"
     else:
         log.warning("%s can't be uninstalled here: no Uninstall entry found (uninstall it from Windows Settings → Apps)", app["name"])
     return rec
@@ -1927,7 +2057,25 @@ def own_setup_arguments(args: str) -> str:
 # is whole and its downloaded setup still waits for Restart AppKata (CR1, #671).
 SETUP_STOPPED = {
     "other-account": "Update not installed: open in another account. Quit it there, then Restart to try again",
+    "failed": "Update not installed: setup failed. Restart to try again",
 }
+# The reasons of a setup that stopped after it had closed AppKata (Restart Manager's pass comes before the first
+# file): the AppKata that waited for it is gone, so the start that brings such a reason is the one that opens
+# AppKata again, and says it, where every other reason's start opens nothing (app.one_at_a_time). The setup
+# started AppKata again only from [Run], which runs only when it installed: one that failed after the pass (a file
+# it can't replace, a full disk) left AppKata closed with nothing said (CR1, #869).
+SETUP_CLOSED_APPKATA = frozenset({"failed"})
+
+
+def _note_msvcrt(rec: dict) -> None:
+    """Record with the install whether the app placed needs the Visual C++ run-time (R15.18.1), and the
+    oldest one that serves it, which the installed one is compared with (R15.18.2; CR1, #650)."""
+    from . import windows
+    needed = windows.msvcrt_needed(rec["current"]["path"])
+    rec["msvcrt"] = bool(needed)
+    rec.pop("msvcrtNeeds", None)
+    if needed:
+        rec["msvcrtNeeds"] = needed
 
 
 def _elevated_refusal(code: int) -> None:
@@ -2033,10 +2181,8 @@ def _check_before_placing(prev: dict, app: dict, portable: "Portable", app_id: s
     if OS == "windows":
         from . import windows
         shim = os.path.join(portable.command_folder, app_id + ".cmd") if portable.command_dir else ""
-        if shim and os.path.exists(shim):
-            with open(shim, encoding="utf-8", errors="replace") as f:
-                if not f.read().startswith(windows.SHIM_MARK):
-                    raise InstallError(windows.in_the_way(shim))
+        if shim and os.path.exists(shim) and not windows.is_shim(shim):
+            raise InstallError(windows.in_the_way(shim))
         return
     tool_maybe = bool(app.get("menuFromDefault")) and OS == "linux" and kind in ("appimage", "tarball")
     if portable.app_menu and not prev.get("selfInstalled") and not tool_maybe:
@@ -2280,7 +2426,7 @@ def install(db: DB, app: dict, asset: Asset, kind: str, assets: list[Asset], pro
             if OS == "windows" and portable.motw:
                 windows.mark_tree(rec["current"]["path"], asset.url)
             if OS == "windows":
-                rec["msvcrt"] = windows.needs_msvcrt(rec["current"]["path"])
+                _note_msvcrt(rec)
             portable = _apply_kind(rec, app, portable, kind, target, prev)
             _activate(rec, app, replace(portable, stable_name=False, keep=0), target)
         elif portable_kind:
@@ -2304,7 +2450,7 @@ def install(db: DB, app: dict, asset: Asset, kind: str, assets: list[Asset], pro
             if OS == "windows" and portable.motw:
                 windows.mark_tree(rec["current"]["path"], asset.url)
             if OS == "windows":           # R15.18
-                rec["msvcrt"] = windows.needs_msvcrt(rec["current"]["path"])
+                _note_msvcrt(rec)
             portable = _apply_kind(rec, app, portable, kind, target, prev)
             _activate(rec, app, portable, target)
             # This very version's earlier copy, where it is at another place than the new one (the
@@ -2855,8 +3001,11 @@ def refresh_command_link(db: DB, app: dict, portable: "Portable") -> bool:
     one not up to date, so a link came back, or went from ahead of a newly installed command, only
     at the app's next update (#689's review, P1-1). `portable` is the app's options (the link's folder is
     the one its record names, else theirs); its record's own options say whether it has a command.
-    Returns whether the record changed; it is stored then."""
-    if OS != "linux":
+    Returns whether the record changed; it is stored then.
+
+    On Windows the link is a `.cmd` (R15.6): one whose name has become a command, or is reserved, is
+    removed, and one that wasn't made for its name is written once the name is free (CR1, #687)."""
+    if OS not in ("linux", "windows"):
         return False
     with _ACTIVATE_LOCK:
         row = db.one("SELECT record FROM installs WHERE url=?", (app["url"],))
@@ -2867,6 +3016,30 @@ def refresh_command_link(db: DB, app: dict, portable: "Portable") -> bool:
         if not p.command_dir:
             return False
         before = json.dumps(rec, sort_keys=True)
+        if OS == "windows":
+            from . import windows
+            app_id = app_id_of(rec, app)
+            link = os.path.join(p.command_folder, app_id + ".cmd")
+            shims = list(rec.get("shims", []))
+            if why := command_link_refusal_windows(app_id, link):
+                if link in shims:
+                    windows.remove_shim(link)       # (only while it is one AppKata wrote)
+                    shims.remove(link)
+                rec["commandRefused"] = why
+            elif link not in shims and rec.get("commandRefused"):
+                try:
+                    shims.append(windows.write_shim(p.command_folder, app_id, rec["exec"]))
+                    rec.pop("commandRefused", None)
+                except windows.NoCommandLink as e:
+                    rec["commandRefused"] = str(e)
+                except FileExistsError as e:        # the user's file is there now: left, and said
+                    rec["commandRefused"] = str(e)
+            rec["shims"] = shims
+            if json.dumps(rec, sort_keys=True) == before:
+                return False
+            db.x("UPDATE installs SET record=? WHERE url=?", (json.dumps(rec), app["url"]))
+            log.info("command link %s: %s", link, rec.get("commandRefused") or "made")
+            return True
         app_id, own = app_id_of(rec, app), (p.root, os.path.dirname(rec["target"]))
         link = os.path.join(p.command_folder, app_id)
         links = list(rec.get("links", []))
@@ -3070,12 +3243,22 @@ def launch(db: DB, url: str, on_failed=None, grace: float = applog.GRACE):
     if OS == "windows":
         return _launch_windows(row["name"], rec)
     if rec.get("exec"):
-        logfile, out = applog.open_app_log(app_id_of(rec, {"name": row["name"]}), row["name"])
+        app_id, marked = app_id_of(rec, {"name": row["name"]}), bool(rec.get("launcher"))
+        try:
+            logfile, out = applog.open_app_log(app_id, row["name"])
+        except OSError as e:
+            # The app's log can't be had (the log folder is one this account can't write, or a file is in its way): the
+            # app is started all the same, its output discarded, and the App log says why (R14.2.1). Since a start goes
+            # on without a log folder it can't write (R14.4; CR1, #886), this is reachable, and the error left Open's
+            # slot: the app didn't start and nothing was said (PR #1085's review, P1-5). With no file to find the
+            # launcher's mark in, a launch that fails is told by its time alone.
+            log.warning("%s's output isn't kept: %s (%s)", row["name"], e.strerror or e, applog.app_log_path(app_id))
+            logfile, out, marked = os.devnull, open(os.devnull, "ab"), False
         with out:
             since = out.tell()
             p = subprocess.Popen([rec["exec"]], start_new_session=True, stdin=subprocess.DEVNULL,
                                  stdout=out, stderr=subprocess.STDOUT, env=child_env())
-        return applog.watch(p, row["name"], logfile, on_failed, grace, since=since, launcher=bool(rec.get("launcher")))
+        return applog.watch(p, row["name"], logfile, on_failed, grace, since=since, launcher=marked)
     elif rec.get("flatpak"):
         subprocess.Popen(["flatpak", "run", rec["flatpak"]], start_new_session=True, env=child_env())
     elif rec.get("package"):

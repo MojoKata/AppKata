@@ -379,12 +379,15 @@ Dialog {
                     }
                 }
                 Text { visible: root.scopes.length <= 1; anchors.verticalCenter: parent.verticalCenter; color: Theme.muted; font.pixelSize: 13
-                       text: root.scopes.length === 1 ? "Just me: this installer installs only for you" : "This installer decides who it's for" }
+                       text: root.scopes.length === 1 ? (root.scopes[0] === "everyone" ? "Everyone: this installer installs for everyone"
+                                                                                        : "Just me: this installer installs only for you")
+                                                      : "This installer decides who it's for" }
             }
             Text { width: parent.width; wrapMode: Text.WordWrap; color: Theme.muted; font.pixelSize: 12
-                   text: root.scope === "everyone" && root.scopes.length > 1
+                   text: (root.scopes.length === 1 ? root.scopes[0] === "everyone" : root.scope === "everyone" && root.scopes.length > 1)
                          ? "Every account on this computer can use it. Windows asks for administrator rights" + (root.portableChoice ? " once, for the Start-menu shortcut." : " when it installs.")
-                         : "Only you can use it. No administrator rights are needed." }
+                         : "Only you can use it. No administrator rights are needed."
+                           + (root.portableChoice || root.scopes.length <= 1 ? "" : " An installer that installs only for everyone still asks for them.") }
         }
     }
     Rectangle {     // Mark of the Web, in Install options (R15.11.1)
@@ -446,7 +449,7 @@ Dialog {
                                                      exeKind: c.kind === "exe" ? (c.category === "unknown" ? root.exeAs : c.exeKind) : "",
                                                      appMenu: root.appMenu, commandLink: root.commandLink, stableName: root.stableName,
                                                      autoUpdate: root.autoUpdate,
-                                                     scope: root.win ? (root.scopes.length > 1 ? root.scope : root.scopes.length === 1 ? "me" : root.scope) : undefined,
+                                                     scope: root.win ? (root.scopes.length > 1 ? root.scope : root.scopes.length === 1 ? root.scopes[0] : root.scope) : undefined,
                                                      motw: root.win ? root.motw : undefined,
                                                      sandbox: root.sandboxTouched ? (root.sandboxTpl === "off" ? { template: "off" } : { template: root.sandboxTpl, overrides: {} }) : undefined,
                                                      cliKind: root.sbx ? root.appKindChoice : undefined,

@@ -1338,7 +1338,9 @@
     977,
     998,
     1001,
-    1003
+    1003,
+    1076,
+    1086
    ],
    "files": [
     "docs/build.md",
@@ -1363,7 +1365,15 @@
     "tests/skips/windows.txt",
     "docs/testing.md",
     "tests/test_trust.py",
-    "scripts/test-windows-vm.sh"
+    "scripts/test-windows-vm.sh",
+    "docs/requirements/R14-app-log.md",
+    "src/appkata/qml/ConfirmDialog.qml",
+    "src/appkata_core/catalog.py",
+    "src/appkata/qml/InstallDialog.qml",
+    "scripts/demo_data.py",
+    "src/appkata_core/selfinstall.py",
+    "scripts/build-appimage.sh",
+    "tests/test_launch.py"
    ],
    "oversize": "Its last finding, #947 (the command-link tests' PATH entry on the VM), is in the same tests as its own command-link findings; a unit of one would change the same file."
   },
@@ -14416,7 +14426,8 @@
    "files": [
     "src/appkata_core/applog.py",
     "src/appkata/app.py",
-    "tests/test_core.py"
+    "tests/test_core.py",
+    "docs/requirements/R14-app-log.md"
    ],
    "size": "small",
    "proof": "A VM run: a Logs folder owned by Administrators; AppKata starts and says it can't write its log",
@@ -16041,6 +16052,35 @@
    "size": "small",
    "proof": "The finding's own test",
    "note": "Found by #1018's round 2 (Dec 28)."
+  },
+  {
+   "finding": 1076,
+   "readiness": "ready",
+   "files": [
+    "scripts/demo_data.py",
+    "tests/test_trust.py"
+   ],
+   "related": [
+    892
+   ],
+   "size": "small",
+   "proof": "The demo's build under the check #892 made: no gpg-agent of its home (gnupg-mara) is left when the build returns",
+   "note": "Found by #1057's tier 1 fix round (Dec 30); Low. #892's fix in this unit (d235d0c) made scripts/demo_data.py's build end the agent of the key it makes, which is this finding's remedy, so it is closed where that change is. Of the two tests that build the demo, tests/test_trust.py's is held to #892's fixture; tests/test_demo_remake.py's is U47's and U21's file."
+  },
+  {
+   "finding": 1086,
+   "readiness": "ready",
+   "files": [
+    "src/appkata_core/selfinstall.py",
+    "scripts/build-appimage.sh",
+    "tests/test_selfinstall.py"
+   ],
+   "related": [
+    376
+   ],
+   "size": "small",
+   "proof": "tests/test_selfinstall.py: of every desktop entry AppKata writes or ships, each one that handles appkata:// links puts `--` before its field code",
+   "note": "Found by U14's own build (#1085, Dec 31), after #376's fix; Low. The remedy's first form: the handler stays the entry desktop.register_scheme writes, and AppKata's menu entry names no MimeType=. The entry inside the AppImage (scripts/build-appimage.sh) had the same line and the same Exec=, and is the same case."
   }
  ],
  "shared_files": [

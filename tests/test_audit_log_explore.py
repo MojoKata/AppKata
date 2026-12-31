@@ -220,8 +220,169 @@ def test_autostart_and_links(tmp_path, monkeypatch):
     desktop.set_autostart(False)
     assert not os.path.exists(p)
     assert desktop.register_scheme(True) and "x-scheme-handler/appkata" in open(desktop.scheme_entry_path()).read()
+    assert open(desktop.scheme_entry_path()).read().split("Exec=")[1].split("\n")[0].endswith(" -- %u")    # (CR1, #376; P1-1, below)
     assert desktop.parse_link("appkata://add/https%3A%2F%2Fgithub.com%2Flocalsend%2Flocalsend") == "https://github.com/localsend/localsend"
     assert desktop.parse_link("https://x") == ""
+    # CR1, #686: both entries wrote Exec= quoted as a shell quotes, which is not how an entry is read. From a folder
+    # with a space, a % and a backslash in its name, each is what every entry AppKata writes has (install.desktop_exec,
+    # in the form of AppKata's own menu entry, #689), and GLib, where this Python has it, starts the same program.
+    from appkata_core import install
+    odd = str(tmp_path / "100% apps" / "back\\slash" / "App Kata.AppImage")
+    monkeypatch.setattr(desktop, "launch_command", lambda: [odd])
+    for path, words, field, write in ((p, ("--tray",), "%U", lambda: desktop.set_autostart(True)),
+                                      (desktop.scheme_entry_path(), ("--",), "%u", lambda: desktop.register_scheme(True))):
+        write()
+        (line,) = [x for x in open(path, encoding="utf-8").read().split("\n") if x.startswith("Exec=")]
+        assert line == "Exec=" + install.desktop_exec(odd, *words, sh_exec=True, field=field)
+        assert line == 'Exec=/bin/sh -c "exec \\\\"\\\\$0\\\\" \\\\"\\\\$@\\\\"" "' + odd.replace("\\", "\\\\\\\\").replace("%", "%%") + '" ' + words[0] + " " + field
+        try:
+            import gi
+            gi.require_version("Gio", "2.0")
+            from gi.repository import Gio, GLib
+        except (ImportError, ValueError):
+            continue
+        entry = Gio.DesktopAppInfo.new_from_filename(path)
+        assert entry is not None and entry.get_executable() == "/bin/sh"
+        assert GLib.shell_parse_argv(entry.get_commandline().replace("%%", "%"))[1][3] == odd
+    monkeypatch.setattr(desktop, "launch_command", lambda: ['/opt/a"b/AppKata.AppImage'])        # a path no entry can hold
+    for write in (lambda: desktop.set_autostart(True), lambda: desktop.register_scheme(True)):
+        before = (open(p, "rb").read(), open(desktop.scheme_entry_path(), "rb").read())
+        with pytest.raises(OSError, match="a menu entry can't start"):
+            write()
+        assert (open(p, "rb").read(), open(desktop.scheme_entry_path(), "rb").read()) == before
+    with pytest.raises(ValueError, match="no field code"):
+        install.desktop_exec("/opt/AppKata.AppImage", "--", field="%F")
+
+
+# PR #1085's review, P1-1. #376 gave the handler's entry its `--`, after which goes exactly one argument, the link
+# (app.arguments), and wrote the entry with the ending every entry AppKata writes has: `%U`, a list. A launch that
+# hands the handler two links then started one AppKata with both, which refused them: both links lost, nothing said.
+# How it slipped past: the entry was tested for its `--` and never started with more than one link. The class is an
+# entry whose field code promises more than its program takes. So the entry says `%u`, one link for each start, and
+# GLib itself is asked what it starts for two, where a system python3 has it (tier 1's container does).
+@pytest.mark.skipif(os.name == "nt", reason="Linux desktop files; Windows: tests/test_windows.py")
+def test_a_launch_with_two_links_starts_the_handler_once_for_each_with_its_one_link(tmp_path, monkeypatch):
+    import shutil
+    import subprocess
+    import time
+    from appkata import app
+    from appkata_core import desktop
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "cfg"))
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "data"))
+    monkeypatch.setenv("PATH", "/usr/bin:/bin")                     # (an xdg-mime that is there writes in the folders above)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    seen, stand_in = tmp_path / "seen", tmp_path / "an AppKata"
+    seen.mkdir()
+    stand_in.write_text(f'#!/bin/sh\nprintf "%s|" "$@" > "{seen}/$$.part" && mv "{seen}/$$.part" "{seen}/$$"\n')   # its arguments, one file a start
+    stand_in.chmod(0o755)
+    monkeypatch.setattr(desktop, "launch_command", lambda: [str(stand_in)])
+    assert desktop.register_scheme(True)
+    (line,) = [x for x in open(desktop.scheme_entry_path(), encoding="utf-8").read().split("\n") if x.startswith("Exec=")]
+    assert line.endswith(" -- %u") and "%U" not in line
+    links = ["appkata://add/https%3A%2F%2Fexample.org%2Fa", "appkata://add/https%3A%2F%2Fexample.org%2Fb"]
+    for link in links:                                              # what each start is given is what AppKata takes: one link
+        assert app.arguments(["--", link])[0].link == link
+    with pytest.raises(SystemExit):
+        app.arguments(["--", *links])                               # ...and both in one start is what it refuses
+    py = shutil.which("python3", path="/usr/bin:/bin")
+    if not py or subprocess.run([py, "-c", "import gi"], capture_output=True).returncode:
+        pytest.skip("no system python3 with python3-gi to ask GLib")
+    code = ("import sys, gi\ngi.require_version('Gio', '2.0')\nfrom gi.repository import Gio\n"
+            "entry = Gio.DesktopAppInfo.new_from_filename(sys.argv[1])\n"
+            "sys.exit(0 if entry.launch_uris(sys.argv[2:], None) else 3)\n")
+    ran = subprocess.run([py, "-c", code, desktop.scheme_entry_path(), *links], capture_output=True, text=True, timeout=120)
+    assert ran.returncode == 0, ran.stderr
+    deadline, got = time.monotonic() + 120, []
+    while len(got) < 2 and time.monotonic() < deadline:             # the starts are GLib's own processes: waited for by what they write
+        got = sorted(f.read_text() for f in seen.iterdir() if f.name.isdigit())
+        time.sleep(0.05)
+    assert got == [f"--|{link}|" for link in links], f"waited for two starts of the handler, each with one link: {got}"
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Linux desktop files; Windows: tests/test_windows.py")
+@pytest.mark.parametrize("entry", ["start at login", "the appkata:// handler"])
+def test_a_write_of_a_desktop_entry_that_fails_part_way_leaves_the_entry_that_was_there(entry, tmp_path, monkeypatch):
+    # CR1, #723 (the owner's decision of 2026-12-22, A): R2.11.3.1 says each file Install writes is written whole, and
+    # Install points these two entries at the stable link (its step 3). Both were opened for writing in place: with
+    # the disk full, the entry that was there was left empty or cut short. How it slipped past: #689's tests of a
+    # write that fails covered the three files its sentence names. The class is a file rewritten in place, so each
+    # entry is written beside its place and renamed over it, and held here as those are: no file can grow past 64
+    # bytes in the process that writes.
+    import resource
+    import signal
+    import subprocess
+    import sys
+    from appkata_core import desktop
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "cfg"))
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "data"))
+    monkeypatch.setenv("PATH", str(tmp_path / "no tools"))            # (no xdg-mime or update-desktop-database of the tester's)
+    call, path = {"start at login": ("desktop.set_autostart(True)", desktop.autostart_path()),
+                  "the appkata:// handler": ("desktop.register_scheme(True)", desktop.scheme_entry_path())}[entry]
+    desktop.set_autostart(True) if entry == "start at login" else desktop.register_scheme(True)
+    was = open(path, "rb").read()
+    assert len(was) > 64 and os.listdir(os.path.dirname(path)) == [os.path.basename(path)]
+    code = (f"import errno, sys\nfrom appkata_core import desktop\ntry:\n    {call}\n"
+            "except OSError as e:\n    sys.exit(0 if e.errno == errno.EFBIG else 4)\nsys.exit(5)\n")
+
+    def limit():
+        signal.signal(signal.SIGXFSZ, signal.SIG_IGN)
+        resource.setrlimit(resource.RLIMIT_FSIZE, (64, 64))
+    ran = subprocess.run([sys.executable, "-B", "-c", code], env={**os.environ, "PYTHONPATH": os.pathsep.join(sys.path)},
+                         preexec_fn=limit, capture_output=True, text=True, timeout=120)
+    assert ran.returncode == 0, ran.stderr
+    assert open(path, "rb").read() == was and os.listdir(os.path.dirname(path)) == [os.path.basename(path)]
+    assert "written whole beside its place and renamed over it" in " ".join(reqdocs.item("R2.11.3.1").split())
+
+
+# CR1, #376: the appkata:// handler was registered as `"appkata.exe" "%1"`, and Windows' shell writes a clicked
+# link into that command as the program it was clicked in hands it over. A link with a `"` in it ended its own
+# argument, and what followed was read as options: AppKata's own (`--data-dir` on a share, `--tour`,
+# `--install-self`), and every one AppKata doesn't know was handed to Qt, whose `-platformpluginpath` loads
+# libraries from the folder it names. How it slipped past: every test of the arguments wrote a command line a
+# person types. The class is text of someone else's in a command line. So the command is registered with `--`
+# before the link, on every system, exactly one argument is taken after it, and Qt is given nothing with a link.
+@pytest.mark.parametrize("more", [["-platformpluginpath", "\\\\host\\share"], ["--data-dir", "\\\\host\\share"], ["--tour", "C:\\x"],
+                                  ["--install-self"], ["-platformpluginpath=\\\\host\\share"], ["appkata://add/y"], ["--"]])
+def test_after_the_two_dashes_goes_exactly_one_argument_the_link_and_anything_more_starts_nothing(more, capsys):
+    from appkata import app
+    with pytest.raises(SystemExit) as e:
+        app.arguments(["--", "appkata://add/x", *more])
+    assert e.value.code == 2 and "after -- goes exactly one argument, the link" in capsys.readouterr().err
+    with pytest.raises(SystemExit):
+        app.arguments(["--tray", "--"])                                 # ...and none is no link either
+    if os.name != "nt":                                                 # (on Windows main() first takes the console)
+        with pytest.raises(SystemExit):
+            app.main(["--", "appkata://add/x", *more])                  # main() reads them so, before anything else
+
+
+def test_with_a_link_qt_is_given_nothing_from_the_command_line_and_the_registered_command_has_the_two_dashes(tmp_path, monkeypatch):
+    import sys
+    import types
+    from appkata import app
+    from appkata_core import desktop
+    a, qt_args = app.arguments(["--", "appkata://add/https%3A%2F%2Fexample.org%2Fa"])
+    assert (a.link, a.data_dir, a.tour, a.install_self, qt_args) == ("appkata://add/https%3A%2F%2Fexample.org%2Fa", None, None, False, [])
+    a, qt_args = app.arguments(["--", "--install-self"])                # what follows `--` is the link, whatever it looks like
+    assert (a.link, a.install_self, qt_args) == ("--install-self", False, []) and desktop.parse_link(a.link) == ""
+    # a link typed without the dashes: AppKata's own options beside it are read, Qt's are left out, each form of them
+    for argv in (["appkata://add/x", "-platformpluginpath", "/tmp/x", "-reverse"], ["-platformpluginpath=/tmp/x", "appkata://add/x"],
+                 ["--platformpluginpath", "/tmp/x", "--tray", "appkata://add/x", "-unknown"]):
+        a, qt_args = app.arguments(argv)
+        assert (a.link, qt_args) == ("appkata://add/x", []), argv
+    assert app.arguments(["-platform", "offscreen", "--tray"])[1] == ["-platform", "offscreen"]      # with no link, Qt's are Qt's
+    # what is registered: Windows' command, and (below, in test_autostart_and_links) Linux's entry
+    said = []
+    monkeypatch.setattr(desktop, "OS", "windows")
+    monkeypatch.setattr(desktop, "launch_command", lambda: ["C:\\Program Files\\AppKata\\appkata.exe"])
+    monkeypatch.setitem(sys.modules, "appkata_core.windows", types.SimpleNamespace(scheme_set=said.append))
+    import appkata_core
+    monkeypatch.setattr(appkata_core, "windows", sys.modules["appkata_core.windows"], raising=False)
+    assert desktop.register_scheme(True) and said == ['"C:\\Program Files\\AppKata\\appkata.exe" -- "%1"']
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    with open(os.path.join(root, "packaging", "windows", "appkata.iss"), encoding="utf-8") as f:
+        assert 'ValueData: """{app}\\appkata.exe"" -- ""%1"""' in f.read()
+    import reqdocs
+    assert '`"…\\appkata.exe" -- "%1"`' in reqdocs.item("R15.14") and "exactly one argument after `--`" in " ".join(reqdocs.item("R15.14").split())
 
 
 def test_export_import_roundtrip(tmp_path, monkeypatch, tmp_path_factory, request):

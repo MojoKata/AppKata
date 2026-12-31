@@ -130,7 +130,6 @@ class TwoFileHandler(logging.Handler):
     def __init__(self, folder: str, limit: int = LIMIT):
         super().__init__()
         self.folder, self.limit = folder, limit
-        private_dir(folder)                    # the log names the user's Sources, paths and commands (CR1 #434)
         self.path = os.path.join(folder, CURRENT)
         self.prev = os.path.join(folder, PREVIOUS)
         self._lock = threading.Lock()
@@ -138,9 +137,22 @@ class TwoFileHandler(logging.Handler):
         self._lost = 0                         # ...and how many more there were than KEPT
         self._timer: threading.Timer | None = None
         self._tries = 0                        # the timer's tries in a row that the file refused
-        if os.path.exists(self.prev):
-            private_file(self.prev)
-        private_file(self.path)                # made here, the user's alone, and opened by each line
+        # A log that can't be written is no reason not to start (R14.4): the folder is one another account made (an
+        # AppKata run with administrator rights left `Logs` to Administrators alone), can't be made, or isn't the
+        # user's to narrow. Making it raised from here, through setup() and out of main(): AppKata didn't start,
+        # with "Unhandled exception in script" (CR1, #886). The start goes on, each line is lost as any line the
+        # file refuses is, and `unwritable` says why, for the start to tell (`unwritable()`).
+        self.unwritable = ""
+        try:
+            private_dir(folder)                # the log names the user's Sources, paths and commands (CR1 #434)
+            if os.path.exists(self.prev):
+                private_file(self.prev)
+            private_file(self.path)            # made here, the user's alone, and opened by each line
+            with open(self.path, "ab"):        # ...as this asks, for a start to know of a log it can't write
+                pass
+        except OSError as e:
+            if not _held(e, self.path):        # (another program's hold is no fault of the log's: its lines are kept)
+                self.unwritable = f"{e.strerror or e} ({folder})"
 
     def _size(self) -> int:
         try:
@@ -328,7 +340,15 @@ def setup() -> TwoFileHandler:
     root = logging.getLogger()
     root.addHandler(_handler)
     root.setLevel(LEVELS[INFO])
+    if _handler.unwritable and sys.stderr is not None:      # (a windowed start has none: its window says it, app.main)
+        print(f"App log not written: {_handler.unwritable}", file=sys.stderr)
     return _handler
+
+
+def unwritable() -> str:
+    """Why this process's App log can't be written, as its setup found it, or "": the start says it, once, where
+    the user sees it (R14.4), since the log can't."""
+    return _handler.unwritable if _handler else ""
 
 
 def started() -> None:

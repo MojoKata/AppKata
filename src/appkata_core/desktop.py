@@ -6,7 +6,6 @@ from __future__ import annotations
 import logging
 import os
 import re
-import shlex
 import shutil
 import subprocess
 import sys
@@ -42,6 +41,33 @@ def _win_command(extra: list[str]) -> str:
     return subprocess.list2cmdline(launch_command() + extra)
 
 
+def _entry_exec(*words: str, field: str = "%U") -> str:
+    """`Exec=` of a desktop entry that starts AppKata itself with `words`, written as every entry AppKata
+    writes is (install.desktop_exec), in the form its own menu entry has: `/bin/sh -c 'exec "$0" "$@"'
+    "<AppKata>" <words> %U`, or with `field` in the place of `%U`. Both entries here quoted their command as a shell does (`shlex.quote`), which
+    is not how an entry is read: single quotes for a path with a space, and a `%` or a backslash as it
+    is, so from a folder named `100% apps` neither started ("not found in $PATH"), and with a backslash
+    GLib loaded neither (CR1, #686; #689's review, pass 5). GLib refuses a `%` in the entry's own program
+    whatever is written, so the program is `/bin/sh` and AppKata its argument. A path no entry can hold
+    (a quote, a line break, a byte that isn't UTF-8) is an OSError, and nothing is written."""
+    from .install import desktop_exec
+    cmd = launch_command()
+    try:
+        return desktop_exec(cmd[0], *cmd[1:], *words, sh_exec=True, field=field)
+    except ValueError as e:
+        raise OSError(str(e)) from None
+
+
+def _write_entry(path: str, text: str) -> None:
+    """A desktop entry written whole: beside its place, then renamed over it (install._write_whole), as
+    R2.11.3.1 says of every file Install writes. Both entries here were opened for writing in place, so a
+    write that failed (a full disk, a quota) left the entry that was there empty or cut short: start at
+    login, or appkata:// links, lost with no error naming them (CR1, #723)."""
+    from .install import _write_whole
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    _write_whole(path, text.encode("utf-8"), 0o644)
+
+
 def _config(*parts: str) -> str:
     return os.path.join(os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config"), *parts)
 
@@ -60,7 +86,7 @@ def autostart_on() -> bool:
     """Whether AppKata really starts at login (Task Manager can turn it off on Windows)."""
     if OS == "windows":
         from . import windows
-        return bool(windows.autostart_get())
+        return windows.autostart_on()
     return os.path.exists(autostart_path())
 
 
@@ -77,11 +103,8 @@ def set_autostart(on: bool) -> str:
         if os.path.exists(p):
             os.remove(p)
         return p
-    os.makedirs(os.path.dirname(p), exist_ok=True)
-    cmd = " ".join(shlex.quote(c) for c in launch_command() + ["--tray"])
-    with open(p, "w") as f:
-        f.write("[Desktop Entry]\nType=Application\nName=AppKata\nComment=Checks for app updates\n"
-                f"Exec={cmd}\nIcon=appkata\nX-GNOME-Autostart-enabled=true\nNoDisplay=true\n")
+    _write_entry(p, "[Desktop Entry]\nType=Application\nName=AppKata\nComment=Checks for app updates\n"
+                    f"Exec={_entry_exec('--tray')}\nIcon=appkata\nX-GNOME-Autostart-enabled=true\nNoDisplay=true\n")
     return p
 
 
@@ -91,16 +114,25 @@ def scheme_entry_path() -> str:
 
 def scheme_registered() -> bool:
     if OS == "windows":
-        from . import windows
-        return bool(windows.scheme_get())
+        return bool(scheme_state())
     return os.path.exists(scheme_entry_path())
+
+
+def scheme_state() -> str:
+    """Whose appkata:// handler is registered: "" for none, "me" for the user's own, and on Windows
+    "everyone" where the only one is all users', as an Everyone setup registers it, which Settings
+    shows as on and can't turn off (windows.scheme_state; R15.14; CR1, #374)."""
+    if OS == "windows":
+        from . import windows
+        return windows.scheme_state(windows.scheme_get(), windows.scheme_get(everyone=True))
+    return "me" if os.path.exists(scheme_entry_path()) else ""
 
 
 def register_scheme(on: bool) -> bool:
     """appkata://add/<url> opens Add source (R11.3). Returns whether it's registered."""
     if OS == "windows":
         from . import windows
-        windows.scheme_set(_win_command([]) + ' "%1"' if on else "")
+        windows.scheme_set(_win_command(["--"]) + ' "%1"' if on else "")      # exactly one argument after `--`, the link (app.arguments; CR1, #376)
         return on
     if OS != "linux":
         return False
@@ -109,11 +141,11 @@ def register_scheme(on: bool) -> bool:
         if os.path.exists(p):
             os.remove(p)
         return False
-    os.makedirs(os.path.dirname(p), exist_ok=True)
-    cmd = " ".join(shlex.quote(c) for c in launch_command())
-    with open(p, "w") as f:
-        f.write("[Desktop Entry]\nType=Application\nName=AppKata\nExec=" + cmd + " %u\nIcon=appkata\n"
-                "NoDisplay=true\nMimeType=x-scheme-handler/appkata;\n")
+    # exactly one argument after `--`, the link (app.arguments; CR1, #376). `%u` is the field code that promises it:
+    # a launch with several links starts this entry once for each. With `%U`, every entry's ending until then, one
+    # start got them all, which app.arguments refuses: each link was lost, with nothing said (PR #1085's review, P1-1)
+    _write_entry(p, "[Desktop Entry]\nType=Application\nName=AppKata\nExec=" + _entry_exec("--", field="%u") + "\nIcon=appkata\n"
+                    "NoDisplay=true\nMimeType=x-scheme-handler/appkata;\n")
     if shutil.which("xdg-mime"):
         subprocess.run(["xdg-mime", "default", os.path.basename(p), "x-scheme-handler/appkata"], capture_output=True)
     if shutil.which("update-desktop-database"):

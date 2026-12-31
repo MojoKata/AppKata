@@ -61,10 +61,10 @@ Rectangle {
             }
         }
         Pill {      // the Visual C++ run-time (R15.18.2)
-            visible: !!root.app.msvcrt && !root.busy; text: "MSVCRT"; tip: "Microsoft Visual C++ Run-time" + (root.app.msvcrtMissing ? ": not installed" : "")
+            visible: !!root.app.msvcrt && !root.busy; text: "MSVCRT"; tip: "Microsoft Visual C++ Run-time" + (root.app.msvcrtOlder ? ": older than this app needs" : root.app.msvcrtMissing ? ": not installed" : "")
             icon: root.app.msvcrtMissing ? "warn" : ""; u: 0.9; anchors.verticalCenter: parent.verticalCenter
             color: root.app.msvcrtMissing ? Theme.warnSoft : Theme.track; fg: root.app.msvcrtMissing ? Theme.warn : Theme.muted
-            onClicked: if (root.app.msvcrtMissing) backend.msvcrtNeeded({ url: root.app.url, name: root.app.name })
+            onClicked: if (root.app.msvcrtMissing) backend.msvcrtNeeded({ url: root.app.url, name: root.app.name, older: !!root.app.msvcrtOlder })
         }
         Pill {      // a trusted reviewer avoids the installed version (R10.6.5)
             visible: !!root.app.installedVetoed && !root.busy; text: "Avoid this version"; icon: "warn"; u: 0.9; anchors.verticalCenter: parent.verticalCenter

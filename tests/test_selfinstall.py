@@ -62,7 +62,7 @@ def test_install_self(env):
     entry = open(selfinstall.desktop_entry_path()).read()
     assert f'Exec=/bin/sh -c "exec \\\\"\\\\$0\\\\" \\\\"\\\\$@\\\\"" "{stable}" %U\n' in entry, entry
     assert "Icon=appkata" in entry and "StartupWMClass=appkata" in entry
-    assert "MimeType=x-scheme-handler/appkata;" in entry
+    assert "MimeType" not in entry              # the menu's entry handles no link, with the handler registered too (CR1, #1086)
     icons = selfinstall.icon_paths()
     assert open(icons["svg"]).read() == "<svg/>" and os.path.getsize(icons["png"]) == 4
     # the appkata:// handler and autostart now start the stable link
@@ -77,6 +77,41 @@ def test_install_self(env):
     assert not selfinstall.should_ask(db, root, declined=False)
     assert db.one("SELECT action FROM audit ORDER BY id DESC LIMIT 1")["action"] == "installed AppKata"
     assert rec == stored
+
+
+def _entries_that_handle_links(*texts: str) -> list[str]:
+    """Of these desktop entries, the `Exec=` of each one that says it handles appkata:// links."""
+    handlers = []
+    for text in texts:
+        lines = text.splitlines()
+        if any(line.startswith("MimeType=") and "x-scheme-handler/appkata" in line.split("=", 1)[1].split(";") for line in lines):
+            handlers.append(next(line for line in lines if line.startswith("Exec=")))
+    return handlers
+
+
+def test_every_entry_that_handles_appkata_links_puts_the_two_dashes_before_the_link(env):
+    """CR1, #1086. A link is taken only as the one argument after `--` (app.arguments; #376), which the entry
+    desktop.register_scheme writes has. AppKata's own menu entry said `MimeType=x-scheme-handler/appkata;` too,
+    with an `Exec=` that ends in `%U` alone, and so did the entry the AppImage carries, which a tool that puts
+    AppImages in the menu registers: a desktop that took either for a link handed it over as any argument. So
+    of every entry AppKata writes or ships, the ones that handle the link are asked for the `--`."""
+    desktop.register_scheme(True)
+    desktop.set_autostart(True)
+    selfinstall.install_self(env["db"], env["root"], version="0.1.0")
+    written = []
+    for top in (env["home"] / ".local/share/applications", env["home"] / ".config/autostart"):
+        written += [p.read_text(encoding="utf-8") for p in sorted(top.glob("*.desktop"))]
+    assert len(written) == 3, written             # the menu's entry, the handler's and the one that starts at login
+    with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "scripts", "build-appimage.sh"), encoding="utf-8") as f:
+        sh = f.read()
+    shipped = sh.split('cat > "$APPDIR/appkata.desktop" <<EOF\n', 1)[1].split("\nEOF\n", 1)[0]
+    assert shipped.startswith("[Desktop Entry]\n") and "\nExec=appkata %U\n" in shipped       # (the entry inside the AppImage, as the build writes it)
+    handlers = _entries_that_handle_links(*written, shipped)
+    assert len(handlers) == 1, handlers           # the handler's own entry, and no other
+    assert all(h.endswith(" -- %u") for h in handlers), handlers        # one link for each start (PR #1085's review, P1-1)
+    # ...and the check sees one that hasn't: the menu's entry as it was written before
+    was = "[Desktop Entry]\nType=Application\nExec=/opt/AppKata.AppImage %U\nMimeType=text/plain;x-scheme-handler/appkata;\n"
+    assert _entries_that_handle_links(was, "[Desktop Entry]\nExec=x %U\nMimeType=x-scheme-handler/appkatax;\n") == ["Exec=/opt/AppKata.AppImage %U"]
 
 
 def test_install_self_keeps_the_download_and_skips_off_options(env):
@@ -304,7 +339,10 @@ def test_appkatas_start_removes_what_a_stopped_write_of_its_own_install_left(env
     gone = 4194305                                                      # no process has it: Linux's pids are below 2**22
     running = subprocess.Popen(["sleep", "120"])
     try:
-        mine = [selfinstall.desktop_entry_path(), *selfinstall.icon_paths().values()]
+        # (PR #1085's review, P1-7: and the two entries Settings writes beside their place too, since #723. No sweep
+        # looked beside them: the list of places was the self-install's own files, and these two are desktop.py's)
+        mine = [selfinstall.desktop_entry_path(), *selfinstall.icon_paths().values(), desktop.autostart_path(), desktop.scheme_entry_path()]
+        assert len(mine) == len(set(mine)) and all(os.path.dirname(f).startswith(str(env["home"])) for f in mine[-2:])
         copies = [os.path.join(rec["target"], "AppKata-0.2.0-x86_64.AppImage"),
                   os.path.join(selfinstall.target(str(elsewhere)), "AppKata-0.2.0-x86_64.AppImage")]
         stopped = [f"{f}.{gone}.tmp" for f in mine + copies]

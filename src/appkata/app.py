@@ -67,6 +67,25 @@ def qt_options(argv: list[str]) -> tuple[list[str], list[str]]:
     return ours, qts
 
 
+def arguments(argv: list[str]) -> tuple[argparse.Namespace, list[str]]:
+    """AppKata's own arguments, read, and the ones that are Qt's, as main() takes them.
+
+    A link is handed over by the program that was clicked in: the registered command is `appkata -- "<link>"`
+    (R11.3, R15.14), and Windows' shell writes the link into it as it gets it. So after `--` there is exactly one
+    argument, the link, and anything else is refused, with nothing started: a link with a `"` in it ended its
+    own argument, and what followed was read as options, AppKata's (`--data-dir \\\\host\\share`, `--tour`,
+    `--install-self`) and, each one AppKata doesn't know, Qt's, among them `-platformpluginpath`, which loads
+    libraries from the folder it names (CR1, #376). And with a link, however it came, Qt is given nothing from
+    the command line: its options there are left out."""
+    ap = parser()
+    argv = list(argv)
+    if "--" in argv and len(argv) - argv.index("--") != 2:
+        ap.error("after -- goes exactly one argument, the link")
+    ours, with_values = qt_options(argv)
+    a, rest = ap.parse_known_args(ours)
+    return a, ([] if a.link else with_values + rest)
+
+
 def brought(msg: dict) -> str:
     """What a start handed over, for the App log's line of it (from_other): what kind of thing,
     never the thing itself. A link names a Source the user may not want in a log, and what the
@@ -362,8 +381,12 @@ def one_at_a_time(a, link: str):
     holds it an AppKata is there, whatever its socket says: a start asks again until it is
     answered or the lock is its own."""
     import logging
+    from appkata_core.install import SETUP_CLOSED_APPKATA
     from .single import ASK_AGAIN_S, TAKEN, ask_again, be_first, hand_over, let_go, start_id
     msg = {"link": link, "tray": bool(a.tray), "setupStopped": a.setup_stopped or "", "start": start_id()}
+    # The setup's own start after it had closed AppKata and then failed (CR1, #869): as a start of the user's
+    # below, it opens AppKata when none is there, with its reason kept for the window to say.
+    reopens = a.setup_stopped in SETUP_CLOSED_APPKATA
     with last_resort(a.setup_stopped or ""):
         first = be_first()
         if first is None:
@@ -375,7 +398,7 @@ def one_at_a_time(a, link: str):
         # The setup's own start, and no AppKata that took its reason: none is running, or one is and gave no
         # answer (it is in its last moments, or held). Kept for the next start either way (R2.11.5; U07-2),
         # after what earlier starts left: this start's reason is the later one.
-        if a.setup_stopped:
+        if a.setup_stopped and not reopens:
             try:
                 starts_that_never_ended()
                 return setup_stopped_unheard(a.setup_stopped, running=bool(there))
@@ -392,10 +415,41 @@ def one_at_a_time(a, link: str):
             if handed:          # still there, and silent: no second one beside it (R1.9)
                 logging.getLogger("appkata").warning("an AppKata is running and didn't answer this start in %.0f s of asking: "
                                                      "not opening a second one", ASK_AGAIN_S)
+                if reopens:     # ...and the setup's reason is kept for that one's next start, as any reason is (U07-2)
+                    starts_that_never_ended()
+                    return setup_stopped_unheard(a.setup_stopped, running=True)
                 return 0
             logging.getLogger("appkata").info("the AppKata that didn't answer this start has gone: this one opens")
         starts_that_never_ended()       # the first AppKata: what earlier starts left is said as its window opens
+        if reopens and not setup_closed_appkata(a.setup_stopped):
+            let_go()            # a Quit the user confirmed waited for that setup: this start opens no AppKata
+            return 0
     return None
+
+
+def setup_closed_appkata(why: str) -> bool:
+    """`appkata --setup-stopped=<why>` for a setup that stopped after it had closed AppKata
+    (install.SETUP_CLOSED_APPKATA), with no AppKata running: whether this start opens AppKata. It
+    does, as the AppKata the user had open before pressing Restart AppKata, and its window says the
+    reason once, which is kept in AppKata's record for it as every reason with no window to be said
+    in is (R2.11.5; CR1, #869). It doesn't when a Quit the user confirmed waited for that setup,
+    which AppKata's record says (backend.quitConfirmed): the Quit is kept, the reason waits for the
+    next start, and the note of the Quit is dropped, as every start drops it."""
+    import logging
+    from appkata_core.db import DB
+    from appkata_core.install import SETUP_STOPPED
+    from appkata_core.platform import data_dir
+    from .backend import keep_setup_note, take_quit_waited
+    os.makedirs(data_dir(), exist_ok=True)
+    db = DB(os.path.join(data_dir(), "appkata.db"))
+    kept = keep_setup_note(db, SETUP_STOPPED[why])
+    quit_waited = take_quit_waited(db)
+    logging.getLogger("appkata").warning(
+        "AppKata's setup installed nothing: %s. It had closed AppKata: %s%s", why,
+        "a Quit waited for it, so this start opens nothing and it is said at the next start" if quit_waited
+        else "this start opens it again, and its window says so",
+        "" if kept else " (AppKata has no record to keep it in)")
+    return not quit_waited
 
 
 def quit_kept_over_update() -> bool:
@@ -667,10 +721,7 @@ def qt_cache_in_the_data_folder() -> str:
 def main(argv: list[str] | None = None) -> int:
     if os.name == "nt":
         use_the_console()
-    ap = parser()
-    ours, with_values = qt_options(sys.argv[1:] if argv is None else list(argv))
-    a, qt_args = ap.parse_known_args(ours)
-    qt_args = with_values + qt_args
+    a, qt_args = arguments(sys.argv[1:] if argv is None else list(argv))
     from appkata_core.platform import set_own, start_programs_as_the_users
     start_programs_as_the_users()       # before anything is started: every program, a command run to its end too (R1.3)
     if a.data_dir:              # this process's own, as each name set here is: no app it starts is given it (platform.child_env)
@@ -817,9 +868,26 @@ def main(argv: list[str] | None = None) -> int:
         QTimer.singleShot(400, lambda: QMetaObject.invokeMethod(win, "openDeepLink", Q_ARG("QVariant", url)))
     if link:
         open_link(link)
+    say_log_not_written(applog.unwritable(), a.tour, backend._toast.emit, QTimer.singleShot)
     if server is not None:
         server.received.connect(lambda msg: from_other(msg, backend, show_window, open_link))     # a second start (R1.9)
     return app.exec()
+
+
+def say_log_not_written(why: str, tour, say, later) -> bool:
+    """The one thing the App log can't say itself: that it can't be written, and why (R14.4; CR1, #886).
+    Said once a start, as a message in the window, in R14.4's words, and not on the tour, whose
+    screenshots are of AppKata as it is with nothing wrong. `why` is applog.unwritable()'s answer at
+    the start, "" for a log that can be written. `say` shows a message (the window's toast) and
+    `later(ms, call)` runs a call once the window has had its first moments (QTimer.singleShot):
+    a message said before the window is there is seen by nobody. Returns whether one is to be said.
+
+    It was two lines of main(), which no test starts: their test searched app.py's text for the
+    line (PR #1085's review, P1-6)."""
+    if tour or not why:
+        return False
+    later(1500, lambda: say("error", f"App log not written: {why}"))
+    return True
 
 
 def install_self() -> int:

@@ -59,7 +59,7 @@ Name: "{autoprograms}\AppKata"; Filename: "{app}\appkata.exe"; Comment: "A FOSS 
 Root: HKA; Subkey: "Software\Classes\appkata"; ValueType: string; ValueName: ""; ValueData: "URL:AppKata link"; Flags: uninsdeletekey
 Root: HKA; Subkey: "Software\Classes\appkata"; ValueType: string; ValueName: "URL Protocol"; ValueData: ""
 Root: HKA; Subkey: "Software\Classes\appkata\DefaultIcon"; ValueType: string; ValueName: ""; ValueData: """{app}\appkata.exe"",0"
-Root: HKA; Subkey: "Software\Classes\appkata\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\appkata.exe"" ""%1"""
+Root: HKA; Subkey: "Software\Classes\appkata\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\appkata.exe"" -- ""%1"""
 
 [Run]
 ; after a self-update (R2.11.5): start the new version as the user who ran Setup. runasoriginaluser
@@ -75,6 +75,13 @@ function GetCurrentProcessId: DWORD;
   external 'GetCurrentProcessId@kernel32.dll stdcall';
 function ProcessIdToSessionId(dwProcessId: DWORD; var pSessionId: DWORD): BOOL;
   external 'ProcessIdToSessionId@kernel32.dll stdcall';
+
+var
+  { How far this Setup got: Installing from the step that closes the programs using AppKata's files
+    (Restart Manager's pass) and then replaces them, Installed once every file is in place. }
+  Installing, Installed: Boolean;
+  { Whether Open's last listing of the running programs failed: its "no" is then no answer (CR1, #901). }
+  CouldNotList: Boolean;
 
 function WantRelaunch: Boolean;
 begin
@@ -104,7 +111,10 @@ end;
 
 { Whether an appkata.exe of the folder Setup installs to is running: anywhere, or (Elsewhere) only
   in a session that isn't Setup's. Without administrator rights Windows names no other account's
-  program, and none is counted. }
+  program, and none is counted. Where Windows can't be asked (its WMI service stopped or broken)
+  the answer is False with CouldNotList set: "can't tell", which no caller takes for "not open":
+  each then leaves the question to appkata.exe's own file. It was plain False, read as "no AppKata
+  is open" (CR1, #901). }
 function Open(Elsewhere: Boolean): Boolean;
 var
   Mine: DWORD;
@@ -114,9 +124,12 @@ var
   I: Integer;
 begin
   Result := False;
+  CouldNotList := False;
   Exe := ExpandConstant('{app}\appkata.exe');
   try
-    if ProcessIdToSessionId(GetCurrentProcessId, Mine) then
+    if not ProcessIdToSessionId(GetCurrentProcessId, Mine) then
+      CouldNotList := True
+    else
     begin
       Locator := CreateOleObject('WbemScripting.SWbemLocator');
       Services := Locator.ConnectServer('', 'root\CIMV2');
@@ -136,8 +149,32 @@ begin
       end;
     end;
   except
+    CouldNotList := True;
     Log('Could not list the running programs: ' + GetExceptionMessage);
   end;
+end;
+
+{ Whether no program runs from the installed appkata.exe, in any session, asked of the file itself
+  and of nothing that lists programs: Windows lets nobody open a running program's file for
+  writing. True too when there is no such file, which is a first install. Write access alone is the
+  question, so the open shares everything (fmShareDenyNone): one that shared nothing failed for any
+  program that merely had the file open (Explorer reading its icon, the indexer, an antivirus
+  scan), and read it as an open AppKata (PR #1085's review, P1-13). }
+function NotRunning: Boolean;
+var
+  Exe: String;
+  Opened: TFileStream;
+begin
+  Exe := ExpandConstant('{app}\appkata.exe');
+  Result := not FileExists(Exe);
+  if not Result then
+    try
+      Opened := TFileStream.Create(Exe, fmOpenReadWrite or fmShareDenyNone);
+      Opened.Free;
+      Result := True;
+    except
+      Log('An AppKata is open, or its file can''t be opened: ' + GetExceptionMessage);
+    end;
 end;
 
 { An Everyone install is every account's AppKata (R15.4.4). One open in another account (fast user
@@ -154,10 +191,12 @@ end;
 { appkata.exe's AfterInstall: the files of an older version that this one doesn't have go, now
   that appkata.exe is replaced and so no AppKata of this folder runs. Asked all the same: Setup
   run by hand lets the user skip a file it can't replace (Ignore), and comes here with that
-  AppKata still open. }
+  AppKata still open. Where Windows can't list the running programs, the file answers (NotRunning):
+  the files were left then at every update, though appkata.exe had just been replaced (PR #1085's
+  review, P1-12). }
 procedure DeleteOlder;
 begin
-  if Open(False) then
+  if Open(False) or (CouldNotList and not NotRunning) then
     Log('AppKata is still open: the older version''s files are left.')
   else
     DelTree(ExpandConstant('{app}\_internal'), True, True, True);
@@ -181,6 +220,39 @@ begin
       ExecAsOriginalUser(ExpandConstant('{app}\appkata.exe'), '--setup-stopped=other-account' + DataDirArgument(''), '',
                          SW_SHOWNORMAL, ewNoWait, Code);
   end;
+  { Windows couldn't list the running programs, so whether an AppKata is open in another account
+    isn't known, and Setup goes on: appkata.exe is the first file it replaces ([Files]), which
+    Windows refuses while an AppKata of this folder runs in any account, so one that is open stops
+    Setup there with nothing changed (exit code 5), and AppKata's own update says so
+    (DeinitializeSetup). Setup stopped here instead when the file was held, before Restart Manager
+    had closed the AppKata that waits for it, so AppKata's own update never installed on such a
+    computer (CR1, #901; PR #1085's review, P1-12). }
+  if CouldNotList then
+    Log('Windows didn''t say which programs are running: an AppKata open in another account stops Setup at appkata.exe.');
+end;
+
+procedure CurStepChanged(CurStep: TSetupStep);
+begin
+  if CurStep = ssInstall then
+    Installing := True;
+  if CurStep = ssPostInstall then
+    Installed := True;
+end;
+
+{ A Setup that stops after Restart Manager's pass has closed AppKata, and installs nothing (a file it
+  can't replace, a full disk): [Run] starts AppKata again only for a Setup that installed, so AppKata's
+  own update (/RELAUNCH=1) ended with AppKata closed and nothing said (CR1, #869). The installed
+  AppKata is started as the user who pressed the button, told why (--setup-stopped=failed, R2.11.5):
+  with no AppKata open, that start opens it and its window says so; one that Restart Manager left open
+  takes the reason as it takes PrepareToInstall's. A Setup stopped before the pass never comes here
+  with Installing set: AppKata is open then, and says the exit code itself. }
+procedure DeinitializeSetup;
+var
+  Code: Integer;
+begin
+  if WantRelaunch and Installing and not Installed then
+    ExecAsOriginalUser(ExpandConstant('{app}\appkata.exe'), '--setup-stopped=failed' + DataDirArgument(''), '',
+                       SW_SHOWNORMAL, ewNoWait, Code);
 end;
 
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);

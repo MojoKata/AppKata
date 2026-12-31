@@ -114,8 +114,12 @@ Dialog {
             }
             SettingRow { label: "Start in the tray at login"; hint: "Keeps checking for updates; closing the window always leaves it in the tray."
                 Toggle { checked: root.loc.windows ? !!root.loc.autostartOn : !!root.p.startInTray; onToggled: backend.setPref("startInTray", checked) } }
-            SettingRow { label: "Open appkata:// links"; hint: "A “Get it on AppKata” link opens Add source with the project filled in."
-                Toggle { checked: !!root.loc.linksRegistered; onToggled: backend.registerLinks(checked) } }
+            SettingRow { label: "Open appkata:// links"
+                // registered for all users by an Everyone setup (R15.14): on, and not this user's to turn off
+                hint: "A “Get it on AppKata” link opens Add source with the project filled in."
+                      + (root.loc.linksEveryone ? " On for all users: turning it off needs administrator rights." : "")
+                Toggle { checked: !!root.loc.linksRegistered; enabled: !root.loc.linksEveryone; opacity: enabled ? 1 : 0.5
+                         onToggled: backend.registerLinks(checked) } }
 
             Section { text: "REVIEWS" }
             SettingRow { label: "Your AppKata.md"; hint: "Where your reviews are saved."

@@ -94,6 +94,10 @@ export PYTHONPATH="$HERE/usr/lib/appkata" PYTHONNOUSERSITE=1 PYTHONDONTWRITEBYTE
 exec "$HERE/usr/python/bin/python3" -s -m appkata "$@"
 EOF
 chmod +x "$APPDIR/AppRun"
+# The entry names no MimeType=: it is the one a menu starts AppKata from, with no link, so its Exec= can't have
+# the "--" a link comes after (src/appkata/app.py, arguments). A tool that puts an AppImage's own entry in the
+# menu (AppImageLauncher, appimaged) made AppKata the handler of appkata:// links by this entry, which hands a
+# link over as any argument. The handler is the entry Settings' "Open appkata:// links" writes (CR1, #1086).
 cat > "$APPDIR/appkata.desktop" <<EOF
 [Desktop Entry]
 Type=Application
@@ -102,7 +106,6 @@ Comment=A FOSS app store built on git
 Exec=appkata %U
 Icon=appkata
 Categories=System;PackageManager;
-MimeType=x-scheme-handler/appkata;
 X-AppImage-Version=$VERSION
 EOF
 cp "$APPDIR/appkata.desktop" "$APPDIR/usr/share/applications/"

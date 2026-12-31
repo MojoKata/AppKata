@@ -2334,3 +2334,66 @@ def test_a_transaction_that_cant_begin_or_cant_commit_gives_the_databases_lock_b
     assert from_another_thread() == [{"record": '{"n": 1}'}]
     db.c = real
     assert db.change_record("u", lambda rec: {**rec, "n": 3}) == {"n": 3}
+
+
+# CR1, #886: AppKata didn't start when its log folder couldn't be had. On the Windows VM `%LOCALAPPDATA%\AppKata\Logs`
+# was Administrators' alone, left by a run with administrator rights, and the next start ended in "Unhandled exception
+# in script ... PermissionError ... AppKata.log", raised where the log is set up. How it slipped past: every test of a
+# log that can't be written made the fault after the handler was made, and #1005 and #1018, which reworked the
+# writing, left the making as it was (a folder that can't be made raised there, on every system). The class is a
+# start that depends on something it only reports with. So the handler is made whatever the folder is, says why it
+# can't write, and the start says that once.
+#
+# PR #1085's review, P1-6. The window's half was held by a search of app.py's text for the toast's line, which passes
+# with the line unreachable, the tour's guard dropped or the timer gone; and a third case here stood in for a failure
+# the code never has (a private_dir that raises: the real one swallows the error, db._narrow). How it slipped past:
+# main() is started by no test, so its two lines were "tested" as text. The class is a rule held by a search of the
+# source. So the telling is a function of its own (app.say_log_not_written), asked here for what it does, and the
+# case that could not happen is gone.
+@pytest.mark.parametrize("fault", ["the folder can't be made", "the file can't be opened"])
+def test_a_start_whose_log_cant_be_written_starts_all_the_same_and_says_why_once(fault, tmp_path, monkeypatch, capsys):
+    import logging
+    from appkata_core import applog
+    folder = tmp_path / "Logs"
+    if fault == "the folder can't be made":
+        (tmp_path / "a file").write_bytes(b"")
+        folder = tmp_path / "a file" / "Logs"
+    else:
+        folder.mkdir()
+        (folder / applog.CURRENT).mkdir()                       # (a file no account can open for writing, on every system)
+    monkeypatch.setenv("APPKATA_LOG_DIR", str(folder))
+    monkeypatch.setattr(applog, "_handler", None)
+    monkeypatch.setattr(logging, "raiseExceptions", False)      # (each lost line's own report, which R14.4 gives stderr)
+    root = logging.getLogger()
+    level = root.level
+    handler = applog.setup()                                    # it raised from here
+    try:
+        assert handler.unwritable.endswith(f"({folder})") and applog.unwritable() == handler.unwritable
+        why = applog.unwritable()
+        assert capsys.readouterr().err == f"App log not written: {handler.unwritable}\n"
+        logging.getLogger("appkata").info("a line that is lost")    # ...and no line raises after it
+        assert applog.setup() is handler and capsys.readouterr().err == ""      # said once
+    finally:
+        root.removeHandler(handler)
+        root.setLevel(level)
+        handler.close()
+    fine = applog.TwoFileHandler(str(tmp_path / "fine"))
+    assert fine.unwritable == "" and os.path.isfile(tmp_path / "fine" / applog.CURRENT)
+    fine.close()
+    # the start says it where the user sees it, in the words R14.4 gives: once, as a message, and only once the window has
+    # had its first moments (nothing is said until what `later` was handed is run)
+    import reqdocs
+    from appkata import app
+    said, timers = [], []
+
+    def later(ms, call):
+        timers.append((ms, call))
+    assert app.say_log_not_written(why, None, lambda kind, text: said.append((kind, text)), later) is True
+    assert said == [] and [ms for ms, _ in timers] == [1500]
+    timers[0][1]()
+    assert said == [("error", f"App log not written: {why}")] and why.endswith(f"({folder})")
+    # ...not on the tour, and not of a log that can be written
+    for unwritable, tour in ((why, "/a/tour's/folder"), ("", None), ("", "/a/tour's/folder")):
+        assert app.say_log_not_written(unwritable, tour, lambda kind, text: said.append((kind, text)), later) is False
+    assert len(said) == 1 and len(timers) == 1
+    assert '"App log not written: Permission denied (…\\AppKata\\Logs)"' in " ".join(reqdocs.item("R14.4").split())

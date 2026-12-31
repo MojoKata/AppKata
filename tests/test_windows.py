@@ -12,6 +12,38 @@ from appkata_core.forges import Asset
 from test_install_review import APP, env, server  # noqa: F401  (fixtures)
 
 
+_WINREG = __import__("winreg") if os.name == "nt" else None     # Windows' own, whatever a test puts in sys.modules in its place
+
+
+def _the_users_real_path():
+    """The tester's own user PATH on Windows (`HKCU\\Environment`), or None where it has none. Read through
+    Windows' own `winreg`, kept from before any test: a test that gives sys.modules a stand-in registry is
+    still under this check when it ends, and the check read the stand-in, which has no PATH (the Windows VM's
+    run of Dec 31: 8 errors at teardown, of the two tests that have such a stand-in)."""
+    winreg = _WINREG
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, "Environment") as k:
+            return winreg.QueryValueEx(k, "Path")[0]
+    except OSError:
+        return None
+
+
+# CR1, #947: each Windows run of these tests left a `...\pytest-N\test_command_links0` on the tester's real user
+# PATH: test_command_links wrote a command link with nothing standing in for the PATH, and took nothing out (54
+# entries on the VM). How it slipped past: nothing looked at the PATH after a test. The class is a test that changes
+# the tester's own account, so on Windows every test of this file is held to leaving the user PATH as it found it,
+# and the one that failed says so by its name.
+@pytest.fixture(autouse=True)
+def the_users_path_is_left_as_it_was():
+    if os.name != "nt":
+        yield
+        return
+    before = _the_users_real_path()
+    yield
+    after = _the_users_real_path()
+    assert after == before, f"this test changed the tester's own user PATH: {before!r} became {after!r}"
+
+
 def test_safe_names():
     assert w.safe_name("con") == "_con" and w.safe_name("NUL.txt") == "_NUL.txt" and w.safe_name("com1") == "_com1"
     assert w.safe_name("console") == "console"
@@ -151,15 +183,147 @@ def test_an_installer_that_puts_back_the_same_version_still_has_its_entry(monkey
     assert w.changed_entry(there, {**there, "HKCU\\kpx": new}, ["Git", "git"]) == new
 
 
-def _installer_ran(monkeypatch, tmp_path, entries, prev, app=None):
+def _installer_ran(monkeypatch, tmp_path, entries, prev, app=None, before=None):
     """install.py's record of an installer run that changed no Uninstall entry: `entries` are
-    there before and after it."""
+    there before and after it. With `before`, those were there before it and `entries` after:
+    a run that made or changed one."""
     import types
     from appkata_core import install
-    monkeypatch.setattr(w, "uninstall_entries", lambda: {k: dict(e) for k, e in entries.items()})
+    listed = iter([] if before is None else [before])
+    monkeypatch.setattr(w, "uninstall_entries", lambda: {k: dict(e) for k, e in next(listed, entries).items()})
     monkeypatch.setattr(w, "run_held", lambda file, sha256, prog, args="": 0)
     return install._run_installer(app or {"name": "Foo", "repo": "x/foo"}, str(tmp_path / "Foo-Setup.exe"), "0" * 64, "exe", "inno",
                                   types.SimpleNamespace(scope="me"), prev, str(tmp_path))
+
+
+# CR1, #977 (seen on the Windows VM: WinMerge chosen "Just me" went to Program Files, after the dialog had said no
+# administrator rights are needed). An Inno Setup whose script allows no other scope takes /CURRENTUSER and
+# installs for everyone all the same. How it slipped past: the scope was tested by the switch AppKata passes, and
+# what the installer did with it was read only for the card. The class is a request taken for its result. AppKata
+# can't read the installer's own rule from the file, so it is learned from the result, kept with the install, and
+# asked for outright from then on.
+#
+# PR #1085's review, P1-17 and P1-8. "The result" was whatever all-users entry the install ended up with, also one the
+# run didn't write (found by the app's name, or the record's own), and "from then on" ended at an uninstall, which
+# deletes the record it was kept in. How they slipped past: this test's first case was itself an entry that was there
+# before the run, and no case had the app uninstalled between two installs. The class is a fact learned from more
+# than what was seen, and kept in less than what it is said to last. So only an entry the run made or changed
+# teaches it, and it is told with the app at each install (tests/test_backend.py has where AppKata keeps it).
+def test_an_installer_that_installs_for_everyone_when_asked_for_just_me_is_remembered_and_asked_for_everyone_after(monkeypatch, tmp_path):
+    import reqdocs
+    from appkata_core import install
+    machine, mine = entry("HKLM", "Foo_is1", "Foo", "1.0"), entry("HKCU", "Foo_is1", "Foo", "1.0")
+    ran = []
+    monkeypatch.setattr(w, "run_elevated", lambda file, sha256, args, **how: ran.append(("elevated", args)) or 0)
+    held = w.run_held
+    rec = _installer_ran(monkeypatch, tmp_path, {"HKLM\\Foo_is1": machine}, {}, before={})      # asked for Just me, installed for everyone
+    assert rec["scope"] == "everyone" and rec["installerScope"] == "everyone" and ran == []
+    # the next install of that app: asked for everyone, with administrator rights, from AppKata's own copy
+    rec = _installer_ran(monkeypatch, tmp_path, {"HKLM\\Foo_is1": machine}, rec)
+    assert ran == [("elevated", "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /ALLUSERS")]
+    assert rec["scope"] == "everyone" and rec["installerScope"] == "everyone"            # ...and kept with each install after
+    # an installer that did as it was asked is not marked, and neither is a kind that can't be asked
+    assert "installerScope" not in _installer_ran(monkeypatch, tmp_path, {"HKCU\\Foo_is1": mine}, {})
+    monkeypatch.setattr(w, "uninstall_entries", lambda: {"HKLM\\Foo_is1": dict(machine)})
+    import types
+    nsis = install._run_installer({"name": "Foo", "repo": "x/foo"}, str(tmp_path / "Foo-Setup.exe"), "0" * 64, "exe", "nsis",
+                                  types.SimpleNamespace(scope="me"), {}, str(tmp_path))
+    assert nsis["scope"] == "everyone" and "installerScope" not in nsis and len(ran) == 1
+    # P1-17: an all-users entry this run didn't write teaches nothing of its installer. One of the app's name that was
+    # there, untouched, is the app's entry (#999) and its scope, and so is the record's own
+    for prev in ({}, {"entry": dict(machine)}):
+        untouched = _installer_ran(monkeypatch, tmp_path, {"HKLM\\Foo_is1": machine}, prev)
+        assert untouched["scope"] == "everyone" and untouched["entry"] == machine and "installerScope" not in untouched, prev
+    # ...and one the run changed (a new version) does, as one it made
+    newer = entry("HKLM", "Foo_is1", "Foo", "1.1")
+    rec = _installer_ran(monkeypatch, tmp_path, {"HKLM\\Foo_is1": newer}, {"entry": dict(machine)}, before={"HKLM\\Foo_is1": machine})
+    assert rec["installerScope"] == "everyone" and rec["entry"] == newer
+    assert "installerScope" not in _installer_ran(monkeypatch, tmp_path, {"HKCU\\Foo_is1": mine}, {}, before={})      # (made, for Just me)
+    assert len(ran) == 1
+    # P1-8: after an uninstall there is no record, and the app is told with what was learned of its installer: asked for
+    # everyone outright, with administrator rights, and kept again with the new install
+    told = {"name": "Foo", "repo": "x/foo", "installerScope": "everyone"}
+    rec = _installer_ran(monkeypatch, tmp_path, {"HKLM\\Foo_is1": machine}, {}, told, before={})
+    assert ran[1:] == [("elevated", "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /ALLUSERS")] and rec["installerScope"] == "everyone"
+    monkeypatch.setattr(w, "uninstall_entries", lambda: {"HKLM\\Foo_is1": dict(machine)})
+    nsis = install._run_installer(told, str(tmp_path / "Foo-Setup.exe"), "0" * 64, "exe", "nsis", types.SimpleNamespace(scope="me"), {}, str(tmp_path))
+    assert "installerScope" not in nsis and len(ran) == 2       # (a kind that can't be asked is not, whatever was learned)
+    monkeypatch.setattr(w, "run_held", held)
+    # what the dialog says before it runs, and after
+    here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    with open(os.path.join(here, "src", "appkata", "qml", "InstallDialog.qml"), encoding="utf-8") as f:
+        dialog = f.read()
+    assert 'root.scopes[0] === "everyone" ? "Everyone: this installer installs for everyone"' in dialog
+    assert '(root.portableChoice || root.scopes.length <= 1 ? "" : " An installer that installs only for everyone still asks for them.")' in dialog
+    assert 'root.scopes.length === 1 ? root.scopes[0] : root.scope) : undefined,' in dialog and 'root.scopes.length === 1 ? "me"' not in dialog
+    with open(os.path.join(here, "src", "appkata", "backend.py"), encoding="utf-8") as f:
+        backend = f.read()
+    assert 'if "everyone" in offered and cat == "system" and self._installer_scope(url) == "everyone":\n                offered = ["everyone"]' in backend
+    assert """self._toast.emit("info", f"{a['name']} installed for everyone: its installer installs for no single account")""" in backend
+    rule = " ".join(reqdocs.item("R15.7.2").split())
+    assert ('When that happens (the installer made or changed an all-users entry) the install says "<App> installed for everyone: its '
+            'installer installs for no single account", the app is recorded as for everyone, and from then on, also once it has been '
+            "uninstalled, the dialog offers that app's installer for everyone alone and AppKata starts it with administrator rights "
+            "itself (R15.7.5)") in rule
+
+
+# CR1, #1003 (seen on the Windows VM). WinMerge's portable zip was recorded with WinMerge32BitPluginProxy.exe as its
+# program: every .exe whose name holds the app's counted alike, and the first one the folder listed was taken.
+# How it slipped past: the tests' archives have one program. The class is a pick among equals left to the order
+# a folder is listed in. So the pick is ranked to the end (the name, how near it is, the depth, the alphabet),
+# and held here to WinMerge's own layout and to the other shapes an archive has.
+def test_a_portable_apps_program_is_the_one_nearest_the_apps_name_whatever_order_the_folder_lists_them_in(tmp_path, monkeypatch):
+    from appkata_core import install
+
+    def archive(name, files):
+        root = tmp_path / name
+        for f in files:
+            (root / f).parent.mkdir(parents=True, exist_ok=True)
+            (root / f).write_bytes(b"MZ")
+        return str(root)
+
+    def picked(root, names):
+        found = set()
+        for order in (sorted, lambda fs: sorted(fs, reverse=True)):        # whatever order the folder is listed in
+            real = os.walk
+            monkeypatch.setattr(os, "walk", lambda top, real=real, order=order: [(d, ds, order(fs)) for d, ds, fs in real(top)])
+            try:
+                found.add(os.path.relpath(install._find_exe(root, names), root).replace(os.sep, "/"))
+            finally:
+                monkeypatch.setattr(os, "walk", real)
+        assert len(found) == 1, found
+        return found.pop()
+    winmerge = archive("winmerge", ["WinMerge/WinMerge32BitPluginProxy.exe", "WinMerge/WinMergeU.exe", "WinMerge/Frhed/Frhed.exe",
+                                    "WinMerge/WinIMerge/WinIMerge.exe", "WinMerge/Commands/jq/jq.exe", "WinMerge/Merge7z/7z.dll"])
+    assert picked(winmerge, ["WinMerge", "winmerge"]) == "WinMerge/WinMergeU.exe"
+    exact = archive("exact", ["tool/tool-cli.exe", "tool/bin/Tool.exe", "tool/toolbox.exe"])
+    assert picked(exact, ["Tool", "tool"]) == "tool/bin/Tool.exe"                    # the app's own name, wherever it is
+    held = archive("held", ["VSCodium/bin/tunnel.exe", "VSCodium/Codium.exe", "VSCodium/a.exe"])
+    assert picked(held, ["VSCodium", "vscodium"]) == "VSCodium/Codium.exe"           # a name the app's holds
+    none = archive("none", ["app/zz.exe", "app/deep/aa.exe", "app/bb.exe", "app/unins000.exe", "app/updater.exe", "app/crashpad_handler.exe"])
+    assert picked(none, ["Something Else", "else"]) == "app/bb.exe"                  # the top first, then the alphabet; never a helper
+    spaced = archive("spaced", ["My Tool/My-Tool.exe", "My Tool/mytool64.exe"])
+    assert picked(spaced, ["My Tool", "my_tool"]) == "My Tool/My-Tool.exe"           # without case or punctuation
+    with pytest.raises(install.InstallError, match="couldn't find the program in the archive"):
+        install._find_exe(archive("empty", ["x/readme.txt", "x/unins000.exe"]), ["x"])
+
+
+# CR1, #981: tests/test_backend.py is skipped whole on Windows (the VM's tier 1 has no PySide6), so no rule of a
+# start, a hand-over, the window or a Quit runs in the Windows suite, and nothing said what proves them there.
+# Giving the VM's Python PySide6 is a unit of its own (the owner's away decision of Dec 30 on #1079's skip list;
+# #1058 has what fails with it). Until then docs/testing.md says what stands in, and is held to the list here.
+def test_testing_md_says_what_stands_in_on_windows_for_the_test_files_that_need_pyside6():
+    here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    with open(os.path.join(here, "tests", "skips", "windows.txt"), encoding="utf-8") as f:
+        whole = [line.split("::*")[0] for line in f if "::*" in line and "No module named 'PySide6'" in line]
+    assert "tests/test_backend.py" in whole and len(whole) >= 3, whole
+    with open(os.path.join(here, "docs", "testing.md"), encoding="utf-8") as f:
+        said = " ".join(f.read().split())
+    assert ("The Windows tier's Python has no PySide6, so a test file that imports it at its top is skipped there whole, by its `::*` "
+            "line in `tests/skips/windows.txt`: `tests/test_backend.py` among them, which holds the rules of a start, a hand-over "
+            "(R1.9), the window and a Quit (R1.7). No test of the suite proves those rules on Windows.") in said
+    assert ('What stands in for them is the Windows VM run of each pull request that changes one: its description lists, under "For the '
+            'Windows VM", what is proven on the installed build') in said
 
 
 def test_a_reinstall_that_changes_no_entry_keeps_the_apps_recorded_entry(monkeypatch, tmp_path):
@@ -340,7 +504,8 @@ def test_path_edits():
     assert w.path_without("C:\\a;C:\\x;C:\\b", "C:\\x") == "C:\\a;C:\\b"
 
 
-def test_command_links(tmp_path):
+def test_command_links(tmp_path, monkeypatch):
+    _UserPath(monkeypatch)                                          # never the tester's own PATH (CR1, #947)
     text = w.shim_text("C:\\Programs\\localsend\\current\\localsend.exe")
     assert text.startswith(w.SHIM_MARK) and '@"C:\\Programs\\localsend\\current\\localsend.exe" %*' in text
     p = w.write_shim(str(tmp_path), "localsend", "C:\\x.exe")
@@ -362,6 +527,265 @@ def test_command_links(tmp_path):
     assert '("… is in the way: not one of this app\'s links (move it aside)")' in " ".join(reqdocs.item("R4.3.1.3").split())
     w.remove_shim(p)
     assert not os.path.exists(p)
+
+
+def test_removing_a_command_link_leaves_a_file_the_user_put_in_its_place(windows_road, env, server, tmp_path, monkeypatch):
+    # CR1, #369: write_shim never replaces a .cmd without AppKata's first line, and remove_shim deleted whatever was
+    # at the recorded path: the user's own wrapper of the same name went at the app's next update that no longer
+    # wanted the link, and at its uninstall. How it slipped past: the test removed only AppKata's own link. The
+    # class is a path from a record taken for what was once written there, so both callers are run here.
+    from appkata_core import install
+    taken = []
+    monkeypatch.setattr(w, "remove_from_user_path", taken.append)
+    mine = tmp_path / "bin" / "mine.cmd"
+    mine.parent.mkdir()
+    mine.write_bytes(b"@echo my own script\r\n")
+    w.remove_shim(str(mine))
+    assert mine.read_bytes() == b"@echo my own script\r\n" and taken == []         # left, and its folder on the PATH
+    root, base = server
+    for removed_by in ("an update without the link", "the uninstall"):
+        a = Asset(_plain_zip(root, "1.0"), f"{base}/tool-1.0-win-x64.zip")
+        p = install.Portable(folder=str(tmp_path / "apps"), stable_name=True, command_dir=str(tmp_path / "bin"))
+        rec = install.install(env, {**APP, "name": "Tool", "installVersion": "1.0"}, a, "zip", [a], portable=p)
+        (link,) = rec["shims"]
+        assert w.is_shim(link)
+        with open(link, "wb") as f:
+            f.write(b"@echo off\r\nrem my wrapper\r\ntool.exe --quiet %*\r\n")           # the user's own, in its place
+        if removed_by == "the uninstall":
+            install.uninstall(env, APP["url"])
+        else:
+            a2 = Asset(_plain_zip(root, "2.0"), f"{base}/tool-2.0-win-x64.zip")
+            rec = install.install(env, {**APP, "name": "Tool", "installVersion": "2.0"}, a2, "zip", [a2],
+                                  portable=install.Portable(folder=str(tmp_path / "apps"), stable_name=True))
+            assert rec["shims"] == []
+            install.uninstall(env, APP["url"])
+        with open(link, "rb") as f:
+            assert f.read() == b"@echo off\r\nrem my wrapper\r\ntool.exe --quiet %*\r\n", removed_by
+        os.remove(link)
+    assert taken == []
+
+
+class _UserPath:
+    """A stand-in for the user's PATH (`HKCU\\Environment`), edited by windows.py's own rules."""
+
+    def __init__(self, monkeypatch, value=""):
+        self.value = value
+        monkeypatch.setattr(w, "_user_path", self.update)
+
+    def update(self, change):
+        before, self.value = self.value, change(self.value)
+        return self.value != before
+
+    @property
+    def folders(self):
+        return [f for f in self.value.split(";") if f]
+
+
+def test_the_last_command_link_takes_its_folder_off_the_path_only_when_appkata_put_it_there(tmp_path, monkeypatch):
+    # CR1, #360: the folder came off the PATH with the last command link whoever had put it there. The command links
+    # folder is a setting: pointed at a folder the user had on the PATH already, with their own programs in it, the
+    # last link took their entry with it. How it slipped past: every test's folder was one AppKata had added. The
+    # class is undoing what was never done, so what AppKata did is recorded, and the undo asks the record.
+    monkeypatch.setenv("APPKATA_DATA", str(tmp_path / "data"))
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "local"))
+    theirs, ours, default = str(tmp_path / "Tools"), str(tmp_path / "links"), w.command_dir_default()
+    path = _UserPath(monkeypatch, f"C:\\Windows;{theirs}")
+    for folder in (theirs, ours):
+        one, two = w.write_shim(folder, "one", "C:\\one.exe"), w.write_shim(folder, "two", "C:\\two.exe")
+        assert folder in path.folders
+        w.remove_shim(one)
+        assert folder in path.folders                           # not the last one
+        with open(os.path.join(folder, "mine.cmd"), "wb") as f:
+            f.write(b"@echo mine\r\n")                          # (the user's own .cmd beside them is no command link)
+        w.remove_shim(two)
+    assert path.folders == ["C:\\Windows", theirs] and w.path_added() == []       # theirs stays; AppKata's own went
+    # the record outlasts the process, one folder at a time, and a folder is known by its name whatever its case
+    w.write_shim(ours, "one", "C:\\one.exe")
+    assert w.path_added() == [ours] and os.listdir(tmp_path / "data") == ["path-added.json"] and w.added_to_path(ours + os.sep)
+    w.write_shim(ours, "two", "C:\\two.exe")
+    assert w.path_added() == [ours]
+    w.remove_shim(os.path.join(ours, "one.cmd"))
+    w.remove_shim(os.path.join(ours, "two.cmd"))
+    assert ours not in path.folders and w.path_added() == []
+    # the default folder is AppKata's own: it comes off with no record of it (a record that was lost)
+    w.write_shim(default, "one", "C:\\one.exe")
+    os.remove(tmp_path / "data" / "path-added.json")
+    w.remove_shim(os.path.join(default, "one.cmd"))
+    assert path.folders == ["C:\\Windows", theirs]
+    (tmp_path / "data" / "path-added.json").write_text("{not json")                 # a record that can't be read names none
+    assert w.path_added() == [] and not w.added_to_path(theirs)
+    import reqdocs
+    assert "only if AppKata had added it" in " ".join(reqdocs.item("R15.6").split())
+
+
+def test_a_command_link_is_written_in_the_code_page_cmd_reads_it_in_with_each_percent_sign_doubled(tmp_path, monkeypatch):
+    # CR1, #348: the .cmd was written as UTF-8 with the program's path as it is. cmd.exe reads a batch file in the
+    # computer's OEM code page, so "ö" arrived as two other characters and the link of every account named so said
+    # "The system cannot find the path specified"; and it expands a % in the file, in quotes too.
+    program = "C:\\Users\\Jörg\\AppData\\Local\\Programs\\100% Juice\\current\\tool.exe"
+    written = b'@rem made by AppKata\r\n@"C:\\Users\\J\x94rg\\AppData\\Local\\Programs\\100%% Juice\\current\\tool.exe" %*\r\n'
+    assert w.shim_bytes(program, "cp850") == w.shim_bytes(program, "cp437") == written
+    assert w.shim_text("C:\\a%b%\\x.exe") == '@rem made by AppKata\r\n@"C:\\a%%b%%\\x.exe" %*\r\n'
+    # a letter the code page has none for: the path by Windows' short names, and where there is none, or the volume
+    # keeps none (Windows then answers with the path as it is), no link and the reason
+    theirs = "C:\\Users\\Женя\\tool.exe"
+    assert w.shim_bytes(theirs, "cp866") == '@rem made by AppKata\r\n@"C:\\Users\\Женя\\tool.exe" %*\r\n'.encode("cp866")
+    assert w.shim_bytes(theirs, "cp850", short=lambda p: "C:\\Users\\6A3F~1\\tool.exe") == b'@rem made by AppKata\r\n@"C:\\Users\\6A3F~1\\tool.exe" %*\r\n'
+    for answer in ("", theirs):
+        with pytest.raises(w.NoCommandLink) as e:
+            w.shim_bytes(theirs, "cp850", short=lambda p: answer)
+        assert str(e.value) == "the Command Prompt's code page (850) can't write C:\\Users\\Женя\\tool.exe, and Windows has no short name for it"
+    # the file is those bytes, and one written in any code page is known as the app's own again by its first line
+    monkeypatch.setattr(w, "oem_encoding", lambda: "cp850")
+    monkeypatch.setattr(w, "add_to_user_path", lambda folder: None)             # (never the tester's own PATH: #947)
+    p = w.write_shim(str(tmp_path / "bin"), "tool", program)
+    with open(p, "rb") as f:
+        assert f.read() == written
+    assert w.is_shim(p) and w.write_shim(str(tmp_path / "bin"), "tool", "C:\\x.exe") == p
+    monkeypatch.setattr(w, "short_path", lambda p: "")
+    with pytest.raises(w.NoCommandLink):
+        w.write_shim(str(tmp_path / "none"), "tool", theirs)
+    assert not os.path.exists(tmp_path / "none")                                # ...and nothing was made for it
+    (tmp_path / "bin" / "mine.cmd").write_bytes(b"\xff\xfe@rem made by AppKata\r\n")
+    assert not w.is_shim(str(tmp_path / "bin" / "mine.cmd")) and not w.is_shim(str(tmp_path / "bin" / "gone.cmd"))
+    import reqdocs
+    r15_6 = " ".join(reqdocs.item("R15.6").split())
+    assert "written in the code page `cmd.exe` reads it in" in r15_6 and "each `%` in the path doubled" in r15_6
+
+
+def test_an_app_whose_path_no_command_link_can_be_written_for_is_installed_without_one_and_says_why(windows_road, env, server, tmp_path, monkeypatch):
+    # CR1, #348: the one path no .cmd can name (a letter outside the code page, on a volume without short names) is
+    # no failed install: the app is there with its shortcut, and the record says why it has no command (R4.3.1.3).
+    from appkata_core import install
+    root, base = server
+    monkeypatch.setattr(w, "oem_encoding", lambda: "cp850")
+    monkeypatch.setattr(w, "short_path", lambda p: "")
+    apps = tmp_path / "Женя" / "apps"
+    a = Asset(_plain_zip(root, "1.0"), f"{base}/tool-1.0-win-x64.zip")
+    p = install.Portable(folder=str(apps), app_menu=True, stable_name=True, command_dir=str(tmp_path / "bin"))
+    rec = install.install(env, {**APP, "name": "Tool", "installVersion": "1.0"}, a, "zip", [a], portable=p)
+    assert rec["shims"] == [] and not os.path.exists(tmp_path / "bin") and len(windows_road["made"]) == 1 and os.path.exists(rec["exec"])
+    assert rec["commandRefused"] == f"the Command Prompt's code page (850) can't write {rec['exec']}, and Windows has no short name for it"
+    monkeypatch.setattr(w, "short_path", lambda p: "C:\\6A3F~1\\tool.exe")      # (short names since: the next update makes it)
+    a2 = Asset(_plain_zip(root, "2.0"), f"{base}/tool-2.0-win-x64.zip")
+    rec = install.install(env, {**APP, "name": "Tool", "installVersion": "2.0"}, a2, "zip", [a2], portable=p)
+    assert "commandRefused" not in rec and rec["shims"] == [str(tmp_path / "bin" / "tool.cmd")]
+    install.uninstall(env, APP["url"])
+
+
+# CR1, #687 (found by the session that fixed #407). The owner's decision on #407 names no system: no command link
+# for a name that is already a command, or a reserved one, and the install says why. Its check was written into
+# Linux's activation alone, so Windows wrote `<app>.cmd` for any name. How it slipped past: the rule was a step of
+# one system's road and not a question each road asks. So Windows' road asks it too, in its own terms (PATHEXT's
+# endings, the Command Prompt's built-in commands), at an install and at AppKata's start, and says the same words.
+#
+# PR #1085's review, P1-16 and P1-3. That check read the PATH of the running AppKata, which is whatever started it
+# said, and told the link's own file from a command by the spelling of its path. A start from a terminal with more
+# on its PATH, or a PATH that names the links folder another way, removed a working link, and the next start wrote
+# it again. How they slipped past: the test gave the check one PATH, the process's own, and named the links folder
+# one way. The class is "this computer" asked of this process. So the PATH is the one Windows keeps for the user
+# and the computer, the link is the same file however it is reached, and the test's process has a PATH of its own
+# that must not count.
+def test_on_windows_no_command_link_is_made_for_a_name_that_is_a_command_or_a_reserved_one(windows_road, env, server, tmp_path, monkeypatch):
+    import reqdocs
+    from appkata_core import install
+    j, git_cmd, tools_ = os.path.join, "C:\\Git\\cmd", "C:\\Tools"
+    there = {j("C:\\Git\\cmd", "hub.EXE"), j("C:\\Tools", "tool.BAT"), j("C:\\Links", "mine.CMD"), j("C:\\Tools", "notes.txt")}
+    path = 'C:\\Empty;"C:\\Git\\cmd";;C:\\Tools; C:\\Links'
+
+    def ask(name):
+        return install.command_link_refusal_windows(name, j("c:\\links", name + ".cmd"), path, ".COM;.EXE;.BAT;.CMD", lambda p: p in there,
+                                                    lambda a, b: False)
+    for name in ("git", "python3", "Python3", "ssh", "cmd", "CMD", "dir", "Start", "powershell", "winget", "nul", "COM1", "lpt9"):
+        assert ask(name) == f"{name} is a name kept for the system's own command", name
+    assert ask("hub") == f"hub is already a command on this computer ({j(git_cmd, 'hub.EXE')})"
+    assert ask("tool") == f"tool is already a command on this computer ({j(tools_, 'tool.BAT')})"
+    assert ask("mine") == ""                                    # the link's own file is no other command
+    assert ask("notes") == "" and ask("free") == ""             # an ending PATHEXT doesn't have starts nothing
+    # P1-3: the link's own file reached by another spelling of its folder (a short name, a junction, a `subst` drive) is still
+    # the link, by what the disk says of the two; a file that only has its name, in a folder that is another, is a command
+    short, drive, link_at = j("C:\\LINKS~1", "mine.CMD"), j("L:\\", "mine.CMD"), j("c:\\links", "mine.cmd")
+    asked = []
+
+    def same(a, b):
+        asked.append((a, b))
+        if a == j("C:\\Gone", "mine.CMD"):
+            raise FileNotFoundError(a)
+        return a in (short, drive)
+
+    def by(path, more=()):
+        return install.command_link_refusal_windows("mine", link_at, path, ".COM;.EXE;.BAT;.CMD", lambda p: p in {*there, short, drive, *more}, same)
+    assert by("C:\\LINKS~1;L:\\;C:\\Links") == "" and asked == [(short, link_at), (drive, link_at)]      # (its own spelling asks nothing)
+    other = j("C:\\Tools", "mine.CMD")
+    assert by("C:\\LINKS~1;C:\\Tools", [other]) == f"mine is already a command on this computer ({other})"
+    gone = j("C:\\Gone", "mine.CMD")                              # one the disk can't compare is not shown to be the link
+    assert by("C:\\Gone", [gone]) == f"mine is already a command on this computer ({gone})"
+    # the road: an app whose name a program on the PATH answers to is installed without the link, and says why
+    root, base = server
+    tools = tmp_path / "tools"
+    tools.mkdir()
+    (tools / "tool.EXE").write_text("")
+    # P1-16: the PATH is the one Windows keeps for the computer and the user. This AppKata's own, as a terminal with a
+    # tool's shell gives it, has a `tool.EXE` of its own from here on, and an ending Windows' PATHEXT doesn't have
+    theirs = tmp_path / "a terminal's own"
+    theirs.mkdir()
+    (theirs / "tool.EXE").write_text("")
+    (tools / "tool.PY").write_text("")
+    monkeypatch.setenv("PATH", str(theirs))
+    monkeypatch.setenv("PATHEXT", ".PY;.EXE")
+    kept = {"path": ";".join([str(tools), str(tmp_path / "bin again")]), "pathext": ".COM;.EXE;.CMD"}
+    monkeypatch.setattr(w, "new_process_variable", lambda name: kept[name.lower()])
+    a = Asset(_plain_zip(root, "1.0"), f"{base}/tool-1.0-win-x64.zip")
+    p = install.Portable(folder=str(tmp_path / "apps"), app_menu=True, stable_name=True, command_dir=str(tmp_path / "bin"))
+    app = {**APP, "name": "Tool", "installVersion": "1.0"}
+    rec = install.install(env, app, a, "zip", [a], portable=p)
+    link = str(tmp_path / "bin" / "tool.cmd")
+    said = f"tool is already a command on this computer ({tools / 'tool.EXE'})"
+    assert rec["shims"] == [] and not os.path.exists(link) and rec["commandRefused"] == said
+    assert len(windows_road["made"]) == 1 and os.path.exists(rec["exec"])       # installed all the same, with its shortcut
+    assert rec["options"]["commandLink"] is True                                # the option stays on
+
+    def record():
+        import json
+        return json.loads(env.one("SELECT record FROM installs WHERE url=?", (APP["url"],))["record"])
+    assert not install.refresh_command_link(env, app, p) and record()["commandRefused"] == said     # nothing changed: nothing stored
+    os.remove(tools / "tool.EXE")                               # the name is free: AppKata's next start writes the link
+    assert install.refresh_command_link(env, app, p)
+    assert record()["shims"] == [link] and "commandRefused" not in record() and w.is_shim(link)
+    assert not install.refresh_command_link(env, app, p)
+    # P1-3: the links folder is on that PATH under another name too (a junction to it): the link it finds there is the
+    # app's own, and no start removes it
+    if os.name == "nt":
+        w.make_junction(str(tmp_path / "bin"), str(tmp_path / "bin again"))
+    else:
+        os.symlink(tmp_path / "bin", tmp_path / "bin again")
+    assert os.path.isfile(tmp_path / "bin again" / "tool.cmd") and install.command_link_refusal_windows("tool", link) == ""
+    assert not install.refresh_command_link(env, app, p) and record()["shims"] == [link] and w.is_shim(link)
+    (tools / "tool.COM").write_text("")                         # ...and a command of that name installed since takes it away again
+    assert install.refresh_command_link(env, app, p)
+    assert record()["shims"] == [] and not os.path.exists(link)
+    assert record()["commandRefused"] == f"tool is already a command on this computer ({tools / 'tool.COM'})"
+    with open(link, "w") as f:                                  # the user's own file at the link's place is never removed
+        f.write("@echo mine\n")
+    os.remove(tools / "tool.COM")
+    assert install.refresh_command_link(env, app, p) and "in the way" in record()["commandRefused"] and open(link).read() == "@echo mine\n"
+    os.remove(link)
+    install.uninstall(env, APP["url"])
+    rule = " ".join(reqdocs.item("R15.6").split())
+    assert ("As on Linux (R4.3.1.3), no command link is made for a name that is already a command on this computer (a file with one "
+            "of `PATHEXT`'s endings, such as `git.exe`, in a folder of the PATH or in Windows' system folder), or that is kept for "
+            "the system's own commands whether or not they are installed") in rule.replace(
+                "; the PATH is the computer's and the user's as Windows keeps them, which a terminal opened afterward gets, and not the one "
+                "AppKata itself was started with; the link's own file is no such command, by whatever path a folder of the PATH reaches it", "")
+    assert "and not the one AppKata itself was started with" in rule and "by whatever path a folder of the PATH reaches it" in rule
+    if os.name == "nt":                                          # Windows' own: the computer's PATH has its system folder, whatever this
+        monkeypatch.setenv("PATH", str(tmp_path))                # process was started with, and PATHEXT its endings
+        monkeypatch.setenv("PATHEXT", ".PY")
+        folders = [os.path.normcase(os.path.normpath(f)) for f in NEW_PROCESS_VARIABLE("Path").split(";") if f]
+        assert os.path.normcase(os.path.normpath(SYSTEM_FOLDER())) in folders and os.path.normcase(str(tmp_path)) not in folders
+        assert not any("%" in f for f in folders) and ".EXE" in NEW_PROCESS_VARIABLE("PATHEXT").upper().split(";")
+        assert NEW_PROCESS_VARIABLE("AppKata no such variable") == ""
+    assert install.WINDOWS_RESERVED_COMMANDS.isdisjoint(n for n in install.WINDOWS_RESERVED_COMMANDS if n != n.lower())
 
 
 ME = "S-1-5-21-1-2-3-1001"
@@ -565,6 +989,27 @@ def test_portable_zip_for_me(winenv, server, tmp_path):
         install.uninstall(winenv, first["url"])
         install.uninstall(winenv, second["url"])
         assert os.listdir(w.start_menu("me")) == ["Notes.lnk"] and w.shortcut_targets(plain)[os.path.normcase(plain)].lower() == ping.lower()
+
+        # a command link to a program under a folder named with a letter outside ASCII and a %, started by cmd.exe
+        # itself (CR1, #348); and under one with a letter the code page has none for, by Windows' short names
+        import shutil
+        for folder in ("Jörg 100% Juice", "Женя"):
+            (tmp_path / folder).mkdir()
+            program = str(tmp_path / folder / "tool.exe")
+            shutil.copy(ping, program)
+            try:
+                program.encode(w.oem_encoding())
+                held = True
+            except UnicodeEncodeError:
+                held = w.short_path(program) != program             # (a volume that keeps no short names)
+            if held:
+                link = w.write_shim(bin_dir, "odd", program)
+                out = subprocess.run(["cmd", "/c", link, "-n", "1", "127.0.0.1"], capture_output=True)
+                assert out.returncode == 0, (folder, out.stdout, out.stderr)
+                w.remove_shim(link)
+            else:
+                with pytest.raises(w.NoCommandLink):
+                    w.write_shim(bin_dir, "odd", program)
     finally:
         w.remove_from_user_path(bin_dir)
 
@@ -735,20 +1180,168 @@ def test_on_windows_a_start_that_ends_in_time_calls_its_timer_off(tmp_path):
     assert glob.glob(os.path.join(glob.escape(str(tmp_path)), "start-*.hung")) == []
 
 
+# CR1, #349: "Settings shows the value's real state, because Task Manager can also turn it off" (R15.14), and only
+# the Run value was read. Task Manager's Startup tab leaves that value and writes its own switch beside it. How it
+# slipped past: the test wrote and read the entry through AppKata's own two functions. The class is a state that
+# two programs keep, read from one of them; the rule is a function of both values, asked here with each.
+@pytest.mark.parametrize("command, approved, on", [
+    ('"C:\\AppKata\\appkata.exe" --tray', None, True),
+    ('"C:\\AppKata\\appkata.exe" --tray', bytes([2] + [0] * 11), True),
+    ('"C:\\AppKata\\appkata.exe" --tray', bytes([6] + [0] * 11), True),
+    ('"C:\\AppKata\\appkata.exe" --tray', bytes([3, 0, 0, 0, 0x5a, 0x1c, 0x7b, 0x4d, 0x2e, 0x39, 0xdd, 0x01]), False),
+    ('"C:\\AppKata\\appkata.exe" --tray', bytes([7] + [0] * 11), False),
+    ('"C:\\AppKata\\appkata.exe" --tray', b"", True),
+    ("", None, False), ("", bytes([2] + [0] * 11), False), ("", bytes([3] + [0] * 11), False)])
+def test_start_at_login_is_on_when_its_run_value_is_there_and_task_manager_hasnt_turned_it_off(command, approved, on, monkeypatch):
+    from appkata_core import desktop
+    assert w.autostart_enabled(command, approved) is on
+    monkeypatch.setattr(desktop, "OS", "windows")
+    monkeypatch.setattr(w, "autostart_get", lambda: command)
+    monkeypatch.setattr(w, "autostart_approved", lambda: approved)
+    assert desktop.autostart_on() is on                             # what Settings shows (backend: autostartOn)
+    import reqdocs
+    assert "`Explorer\\StartupApproved\\Run`" in reqdocs.item("R15.14")
+
+
+# CR1, #374 (the owner's decision, 2026-11-24). The setup registers the appkata:// handler under HKA, which is HKLM
+# for Everyone, and Settings read HKCU alone: with an Everyone install the handler worked and Settings showed it
+# off. How it slipped past: the handler was tested where AppKata writes it (HKCU), and the setup's own key was
+# read by nothing. The class is a state two writers make and one of them is read for. So the state is a function
+# of both keys, each case of the two sorted once, and Settings is given it.
+_HANDLER = r'"C:\Program Files\AppKata\appkata.exe" -- "%1"'
+
+
+@pytest.mark.parametrize("mine, everyones, state", [(_HANDLER, "", "me"), ("", _HANDLER, "everyone"), (_HANDLER, _HANDLER, "me"), ("", "", "")],
+                         ids=["the user's own", "all users' alone", "both", "neither"])
+def test_settings_reads_the_all_users_link_handler_too_and_shows_it_as_one_it_cant_turn_off(mine, everyones, state, monkeypatch):
+    import sys
+    import types
+    import reqdocs
+    from appkata_core import desktop
+    keys = {("HKCU", r"Software\Classes\appkata\shell\open\command"): mine, ("HKLM", r"Software\Classes\appkata\shell\open\command"): everyones}
+
+    class Key:
+        def __init__(self, at):
+            self.at = at
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+    def open_key(root, sub, *more):
+        if not keys.get((root, sub)):
+            raise FileNotFoundError(2, sub)
+        return Key((root, sub))
+    monkeypatch.setitem(sys.modules, "winreg", types.SimpleNamespace(
+        HKEY_CURRENT_USER="HKCU", HKEY_LOCAL_MACHINE="HKLM", OpenKey=open_key, QueryValueEx=lambda key, name: (keys[key.at], 1)))
+    assert (w.scheme_get(), w.scheme_get(everyone=True)) == (mine, everyones)
+    assert w.scheme_state(mine, everyones) == state
+    monkeypatch.setattr(desktop, "OS", "windows")
+    assert desktop.scheme_state() == state and desktop.scheme_registered() is bool(state)
+    # what Settings is given of it (backend.locations), and what its row does with it
+    here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    with open(os.path.join(here, "src", "appkata", "backend.py"), encoding="utf-8") as f:
+        assert '"linksRegistered": desktop.scheme_registered(), "linksEveryone": desktop.scheme_state() == "everyone",' in f.read()
+    with open(os.path.join(here, "src", "appkata", "qml", "SettingsDialog.qml"), encoding="utf-8") as f:
+        row = f.read().split('SettingRow { label: "Open appkata:// links"')[1].split("SettingRow {")[0]
+    assert "Toggle { checked: !!root.loc.linksRegistered; enabled: !root.loc.linksEveryone;" in row
+    assert '(root.loc.linksEveryone ? " On for all users: turning it off needs administrator rights." : "")' in row
+    rule = " ".join(reqdocs.item("R15.14").split())
+    assert "What AppKata itself writes of this is under HKCU and needs no UAC prompt; an Everyone setup registers the link handler under HKLM." in rule
+    assert ('Settings reads both. A handler registered for all users alone shows as on, with "On for all users: turning it off needs '
+            "administrator rights.\" in the row's hint, and the switch can't be changed.") in rule
+    with open(os.path.join(here, "packaging", "windows", "appkata.iss"), encoding="utf-8") as f:
+        assert r'Root: HKA; Subkey: "Software\Classes\appkata\shell\open\command";' in f.read()
+
+
+# CR1, #603: the uninstaller removes the start-at-login entry of the account it runs as. An Everyone install
+# uninstalled through an administrator's account left the user's own entry, and every other account's, naming an
+# appkata.exe that was gone. As the owner decided, the documents say whose entry goes, and AppKata drops an entry
+# whose program is gone when it starts. The rule is a function of the value and of what is on the disk.
+@pytest.mark.parametrize("command, there, stale", [
+    ('"C:\\Program Files\\AppKata\\appkata.exe" --tray', False, True),
+    ('C:\\Program Files\\AppKata\\appkata.exe --tray', False, True),
+    ('"C:\\Program Files\\AppKata\\appkata.exe"', False, True),
+    ('"C:\\Program Files\\AppKata\\appkata.exe" --tray', True, False),
+    ('C:\\Program Files\\AppKata\\appkata.exe --tray', True, False),
+    ('"C:\\Python\\pythonw.exe" -m appkata --tray', True, False),
+    ("", False, False), ("appkata.exe --tray", False, False)])
+def test_a_start_at_login_entry_is_stale_when_the_program_it_starts_is_gone(command, there, stale, monkeypatch):
+    asked = []
+
+    def exists(path):
+        asked.append(path)
+        return there
+    assert w.autostart_stale(command, exists) is stale
+    assert asked in ([], ["C:\\Program Files\\AppKata\\appkata.exe"], ["C:\\Python\\pythonw.exe"])
+    # a start clears a stale one and leaves any other (on Windows; elsewhere there is no such entry)
+    removed = []
+    monkeypatch.setattr(w, "IS_WINDOWS", True)
+    monkeypatch.setattr(w, "autostart_get", lambda: command)
+    monkeypatch.setattr(w, "autostart_set", removed.append)
+    monkeypatch.setattr(w.os.path, "isfile", lambda path: there)
+    assert w.clear_stale_autostart() is stale and removed == ([""] if stale else [])
+    monkeypatch.setattr(w, "IS_WINDOWS", False)
+    assert w.clear_stale_autostart() is False
+    import reqdocs
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    with open(os.path.join(root, "src", "appkata", "backend.py"), encoding="utf-8") as f:
+        start = f.read()
+    assert start.index("self._adopt_windows_setup()\n") < start.index("windows.clear_stale_autostart()") < start.index("# ---------------------------------------------------------------- installing itself")
+    assert "removed when an AppKata next starts in that account" in " ".join(reqdocs.item("R15.14").split())
+    assert "The start-at-login entry (R15.14) it removes is that account's too" in " ".join(reqdocs.item("R15.10").split())
+
+
+# CR1, #1001: scripts/test-windows-vm.sh wrote build/src-tests.zip before any step had made build/, unless the VM's
+# Python had to be fetched, which made it on its way: --tests failed in a fresh checkout. How it slipped past: every
+# checkout it had run in had a build/ from a build. The class is a step that relies on an earlier step's side
+# effect, so the folder is made once, before the first line that names it, and that order is held here.
+def test_the_windows_vm_script_makes_its_build_folder_before_any_step_writes_in_it():
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    with open(os.path.join(root, "scripts", "test-windows-vm.sh"), encoding="utf-8") as f:
+        lines = f.read().split("\n")
+    made = lines.index('mkdir -p "$HERE/build"')
+    code = [(n, line) for n, line in enumerate(lines) if not line.lstrip().startswith("#")]
+    import re
+    uses = [n for n, line in code if re.search(r'\$HERE/build/| build/|"\$[TWC][/".]', line)]      # (T, W and C are folders and files in it)
+    assert uses and made < min(uses), lines[min(uses)]
+    assert not any(line.strip().startswith(("exit", "exec")) for n, line in code if made < n < min(uses))       # and nothing skips it
+
+
 @on_windows
 def test_registering_with_windows():
+    import winreg
     from appkata_core import desktop
-    before_run, before_scheme = w.autostart_get(), w.scheme_get()
+    before_run, before_scheme, before_approved = w.autostart_get(), w.scheme_get(), w.autostart_approved()
     try:
         desktop.set_autostart(True)
         assert desktop.autostart_on() and "--tray" in w.autostart_get()
+        # turned off as Task Manager does it (CR1, #349): the Run value stays, and Settings turns it on again
+        import winreg
+        off = bytes([3, 0, 0, 0, 0x5a, 0x1c, 0x7b, 0x4d, 0x2e, 0x39, 0xdd, 0x01])
+        with winreg.CreateKey(winreg.HKEY_CURRENT_USER, w.STARTUP_APPROVED) as k:
+            winreg.SetValueEx(k, "AppKata", 0, winreg.REG_BINARY, off)
+        assert w.autostart_get() and w.autostart_approved() == off and not desktop.autostart_on()
+        desktop.set_autostart(True)
+        assert desktop.autostart_on() and w.autostart_approved() is None
         desktop.set_autostart(False)
         assert not desktop.autostart_on()
-        assert desktop.register_scheme(True) and desktop.scheme_registered() and w.scheme_get().endswith('"%1"')
+        # an entry whose program is gone is cleared by a start, and one whose program is there stays (CR1, #603)
+        import sys
+        w.autostart_set('"C:\\Program Files\\AppKata gone\\appkata.exe" --tray')
+        assert w.clear_stale_autostart() and w.autostart_get() == ""
+        w.autostart_set(f'"{sys.executable}" --tray')
+        assert not w.clear_stale_autostart() and w.autostart_get() == f'"{sys.executable}" --tray'
+        assert desktop.register_scheme(True) and desktop.scheme_registered() and w.scheme_get().endswith(' -- "%1"')           # (CR1, #376; run by Python here, the program before it is `pythonw.exe -m appkata`)
         desktop.register_scheme(False)
         assert not desktop.scheme_registered()
     finally:
         w.autostart_set(before_run)
+        if before_approved is not None:         # the tester's own switch for the entry, as it was
+            with winreg.CreateKey(winreg.HKEY_CURRENT_USER, w.STARTUP_APPROVED) as k:
+                winreg.SetValueEx(k, "AppKata", 0, winreg.REG_BINARY, before_approved)
         if before_scheme:
             w.scheme_set(before_scheme)
 
@@ -785,7 +1378,7 @@ def windows_road(winenv, monkeypatch):
             error, road["refuse"] = road["refuse"], None
             raise error
         os.makedirs(os.path.dirname(lnk), exist_ok=True)
-        with open(lnk, "w") as f:
+        with open(lnk, "w", encoding="utf-8") as f:     # as _programs_read reads it (a path under "Женя", on Windows: cp1252 has no such letter)
             f.write(target)
         road["made"].append(lnk)
 
@@ -950,12 +1543,122 @@ def test_which_apps_need_the_runtime(tmp_path):
         (d / "bin").mkdir(parents=True)
     make_pe(needs / "bin" / "hyperfine.exe", ["KERNEL32.dll", "VCRUNTIME140.dll"])
     make_pe(carries / "bin" / "app.exe", ["KERNEL32.dll", "MSVCP140.dll", "VCRUNTIME140_1.dll"])
-    for dll in ("msvcp140.dll", "vcruntime140_1.dll"):         # the app brings its own copies
-        (carries / dll).write_bytes(b"MZ")
+    for dll in ("MSVCP140.dll", "vcruntime140_1.dll"):         # the app brings its own copies, beside the program
+        (carries / "bin" / dll).write_bytes(b"MZ")
     make_pe(static / "bin" / "rg.exe", ["KERNEL32.dll", "ntdll.dll"])
     assert w.needs_msvcrt(str(needs)) and not w.needs_msvcrt(str(carries)) and not w.needs_msvcrt(str(static))
+    # CR1, #364: only a copy Windows would find counts as carried (R15.18.1). A copy anywhere in the app's tree
+    # did, and this test held that: the program in bin\, its DLLs one folder up. Windows looks in the program's own
+    # folder, never beside or above it, so such an app got no chip and didn't start without the run-time.
+    for where in ("", "redist", os.path.join("bin", "extra")):
+        app = tmp_path / ("copies in " + (where or "the folder above").replace(os.sep, " "))
+        (app / "bin").mkdir(parents=True)
+        (app / where).mkdir(parents=True, exist_ok=True)
+        make_pe(app / "bin" / "app.exe", ["KERNEL32.dll", "MSVCP140.dll"])
+        (app / where / "msvcp140.dll").write_bytes(b"MZ")
+        assert w.needs_msvcrt(str(app)), where
+    # a library is loaded for a program: its imports are met from its own folder, and from the folder of a
+    # program beside or above it; never from a folder that has no program, or from one below
+    lib = tmp_path / "lib"
+    (lib / "plugins" / "imageformats").mkdir(parents=True)
+    make_pe(lib / "app.exe", ["KERNEL32.dll"])
+    make_pe(lib / "plugins" / "imageformats" / "qjpeg.dll", ["KERNEL32.dll", "VCRUNTIME140.dll"])
+    assert w.needs_msvcrt(str(lib))
+    (lib / "plugins" / "vcruntime140.dll").write_bytes(b"MZ")          # in a folder between, where no program is
+    assert w.needs_msvcrt(str(lib))
+    (lib / "vcruntime140.dll").write_bytes(b"MZ")                      # beside the program above it
+    assert not w.needs_msvcrt(str(lib))
+    os.remove(lib / "vcruntime140.dll")
+    (lib / "plugins" / "imageformats" / "VCRUNTIME140.DLL").write_bytes(b"MZ")     # in its own folder
+    assert not w.needs_msvcrt(str(lib))
+    make_pe(lib / "app.exe", ["KERNEL32.dll", "VCRUNTIME140.dll"])     # ...which is no place Windows looks in for the program
+    assert w.needs_msvcrt(str(lib))
+    import reqdocs
+    assert "a copy elsewhere in the app's folders (one level up, in a `redist` folder) doesn't count" in " ".join(reqdocs.item("R15.18.1").split())
     assert w.MSVC_DLL.match("vcruntime140_1.dll") and w.MSVC_DLL.match("MSVCP140_ATOMIC_WAIT.dll") and not w.MSVC_DLL.match("msvcrt.dll")
     assert w.exit_meaning(1638) == "ok"          # vc_redist: a newer one is already installed
+
+
+def set_linker(path, major, minor):
+    """Write a linker's version into a test program's header, as a linker does."""
+    with open(path, "r+b") as f:
+        f.seek(0x40 + 24 + 2)           # make_pe's: PE at 0x40, the optional header after 24 bytes, its version after the magic
+        f.write(bytes([major, minor]))
+
+
+# CR1, #650 (the owner's decision, #100, 2026-11-23). Any installed run-time counted as present, however old: the
+# code asked only whether the registry's Version was empty. How it slipped past: "present" was a yes or no from the
+# day it was written, and R15.18's "at least as new as the app's" had no code and no test. The class is a version
+# requirement answered by presence. So what an app needs is read from its files (the fact the finding left open:
+# the linker's version is the toolset's, which is Microsoft's own floor for the run-time), recorded with the
+# install, and compared, each state sorted once (msvcrt_state).
+def test_a_run_time_older_than_the_app_needs_counts_as_missing_and_what_it_needs_is_read_from_its_files(tmp_path):
+    import reqdocs
+    app = tmp_path / "app"
+    (app / "plugins").mkdir(parents=True)
+    make_pe(app / "tool.exe", ["KERNEL32.dll", "VCRUNTIME140.dll"])
+    assert w.pe_linker(str(app / "tool.exe")) == (0, 0) and w.msvcrt_needed(str(app)) == "14.0"     # no toolset named: any run-time
+    set_linker(app / "tool.exe", 14, 29)
+    assert w.pe_linker(str(app / "tool.exe")) == (14, 29) and w.msvcrt_needed(str(app)) == "14.29"
+    make_pe(app / "plugins" / "new.dll", ["MSVCP140_ATOMIC_WAIT.dll"], pe32plus=False)
+    set_linker(app / "plugins" / "new.dll", 14, 38)             # the newest of the files that need it
+    assert w.pe_linker(str(app / "plugins" / "new.dll")) == (14, 38) and w.msvcrt_needed(str(app)) == "14.38"
+    make_pe(app / "static.exe", ["KERNEL32.dll"])
+    set_linker(app / "static.exe", 14, 44)                      # ...and of no file that doesn't
+    make_pe(app / "go.exe", ["VCRUNTIME140.dll"])
+    set_linker(app / "go.exe", 3, 0)                            # another linker's number is no toolset's
+    make_pe(app / "mingw.dll", ["vcruntime140.dll"])
+    set_linker(app / "mingw.dll", 2, 41)
+    assert w.msvcrt_needed(str(app)) == "14.38" and w.needs_msvcrt(str(app))
+    (app / "notes.dll").write_bytes(b"not a program")
+    (app / "cut.exe").write_bytes(b"MZ" + b"\0" * 0x3A + b"\x40\0\0\0")
+    assert w.pe_linker(str(app / "notes.dll")) is None and w.pe_linker(str(app / "cut.exe")) is None
+    assert w.pe_linker(str(app / "missing.exe")) is None
+    none = tmp_path / "none"
+    none.mkdir()
+    make_pe(none / "rg.exe", ["KERNEL32.dll"])
+    assert w.msvcrt_needed(str(none)) == "" and not w.needs_msvcrt(str(none))
+    # the installed one against it: as the registry writes its Version, and System32's copy with none
+    for installed, needed, state in [
+            ("", "14.38", "missing"), ("", "", "missing"),
+            ("v14.0.24215.01", "14.38", "older"), ("v14.29.30139.00", "14.38", "older"), ("14.37.32822", "14.38", "older"),
+            ("v14.38.33135.00", "14.38", ""), ("v14.40.33810.00", "14.38", ""), ("v14.44.35211.00", "14.0", ""),
+            ("v14.9.1.0", "14.10", "older"), ("v14.10.1.0", "14.9", ""),          # numbers, not text
+            ("v15.0.1.0", "14.44", ""),
+            ("present", "14.38", ""), ("v14.0.24215.01", "", ""), ("v14.29.30139.00", "what", "")]:
+        assert w.msvcrt_state(installed, needed) == state, (installed, needed)
+    rule = " ".join(reqdocs.item("R15.18.2").split())
+    assert ('A run-time older than the app needs counts as missing: the chip warns, its tooltip says "Microsoft Visual C++ Run-time: '
+            'older than this app needs", and the install is offered.') in rule
+    assert "A copy found only in `System32` has no version AppKata reads, and serves any app." in rule
+    assert "missing, or older than the app needs (R15.18.2), AppKata offers **Install the Visual C++ run-time**" in " ".join(reqdocs.item("R15.18.3").split())
+    # the chip, on the row and in the panel, and the dialog's reason
+    here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    for file, of in (("AppRow.qml", "app"), ("AppDetail.qml", "d")):
+        with open(os.path.join(here, "src", "appkata", "qml", file), encoding="utf-8") as f:
+            chip = f.read()
+        assert (f'tip: "Microsoft Visual C++ Run-time" + (root.{of}.msvcrtOlder ? ": older than this app needs" : '
+                f'root.{of}.msvcrtMissing ? ": not installed" : "")') in chip
+        assert f"backend.msvcrtNeeded({{ url: root.{of}.url, name: root.{of}.name, older: !!root.{of}.msvcrtOlder }})" in chip
+    with open(os.path.join(here, "src", "appkata", "qml", "ConfirmDialog.qml"), encoding="utf-8") as f:
+        assert '(args.older ? "and the one on this computer is older than it needs. The latest is downloaded"' in f.read()
+
+
+def test_an_install_records_the_run_time_its_app_needs(tmp_path):
+    from appkata_core import install
+    app = tmp_path / "app"
+    app.mkdir()
+    make_pe(app / "tool.exe", ["VCRUNTIME140.dll"])
+    set_linker(app / "tool.exe", 14, 36)
+    rec = {"current": {"path": str(app)}, "msvcrtNeeds": "14.44"}
+    install._note_msvcrt(rec)
+    assert (rec["msvcrt"], rec["msvcrtNeeds"]) == (True, "14.36")
+    (app / "vcruntime140.dll").write_bytes(b"MZ")               # the next version carries it: nothing is needed, and no version stays
+    install._note_msvcrt(rec)
+    assert rec["msvcrt"] is False and "msvcrtNeeds" not in rec
+    with open(install.__file__, encoding="utf-8") as f:
+        source = f.read()
+    assert source.count("_note_msvcrt(rec)") == 2 and "windows.needs_msvcrt(" not in source      # both placings of a portable app
 
 
 @on_windows
@@ -969,6 +1672,19 @@ def test_runtime_on_real_programs(tmp_path):
     shutil.copy(os.path.join(home, dll), tmp_path / dll)  # the same library without the run-time beside it
     assert w.needs_msvcrt(str(tmp_path))
     w.msvcrt_installed()                              # reads the registry without failing
+    # CR1, #650, on real files: the library names the toolset that made it, a 14.x, and that is what the app needs
+    made = w.pe_linker(os.path.join(home, dll))
+    assert made and made[0] == 14, made
+    assert w.msvcrt_needed(str(tmp_path)) == "%d.%d" % made
+    # the run-time this Python carries is at least as new as the toolset that made it (Microsoft's own rule, which
+    # is what makes the linker's version a floor), read from the carried DLL's version resource by PowerShell
+    import subprocess
+    carried = os.path.join(home, "vcruntime140.dll")
+    if os.path.isfile(carried):
+        said = subprocess.run([os.path.join(w.system_folder(), "WindowsPowerShell", "v1.0", "powershell.exe"), "-NoProfile", "-Command",
+                               "(Get-Item -LiteralPath $env:CARRIED).VersionInfo.FileVersion"],
+                              env={**os.environ, "CARRIED": carried}, capture_output=True, text=True, timeout=120).stdout.strip()
+        assert w.msvcrt_state("v" + said, "%d.%d" % made) == "", (said, made)
 
 
 # ---------------------------------------------------------------- an installer run with administrator rights (R15.7.5; CR1, #327)
@@ -986,6 +1702,8 @@ def _elevated_values(args: str) -> dict:
 
 
 SYSTEM_FOLDER, SHELL_EXECUTE, POWERSHELL, HANDLE_OF = w.system_folder, w.shell_execute, w.powershell, getattr(w, "handle_of", None)
+ASKER_SID = w.asker_sid
+NEW_PROCESS_VARIABLE = w.new_process_variable
 
 
 @pytest.fixture(autouse=True)
@@ -1857,7 +2575,9 @@ def everyone_road(winenv, monkeypatch):
     folders have no drive: each counts as on `C:\\`, and a path Windows writes is read as it is."""
     from appkata_core import install
     road = {"elevated": [], "started": [], "powershell": [], "code": 0, "folder_step": lambda v: 0, "drives": {}, "waiting": lambda: None,
-            "for_everyone": lambda top: os.path.isdir(top) and not os.path.islink(top) and not w.is_junction(top)}
+            "for_everyone": lambda top: os.path.isdir(top) and not os.path.islink(top) and not w.is_junction(top),
+            "owner_of": lambda app: ME,           # who owns an app's folder: the asking account, unless a test says another (#810)
+            "granted": lambda app: [ME]}          # ...and whom its own entries give full control: that account, as AppKata sets it
 
     def drive_root(path):
         return DRIVE_ROOT(path) or ("C:\\" if os.name != "nt" and path.startswith("/") and not path.startswith("//") else "")
@@ -1907,6 +2627,15 @@ def everyone_road(winenv, monkeypatch):
             app = v["in"].rstrip(os.sep)
             if not app or not fixed(app) or not starts.startswith(app + os.sep) or os.path.dirname(os.path.dirname(app)) == os.path.dirname(app):
                 return w.NOT_OURS                               # it starts no program in the app's folder, or that is on no fixed disk
+            import re
+            asker = re.search(r"if \(-not '([^']*)'\) \{ throw 'not the apps' \}", v["script"]).group(1)
+            if not asker:
+                return w.NOT_OURS                               # or the script is told no account to hold the folder to
+            if os.path.lexists(app):                            # (a folder that is gone is nobody's: its shortcut starts nothing)
+                if os.path.islink(app) or w.is_junction(app):
+                    return w.NOT_OURS                           # or that folder is a link, which is asked before it is opened
+                if road["owner_of"](app) not in (asker, w.ADMINS) or asker not in road["granted"](app):
+                    return w.NOT_OURS                           # or that folder isn't the asking account's own (#810)
             if not road["for_everyone"](os.path.dirname(app)):
                 return w.NOT_OURS                               # or that folder is in no folder for everyone's apps
             os.remove(dest)
@@ -1923,6 +2652,7 @@ def everyone_road(winenv, monkeypatch):
 
     monkeypatch.setattr(w, "powershell", powershell)
     monkeypatch.setattr(w, "shell_execute", shell_execute)
+    monkeypatch.setattr(w, "asker_sid", lambda: ME)
     monkeypatch.setattr(w, "secure_folder", lambda path, root, recorded=False: None)
     monkeypatch.setattr(w, "processes_in", lambda folder: [])
     monkeypatch.setattr(w, "drive_root", drive_root, raising=False)
@@ -2155,20 +2885,217 @@ def test_another_programs_shortcut_in_the_all_users_start_menu_is_neither_delete
         f.write(str(mine / "tool.exe"))
     assert w.remove_shortcut(own, elevate=True, folder=str(mine)) == 0 and not os.path.exists(own)
     # what the script's text does, in its order: which program the shortcut starts is read and compared as text, then the
-    # folder above the app's is looked at, and only then is anything deleted; the folder it is told is opened for nothing
+    # folder it is told is asked whose it is (#810), the folder above it is looked at, and only then is anything deleted
     script = w.all_users_script("Firefox.lnk", folder=str(theirs))
     order = [script.index(step) for step in (
         "if ([IO.File]::Exists($dest)) {", f"$code = {w.NOT_OURS}", "$starts = [string]$shell.CreateShortcut($dest).TargetPath",
         "if ((-not $starts) -or (-not (Fixed $in))) { throw", "$app = [IO.DirectoryInfo]::new([IO.Path]::GetFullPath($in))", "$top = $app.Parent",
         "if ((-not $top) -or (-not $top.Parent)) { throw",
         "if (-not [IO.Path]::GetFullPath($starts).StartsWith($app.FullName.TrimEnd('\\') + '\\', [StringComparison]::OrdinalIgnoreCase)) { throw",
+        f"if (-not '{ME}') {{ throw 'not the apps' }}", "if ($app.Exists) {",
+        "if (([int]$app.Attributes -band 0x400) -ne 0) { throw 'not the apps' }",
+        "$mine = $app.GetAccessControl([Security.AccessControl.AccessControlSections]'Access, Owner')",
+        f"if (@('{ME}', '{w.ADMINS}') -notcontains $mine.GetOwner($sid).Value) {{ throw 'not the apps' }}",
+        f"if (($r.IdentityReference.Value -eq '{ME}') -and ([int]$r.AccessControlType -eq 0) -and "
+        "(([int]$r.FileSystemRights -band 0x1F01FF) -eq 0x1F01FF)) { $own = $true }",
+        "if (-not $own) { throw 'not the apps' }",
         "if ((-not $top.Exists) -or (([int]$top.Attributes -band 0x400) -ne 0)) { throw", "$sec = $top.GetAccessControl(",
         f"if (@('{w.ADMINS}', '{w.SYSTEM}', '{w.TRUSTED_INSTALLER}') -notcontains $sec.GetOwner($sid).Value) {{ throw",
         f"if (($r.IdentityReference.Value -eq '{w.USERS}') -and ([int]$r.AccessControlType -eq 0) -and ([int]$r.InheritanceFlags -eq 0) -and "
         "(([int]$r.FileSystemRights -band 4) -ne 0)) { $may = $true }",
         "if ((-not $sec.AreAccessRulesProtected) -or (-not $may)) { throw",
         "$code = 1\n        [IO.File]::SetAttributes($dest, [IO.FileAttributes]::Normal)\n        [IO.File]::Delete($dest)", "if ($target) {", "$code = 0")]
-    assert order == sorted(order) and script.count("::Delete(") == 1 and script.count("$in") == 3 and script.count("$app.") == 2
+    assert order == sorted(order) and script.count("::Delete(") == 1 and script.count("$in") == 3 and script.count("$app.") == 5
+
+
+# CR1, #810 (#780's review, P1-3: what was left of #784). The script's test of "the app's own shortcut" was that it
+# starts a program in the folder it is told, in a folder for everyone's apps: every app for everyone passes it for
+# its own folder, whichever account installed it, and both the shortcut's name and the folder come from a record
+# any program of the user's can write. How it slipped past: #784's cases were shortcuts of other programs, and no
+# case was another account's app, which is an app for everyone like the asker's own. The class is "one of ours"
+# asked where "mine" was meant. So the folder is held to its owner, which a record can't write: the account whose
+# AppKata asks. Here Beta is another account's app, and Alpha's record is edited to name Beta's shortcut and folder.
+#
+# PR #1085's review, P1-9, P1-10, P1-11, P1-14 and P1-15, all of that fix. The owner was compared with the owner of what
+# the asking process makes, which differs with and without administrator rights (P1-15) and is the same for every account
+# with them (P1-14); it was read by a program started for it (P1-10), from a folder not yet asked whether it is a link
+# (P1-9); and with no owner to name, AppKata still showed the prompt of a step that could only leave the shortcut, and the
+# uninstall went on (P1-11), which this test asserted. How they slipped past: the fix's test had one asker and one way to
+# run it, and took the leftover shortcut for the safe answer. The class is a test of "mine" by something that isn't the
+# account: so the folder's own entry for the account is asked, and each case here is an account and how its AppKata runs.
+def test_another_accounts_app_for_everyone_keeps_its_shortcut_whatever_an_edited_record_names(everyone_road, env, server, tmp_path, caplog, monkeypatch):
+    import json
+    import logging
+    import re
+    import reqdocs
+    from appkata_core import install
+    caplog.set_level(logging.WARNING, logger="appkata.windows")
+    root, base = server
+    programs = tmp_path / "Programs"
+    a = Asset(_plain_zip(root, "1.0"), f"{base}/tool-1.0-win-x64.zip")
+    p = install.Portable(folder_everyone=str(programs), scope="everyone", app_menu=True, command_dir="")
+    rec = install.install(env, {**APP, "name": "Alpha", "installVersion": "1.0"}, a, "zip", [a], portable=p)
+    menu = w.start_menu("everyone")
+    alpha = os.path.join(menu, "Alpha.lnk")
+    assert rec["shortcuts"][0]["path"] == alpha and os.path.exists(alpha)
+    beta, theirs = programs / "beta", os.path.join(menu, "Beta.lnk")       # installed for everyone by another account
+    beta.mkdir()
+    (beta / "beta.exe").write_text("MZ")
+    with open(theirs, "w", encoding="utf-8") as f:
+        f.write(str(beta / "beta.exe"))
+    other = "S-1-5-21-9-9-9-1002"
+    everyone_road["owner_of"] = lambda app: other if os.path.samefile(app, beta) else ME
+    # the step itself, told Beta's shortcut and Beta's folder: it leaves the shortcut, to delete and to replace
+    assert w.remove_shortcut(theirs, elevate=True, folder=str(beta)) == 0 and os.path.exists(theirs)
+    assert f"{theirs} wasn't removed: by what the step with administrator rights found" in caplog.text
+    with pytest.raises(OSError, match="a shortcut of that name that isn't this app's is in the all-users Start menu; not replacing it"):
+        w.make_shortcut(theirs, str(beta / "evil.exe"), elevate=True, folder=str(beta))
+    assert open(theirs, encoding="utf-8").read() == str(beta / "beta.exe")
+    # PR #1085's review, P1-14: Beta installed from an AppKata run with administrator rights, as this account's runs too.
+    # Administrators own both accounts' folders alike, and the folder's own entry still names the account that installed it
+    everyone_road["owner_of"] = lambda app: w.ADMINS
+    everyone_road["granted"] = lambda app: [other] if os.path.samefile(app, beta) else [ME]
+    assert w.remove_shortcut(theirs, elevate=True, folder=str(beta)) == 0 and os.path.exists(theirs)
+    # P1-15: ...and this account's own app, installed from an AppKata with administrator rights and asked for from one without
+    # (the folder is Administrators', the asker's own things the account's), is still its own: its shortcut goes, and is made again
+    start = rec["shortcuts"][0]["target"]
+    assert w.remove_shortcut(alpha, elevate=True, folder=rec["target"]) == 0 and not os.path.exists(alpha)
+    w.make_shortcut(alpha, start, elevate=True, folder=rec["target"])
+    w.make_shortcut(alpha, start, elevate=True, folder=rec["target"])          # (over its own, which the script deletes first)
+    assert open(alpha, encoding="utf-8").read() == start
+    # a folder this account owns that names it in no entry of its own is not one its AppKata made
+    everyone_road["owner_of"], everyone_road["granted"] = (lambda app: ME), (lambda app: [])
+    assert w.remove_shortcut(alpha, elevate=True, folder=rec["target"]) == 0 and os.path.exists(alpha)
+    everyone_road["owner_of"] = lambda app: other if os.path.samefile(app, beta) else ME
+    everyone_road["granted"] = lambda app: [other] if os.path.samefile(app, beta) else [ME]
+    # P1-9: the folder is asked whether it is a link before its security is read, which Windows reads where a link leads. The
+    # app's own `run` junction passes every test of the text: the app's shortcut starts a program in it
+    script = w.all_users_script("Alpha.lnk", folder=rec["target"])
+    there, link, read = (script.index(step) for step in (
+        "if ($app.Exists) {", "if (([int]$app.Attributes -band 0x400) -ne 0) { throw 'not the apps' }", "$app.GetAccessControl("))
+    assert there < link < read and script.count("$app.GetAccessControl(") == 1 and script.count("$app.") == 5, script.count("$app.")
+    assert f"if (-not '{ME}') {{ throw 'not the apps' }}" in script[:there]
+    run = os.path.join(rec["target"], "run")
+    assert (os.path.islink(run) or w.is_junction(run)) and start.startswith(run + os.sep)
+    caplog.clear()
+    assert w.remove_shortcut(alpha, elevate=True, folder=run) == 0 and os.path.exists(alpha)
+    assert f"{alpha} wasn't removed: by what the step with administrator rights found" in caplog.text
+    # a shortcut into a folder that is gone starts nothing, and goes as it did before #810: nothing is there to be another's
+    gone, dead = programs / "gone", os.path.join(menu, "Gone.lnk")
+    with open(dead, "w", encoding="utf-8") as f:
+        f.write(str(gone / "gone.exe"))
+    assert w.remove_shortcut(dead, elevate=True, folder=str(gone)) == 0 and not os.path.exists(dead)
+    # P1-11: an AppKata that can't name its account asks nothing of Windows, since the step could only leave the shortcut: no
+    # prompt, an error that says so, and an uninstall that stops with the app installed as it was (R15.5)
+    asked = len(everyone_road["elevated"])
+    monkeypatch.setattr(w, "asker_sid", lambda: "")
+    unnamed = "Windows didn't say which account is asking, so the shortcut was left as it is"
+    with pytest.raises(OSError) as e:
+        w.remove_shortcut(alpha, elevate=True, folder=rec["target"])
+    assert str(e.value) == unnamed == w.NO_ASKER
+    with pytest.raises(OSError) as e:
+        w.make_shortcut(alpha, start, elevate=True, folder=rec["target"])
+    assert str(e.value) == unnamed
+    with pytest.raises(install.InstallError) as e:
+        install.uninstall(env, APP["url"])
+    assert str(e.value) == f"couldn't remove the Start-menu shortcut {alpha}: {unnamed}"
+    assert len(everyone_road["elevated"]) == asked, "a UAC prompt for a step that could only leave the shortcut"
+    assert open(alpha, encoding="utf-8").read() == start and os.path.isfile(start)
+    assert json.loads(env.one("SELECT record FROM installs WHERE url=?", (APP["url"],))["record"])["shortcuts"] == rec["shortcuts"]
+    # ...and the script holds it itself, whatever AppKata asked first: told no account, it leaves what is at the name
+    assert w.run_script_elevated(w.all_users_script("Alpha.lnk", folder=rec["target"], asker="")) == w.NOT_OURS and os.path.exists(alpha)
+    # a shortcut that isn't there yet is nobody's: it is made with no account named
+    fresh = os.path.join(menu, "Fresh.lnk")
+    w.make_shortcut(fresh, start, elevate=True, folder=rec["target"])
+    assert os.path.exists(fresh) and len(everyone_road["elevated"]) == asked + 2
+    os.remove(fresh)
+    monkeypatch.setattr(w, "asker_sid", lambda: ME)
+    # the finding's case, whole: Alpha's record names Beta's shortcut and Beta's folder, and Alpha is uninstalled
+    rec["shortcuts"] = [{"path": theirs, "elevated": True, "target": str(beta / "beta.exe")}]
+    rec["target"] = str(beta)
+    env.x("UPDATE installs SET record=? WHERE url=?", (json.dumps(rec), APP["url"]))
+    try:
+        install.uninstall(env, APP["url"])
+    except (install.InstallError, OSError):
+        pass                    # what an uninstall of such a record does as the user is not asked here
+    assert os.path.exists(theirs) and open(theirs, encoding="utf-8").read() == str(beta / "beta.exe")
+    assert ("Nor is another account's app's: the script also leaves a shortcut when the app's folder isn't the asking account's own, "
+            "which is one that gives that account full control by an entry of its own, as AppKata sets on an app's folder when it makes "
+            "it, and that the account or Administrators owns. So an app another account installed for everyone is never taken for this "
+            "account's, whichever of them ran AppKata with administrator rights. The account is read from AppKata's own token; where "
+            "Windows doesn't say it, AppKata asks for no administrator rights and the shortcut stays, with the app installed as it was."
+            ) in re.sub(r"\s+", " ", reqdocs.item("R15.5"))
+    # P1-10: the account is this process's own word. It is read from its token, no program is started for it, and only a
+    # SID's own characters go into the script, whatever the reader is made to answer
+    def no_program(*args, **how):
+        raise AssertionError(f"a program was started to read the account: {args}")
+    monkey = {ME: ME, "S-1-5-32-544": "S-1-5-32-544", ME + "\r\n": "", "'; Remove-Item C:\\ -Recurse #": "", "": "", "S-1-": "", "Everyone": ""}
+    monkeypatch.setattr(w, "asker_sid", ASKER_SID)
+    monkeypatch.setattr(w, "IS_WINDOWS", True)
+    for starter in ("powershell", "run_hidden", "shell_execute", "run_script_elevated"):
+        monkeypatch.setattr(w, starter, no_program)
+    for answer, read in monkey.items():
+        monkeypatch.setattr(w, "token_user", lambda answer=answer: answer, raising=False)
+        assert ASKER_SID() == read, answer
+        assert f"if (-not '{read}') {{ throw 'not the apps' }}" in w.all_users_script("Alpha.lnk", folder=str(beta), asker=answer), answer
+
+    def fails():
+        raise OSError(5, "Access is denied")
+    monkeypatch.setattr(w, "token_user", fails, raising=False)
+    assert ASKER_SID() == "" and "couldn't read which account AppKata runs as" in caplog.text
+
+
+# CR1, #811 (#780's review, P1-4). The shortcut's place was made from the app's name as it is at each update, and
+# the recorded place counted only when the new name gives it: a renamed app's update made the all-users shortcut
+# again and deleted the old one, two prompts, for a program with the same file name. How it slipped past: #799's
+# three causes of a shortcut made again were all in the program's path, and no test changed the app's name between
+# two versions. The class is a place AppKata recorded, worked out anew from something that can change.
+def test_a_renamed_app_for_everyone_keeps_its_shortcut_at_an_update_and_asks_for_nothing(everyone_road, env, server, tmp_path):
+    import re
+    import reqdocs
+    from appkata_core import install
+    root, base = server
+    a1, a2 = (Asset(_plain_zip(root, v), f"{base}/tool-{v}-win-x64.zip") for v in ("1.0", "2.0"))
+    p = install.Portable(folder_everyone=str(tmp_path / "Programs"), scope="everyone", app_menu=True, command_dir="")
+    rec = install.install(env, {**APP, "name": "Tool", "installVersion": "1.0"}, a1, "zip", [a1], portable=p)
+    menu = w.start_menu("everyone")
+    old, new = os.path.join(menu, "Tool.lnk"), os.path.join(menu, "Tool Pro.lnk")
+    assert rec["shortcuts"] == [{"path": old, "elevated": True, "target": _through_run(rec)}]
+    asked = len(everyone_road["elevated"])
+    rec = install.install(env, {**APP, "name": "Tool Pro", "installVersion": "2.0"}, a2, "zip", [a2], portable=p)     # the project renamed it
+    assert len(everyone_road["elevated"]) == asked, [_said(s["args"]).get("name") for s in everyone_road["elevated"][asked:]]
+    assert rec["shortcuts"] == [{"path": old, "elevated": True, "target": _through_run(rec)}] and os.path.exists(old) and not os.path.exists(new)
+    # a shortcut at the recorded place that is no longer the app's own is not kept: the new name's place is used
+    with open(old, "w", encoding="utf-8") as f:
+        f.write(str(tmp_path / "elsewhere" / "other.exe"))
+    assert install._shortcut_path({**rec, "shortcuts": [{"path": old, "elevated": True, "target": "x"}]}, "Tool Pro", "tool", "everyone",
+                                  rec["target"], _through_run(rec)) == new
+    with open(old, "w", encoding="utf-8") as f:
+        f.write(_through_run(rec))
+    # installed again, it has the new name
+    install.uninstall(env, APP["url"])
+    assert not os.path.exists(old)
+    rec = install.install(env, {**APP, "name": "Tool Pro", "installVersion": "2.0"}, a2, "zip", [a2], portable=p)
+    assert [x["path"] for x in rec["shortcuts"]] == [new] and os.path.exists(new)
+    install.uninstall(env, APP["url"])
+    said = re.sub(r"\s+", " ", reqdocs.item("R15.5"))
+    assert ("An app its project renames keeps the all-users shortcut it has, under the name it was installed by, while that shortcut is "
+            "the app's own: its update makes none under the new name and deletes none, so it asks for nothing. The shortcut takes the "
+            "new name when the app is installed again.") in said
+
+
+def test_a_renamed_app_for_just_me_has_its_shortcut_follow_the_name(windows_road, env, server, tmp_path):
+    # (#811's other half: in the user's own Start menu nothing asks, so the shortcut is the app's name as it is now)
+    from appkata_core import install
+    root, base = server
+    a1, a2 = (Asset(_plain_zip(root, v), f"{base}/tool-{v}-win-x64.zip") for v in ("1.0", "2.0"))
+    p = install.Portable(folder=str(tmp_path / "apps"), app_menu=True, stable_name=True, command_dir="")
+    rec = install.install(env, {**APP, "name": "Tool", "installVersion": "1.0"}, a1, "zip", [a1], portable=p)
+    (old,) = [x["path"] for x in rec["shortcuts"]]
+    rec = install.install(env, {**APP, "name": "Tool Pro", "installVersion": "2.0"}, a2, "zip", [a2], portable=p)
+    (new,) = [x["path"] for x in rec["shortcuts"]]
+    assert os.path.basename(old) == "Tool.lnk" and os.path.basename(new) == "Tool Pro.lnk" and os.path.exists(new) and not os.path.exists(old)
+    install.uninstall(env, APP["url"])
 
 
 # How it slipped past (the first run on Windows after #780): #784's test of this gave Windows a stand-in off Windows
@@ -2351,10 +3278,11 @@ def test_the_all_users_shortcut_is_made_by_the_step_with_administrator_rights_fr
         return
     monkeypatch.setattr(w, "shell_execute", SHELL_EXECUTE)       # Windows itself, from here: its own all-users Start menu (#784),
     monkeypatch.setattr(w, "powershell", POWERSHELL)            # under a name of this test's own, removed whatever happens
+    monkeypatch.setattr(w, "asker_sid", ASKER_SID)          # (the stand-in road names a made-up account)
     monkeypatch.setattr(w, "all_users_programs", ALL_USERS_PROGRAMS)
     import shutil
     menu = w.start_menu("everyone")
-    lnk, other, third = (os.path.join(menu, f"AppKata test {os.getpid()}{n}.lnk") for n in ("", " other", " third"))
+    lnk, other, third, fourth = (os.path.join(menu, f"AppKata test {os.getpid()}{n}.lnk") for n in ("", " other", " third", " fourth"))
     read = ("$s=(New-Object -ComObject WScript.Shell).CreateShortcut($env:AK_LNK); @{t=$s.TargetPath; w=$s.WorkingDirectory; d=$s.Description;"
             " a=$s.Arguments; i=$s.IconLocation} | ConvertTo-Json -Compress")
 
@@ -2363,11 +3291,12 @@ def test_the_all_users_shortcut_is_made_by_the_step_with_administrator_rights_fr
     ping = os.path.join(os.environ.get("SystemRoot", "C:\\Windows"), "System32", "PING.EXE")
     everyone, plain = str(tmp_path / "Everyone"), str(tmp_path / "plain" / "tool")
     try:
-        assert str(tmp_path) not in menu and not any(os.path.exists(x) for x in (lnk, other, third))
-        _the_users_own(tmp_path)
+        assert str(tmp_path) not in menu and not any(os.path.exists(x) for x in (lnk, other, third, fourth))
+        me = _the_users_own(tmp_path)
         w.make_everyone_folder(everyone, w.user_sids(*w.read_acl(str(tmp_path))))       # a folder for everyone's apps, as its own script makes one (R15.4.3),
         app = os.path.join(everyone, "demo-tool")               # and an app's folder in it, with its program
         os.mkdir(app)
+        w.protect(app, me)                                      # (as secure_folder does for the folder it makes: its entry for the account)
         program = shutil.copy(ping, os.path.join(app, "tool.exe"))
         for description in ("It's a tool & more: 100% $(x) `y` " + "z" * 300, ""):      # the second time over the first one's shortcut,
             w.make_shortcut(lnk, program, elevate=True, description=description, folder=app)     # which is the app's own: replaced
@@ -2399,12 +3328,62 @@ def test_the_all_users_shortcut_is_made_by_the_step_with_administrator_rights_fr
         assert w.remove_shortcut(other, elevate=True, folder=app) == 0 and os.path.exists(other)       # and AppKata doesn't ask for it
         with pytest.raises(OSError, match="a shortcut of that name that isn't this app's is in the all-users Start menu; not replacing it"):
             w.make_shortcut(other, program, elevate=True, folder=app)
+        # CR1, #810: the app's own shortcut, once its folder is another account's (here Windows' own, SYSTEM): left, to
+        # delete and to replace, and the app's again when the folder is this account's
+        import subprocess
+        asker = w.asker_sid()
+        assert asker == me == w.token_user() and asker != w.SYSTEM
+        with monkeypatch.context() as none:                     # read from this process's own token: no program is started for it (P1-10)
+            for starter in ("powershell", "run_hidden", "shell_execute"):
+                none.setattr(w, starter, lambda *args, **how: pytest.fail(f"a program was started to read the account: {args}"))
+            assert w.asker_sid() == asker
+        owner = w.read_acl(app)[0]["owner"]
+        assert owner in (asker, w.ADMINS)
+
+        def icacls(*args):
+            done = subprocess.run(["icacls", app, *args], capture_output=True, text=True)
+            assert done.returncode == 0, (args, done.stdout, done.stderr)
+
+        def left():
+            assert w.run_script_elevated(w.all_users_script(os.path.basename(lnk), folder=app)) == w.NOT_OURS
+            assert w.remove_shortcut(lnk, elevate=True, folder=app) == 0 and os.path.exists(lnk)
+            with pytest.raises(OSError, match="a shortcut of that name that isn't this app's is in the all-users Start menu; not replacing it"):
+                w.make_shortcut(lnk, program, elevate=True, folder=app)
+        via = os.path.join(everyone, "by-a-link")
+        try:
+            icacls("/setowner", "*" + w.SYSTEM)
+            left()
+            # PR #1085's review, P1-15: as an AppKata run with administrator rights makes it, and as one run without does. Each
+            # is this account's, whichever of the two asks: the shortcut is the app's, and is replaced
+            for whose in (w.ADMINS, asker):
+                icacls("/setowner", "*" + whose)
+                w.make_shortcut(lnk, program, elevate=True, folder=app)
+            # P1-14: ...but not once the folder's own entry for the account is gone, whoever owns it (Administrators own what
+            # every account's AppKata with administrator rights makes)
+            for whose in (w.ADMINS, asker):
+                icacls("/setowner", "*" + whose)
+                icacls("/remove:g", "*" + asker)
+                left()
+                icacls("/grant", f"*{asker}:(OI)(CI)F")
+            # P1-9: the app's folder by a junction to it, as the app's own `run` is one: a shortcut that starts its program
+            # through the junction is left, since the folder the script is told is a link, whatever is where it leads
+            w.make_junction(app, via)
+            assert w.run_script_elevated(w.all_users_script(os.path.basename(fourth), os.path.join(via, "tool.exe"))) == 0
+            assert same(json.loads(w.powershell(read, {"AK_LNK": fourth}))["t"], os.path.join(via, "tool.exe"))
+            assert w.run_script_elevated(w.all_users_script(os.path.basename(fourth), folder=via)) == w.NOT_OURS and os.path.exists(fourth)
+            # P1-11: told no account, the script leaves the app's own shortcut too
+            assert w.run_script_elevated(w.all_users_script(os.path.basename(lnk), folder=app, asker="")) == w.NOT_OURS and os.path.exists(lnk)
+        finally:
+            if os.path.lexists(via):
+                os.rmdir(via)
+            icacls("/setowner", "*" + owner)
+            icacls("/grant", f"*{asker}:(OI)(CI)F")
         assert w.remove_shortcut(lnk, elevate=True, folder=app) == 0
         assert not os.path.exists(lnk) and os.path.exists(other) and os.path.exists(third)
     finally:
-        for left in (lnk, other, third):
-            if os.path.exists(left):
-                os.remove(left)
+        for old in (lnk, other, third, fourth):
+            if os.path.exists(old):
+                os.remove(old)
 
 
 # How it slipped past (CR1, #347): no test can answer a UAC prompt (#59), and the stand-ins that
@@ -2482,6 +3461,19 @@ def test_the_all_users_shortcuts_prompt_declined_cancels_and_its_step_failing_is
 # to be in the record that is taken back, and the take-back is the stored record's own, under
 # nothing of the cancelled action's. `code` takes the answers in turn now, and the one action
 # found with two prompts (an update under a new name of the app, #811) is stopped at each.
+#
+# Since #811's fix a renamed app keeps its shortcut, and no action of AppKata's has two such steps. The take-back
+# is still held to an action that would, here and in the test below: the shortcut's place is made to follow the
+# app's name as it did (_place_follows_the_name), which gives the same two steps.
+def _place_follows_the_name(monkeypatch):
+    from appkata_core import install
+    real = install._shortcut_path
+
+    def by_name(rec, *more):        # the record's shortcuts as no all-users ones, which is all #811's rule keeps
+        return real({**rec, "shortcuts": [{**x, "elevated": False} for x in rec.get("shortcuts", [])]}, *more)
+    monkeypatch.setattr(install, "_shortcut_path", by_name)
+
+
 @pytest.mark.parametrize("answers, asked, left", [
     # the prompt to make the shortcut under the new name, declined: nothing was made, and nothing more is asked
     ([1223], ["make Tool Pro.lnk"], ["Tool.lnk"]),
@@ -2491,13 +3483,14 @@ def test_the_all_users_shortcuts_prompt_declined_cancels_and_its_step_failing_is
     ([0, 1223, 1223], ["make Tool Pro.lnk", "delete Tool.lnk", "delete Tool Pro.lnk"], ["Tool Pro.lnk", "Tool.lnk"]),
 ])
 def test_a_prompt_declined_at_an_update_leaves_the_shortcut_the_app_had_and_asks_only_to_delete_one_the_update_made(everyone_road, env, server, tmp_path,
-                                                                                                                 answers, asked, left):
+                                                                                                                 answers, asked, left, monkeypatch):
     """An app for everyone is updated to a version under another name of the app, the program's
     file name the same: one prompt for the shortcut of the new name, one to delete the old one.
     Each is declined in turn. The update is cancelled, the app is the version it was with the
     shortcut its record names, which the user declined to have deleted, and after a "no" Windows
     is asked for administrator rights only to delete the shortcut the update had made."""
     import json
+    _place_follows_the_name(monkeypatch)
     import re
     import reqdocs
     from appkata_core import install
@@ -2554,13 +3547,14 @@ def _named_as_stored(env) -> tuple:
 
 @pytest.mark.parametrize("answers", [[1223], [1223, 0, 1223]])
 def test_a_switch_to_a_kept_version_stores_the_apps_new_name_so_a_cancelled_update_after_it_is_taken_back_without_a_prompt(everyone_road, env, server,
-                                                                                                                         tmp_path, answers):
+                                                                                                                         tmp_path, answers, monkeypatch):
     """K1-1's case: the project renames its app, and the user switches to a kept version, which
     gives the app the shortcut of its new name. An update to a version whose program has another
     file name then asks to make the shortcut again (R15.5), and that prompt is declined. The
     update is cancelled, the app keeps the shortcut its record names, and Windows is asked for
     nothing more: no shortcut of the old name is made, and the recorded one isn't deleted."""
     import json
+    _place_follows_the_name(monkeypatch)
     import re
     import reqdocs
     from appkata_core import install
@@ -3904,6 +4898,7 @@ def test_the_everyone_folder_is_made_by_a_script_with_administrator_rights_that_
         return
     monkeypatch.setattr(w, "shell_execute", SHELL_EXECUTE)       # Windows itself, from here
     monkeypatch.setattr(w, "powershell", POWERSHELL)
+    monkeypatch.setattr(w, "asker_sid", ASKER_SID)          # (the stand-in road names a made-up account)
     monkeypatch.setattr(w, "secure_folder", SECURE_FOLDER)
     me = _the_users_own(tmp_path)
     mine, _ = w.read_acl(str(tmp_path))
@@ -5056,6 +6051,7 @@ def test_each_script_with_administrator_rights_holds_every_path_it_is_told_to_a_
         return
     monkeypatch.setattr(w, "shell_execute", SHELL_EXECUTE)       # Windows itself, from here
     monkeypatch.setattr(w, "powershell", POWERSHELL)
+    monkeypatch.setattr(w, "asker_sid", ASKER_SID)          # (the stand-in road names a made-up account)
     monkeypatch.setattr(w, "secure_folder", SECURE_FOLDER)
     monkeypatch.setattr(w, "all_users_programs", ALL_USERS_PROGRAMS)
     monkeypatch.setattr(w, "drive_root", DRIVE_ROOT)
@@ -5184,6 +6180,15 @@ def test_an_app_that_updates_itself_has_its_command_link_and_its_shortcut_remove
     rec = install.install(env, {**app, "installVersion": "1.0"}, a1, "zip", [a1], portable=on)
     (shim,), (lnk,) = rec["shims"], [x["path"] for x in rec["shortcuts"]]
     assert rec["selfUpdating"] and os.path.exists(shim) and os.path.exists(lnk) and windows_road["made"] == [lnk]
+    # CR1, #176: R15.6 gave the command link's target only through `current`, which such an app doesn't have. It is
+    # the program its shortcut starts, in the `app` folder, and R15.5 and R15.6 say so now.
+    import reqdocs
+    program = os.path.join(rec["target"], "app") + os.sep
+    with open(shim, "rb") as f, open(lnk) as shortcut:
+        assert f.read().decode().split("\r\n")[1].startswith(f'@"{program}') and shortcut.read().startswith(program)
+    assert not os.path.lexists(os.path.join(rec["target"], "current"))
+    assert '`@"<install folder>\\<app>\\app\\<Program>.exe" %*`' in reqdocs.item("R15.6")
+    assert "every other portable app on Windows has a `current`" in " ".join(reqdocs.item("R15.5").split())
     a2 = Asset(_plain_zip(root, "2.0"), f"{base}/tool-2.0-win-x64.zip")
     rec = install.install(env, {**app, "installVersion": "2.0"}, a2, "zip", [a2], portable=off)
     assert rec["shims"] == [] and rec["shortcuts"] == [] and not os.path.exists(shim) and not os.path.exists(lnk)
@@ -6201,9 +7206,10 @@ def test_appkatas_own_setup_is_told_data_dirs_folder_and_gives_it_to_each_appkat
         iss = f.read()
     assert "ExpandConstant('{param:DATADIR|}')" in iss and "Result := ' --data-dir \"' + Folder + '\"';" in iss
     starts = [line.strip() for line in iss.splitlines() if re.search(r"^Filename:.*Check: WantRelaunch|ExecAsOriginalUser\(", line.strip())]
-    assert len(starts) == 2 and "--after-update{code:DataDirArgument}" in starts[0] and "'--setup-stopped=other-account' + DataDirArgument('')" in starts[1]
+    assert len(starts) == 3 and "--after-update{code:DataDirArgument}" in starts[0] and "'--setup-stopped=other-account' + DataDirArgument('')" in starts[1]
+    assert "'--setup-stopped=failed' + DataDirArgument('')" in starts[2]        # (CR1, #869)
     # ...which is one AppKata's own start knows beside each of the setup's words
-    for word in ("--after-update", "--setup-stopped=other-account"):
+    for word in ("--after-update", "--setup-stopped=other-account", "--setup-stopped=failed"):
         assert app.parser().parse_args([word, "--data-dir", folder]).data_dir == folder
     assert ("AppKata's own setup is such a program too: an AppKata it starts is given `--data-dir`'s folder as that argument (R2.11.5)."
             ) in " ".join(reqdocs.item("R1.3").split())

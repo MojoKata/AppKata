@@ -34,7 +34,8 @@ refused launch leaves the same trace whichever way it was started. If it fails t
 launcher's own refusal (a sandbox that couldn't start, an AppImage that didn't unpack, a command-line
 tool refusing its folder, R17.3.3) however long the unpacking took, or the program exiting non-zero
 within seconds of the launcher starting it — the user is told so, with the last line of output,
-instead of nothing happening.
+instead of nothing happening. An app whose log can't be written (R14.4) is started all the same,
+with its output kept nowhere and a line in the App log that says why.
 
 R14.3. The files are in the platform's log folder (R1.8): `~/.local/state/appkata` on Linux
 (`$XDG_STATE_HOME`), and `%LOCALAPPDATA%\AppKata\Logs` on Windows.
@@ -50,7 +51,10 @@ Only a file another program has is waited for. Once a start has its log folder (
 there, or that it made), a log that can't be written for another reason (a
 read-only file or folder, a full disk, a folder that is gone) loses each line at once: the line is
 kept nowhere and not tried again, AppKata goes on without it and shows nothing of it, and the
-error goes to stderr, where the start has one. A line the file took only a part of (a disk that
+error goes to stderr, where the start has one. A start that finds its log can't be written (its
+folder can't be made, or is one another account made and this one can't write, as an AppKata run
+with administrator rights leaves it) starts all the same, and says so once, in a message: "App log
+not written: Permission denied (…\AppKata\Logs)". A line the file took only a part of (a disk that
 fills in the middle of it) keeps its rest, which is written before the next line once the file can
 be written, and reports no error, so the file never holds half a line with another after it. Once
 the file can be written, the next line is

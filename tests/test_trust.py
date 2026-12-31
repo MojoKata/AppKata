@@ -16,6 +16,7 @@ import pytest
 import devtools
 import reqdocs
 import written
+from test_install_review import no_gpg_agent_outlives_its_test  # noqa: F401  (every test here is held to it: CR1, #892)
 from appkata_core import gitsig, sshsig, sync, wording
 from appkata_core.db import DB
 from appkata_core.http import Http, NotFound, RateLimited, SourceError, Unreachable
@@ -2596,6 +2597,16 @@ def test_the_demos_build_asks_no_key_server_about_the_keys_it_makes(tmp_path, mo
     assert asked == []
     db = DB(str(tmp_path / "tour-data" / "appkata.db"))
     assert db.one("SELECT COUNT(*) AS n FROM authorities WHERE kind='gpg'")["n"] == 1         # Mara's, added all the same
+    # ...and the build has ended the gpg-agent of the home it made that key in (CR1, #1076): the agent, and its
+    # scdaemon, outlived each test that builds the demo, and the run. gpgconf's kill returns before the agent has
+    # gone, so it is given a while (Linux's list of processes; elsewhere nothing is listed)
+    from test_install_review import _agents_of
+    home = str(tmp_path / "tour-data" / "gnupg-mara")
+    assert os.path.isdir(home)
+    until = time.monotonic() + 30
+    while (left := _agents_of(home)) and time.monotonic() < until:
+        time.sleep(0.05)
+    assert left == [], "the demo's build left its gpg-agent running:\n" + "\n".join(left)
 
 
 @needs_gpg

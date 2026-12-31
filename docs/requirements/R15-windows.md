@@ -142,8 +142,8 @@ AppKata** (R4.5), through its all-users Start-menu shortcut.
 R15.5. **Shortcuts and the stable name** (R4.3.1.1, R4.3.1.2).
 
 - `current` is a directory junction to the current version's folder; junctions need no extra
-  rights. A portable `.exe` is placed in its own version folder, so every portable app on
-  Windows has a `current`.
+  rights. A portable `.exe` is placed in its own version folder, so every other portable app on
+  Windows has a `current` (one that updates itself has none, below).
 - The Start-menu shortcut is a `.lnk` directly in the Start menu's `Programs` folder (Windows
   11 shows only one level of folders), named after the app. It points at the program inside
   `current` (the all-users one through `run`, below), with the program's own icon and its
@@ -172,6 +172,7 @@ R15.5. **Shortcuts and the stable name** (R4.3.1.1, R4.3.1.2).
   administrator rights for it (R15.4.2): not when the archive's own folder is named after its
   version, not with the stable name off, and not for an app that updates itself. Only a
   version whose program has another file name has the shortcut made again, with a prompt.
+  An app its project renames keeps the all-users shortcut it has, under the name it was installed by, while that shortcut is the app's own: its update makes none under the new name and deletes none, so it asks for nothing. The shortcut takes the new name when the app is installed again. (In the user's own Start menu the shortcut follows the name at the update.)
   The script makes the shortcut itself, from the program's path and the
   description: it is handed no file from a folder the user's other programs can change. The
   app's name is never part of a command line, and the shortcut's file name keeps the name's
@@ -191,7 +192,7 @@ R15.5. **Shortcuts and the stable name** (R4.3.1.1, R4.3.1.2).
   what the script reads of the folder: Administrators or Windows own it, it has permissions of
   its own, and Users may make folders in it (R15.4.3, item 1). So no other program's shortcut
   is replaced or deleted with administrator rights, whatever the record names as the app's
-  shortcut or its folder. The program's path and the app's folder are each held to a disk
+  shortcut or its folder. Nor is another account's app's: the script also leaves a shortcut when the app's folder isn't the asking account's own, which is one that gives that account full control by an entry of its own, as AppKata sets on an app's folder when it makes it, and that the account or Administrators owns. So an app another account installed for everyone is never taken for this account's, whichever of them ran AppKata with administrator rights. The account is read from AppKata's own token; where Windows doesn't say it, AppKata asks for no administrator rights and the shortcut stays, with the app installed as it was. The program's path and the app's folder are each held to a disk
   fixed in this computer by the script too (R15.4.3, item 3): it makes no shortcut to a program
   anywhere else, and leaves one whose app's folder is anywhere else. Declining the prompt at
   install cancels the install, and what it had placed is removed. Declining a prompt at an
@@ -201,13 +202,28 @@ R15.5. **Shortcuts and the stable name** (R4.3.1.1, R4.3.1.2).
   shortcut Windows wouldn't delete, leaves the app installed as it was.
 
 R15.6. **Command links** (R4.3.1.3) are `<app>.cmd` files: a first line `@rem made by AppKata`, then
-`@"<install folder>\<app>\current\<Program>.exe" %*`. The default command links folder is
-`%LOCALAPPDATA%\AppKata\bin`.
+`@"<install folder>\<app>\current\<Program>.exe" %*`. It starts the program the app's own
+Start-menu shortcut starts (R15.5): for an app that updates itself (R4.10.2), which has an `app`
+folder and no `current`, the second line is `@"<install folder>\<app>\app\<Program>.exe" %*`.
+The default command links folder is `%LOCALAPPDATA%\AppKata\bin`.
 
 - When AppKata writes the first one, it adds the folder to the user's PATH (`HKCU\Environment`,
-  then a `WM_SETTINGCHANGE` broadcast; terminals opened afterward see it). When it removes the
-  last one, it removes the folder from the PATH.
-- AppKata never replaces a `.cmd` it didn't write (one without that first line).
+  then a `WM_SETTINGCHANGE` broadcast; terminals opened afterward see it), and records that it
+  did. When it removes the last one, it removes the folder from the PATH only if AppKata had added
+  it: a folder that was on the PATH before AppKata used it stays there. The default folder is
+  AppKata's own and always comes off.
+- The file is written in the code page `cmd.exe` reads it in (the computer's OEM code page, such as
+  850 or 437), with each `%` in the path doubled, so a program under a folder named `Jörg` or
+  `100% Juice` is started. A path with a letter that code page has none for is written by Windows'
+  short names (`C:\Users\6A3F~1\…`). Where Windows has none for it (a volume that keeps no short
+  names), the app is installed without a command link and the install says why (R4.3.1.3): "No
+  command was added: the Command Prompt's code page (850) can't write …, and Windows has no short
+  name for it." A Command Prompt switched to another code page (`chcp`) reads a letter outside
+  ASCII in a command link as another.
+- As on Linux (R4.3.1.3), no command link is made for a name that is already a command on this computer (a file with one of `PATHEXT`'s endings, such as `git.exe`, in a folder of the PATH or in Windows' system folder; the PATH is the computer's and the user's as Windows keeps them, which a terminal opened afterward gets, and not the one AppKata itself was started with; the link's own file is no such command, by whatever path a folder of the PATH reaches it), or that is kept for the system's own commands whether or not they are installed: R4.3.1.3's list, and on Windows also the Command Prompt's built-in commands (`dir`, `copy`, `start`), the shells and tools of Windows (`cmd`, `powershell`, `winget`, `reg`) and the device names (`con`, `nul`). The app is installed with its shortcut and no command, and the install says why; the option stays on, so the link is written at a later update or start of AppKata once the name is free, and a link whose name has since become a command is removed then.
+- AppKata never replaces a `.cmd` it didn't write (one without that first line), and never removes
+  one: a file the user put in a command link's place stays when the app is updated or uninstalled,
+  and is no command link when the last one is counted.
 - A `.cmd` has two known limits next to a small launcher `.exe`: Ctrl+C in a console app asks
   "Terminate batch job (Y/N)?", and `cmd.exe` can expand a `%` in the arguments. Neither matters
   much for the desktop apps AppKata mostly installs, and a `.cmd` needs no program of AppKata's own.
@@ -221,8 +237,8 @@ link), and the release's other files: `latest.yml` marks electron-builder's NSIS
 as updating itself (R4.10) unless the user unticks it.
 
 R15.7.2. **Arguments for each scope** (R15.4). Where the installer can't choose, the dialog's
-**Install for** row says what it does ("This installer installs for everyone") instead of
-offering a choice:
+**Install for** row says what it does ("Everyone: this installer installs for everyone") instead of
+offering a choice. An installer of a kind that can be asked may still install for everyone when asked for Just me (an Inno Setup whose script allows no other scope, as WinMerge's, asks Windows for administrator rights itself): AppKata can't read that from the file, so under Just me the dialog says "Only you can use it. No administrator rights are needed. An installer that installs only for everyone still asks for them." When that happens (the installer made or changed an all-users entry) the install says "<App> installed for everyone: its installer installs for no single account", the app is recorded as for everyone, and from then on, also once it has been uninstalled, the dialog offers that app's installer for everyone alone and AppKata starts it with administrator rights itself (R15.7.5):
 
 | Installer | Silent | Just me | Everyone |
 |---|---|---|---|
@@ -337,13 +353,15 @@ overrides allowed:
   then asked about the data. `%LOCALAPPDATA%` is here the folder of the account the uninstaller
   runs as: where an Everyone install is uninstalled through another account's administrator
   rights, it is that account's data and caches that are offered and removed, and those of the
-  account that used AppKata stay.
+  account that used AppKata stay. The start-at-login entry (R15.14) it removes is that account's
+  too: the entry of any other account that turned it on stays, and AppKata clears it there
+  (R15.14).
 - It deletes or replaces no file of an installed AppKata while that AppKata is open, in any
   account. It closes the one in its own session (Restart Manager). Then `appkata.exe` is the first
   file it replaces, which Windows refuses while an AppKata of that folder runs, and the older
   version's files it no longer has are deleted only after that: where an AppKata is still open, a
   silent setup ends with the installed version as it was (exit code 5), and one run by hand says
-  the file is in use and offers to try again (R2.11.5).
+  the file is in use and offers to try again (R2.11.5). Where Windows can't list the running programs (its WMI service stopped or broken), the setup can't tell whether an AppKata is open in another account, and goes on: one that is open stops it at `appkata.exe` as above, with nothing changed, and the older version's files are deleted once that file is replaced, as where the programs were listed.
 - Updates: R2.11.5.
 
 R15.11. **Authenticode** (R4.4). AppKata checks `.exe`, `.msi` and `.msix` downloads with
@@ -391,14 +409,21 @@ like any other Windows window:
 
 Closing still leaves AppKata in the tray (R1.7.1). On Windows, as on every system, AppKata draws its window with the graphics card's backend, Qt Quick's default (Direct3D 11 on Windows), unless `QT_QUICK_BACKEND`, or Qt's older name for it, `QMLSCENE_DEVICE`, is set in the environment, which chooses another. An app AppKata starts is given no backend the user didn't set. How text is drawn with the graphics card's backend is R5.2.2's.
 
-R15.14. **Registering with Windows.** All of this is under HKCU and needs no UAC prompt.
+R15.14. **Registering with Windows.** What AppKata itself writes of this is under HKCU and needs no UAC prompt; an Everyone setup registers the link handler under HKLM.
 
 - **Start in the tray at login** (R1.7.4): an `AppKata` value under
   `Software\Microsoft\Windows\CurrentVersion\Run` that runs `"…\appkata.exe" --tray`. Settings
-  shows the value's real state, because Task Manager can also turn it off.
+  shows the entry's real state, because Task Manager can also turn it off: it leaves the `Run`
+  value and writes its own switch (`Explorer\StartupApproved\Run`), which AppKata reads too. An
+  entry turned off there shows as off, and turning it on in Settings turns it on again. An entry
+  whose program is no longer there (an AppKata uninstalled from another account, R15.10) is
+  removed when an AppKata next starts in that account.
 - **Open appkata:// links** (R11.3): `Software\Classes\appkata`, with `URL Protocol` and
-  `shell\open\command` set to `"…\appkata.exe" "%1"`. The setup registers it (R15.10); the
-  setting does it for other builds.
+  `shell\open\command` set to `"…\appkata.exe" -- "%1"`. The setup registers it (R15.10), under
+  HKCU for Just me and under HKLM for Everyone; the setting does it for other builds, under HKCU. Settings reads both. A handler registered for all users alone shows as on, with "On for all users: turning it off needs administrator rights." in the row's hint, and the switch can't be changed. Where the user has a handler of their own as well, Windows runs that one and the setting removes that one, after which the row shows all users'. AppKata takes exactly one argument after `--`, the link, and
+  starts nothing when there is any other: Windows writes a link into the command as the program
+  it was clicked in hands it over, and a `"` in one would end the link and add options of its
+  own. With a link, Qt is given nothing from the command line.
 - **Notifications** (R9.3): AppKata sets its AppUserModelID, `AppKata.AppKata`, at startup, the
   same as on its Start-menu shortcut, so its toasts are shown as AppKata's. Clicking an update
   toast, including one in the Action Center, opens the Apps perspective.
@@ -439,8 +464,11 @@ themselves. One package covers every app built with Visual Studio 2015 to 2022: 
 works, so the latest serves all of them. The older run-times (2005–2013) aren't handled.
 
 R15.18.1. **Detecting it.** After unpacking a portable app, AppKata reads the import table of each
-`.exe` and `.dll` in it. When one imports a run-time DLL that isn't in the app's own folder, the
-app needs the run-time, and AppKata records that with the install. Trusts don't declare it in
+`.exe` and `.dll` in it. When one imports a run-time DLL that the app doesn't carry where Windows
+would find it, the app needs the run-time, and AppKata records that with the install. Windows
+finds a copy in the importing file's own folder, and for a `.dll` also in the folder of a program
+beside or above it; a copy elsewhere in the app's folders (one level up, in a `redist` folder)
+doesn't count. Trusts don't declare it in
 AppKata.md: the app's own files decide.
 
 R15.18.2. **Showing it.** An app that needs it has an **MSVCRT** chip (tooltip "Microsoft Visual
@@ -448,17 +476,17 @@ C++ Run-time") on its Apps row and in the App Detail panel. The chip is in the w
 when the run-time is missing from this computer, and clicking it then offers to install it
 (R15.18.3). AppKata finds an installed copy from the registry
 (`HKLM\SOFTWARE\Microsoft\VisualStudio\14.0\VC\Runtimes\x64`, `Installed` and `Version`), or
-from `vcruntime140.dll` in `System32`.
+from `vcruntime140.dll` in `System32`. A run-time older than the app needs counts as missing: the chip warns, its tooltip says "Microsoft Visual C++ Run-time: older than this app needs", and the install is offered. What an app needs is the newest toolset among its files that need the run-time, read with the install from each file's header (the linker's version, 14.0 to 14.4x for Visual Studio 2015 to 2022, where Microsoft's linker made the file; a file of another linker asks for no more than 14.0), and it is compared with the first two numbers of the registry's `Version`. A copy found only in `System32` has no version AppKata reads, and serves any app.
 
 R15.18.3. **Installing it.** When an app that needs the run-time is installed and the run-time is
-missing, AppKata offers **Install the Visual C++ run-time**. It downloads Microsoft's
+missing, or older than the app needs (R15.18.2), AppKata offers **Install the Visual C++ run-time**. It downloads Microsoft's
 `vc_redist.x64.exe` (`https://aka.ms/vs/17/release/vc_redist.x64.exe`), checks its Authenticode
 signature (R15.11; the signer must be Microsoft Corporation), and runs it with
 `/install /quiet /norestart`, elevated as R15.7.5 says, from a copy held to the file whose
 signature was read; exit code 1638 (a newer copy is already installed) counts
 as done. Installing it is recorded in the Audit (R13.3). The run-time installs only for everyone, so this one step
 asks for administrator rights even for an app that is Just me (R15.4). The dialog says why. Exit
-codes are read as for other installers (R15.7.3). This normally happens once per computer.
+codes are read as for other installers (R15.7.3). This normally happens once per computer. After it AppKata reads the installed version again: where it is still older than an app needs (Microsoft's download has none newer for that app's toolset), it says so once, "Visual C++ run-time still older than <App> needs: Microsoft's download has no newer one", and the install is no longer offered for that app, whose chip keeps its tooltip without the warning color, until the computer's run-time is another version.
 
 R15.18.4. **Never removed.** Other software shares the run-time, so AppKata doesn't track it as an
 app, never uninstalls it, and doesn't copy its DLLs into app folders.

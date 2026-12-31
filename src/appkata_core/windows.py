@@ -1094,8 +1094,20 @@ try {
         $top = $app.Parent
         if ((-not $top) -or (-not $top.Parent)) { throw 'no folder for everyone' }
         if (-not [IO.Path]::GetFullPath($starts).StartsWith($app.FullName.TrimEnd('\') + '\', [StringComparison]::OrdinalIgnoreCase)) { throw 'not the apps' }
-        if ((-not $top.Exists) -or (([int]$top.Attributes -band 0x400) -ne 0)) { throw 'no folder for everyone' }
         $sid = [Security.Principal.SecurityIdentifier]
+        if (-not '@ASKER@') { throw 'not the apps' }
+        if ($app.Exists) {
+            # ...and the app's folder is the asking account's own, and no link: asked before its security is read (all_users_script)
+            if (([int]$app.Attributes -band 0x400) -ne 0) { throw 'not the apps' }
+            $mine = $app.GetAccessControl([Security.AccessControl.AccessControlSections]'Access, Owner')
+            if (@('@ASKER@', '@ADMINS@') -notcontains $mine.GetOwner($sid).Value) { throw 'not the apps' }
+            $own = $false
+            foreach ($r in $mine.GetAccessRules($true, $false, $sid)) {
+                if (($r.IdentityReference.Value -eq '@ASKER@') -and ([int]$r.AccessControlType -eq 0) -and (([int]$r.FileSystemRights -band 0x1F01FF) -eq 0x1F01FF)) { $own = $true }
+            }
+            if (-not $own) { throw 'not the apps' }
+        }
+        if ((-not $top.Exists) -or (([int]$top.Attributes -band 0x400) -ne 0)) { throw 'no folder for everyone' }
         $sec = $top.GetAccessControl([Security.AccessControl.AccessControlSections]'Access, Owner')
         if (@('@ADMINS@', '@SYSTEM@', '@INSTALLER@') -notcontains $sec.GetOwner($sid).Value) { throw 'no folder for everyone' }
         $may = $false
@@ -1122,17 +1134,76 @@ exit $code
 """
 
 
-def all_users_script(name: str, target: str = "", description: str = "", folder: str = "") -> str:
+def all_users_script(name: str, target: str = "", description: str = "", folder: str = "", asker: str | None = None) -> str:
     """The script that runs with administrator rights for the all-users Start menu: it makes the
     shortcut named `name` (with its `.lnk`) there, to the program `target`, or with no `target`
     deletes the shortcut of that name. It is told no folder to do that in. `folder` is the app's
     own folder: a shortcut already at the name is deleted, to be made again or for good, only
     when it starts a program in that folder, and the folder is in a folder for everyone's apps.
-    Exits with 0 when done, and with NOT_OURS when it left a shortcut that isn't the app's."""
+    Exits with 0 when done, and with NOT_OURS when it left a shortcut that isn't the app's.
+
+    The folder is also held to the account that asks (`asker`, asker_sid() unless given). Both
+    the shortcut's name and the folder come from an install's record, which any program of the
+    user's can write, and every app for everyone that any account installed passed the tests
+    above for its own folder: a record edited to name another account's app had that app's
+    shortcut deleted, in every account's Start menu, with administrator rights (CR1, #810, what
+    was left of #784). The account is read from this process's own token, in the script's text,
+    and is nothing the record says.
+
+    The folder is the asking account's when it gives that account full control by an entry of its
+    own, which AppKata sets on an app's folder as it makes it (protect) and which only that
+    folder's owner or an administrator can set, and when that account or Administrators owns it.
+    The first test was the folder's owner alone, compared with the owner Windows gives what the
+    asking process makes: the account for a normal AppKata, Administrators for one run with
+    administrator rights. So an app installed from one and uninstalled from the other had its
+    shortcut left in every account's Start menu after the prompt (PR #1085's review, P1-15), and
+    two accounts that both ran AppKata with administrator rights owned each other's apps alike
+    (P1-14). The entry names the account whichever way its AppKata was started.
+
+    The folder is asked whether it is a link before its security is read, which Windows reads
+    where a link leads: the app's own `run` junction passed the tests before that line (P1-9). A
+    folder that isn't there is not asked: a shortcut into it starts nothing, and is the app's by
+    the tests above, as it was before #810. With no account to name (asker_sid() couldn't read
+    it), the script leaves any shortcut that is at the name, and AppKata doesn't ask it to
+    (make_shortcut, remove_shortcut; P1-11)."""
     values = {"NAME": _b64(name), "TARGET": _b64(target), "DESC": _b64(description), "IN": _b64(os.path.abspath(folder) if folder else ""),
+              "ASKER": _a_sid(asker_sid() if asker is None else asker),
               "NOT_OURS": str(NOT_OURS), "ADMINS": ADMINS, "SYSTEM": SYSTEM, "INSTALLER": TRUSTED_INSTALLER, "USERS": USERS, "FIXED": _FIXED,
               "SHELL_FOLDERS": SHELL_FOLDERS, "PROFILE_LIST": PROFILE_LIST}
     return re.sub(r"@([A-Z_]+)@", lambda m: values[m.group(1)], _ALL_USERS)
+
+
+def _a_sid(text: str) -> str:
+    """`text` when it is a SID as Windows writes one, else "": nothing but a SID's own characters goes
+    into a script's text."""
+    return text if re.fullmatch(r"S-1-[0-9]+(-[0-9]+)+", text or "") else ""
+
+
+def asker_sid() -> str:
+    """The SID of the account this AppKata runs as, as Windows writes one, or "" when it can't be
+    read: the same with or without administrator rights. An app's folder is made by the AppKata
+    of the account that installs it, which gives that account full control of it by name
+    (protect), so the folder says whose app it is, which nothing in an install's record does
+    (all_users_script; CR1, #810).
+
+    Read from this process's own token and from nothing else (token_user). It was the answer of
+    a `powershell.exe` started by its bare name with the user's environment: another process's
+    word, which that environment can shape, for the one thing the step with administrator rights
+    trusts (PR #1085's review, P1-10)."""
+    if not IS_WINDOWS:
+        return ""
+    try:
+        return _a_sid(token_user())
+    except OSError as e:
+        log.warning("couldn't read which account AppKata runs as: %s", e)
+        return ""
+
+
+# What AppKata says when it can't name the asking account to the step with administrator rights: that step could
+# only leave a shortcut that is at the name, so it isn't asked, and no UAC prompt is shown for it. It was: an
+# uninstall then went on after the prompt, removed the app and left its shortcut in every account's Start menu
+# (PR #1085's review, P1-11).
+NO_ASKER = "Windows didn't say which account is asking, so the shortcut was left as it is"
 
 
 def all_users_name(lnk: str) -> str:
@@ -1160,7 +1231,10 @@ def make_shortcut(lnk: str, target: str, elevate: bool = False, description: str
         name = all_users_name(lnk)
         if not name:
             raise ValueError(f"not a shortcut in the all-users Start menu: {lnk!r}")
-        code = run_script_elevated(all_users_script(name, target, description[:250], folder))
+        asker = asker_sid()
+        if not asker and os.path.exists(lnk):       # one is at the name, which the script could only leave (NO_ASKER)
+            raise OSError(NO_ASKER)
+        code = run_script_elevated(all_users_script(name, target, description[:250], folder, asker))
         if code == 1223:        # declined: no failure to report, the action is cancelled (R15.2; CR1, #347)
             raise Declined()
         if code == NOT_OURS:
@@ -1186,6 +1260,8 @@ def remove_shortcut(lnk: str, elevate: bool = False, folder: str = "") -> int:
     in the log (shortcut_is_for; CR1, #320). The script with administrator rights is told that
     folder and asks the same itself, and of the folder too, which comes from the same record:
     what it leaves (NOT_OURS) is left, with a line in the log, and nothing more is to remove.
+    An OSError, with nothing asked of Windows, when the asking account can't be named to that
+    script (NO_ASKER): the uninstall stops with the app installed as it was (R15.5).
 
     Returns 0 when nothing is left to remove, and otherwise the exit code of the step with
     administrator rights: 1223 when the user declined its prompt, another when the script
@@ -1204,7 +1280,10 @@ def remove_shortcut(lnk: str, elevate: bool = False, folder: str = "") -> int:
     if not elevate:
         os.remove(lnk)
         return 0
-    code = run_script_elevated(all_users_script(name, folder=folder))
+    asker = asker_sid()
+    if not asker:
+        raise OSError(NO_ASKER)
+    code = run_script_elevated(all_users_script(name, folder=folder, asker=asker))
     if code == NOT_OURS:
         log.warning("%s wasn't removed: by what the step with administrator rights found, it starts no program of an app for everyone in %s",
                     lnk, folder or "any folder")
@@ -1258,32 +1337,144 @@ def shortcut_is_for(lnk: str, folder: str) -> bool:
     return within(program, folder) or (not program.startswith("\\\\") and within(os.path.realpath(program), os.path.realpath(folder)))
 
 
+class NoCommandLink(ValueError):
+    """A command link that can't be written for its program's path (R15.6). Its text is the reason, as the
+    install says it: the app is installed without the link."""
+
+
 def shim_text(program: str) -> str:
-    """A command link (R15.6): a .cmd file that runs the program with its arguments."""
-    return f'{SHIM_MARK}\r\n@"{program}" %*\r\n'
+    """A command link (R15.6): a .cmd file that runs the program with its arguments. A `%` in the program's
+    path is doubled: cmd.exe expands one inside a batch file, quoted or not, so `100% Juice\\x.exe` named
+    another path (CR1, #348)."""
+    return '%s\r\n@"%s" %%*\r\n' % (SHIM_MARK, program.replace("%", "%%"))
+
+
+def oem_encoding() -> str:
+    """Python's codec for the code page cmd.exe reads a .cmd file in, the computer's OEM one (437, 850, 866,
+    932, …: `GetOEMCP`); off Windows, where nothing reads the file, UTF-8."""
+    if not IS_WINDOWS:
+        return "utf-8"
+    import codecs
+    import ctypes
+    name = f"cp{ctypes.windll.kernel32.GetOEMCP()}"
+    try:
+        codecs.lookup(name)
+    except LookupError:
+        return "oem"                    # (Python's own name for it, by Windows' conversion)
+    return name
+
+
+def short_path(path: str) -> str:
+    """The path by Windows' 8.3 short names (`GetShortPathNameW`), or "" where Windows gives none: off
+    Windows, for a path that isn't there. A volume that keeps no short names answers with the path as it is."""
+    if not IS_WINDOWS:
+        return ""
+    import ctypes
+    buf = ctypes.create_unicode_buffer(32768)
+    n = ctypes.windll.kernel32.GetShortPathNameW(path, buf, len(buf))
+    return buf.value if 0 < n < len(buf) else ""
+
+
+def shim_bytes(program: str, encoding: str = "", short=None) -> bytes:
+    """A command link's file as it is written (R15.6): in the code page cmd.exe reads it in (`encoding`, the
+    computer's OEM one). It was written as UTF-8, which cmd.exe reads only after `chcp 65001`: the "ö" of
+    `C:\\Users\\Jörg` arrived as two other characters, and every command link of an account with a letter
+    outside ASCII in its name said "The system cannot find the path specified" (CR1, #348). A path the code
+    page can't hold is written by its 8.3 short names (`short`, Windows' own answer), and where that can't be
+    written either (a volume without short names) there is no link, and NoCommandLink says why."""
+    encoding = encoding or oem_encoding()
+    try:
+        return shim_text(program).encode(encoding)
+    except UnicodeEncodeError:
+        pass
+    brief = (short or short_path)(program)
+    try:
+        if brief and brief != program:
+            return shim_text(brief).encode(encoding)
+    except UnicodeEncodeError:
+        pass
+    page = encoding[2:] if encoding.startswith("cp") else encoding
+    raise NoCommandLink(f"the Command Prompt's code page ({page}) can't write {program}, and Windows has no short name for it")
+
+
+def is_shim(path: str) -> bool:
+    """Whether the file at `path` is a command link AppKata wrote: it begins with the first line of one
+    (R15.6), which is ASCII, so it reads the same in whatever code page the rest was written."""
+    mark = SHIM_MARK.encode("ascii")
+    try:
+        with open(path, "rb") as f:
+            return f.read(len(mark)) == mark
+    except OSError:
+        return False
 
 
 def write_shim(folder: str, name: str, program: str) -> str:
     path = os.path.join(folder, name + ".cmd")
-    if os.path.exists(path):
-        with open(path, encoding="utf-8", errors="replace") as f:
-            if not f.read().startswith(SHIM_MARK):
-                raise FileExistsError(in_the_way(path))
+    if os.path.exists(path) and not is_shim(path):
+        raise FileExistsError(in_the_way(path))
+    data = shim_bytes(program)                  # (before anything is made: a path it can't write makes no folder)
     os.makedirs(folder, exist_ok=True)
-    with open(path, "w", encoding="utf-8", newline="") as f:
-        f.write(shim_text(program))
-    if IS_WINDOWS:
-        add_to_user_path(folder)
+    with open(path, "wb") as f:
+        f.write(data)
+    if add_to_user_path(folder):                # AppKata put it there, so AppKata takes it off again (remove_shim)
+        _note_path(folder, True)
     return path
 
 
 def remove_shim(path: str) -> None:
-    if not os.path.exists(path):
+    """Remove a command link AppKata wrote (R15.6). What is at its path now and isn't one (a script the user
+    put in its place, under the same name) is the user's: it stays, with its folder on the PATH, as
+    write_shim never replaces one. Whatever was at a recorded path was deleted, at an update that no longer
+    wanted the link and at uninstall (CR1, #369)."""
+    if not os.path.exists(path) or not is_shim(path):
         return
     os.remove(path)
     folder = os.path.dirname(path)
-    if IS_WINDOWS and not any(f.lower().endswith(".cmd") for f in os.listdir(folder)):
+    if any(f.lower().endswith(".cmd") and is_shim(os.path.join(folder, f)) for f in os.listdir(folder)):
+        return                                  # not the last one of AppKata's
+    # The folder comes off the PATH only when AppKata put it there (R15.6). It was taken off whoever had: the
+    # command links folder is a setting, and one pointed at a folder that was on the user's PATH before
+    # (`C:\Tools`, with their own programs in it) lost its place there with the last link (CR1, #360).
+    if added_to_path(folder):
         remove_from_user_path(folder)
+        _note_path(folder, False)
+
+
+def _same_folder(a: str, b: str) -> bool:
+    return os.path.normcase(a.rstrip("\\/")) == os.path.normcase(b.rstrip("\\/"))
+
+
+def _path_record() -> str:
+    """Where AppKata keeps which folders it added to the user's PATH: a file in its data folder (R1.8)."""
+    from .platform import data_dir
+    return os.path.join(data_dir(), "path-added.json")
+
+
+def path_added() -> list[str]:
+    """The folders AppKata added to the user's PATH itself, by its record."""
+    try:
+        with open(_path_record(), encoding="utf-8") as f:
+            found = json.load(f)
+    except (OSError, ValueError):
+        return []
+    return [x for x in found if isinstance(x, str)] if isinstance(found, list) else []
+
+
+def _note_path(folder: str, added: bool) -> None:
+    """Record that AppKata added `folder` to the user's PATH, or that it is no longer there by AppKata."""
+    folders = [f for f in path_added() if not _same_folder(f, folder)] + ([folder] if added else [])
+    record = _path_record()
+    os.makedirs(os.path.dirname(record), exist_ok=True)
+    tmp = f"{record}.{os.getpid()}.tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(folders, f)
+    os.replace(tmp, record)
+
+
+def added_to_path(folder: str) -> bool:
+    """Whether the folder is on the user's PATH by AppKata's doing: its record says so, or it is the default
+    command links folder, which is AppKata's own (`%LOCALAPPDATA%\\AppKata\\bin`) and nobody else's to add."""
+    return _same_folder(folder, command_dir_default()) or any(_same_folder(f, folder) for f in path_added())
 
 
 def path_with(path_value: str, folder: str) -> str:
@@ -1298,7 +1489,11 @@ def path_without(path_value: str, folder: str) -> str:
                     os.path.normcase(p.rstrip("\\")) != os.path.normcase(folder.rstrip("\\")))
 
 
-def _user_path(update) -> None:
+def _user_path(update) -> bool:
+    """Change the user's PATH (`HKCU\\Environment`) by `update`, and tell every program (R15.6). Whether it
+    changed; off Windows there is none, and nothing does."""
+    if not IS_WINDOWS:
+        return False
     import winreg
     with winreg.OpenKey(winreg.HKEY_CURRENT_USER, "Environment", 0, winreg.KEY_READ | winreg.KEY_WRITE) as k:
         try:
@@ -1307,17 +1502,57 @@ def _user_path(update) -> None:
             cur, kind = "", winreg.REG_EXPAND_SZ
         new = update(cur)
         if new == cur:
-            return
+            return False
         winreg.SetValueEx(k, "Path", 0, kind, new)
     _broadcast_environment()
+    return True
 
 
-def add_to_user_path(folder: str) -> None:
-    _user_path(lambda cur: path_with(cur, folder))
+ENVIRONMENT = r"SYSTEM\CurrentControlSet\Control\Session Manager\Environment"       # the computer's variables (HKLM)
 
 
-def remove_from_user_path(folder: str) -> None:
-    _user_path(lambda cur: path_without(cur, folder))
+def new_process_variable(name: str) -> str:
+    """The environment variable `name` as Windows gives it to a program it starts for the user from
+    now on (a terminal opened from the Start menu), read from where Windows keeps it: the computer's
+    (HKLM, ENVIRONMENT) and the user's (`HKCU\\Environment`). `Path` is the computer's followed by
+    the user's, as Windows joins the two; any other is the user's where the user has one, and the
+    computer's otherwise. Names between `%` are filled in, as Windows does.
+
+    The running AppKata's own environment is another thing: it is what whatever started this
+    AppKata said. "A command on this computer" was read from it, so a start from a terminal whose
+    PATH held more (a virtual environment, a tool's shell) removed a working command link, and the
+    next start from the Start menu wrote it again (PR #1085's review, P1-16). Where the registry
+    can't be read, and off Windows, the process's own value is the answer, with a line in the log."""
+    if not IS_WINDOWS:
+        return os.environ.get(name, "")
+    import winreg
+
+    def stored(hive, key: str) -> str:
+        try:
+            with winreg.OpenKey(hive, key, 0, winreg.KEY_READ | winreg.KEY_WOW64_64KEY) as k:
+                value, kind = winreg.QueryValueEx(k, name)
+        except FileNotFoundError:
+            return ""
+        if not isinstance(value, str):
+            return ""
+        return winreg.ExpandEnvironmentStrings(value) if kind == winreg.REG_EXPAND_SZ else value
+    try:
+        computers, users = stored(winreg.HKEY_LOCAL_MACHINE, ENVIRONMENT), stored(winreg.HKEY_CURRENT_USER, "Environment")
+    except OSError as e:
+        log.warning("couldn't read %s as Windows keeps it, so this AppKata's own is used: %s", name, e)
+        return os.environ.get(name, "")
+    if name.lower() == "path":
+        return ";".join(part for part in (computers, users) if part)
+    return users or computers
+
+
+def add_to_user_path(folder: str) -> bool:
+    """Put the folder at the end of the user's PATH; False when it was there already."""
+    return _user_path(lambda cur: path_with(cur, folder))
+
+
+def remove_from_user_path(folder: str) -> bool:
+    return _user_path(lambda cur: path_without(cur, folder))
 
 
 def _broadcast_environment() -> None:
@@ -1918,6 +2153,38 @@ def lets_make_folders(folder: str) -> bool:
 SE_GROUP_USE_FOR_DENY_ONLY = 0x10           # a group of a token's that only takes rights away: a denial that names it counts, a grant doesn't
 
 
+def token_user() -> str:
+    """The SID of the account this process runs as, read from its own token (TokenUser) with
+    Windows' own calls and no other program. An OSError when Windows doesn't say."""
+    import ctypes
+    from ctypes import wintypes
+    advapi32, kernel32 = ctypes.WinDLL("advapi32", use_last_error=True), ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.GetCurrentProcess.restype = wintypes.HANDLE
+    kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+    kernel32.LocalFree.argtypes = [ctypes.c_void_p]
+    advapi32.OpenProcessToken.argtypes = [wintypes.HANDLE, wintypes.DWORD, ctypes.POINTER(wintypes.HANDLE)]
+    advapi32.GetTokenInformation.argtypes = [wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD, ctypes.POINTER(wintypes.DWORD)]
+    advapi32.ConvertSidToStringSidW.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p)]
+    token = wintypes.HANDLE()
+    if not advapi32.OpenProcessToken(kernel32.GetCurrentProcess(), 0x0008, ctypes.byref(token)):      # TOKEN_QUERY
+        raise ctypes.WinError(ctypes.get_last_error())
+    try:
+        size = wintypes.DWORD(0)
+        advapi32.GetTokenInformation(token, 1, None, 0, ctypes.byref(size))                         # TokenUser: how much it takes
+        held = ctypes.create_string_buffer(max(size.value, ctypes.sizeof(ctypes.c_void_p)))
+        if not advapi32.GetTokenInformation(token, 1, held, len(held), ctypes.byref(size)):
+            raise ctypes.WinError(ctypes.get_last_error())
+        text = ctypes.c_void_p()                    # TOKEN_USER starts with the pointer to the account's SID
+        if not advapi32.ConvertSidToStringSidW(ctypes.c_void_p.from_buffer(held).value, ctypes.byref(text)):
+            raise ctypes.WinError(ctypes.get_last_error())
+        try:
+            return ctypes.wstring_at(text.value)
+        finally:
+            kernel32.LocalFree(text)
+    finally:
+        kernel32.CloseHandle(token)
+
+
 def deny_only_sids() -> list[str]:
     """The SIDs of the groups that only take rights away from this session, read from its own
     token (TokenGroups). Administrators is such a group for an administrator who has answered no
@@ -2210,26 +2477,99 @@ def autostart_get() -> str:
         return ""
 
 
-def autostart_set(command: str) -> None:
-    """command "" removes the value."""
+# Where Task Manager's Startup tab, and Settings' Startup apps, keep an entry the user turned off: a binary value
+# of the entry's name, whose first byte is even for on (02, 06) and odd for off (03, 07). The Run value stays as
+# it is either way, and an entry with no value here is on.
+STARTUP_APPROVED = r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run"
+
+
+def autostart_enabled(command: str, approved: bytes | None) -> bool:
+    """Whether AppKata really starts at login (R15.14): its Run value is there, and Windows' own switch for
+    it (`approved`: the StartupApproved value, where there is one) doesn't say off. Only the Run value
+    was read, which Task Manager leaves alone: Settings showed "Start in the tray at login" on for an entry
+    the user had turned off there, and turning it on in Settings changed nothing (CR1, #349)."""
+    return bool(command) and not (approved and approved[0] % 2)
+
+
+def _hkcu_delete_value(key: str, name: str) -> None:
     import winreg
-    if command:
-        _hkcu_set(RUN_KEY, {"AppKata": command})
-        return
     try:
-        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_KEY, 0, winreg.KEY_SET_VALUE) as k:
-            winreg.DeleteValue(k, "AppKata")
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, key, 0, winreg.KEY_SET_VALUE) as k:
+            winreg.DeleteValue(k, name)
     except OSError:
         pass
 
 
-def scheme_get() -> str:
+def autostart_approved() -> bytes | None:
     import winreg
     try:
-        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\Classes\appkata\shell\open\command") as k:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, STARTUP_APPROVED) as k:
+            value = winreg.QueryValueEx(k, "AppKata")[0]
+    except OSError:
+        return None
+    return bytes(value) if isinstance(value, (bytes, bytearray)) else None
+
+
+def autostart_on() -> bool:
+    return autostart_enabled(autostart_get(), autostart_approved())
+
+
+def autostart_stale(command: str, exists=None) -> bool:
+    """Whether a Run value starts a program that is no longer there: its program, quoted or not, is named by a
+    whole path and no file is at it. No value is none, and a program named without its folder can't be told."""
+    import ntpath
+    program = split_command(command)[0]
+    return bool(program) and ntpath.isabs(program) and not (exists or os.path.isfile)(program)
+
+
+def clear_stale_autostart() -> bool:
+    """Remove AppKata's start-at-login entry when the program it starts is gone, as AppKata starts (R15.14);
+    whether it did. The uninstaller removes the entry of the account it runs as, which for an Everyone install
+    uninstalled through an administrator's account is not the user's, and never another account's: each kept a
+    value that named an appkata.exe that was gone (CR1, #603). An AppKata that starts in such an account, from
+    another folder, clears it. One that is installed where the value says leaves it: its program is there."""
+    if not IS_WINDOWS:
+        return False
+    command = autostart_get()
+    if not autostart_stale(command):
+        return False
+    autostart_set("")
+    log.info("removed the start-at-login entry: the program it started is gone (%s)", split_command(command)[0])
+    return True
+
+
+def autostart_set(command: str) -> None:
+    """command "" removes the value. Either way Windows' own switch for the entry goes (STARTUP_APPROVED): an
+    entry with none is on, so turning it on in Settings turns on one that Task Manager had turned off."""
+    if command:
+        _hkcu_set(RUN_KEY, {"AppKata": command})
+    else:
+        _hkcu_delete_value(RUN_KEY, "AppKata")
+    _hkcu_delete_value(STARTUP_APPROVED, "AppKata")
+
+
+def scheme_get(everyone: bool = False) -> str:
+    """The command of the appkata:// handler (R15.14): the user's own, under HKCU, or with `everyone`
+    the one registered for all users, under HKLM, which is where AppKata's setup writes it when it
+    installs for Everyone (appkata.iss, HKA). "" where there is none. Windows runs the user's own
+    where both are there. Only HKCU was read: after an Everyone setup the handler worked and
+    Settings showed it off (CR1, #374)."""
+    import winreg
+    try:
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE if everyone else winreg.HKEY_CURRENT_USER,
+                            r"Software\Classes\appkata\shell\open\command") as k:
             return winreg.QueryValueEx(k, None)[0]
     except OSError:
         return ""
+
+
+def scheme_state(mine: str, everyones: str) -> str:
+    """What Settings shows of the appkata:// handler (R15.14), from the two commands (scheme_get):
+    "" when no handler is registered; "me" when the user has one of their own, which the setting
+    removes; "everyone" when the only one is all users', which is on and which the setting can't
+    remove (HKLM takes administrator rights). With both, the user's own is the one Windows runs and
+    the one that goes: what is left then is all users'."""
+    return "me" if mine else "everyone" if everyones else ""
 
 
 def scheme_set(command: str) -> None:
@@ -2369,19 +2709,70 @@ def pe_imports(path: str) -> list[str]:
         return []
 
 
+def pe_linker(path: str) -> tuple[int, int] | None:
+    """The version of the linker that made a Windows program or library, as its header has it
+    (MajorLinkerVersion, MinorLinkerVersion), or None for anything that isn't a readable PE file.
+    Microsoft's linker writes its toolset's version there: 14.0 for Visual Studio 2015, 14.1x for
+    2017, 14.2x for 2019, 14.3x and 14.4x for 2022."""
+    import struct
+    try:
+        with open(path, "rb") as f:
+            data = f.read(4096)
+        if data[:2] != b"MZ":
+            return None
+        pe = struct.unpack_from("<I", data, 0x3C)[0]
+        if pe + 28 > len(data):         # a header past the first block: read to it
+            with open(path, "rb") as f:
+                data = f.read(pe + 28)
+        if data[pe:pe + 4] != b"PE\0\0" or struct.unpack_from("<H", data, pe + 24)[0] not in (0x10B, 0x20B):
+            return None
+        return data[pe + 26], data[pe + 27]
+    except (OSError, struct.error, IndexError):
+        return None
+
+
 def needs_msvcrt(folder: str) -> bool:
-    """Whether a program in the folder imports a Visual C++ run-time DLL the folder doesn't carry."""
-    files = [os.path.join(dp, f) for dp, _, fs in os.walk(folder) for f in fs]
-    local = {os.path.basename(f).lower() for f in files}
-    for f in files:
-        if f.lower().endswith((".exe", ".dll")):
-            if any(MSVC_DLL.match(d) and d.lower() not in local for d in pe_imports(f)):
-                return True
-    return False
+    """Whether a program or library in the folder imports a Visual C++ run-time DLL the app doesn't carry
+    where Windows would find it (R15.18.1): in the importing file's own folder, and for a `.dll` also in the
+    folder of a program beside or above it, since a library is loaded for a program and Windows looks in that
+    program's folder first. A copy anywhere in the app's tree counted: `bin\\app.exe` with the DLLs one
+    folder up, or in `redist\\`, got no chip and no offer, and didn't start on a computer without the
+    run-time (CR1, #364; the owner's decision of 2026-11-24)."""
+    return bool(msvcrt_needed(folder))
+
+
+def msvcrt_needed(folder: str) -> str:
+    """The oldest Visual C++ run-time that serves the app in the folder, as "14.NN", or "" when the app
+    needs none (needs_msvcrt has which files count). It is the newest toolset among the files that need
+    the run-time, each read from its header (pe_linker): Microsoft's rule is that the installed run-time
+    is at least as new as the toolset a program was built with, and the linker's version is that toolset's
+    where Microsoft's linker made the file. A file another linker made (lld writes 14.0, MinGW's and Go's
+    write a number of their own) names no toolset, and asks for no more than any run-time: "14.0".
+    Nothing was read: any installed run-time counted, however old (CR1, #650)."""
+    names: dict[str, set[str]] = {}             # each folder's own file names, lower case
+    for dp, _, fs in os.walk(folder):
+        names[dp] = {f.lower() for f in fs}
+    programs = [dp for dp, fs in names.items() if any(f.endswith(".exe") for f in fs)]
+    floor: tuple[int, int] | None = None
+    for dp, fs in names.items():
+        for f in fs:
+            if not f.endswith((".exe", ".dll")):
+                continue
+            carried = set(names[dp])
+            if f.endswith(".dll"):
+                for above in programs:
+                    if dp.startswith(above.rstrip("\\/") + os.sep):
+                        carried |= names[above]
+            if any(MSVC_DLL.match(d) and d.lower() not in carried for d in pe_imports(os.path.join(dp, f))):
+                made = pe_linker(os.path.join(dp, f))
+                floor = max(floor or (14, 0), made if made and made[0] == 14 else (14, 0))
+    return "%d.%d" % floor if floor else ""
 
 
 def msvcrt_installed() -> str:
-    """The installed Visual C++ 2015–2022 run-time's version (x64), or "" when it's missing."""
+    """The installed Visual C++ 2015–2022 run-time's version (x64), or "" when it's missing. From the
+    registry (as "v14.40.33810.00"), or, where the registry has none, "present" for a `vcruntime140.dll`
+    in System32: a copy another product put there, of a version nothing says."""
     if not IS_WINDOWS:
         return ""
     import winreg
@@ -2393,6 +2784,21 @@ def msvcrt_installed() -> str:
         pass
     sysdir = os.path.join(os.environ.get("SystemRoot", "C:\\Windows"), "System32")
     return "present" if os.path.isfile(os.path.join(sysdir, "vcruntime140.dll")) else ""
+
+
+def msvcrt_state(installed: str, needed: str) -> str:
+    """What the installed run-time (msvcrt_installed) is to an app that needs `needed` (msvcrt_needed, "" for
+    an app whose need was recorded without a version): "" when it serves the app, "missing" when there is
+    none, and "older" when it is older than the app needs, which counts as missing (R15.18.2, the owner's
+    decision of 2026-11-23): the chip warns and the install is offered, since such an app fails at its start
+    with a missing entry point. Only the first two numbers are compared, which is all a program's header
+    says. A run-time of no known version (System32's copy alone) serves any app: nothing says it is older."""
+    if not installed:
+        return "missing"
+    have, want = re.search(r"(\d+)\.(\d+)", installed), re.fullmatch(r"(\d+)\.(\d+)", needed or "")
+    if not have or not want:
+        return ""
+    return "older" if (int(have[1]), int(have[2])) < (int(want[1]), int(want[2])) else ""
 
 
 # ---------------------------------------------------------------- git's gpg (R15.15)

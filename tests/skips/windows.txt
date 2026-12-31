@@ -2,6 +2,8 @@
 # A skip not listed here fails the run, and so does a listed test that ran (tests/conftest.py).
 tests/test_app_log_level.py::*  # could not import 'PySide6': No module named 'PySide6'
 tests/test_appkind.py::test_a_real_system_program_is_read  # no /usr/bin/true
+tests/test_audit_log_explore.py::test_a_launch_with_two_links_starts_the_handler_once_for_each_with_its_one_link  # Linux desktop files; Windows: tests/test_windows.py
+tests/test_audit_log_explore.py::test_a_write_of_a_desktop_entry_that_fails_part_way_leaves_the_entry_that_was_there  # Linux desktop files; Windows: tests/test_windows.py
 tests/test_audit_log_explore.py::test_autostart_and_links  # Linux desktop files; Windows: tests/test_windows.py
 tests/test_audit_log_explore.py::test_the_data_and_log_folders_and_the_database_are_the_users_alone  # POSIX file modes; on Windows %LOCALAPPDATA% is the user's own
 tests/test_backend.py::*  # could not import 'PySide6': No module named 'PySide6'
@@ -44,6 +46,7 @@ tests/test_install_review.py::test_a_package_swapped_after_its_check_is_refused_
 tests/test_install_review.py::test_a_package_this_computer_has_no_tools_for_is_refused_before_it_is_downloaded  # the Linux install layout
 tests/test_install_review.py::test_a_package_whose_name_cant_be_read_is_never_handed_to_the_package_manager  # the Linux install layout
 tests/test_install_review.py::test_a_package_whose_plan_needs_the_users_ok_is_copied_nowhere_before_it_is_given  # the Linux install layout
+tests/test_install_review.py::test_an_agent_a_test_started_and_didnt_stop_is_seen_and_one_it_stopped_isnt  # the Linux install layout
 tests/test_install_review.py::test_an_app_started_from_the_appimage_is_given_the_users_python_settings_and_none_of_appruns  # the Linux install layout
 tests/test_install_review.py::test_an_install_that_ends_before_it_installs_keeps_only_a_download_the_next_one_resumes  # the Linux install layout (an AppImage); what install() keeps of a download is the same code on Windows
 tests/test_install_review.py::test_a_program_started_from_its_menu_entry_is_started_by_its_own_path  # the Linux install layout
@@ -113,6 +116,8 @@ tests/test_launch.py::test_a_launchers_refusal_is_reported_after_any_delay_but_a
 tests/test_launch.py::test_a_launchers_refusal_is_reported_after_any_delay_but_a_crash_later_is_not[crashed-later]  # portable launch on Linux/macOS
 tests/test_launch.py::test_a_package_with_no_menu_entry_is_not_opened_by_a_program_of_its_name  # system packages are Linux's (R16)
 tests/test_launch.py::test_a_program_run_directly_is_only_reported_within_the_grace  # portable launch on Linux/macOS
+tests/test_launch.py::test_an_app_whose_log_cant_be_written_is_started_all_the_same[a plain app]  # portable launch on Linux/macOS
+tests/test_launch.py::test_an_app_whose_log_cant_be_written_is_started_all_the_same[a launcher's]  # portable launch on Linux/macOS
 tests/test_launch.py::test_launches_append_to_the_app_log_and_rotate_it  # portable launch on Linux/macOS
 tests/test_launch.py::test_open_starts_a_packages_own_menu_entry_whatever_its_program_is_called  # system packages are Linux's (R16)
 tests/test_launch.py::test_open_takes_only_an_entry_the_desktops_menu_shows  # system packages are Linux's (R16)

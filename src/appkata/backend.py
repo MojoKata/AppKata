@@ -372,6 +372,11 @@ class Backend(QObject):
                       (APPKATA_REPO, "AppKata", APPKATA_VERSION, "", os.path.basename(image), "appimage", json.dumps(rec), now()))
             log.info("adopted the running AppImage %s", image)
         self._adopt_windows_setup()
+        try:                            # a start-at-login entry left by an AppKata that is gone (R15.14; CR1, #603)
+            from appkata_core import windows
+            windows.clear_stale_autostart()
+        except OSError as e:
+            log.warning("the start-at-login entry wasn't looked at: %s", e)
         take_quit_waited(self.db)       # a start that opens AppKata: a Quit that waited for its setup is over (R2.11.5)
         if selfinstall.installed(self.db):          # links and autostart follow the stable link (R2.11.3.1)
             desktop.LAUNCH_OVERRIDE = json.loads(self.db.one("SELECT record FROM installs WHERE url=?", (APPKATA_REPO,))["record"])["exec"]
@@ -826,9 +831,14 @@ class Backend(QObject):
         # The entry of the installation this AppKata runs from: Just me and Everyone each have one, under the
         # same key in HKCU and in HKLM, and both can be there. The first found was taken, which is HKCU's.
         mine = [x for x in windows.uninstall_entries().values() if x["key"] == windows.APPKATA_UNINSTALL_KEY]
-        here = os.path.normcase(os.path.dirname(os.path.abspath(sys.executable)))
-        e = next((x for x in mine if x.get("InstallLocation")
-                  and os.path.normcase(os.path.abspath(x["InstallLocation"])) == here), mine[0] if mine else None)
+        # Each folder by the name Windows itself has for it (realpath: its long names, through any link): a start
+        # by a short name, `C:\PROGRA~1\AppKata\appkata.exe`, matched neither entry by its text and took the
+        # first, so the Everyone copy's record said "me", and its next update would have been run with
+        # /CURRENTUSER (CR1, #895).
+        def place(folder: str) -> str:
+            return os.path.normcase(os.path.realpath(folder))
+        here = place(os.path.dirname(os.path.abspath(sys.executable)))
+        e = next((x for x in mine if x.get("InstallLocation") and place(x["InstallLocation"]) == here), mine[0] if mine else None)
         if not e:
             return
         scope = "everyone" if e["hive"] == "HKLM" else "me"
@@ -924,9 +934,15 @@ class Backend(QObject):
     # slow disk, or with the new process being scanned, that is more than the 3 seconds all of them got,
     # and the exit code's line, wrong for it, was said first and the reason after it (#845's review,
     # U01-5). The wait ends when the reason is here, so the longer one costs only a setup that never says.
+    # A setup that stopped while it installed says why too (appkata.iss's DeinitializeSetup, `failed`), and most
+    # often to no AppKata, having closed this one; one it left open (Restart Manager couldn't close it, and the
+    # first file was in use) waits for that reason as for a refusal's, so the exit code's line isn't said before
+    # it (CR1, #869). Inno Setup's exit codes for it: 4, a fatal error while installing, and 5, an install the
+    # user or an error's default answer ended.
     SETUP_REASON_WAIT = 3.0
     SETUP_REFUSAL_WAIT = 30.0
     SETUP_REFUSED = 7
+    SETUP_FAILED = (4, 5)
 
     def _restart_self(self) -> bool:
         """True when this AppKata is closing: it quits, or (Windows) its setup is running and closes it."""
@@ -966,7 +982,7 @@ class Backend(QObject):
                             self._keep_exit_code()
                         self._setup_runs = False
                         self.busyChanged.emit()
-                        self._setup_reason.wait(self.SETUP_REFUSAL_WAIT if end == self.SETUP_REFUSED else self.SETUP_REASON_WAIT)
+                        self._setup_reason.wait(self.SETUP_REFUSAL_WAIT if end in (self.SETUP_REFUSED, *self.SETUP_FAILED) else self.SETUP_REASON_WAIT)
                 except Exception as e:      # noqa: BLE001  (whatever kept it from starting is said, and AppKata is open again)
                     end = e
                 self._setupEnded.emit(end)
@@ -1261,7 +1277,11 @@ class Backend(QObject):
         for a in self._apps:
             if a["url"] in demo_rt:             # the tour (R15.18)
                 a["msvcrt"] = True
-            a["msvcrtMissing"] = bool(a.get("msvcrt") and (a["url"] in demo_rt or not runtime))
+            # missing, or older than the app needs, which counts as missing (R15.18.2; CR1, #650), unless the offered
+            # install has already left it older for this app: then the chip still says older, and offers nothing
+            state = self._msvcrt_state(a["url"], runtime, a.get("msvcrtNeeds", "")) if a.get("msvcrt") else ""
+            a["msvcrtMissing"] = bool(a.get("msvcrt") and (a["url"] in demo_rt or state in ("missing", "older")))
+            a["msvcrtOlder"] = state in ("older", "still-older") and a["url"] not in demo_rt
             a["iconTone"] = icon_tone(a["icon"])
             if a.get("self") and getattr(self, "_demo_self_updated", False):     # the tour: just after a self-update
                 a.update(installed=a["version"], state="installed", updateTo="", restartNeeded=True, selfManaged=True)
@@ -1839,6 +1859,21 @@ class Backend(QObject):
         a = self._app(url)
         return self._plan(url, a["updateTo"] or a["version"]) if a else {}
 
+    def _installer_scope(self, url: str) -> str:
+        """"everyone" for an app whose installer installed for everyone when it was asked for Just me, else "".
+        install._run_installer learns it and keeps it with the install, and _install copies it to the options
+        AppKata keeps for the app, which is where it is read: an uninstall deletes the install's record, and
+        R15.7.2's "from then on" is not "while it is installed". Read from the record alone, Install options
+        offered Just me again after an uninstall, and the installer asked Windows for administrator rights
+        itself once more (PR #1085's review, P1-8)."""
+        if self._install_settings(url).get("installerScope") == "everyone":
+            return "everyone"
+        row = self.db.one("SELECT record FROM installs WHERE url=?", (url,))
+        try:
+            return str((json.loads(row["record"] or "{}") if row else {}).get("installerScope") or "")
+        except ValueError:
+            return ""
+
     def _plan(self, url: str, version: str) -> dict:
         from appkata_core.assets import category, exe_type, same_card
         from appkata_core.platform import OS, arch, linux_family
@@ -1859,7 +1894,10 @@ class Backend(QObject):
                 ek = exe_type(ch.asset.name, install.head_bytes(ch.asset.url), [x.name for x in assets])
             cat = category(ch.kind, ek)
             from appkata_core.windows import scopes
-            out["candidates"].append({"scopes": scopes(ch.kind, ek) if OS == "windows" else [],
+            offered = scopes(ch.kind, ek) if OS == "windows" else []
+            if "everyone" in offered and cat == "system" and self._installer_scope(url) == "everyone":
+                offered = ["everyone"]      # its installer installed for everyone when asked for Just me (R15.7.2; CR1, #977)
+            out["candidates"].append({"scopes": offered,
                 "name": ch.asset.name, "kind": ch.kind, "exeKind": ek, "category": cat, "size": ch.asset.size,
                 "label": {"appimage": "AppImage", "tarball": "tar archive", "zip": "zip archive", "flatpak": "Flatpak bundle",
                           "exe": ".exe", "deb": ".deb package", "rpm": ".rpm package", "msi": ".msi installer", "msix": ".msix package",
@@ -2284,18 +2322,27 @@ class Backend(QObject):
                                                     "sandbox": sbx, "confirmed": confirmed, "addFlathub": add_flathub,
                                                     "sandbox_for_kind": lambda is_cli, k=ch.kind: self._sandbox_for_install(url, kind=k, is_cli=is_cli),
                                                     "menuFromDefault": self._menu_from_default(url, choice, a),
+                                                    "installerScope": self._installer_scope(url),
                                                     **({"cliKind": ck} if ck in ("cli", "gui") else {})},
                                           ch.asset, ch.kind, assets, prog, cancel=cancel, portable=port,
                                           phase=phase)
                     if rec.get("restart"):
                         self._toast.emit("info", f"Restart Windows to finish installing {a['name']}.")
+                    if rec.get("installerScope") == "everyone" and port.scope != "everyone":
+                        # asked for Just me, and its installer installed for everyone: said, and the app's option
+                        # follows what is installed, so the next install asks for what it will get (CR1, #977)
+                        self._toast.emit("info", f"{a['name']} installed for everyone: its installer installs for no single account")
+                        import dataclasses
+                        port = dataclasses.replace(port, scope="everyone")
                     if rec.get("msvcrt"):
                         from appkata_core.windows import msvcrt_installed
-                        if not msvcrt_installed():
-                            self._msvcrtNeeded.emit({"url": url, "name": a["name"]})
+                        state = self._msvcrt_state(url, msvcrt_installed(), rec.get("msvcrtNeeds", ""))
+                        if state in ("missing", "older"):
+                            self._msvcrtNeeded.emit({"url": url, "name": a["name"], "older": state == "older"})
                 if "appMenu" in (rec.get("options") or {}):       # what install() applied (a tool's menu entry dropped)
                     port.app_menu = bool(rec["options"]["appMenu"])
-                self._save_options(url, port, {"kind": ch.kind, "file": ch.asset.name, **({"exeKind": ek} if ek else {})})
+                self._save_options(url, port, {"kind": ch.kind, "file": ch.asset.name, **({"exeKind": ek} if ek else {}),
+                                               **({"installerScope": "everyone"} if rec.get("installerScope") == "everyone" else {})})
                 self._settle_sandbox(url, ch.kind, had if was else None)
                 action = "updated" if was and not version else "installed" if pin else "reinstalled"
                 if version and pin:      # an older version stays put until unpinned
@@ -2359,6 +2406,39 @@ class Backend(QObject):
                 self._refresh.emit()
         threading.Thread(target=work, daemon=True).start()
 
+    def _msvcrt_state(self, url: str, runtime: str, needs: str) -> str:
+        """What the installed run-time is to the app at `url` (windows.msvcrt_state: "", "missing" or "older"),
+        and one more: "still-older", for a run-time older than the app needs that the offered install has already
+        left so (_msvcrt_left_older). The install is offered for "missing" and "older" alone (R15.18.3)."""
+        from appkata_core.windows import msvcrt_state
+        state = msvcrt_state(runtime, needs)
+        if state == "older" and self._install_settings(url).get("msvcrtStillOlder") == runtime:
+            return "still-older"
+        return state
+
+    def _msvcrt_left_older(self) -> list[str]:
+        """After the offered install of the run-time: the names of the apps it is still older than, each kept with
+        the run-time's version in the options AppKata keeps for the app, so the install is offered for that app
+        again only once the computer's run-time is another (R15.18.3). An app named here before, for the same
+        run-time, is not named again: it is said once.
+
+        The download is Microsoft's newest for Visual Studio 2015 to 2022. An app built with a later toolset
+        (linker 14.5x) counts a run-time of that line as older for good: the chip warned and the install was
+        offered at every install of the app, changing nothing (PR #1085's review, P1-18)."""
+        from appkata_core.windows import msvcrt_installed, msvcrt_state
+        runtime, names = msvcrt_installed(), []
+        for a in list(self._apps):
+            if not a.get("msvcrt") or msvcrt_state(runtime, a.get("msvcrtNeeds", "")) != "older":
+                continue
+            saved = self._install_settings(a["url"])
+            if saved.get("msvcrtStillOlder") != runtime:
+                saved["msvcrtStillOlder"] = runtime
+                self._set_install_settings(a["url"], saved)
+                names.append(a.get("name") or a["url"])
+        if names:
+            log.warning("the Visual C++ run-time is %s after its install, still older than %s need", runtime, ", ".join(names))
+        return names
+
     @Slot()
     def installMsvcrt(self) -> None:
         """Microsoft's Visual C++ run-time, for every app that needs it (R15.18.3)."""
@@ -2368,6 +2448,11 @@ class Backend(QObject):
                 self._audit("you", "app", "installed", "Microsoft Visual C++ Run-time", "", {"from": "Microsoft"})
                 self._toast.emit("info", "Microsoft Visual C++ Run-time installed." +
                                  (" Restart Windows to finish." if meaning == "restart" else ""))
+                still = self._msvcrt_left_older()
+                if still:
+                    who = still[0] if len(still) == 1 else f"{still[0]} and {still[1]}" if len(still) == 2 else f"{len(still)} apps"
+                    need = "needs" if len(still) == 1 else "need"
+                    self._toast.emit("error", f"Visual C++ run-time still older than {who} {need}: Microsoft's download has no newer one")
             except install.Cancelled:
                 self._toast.emit("info", "Visual C++ run-time: cancelled.")
             except install.InstallError as e:
@@ -4060,7 +4145,8 @@ class Backend(QObject):
                 "logFile": os.path.join(applog.log_dir(), applog.CURRENT), "defaultInstallDir": apps_dir(),
                 "installDir": self.portable().root, "home": os.path.expanduser("~"),
                 "sandboxDir": sandbox.sandboxes_root(),
-                "linksRegistered": desktop.scheme_registered(), "autostartFile": desktop.autostart_path()}
+                "linksRegistered": desktop.scheme_registered(), "linksEveryone": desktop.scheme_state() == "everyone",
+                "autostartFile": desktop.autostart_path()}
 
     @Property("QVariant", notify=prefsChanged)
     def tokenHosts(self):
@@ -4097,7 +4183,20 @@ class Backend(QObject):
 
     @Slot(bool)
     def registerLinks(self, on: bool) -> None:
-        ok = desktop.register_scheme(on)
+        if not on and desktop.scheme_state() == "everyone":     # all users' (R15.14): not this user's to remove, and Settings' toggle is off for it
+            self.prefsChanged.emit()
+            return
+        # An entry that can't be written (a full disk, or an AppKata at a path no entry can hold: a quote, a line break)
+        # is said, as start at login's is, and Settings is told to read again what is registered: the error left the
+        # slot, so the switch stayed as it was clicked, on with no handler, and nothing was said. Nothing changed, so
+        # the Audit gets no line (PR #1085's review, P1-2).
+        try:
+            ok = desktop.register_scheme(on)
+        except OSError as e:
+            log.warning("couldn't %s appkata:// links: %s", "register" if on else "unregister", e)
+            self._toast.emit("error", f"appkata:// links not changed: {e.strerror or e}")
+            self.prefsChanged.emit()
+            return
         self._audit("you", "setting", "registered appkata:// links" if ok else "unregistered appkata:// links", "appkata://")
         self.prefsChanged.emit()
 
