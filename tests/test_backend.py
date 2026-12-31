@@ -7660,7 +7660,7 @@ _MOCKUP_TEXTS = {
     "github.com will be used without a token, with its lower rate limit.": [" will be used without a token, with its lower rate limit."],
     ("Flameshot needs the Microsoft Visual C++ Run-time, which isn't on this computer. It is downloaded from Microsoft and installed for every account on "
      "this computer, so Windows asks for administrator rights once."):
-        [" needs the Microsoft Visual C++ Run-time, which isn't on this computer. It is downloaded",
+        [" needs the Microsoft Visual C++ Run-time, ", "which isn't on this computer. It is downloaded",
          " from Microsoft and installed for every account on this computer, so Windows asks for administrator rights once."],
     ("On X11 the sandbox protects your files, but an app can still capture the screen, read the clipboard and send keystrokes to other windows. "
      "Log into a GNOME Wayland session to close this (KDE's closes all but the clipboard), or accept it per app."):

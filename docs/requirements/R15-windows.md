@@ -191,10 +191,7 @@ R15.5. **Shortcuts and the stable name** (R4.3.1.1, R4.3.1.2).
   what the script reads of the folder: Administrators or Windows own it, it has permissions of
   its own, and Users may make folders in it (R15.4.3, item 1). So no other program's shortcut
   is replaced or deleted with administrator rights, whatever the record names as the app's
-  shortcut or its folder. Nor is another account's app's: the script also leaves a shortcut
-  when the app's folder isn't owned as what the asking account's AppKata makes is (by that
-  account, or by Administrators for an AppKata run with administrator rights), so an app another
-  account installed for everyone is never taken for this account's. The program's path and the app's folder are each held to a disk
+  shortcut or its folder. Nor is another account's app's: the script also leaves a shortcut when the app's folder isn't owned as what the asking account's AppKata makes is (by that account, or by Administrators for an AppKata run with administrator rights), so an app another account installed for everyone is never taken for this account's. The program's path and the app's folder are each held to a disk
   fixed in this computer by the script too (R15.4.3, item 3): it makes no shortcut to a program
   anywhere else, and leaves one whose app's folder is anywhere else. Declining the prompt at
   install cancels the install, and what it had placed is removed. Declining a prompt at an
@@ -222,14 +219,7 @@ The default command links folder is `%LOCALAPPDATA%\AppKata\bin`.
   command was added: the Command Prompt's code page (850) can't write …, and Windows has no short
   name for it." A Command Prompt switched to another code page (`chcp`) reads a letter outside
   ASCII in a command link as another.
-- As on Linux (R4.3.1.3), no command link is made for a name that is already a command on this
-  computer (a file with one of `PATHEXT`'s endings, such as `git.exe`, in a folder of the PATH or
-  in Windows' system folder), or that is kept for the system's own commands whether or not they
-  are installed: R4.3.1.3's list, and on Windows also the Command Prompt's built-in commands
-  (`dir`, `copy`, `start`), the shells and tools of Windows (`cmd`, `powershell`, `winget`, `reg`)
-  and the device names (`con`, `nul`). The app is installed with its shortcut and no command, and
-  the install says why; the option stays on, so the link is written at a later update or start of
-  AppKata once the name is free, and a link whose name has since become a command is removed then.
+- As on Linux (R4.3.1.3), no command link is made for a name that is already a command on this computer (a file with one of `PATHEXT`'s endings, such as `git.exe`, in a folder of the PATH or in Windows' system folder), or that is kept for the system's own commands whether or not they are installed: R4.3.1.3's list, and on Windows also the Command Prompt's built-in commands (`dir`, `copy`, `start`), the shells and tools of Windows (`cmd`, `powershell`, `winget`, `reg`) and the device names (`con`, `nul`). The app is installed with its shortcut and no command, and the install says why; the option stays on, so the link is written at a later update or start of AppKata once the name is free, and a link whose name has since become a command is removed then.
 - AppKata never replaces a `.cmd` it didn't write (one without that first line), and never removes
   one: a file the user put in a command link's place stays when the app is updated or uninstalled,
   and is no command link when the last one is counted.
@@ -418,8 +408,7 @@ like any other Windows window:
 
 Closing still leaves AppKata in the tray (R1.7.1). On Windows, as on every system, AppKata draws its window with the graphics card's backend, Qt Quick's default (Direct3D 11 on Windows), unless `QT_QUICK_BACKEND`, or Qt's older name for it, `QMLSCENE_DEVICE`, is set in the environment, which chooses another. An app AppKata starts is given no backend the user didn't set. How text is drawn with the graphics card's backend is R5.2.2's.
 
-R15.14. **Registering with Windows.** What AppKata itself writes of this is under HKCU and needs no
-UAC prompt; an Everyone setup registers the link handler under HKLM.
+R15.14. **Registering with Windows.** What AppKata itself writes of this is under HKCU and needs no UAC prompt; an Everyone setup registers the link handler under HKLM.
 
 - **Start in the tray at login** (R1.7.4): an `AppKata` value under
   `Software\Microsoft\Windows\CurrentVersion\Run` that runs `"…\appkata.exe" --tray`. Settings
@@ -430,11 +419,7 @@ UAC prompt; an Everyone setup registers the link handler under HKLM.
   removed when an AppKata next starts in that account.
 - **Open appkata:// links** (R11.3): `Software\Classes\appkata`, with `URL Protocol` and
   `shell\open\command` set to `"…\appkata.exe" -- "%1"`. The setup registers it (R15.10), under
-  HKCU for Just me and under HKLM for Everyone; the setting does it for other builds, under HKCU.
-  Settings reads both. A handler registered for all users alone shows as on, with "On for all
-  users: turning it off needs administrator rights." in the row's hint, and the switch can't be
-  changed. Where the user has a handler of their own as well, Windows runs that one and the
-  setting removes that one, after which the row shows all users'. AppKata takes exactly one argument after `--`, the link, and
+  HKCU for Just me and under HKLM for Everyone; the setting does it for other builds, under HKCU. Settings reads both. A handler registered for all users alone shows as on, with "On for all users: turning it off needs administrator rights." in the row's hint, and the switch can't be changed. Where the user has a handler of their own as well, Windows runs that one and the setting removes that one, after which the row shows all users'. AppKata takes exactly one argument after `--`, the link, and
   starts nothing when there is any other: Windows writes a link into the command as the program
   it was clicked in hands it over, and a `"` in one would end the link and add options of its
   own. With a link, Qt is given nothing from the command line.
@@ -490,13 +475,7 @@ C++ Run-time") on its Apps row and in the App Detail panel. The chip is in the w
 when the run-time is missing from this computer, and clicking it then offers to install it
 (R15.18.3). AppKata finds an installed copy from the registry
 (`HKLM\SOFTWARE\Microsoft\VisualStudio\14.0\VC\Runtimes\x64`, `Installed` and `Version`), or
-from `vcruntime140.dll` in `System32`. A run-time older than the app needs counts as missing: the
-chip warns, its tooltip says "Microsoft Visual C++ Run-time: older than this app needs", and the
-install is offered. What an app needs is the newest toolset among its files that need the run-time,
-read with the install from each file's header (the linker's version, 14.0 to 14.4x for Visual
-Studio 2015 to 2022, where Microsoft's linker made the file; a file of another linker asks for no
-more than 14.0), and it is compared with the first two numbers of the registry's `Version`. A
-copy found only in `System32` has no version AppKata reads, and serves any app.
+from `vcruntime140.dll` in `System32`. A run-time older than the app needs counts as missing: the chip warns, its tooltip says "Microsoft Visual C++ Run-time: older than this app needs", and the install is offered. What an app needs is the newest toolset among its files that need the run-time, read with the install from each file's header (the linker's version, 14.0 to 14.4x for Visual Studio 2015 to 2022, where Microsoft's linker made the file; a file of another linker asks for no more than 14.0), and it is compared with the first two numbers of the registry's `Version`. A copy found only in `System32` has no version AppKata reads, and serves any app.
 
 R15.18.3. **Installing it.** When an app that needs the run-time is installed and the run-time is
 missing, or older than the app needs (R15.18.2), AppKata offers **Install the Visual C++ run-time**. It downloads Microsoft's
