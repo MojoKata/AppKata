@@ -220,9 +220,71 @@ def test_autostart_and_links(tmp_path, monkeypatch):
     desktop.set_autostart(False)
     assert not os.path.exists(p)
     assert desktop.register_scheme(True) and "x-scheme-handler/appkata" in open(desktop.scheme_entry_path()).read()
-    assert open(desktop.scheme_entry_path()).read().split("Exec=")[1].split("\n")[0].endswith(" -- %u")    # (CR1, #376)
+    assert open(desktop.scheme_entry_path()).read().split("Exec=")[1].split("\n")[0].endswith(" -- %U")    # (CR1, #376)
     assert desktop.parse_link("appkata://add/https%3A%2F%2Fgithub.com%2Flocalsend%2Flocalsend") == "https://github.com/localsend/localsend"
     assert desktop.parse_link("https://x") == ""
+    # CR1, #686: both entries wrote Exec= quoted as a shell quotes, which is not how an entry is read. From a folder
+    # with a space, a % and a backslash in its name, each is what every entry AppKata writes has (install.desktop_exec,
+    # in the form of AppKata's own menu entry, #689), and GLib, where this Python has it, starts the same program.
+    from appkata_core import install
+    odd = str(tmp_path / "100% apps" / "back\\slash" / "App Kata.AppImage")
+    monkeypatch.setattr(desktop, "launch_command", lambda: [odd])
+    for path, words, write in ((p, ("--tray",), lambda: desktop.set_autostart(True)),
+                               (desktop.scheme_entry_path(), ("--",), lambda: desktop.register_scheme(True))):
+        write()
+        (line,) = [x for x in open(path, encoding="utf-8").read().split("\n") if x.startswith("Exec=")]
+        assert line == "Exec=" + install.desktop_exec(odd, *words, sh_exec=True)
+        assert line == 'Exec=/bin/sh -c "exec \\\\"\\\\$0\\\\" \\\\"\\\\$@\\\\"" "' + odd.replace("\\", "\\\\\\\\").replace("%", "%%") + '" ' + words[0] + " %U"
+        try:
+            import gi
+            gi.require_version("Gio", "2.0")
+            from gi.repository import Gio, GLib
+        except (ImportError, ValueError):
+            continue
+        entry = Gio.DesktopAppInfo.new_from_filename(path)
+        assert entry is not None and entry.get_executable() == "/bin/sh"
+        assert GLib.shell_parse_argv(entry.get_commandline().replace("%%", "%"))[1][3] == odd
+    monkeypatch.setattr(desktop, "launch_command", lambda: ['/opt/a"b/AppKata.AppImage'])        # a path no entry can hold
+    for write in (lambda: desktop.set_autostart(True), lambda: desktop.register_scheme(True)):
+        before = (open(p, "rb").read(), open(desktop.scheme_entry_path(), "rb").read())
+        with pytest.raises(OSError, match="a menu entry can't start"):
+            write()
+        assert (open(p, "rb").read(), open(desktop.scheme_entry_path(), "rb").read()) == before
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Linux desktop files; Windows: tests/test_windows.py")
+@pytest.mark.parametrize("entry", ["start at login", "the appkata:// handler"])
+def test_a_write_of_a_desktop_entry_that_fails_part_way_leaves_the_entry_that_was_there(entry, tmp_path, monkeypatch):
+    # CR1, #723 (the owner's decision of 2026-12-22, A): R2.11.3.1 says each file Install writes is written whole, and
+    # Install points these two entries at the stable link (its step 3). Both were opened for writing in place: with
+    # the disk full, the entry that was there was left empty or cut short. How it slipped past: #689's tests of a
+    # write that fails covered the three files its sentence names. The class is a file rewritten in place, so each
+    # entry is written beside its place and renamed over it, and held here as those are: no file can grow past 64
+    # bytes in the process that writes.
+    import resource
+    import signal
+    import subprocess
+    import sys
+    from appkata_core import desktop
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "cfg"))
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "data"))
+    monkeypatch.setenv("PATH", str(tmp_path / "no tools"))            # (no xdg-mime or update-desktop-database of the tester's)
+    call, path = {"start at login": ("desktop.set_autostart(True)", desktop.autostart_path()),
+                  "the appkata:// handler": ("desktop.register_scheme(True)", desktop.scheme_entry_path())}[entry]
+    desktop.set_autostart(True) if entry == "start at login" else desktop.register_scheme(True)
+    was = open(path, "rb").read()
+    assert len(was) > 64 and os.listdir(os.path.dirname(path)) == [os.path.basename(path)]
+    code = (f"import errno, sys\nfrom appkata_core import desktop\ntry:\n    {call}\n"
+            "except OSError as e:\n    sys.exit(0 if e.errno == errno.EFBIG else 4)\nsys.exit(5)\n")
+
+    def limit():
+        signal.signal(signal.SIGXFSZ, signal.SIG_IGN)
+        resource.setrlimit(resource.RLIMIT_FSIZE, (64, 64))
+    ran = subprocess.run([sys.executable, "-B", "-c", code], env={**os.environ, "PYTHONPATH": os.pathsep.join(sys.path)},
+                         preexec_fn=limit, capture_output=True, text=True, timeout=120)
+    assert ran.returncode == 0, ran.stderr
+    assert open(path, "rb").read() == was and os.listdir(os.path.dirname(path)) == [os.path.basename(path)]
+    assert "written whole beside its place and renamed over it" in " ".join(reqdocs.item("R2.11.3.1").split())
 
 
 # CR1, #376: the appkata:// handler was registered as `"appkata.exe" "%1"`, and Windows' shell writes a clicked

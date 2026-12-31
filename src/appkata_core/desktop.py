@@ -6,7 +6,6 @@ from __future__ import annotations
 import logging
 import os
 import re
-import shlex
 import shutil
 import subprocess
 import sys
@@ -40,6 +39,33 @@ def launch_command() -> list[str]:
 
 def _win_command(extra: list[str]) -> str:
     return subprocess.list2cmdline(launch_command() + extra)
+
+
+def _entry_exec(*words: str) -> str:
+    """`Exec=` of a desktop entry that starts AppKata itself with `words`, written as every entry AppKata
+    writes is (install.desktop_exec), in the form its own menu entry has: `/bin/sh -c 'exec "$0" "$@"'
+    "<AppKata>" <words> %U`. Both entries here quoted their command as a shell does (`shlex.quote`), which
+    is not how an entry is read: single quotes for a path with a space, and a `%` or a backslash as it
+    is, so from a folder named `100% apps` neither started ("not found in $PATH"), and with a backslash
+    GLib loaded neither (CR1, #686; #689's review, pass 5). GLib refuses a `%` in the entry's own program
+    whatever is written, so the program is `/bin/sh` and AppKata its argument. A path no entry can hold
+    (a quote, a line break, a byte that isn't UTF-8) is an OSError, and nothing is written."""
+    from .install import desktop_exec
+    cmd = launch_command()
+    try:
+        return desktop_exec(cmd[0], *cmd[1:], *words, sh_exec=True)
+    except ValueError as e:
+        raise OSError(str(e)) from None
+
+
+def _write_entry(path: str, text: str) -> None:
+    """A desktop entry written whole: beside its place, then renamed over it (install._write_whole), as
+    R2.11.3.1 says of every file Install writes. Both entries here were opened for writing in place, so a
+    write that failed (a full disk, a quota) left the entry that was there empty or cut short: start at
+    login, or appkata:// links, lost with no error naming them (CR1, #723)."""
+    from .install import _write_whole
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    _write_whole(path, text.encode("utf-8"), 0o644)
 
 
 def _config(*parts: str) -> str:
@@ -77,11 +103,8 @@ def set_autostart(on: bool) -> str:
         if os.path.exists(p):
             os.remove(p)
         return p
-    os.makedirs(os.path.dirname(p), exist_ok=True)
-    cmd = " ".join(shlex.quote(c) for c in launch_command() + ["--tray"])
-    with open(p, "w") as f:
-        f.write("[Desktop Entry]\nType=Application\nName=AppKata\nComment=Checks for app updates\n"
-                f"Exec={cmd}\nIcon=appkata\nX-GNOME-Autostart-enabled=true\nNoDisplay=true\n")
+    _write_entry(p, "[Desktop Entry]\nType=Application\nName=AppKata\nComment=Checks for app updates\n"
+                    f"Exec={_entry_exec('--tray')}\nIcon=appkata\nX-GNOME-Autostart-enabled=true\nNoDisplay=true\n")
     return p
 
 
@@ -109,11 +132,9 @@ def register_scheme(on: bool) -> bool:
         if os.path.exists(p):
             os.remove(p)
         return False
-    os.makedirs(os.path.dirname(p), exist_ok=True)
-    cmd = " ".join(shlex.quote(c) for c in launch_command())
-    with open(p, "w") as f:
-        f.write("[Desktop Entry]\nType=Application\nName=AppKata\nExec=" + cmd + " -- %u\nIcon=appkata\n"
-                "NoDisplay=true\nMimeType=x-scheme-handler/appkata;\n")
+    # exactly one argument after `--`, the link (app.arguments; CR1, #376): a desktop hands this entry one link
+    _write_entry(p, "[Desktop Entry]\nType=Application\nName=AppKata\nExec=" + _entry_exec("--") + "\nIcon=appkata\n"
+                    "NoDisplay=true\nMimeType=x-scheme-handler/appkata;\n")
     if shutil.which("xdg-mime"):
         subprocess.run(["xdg-mime", "default", os.path.basename(p), "x-scheme-handler/appkata"], capture_output=True)
     if shutil.which("update-desktop-database"):
