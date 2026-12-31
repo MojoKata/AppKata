@@ -6525,9 +6525,10 @@ def test_appkatas_own_setup_is_told_data_dirs_folder_and_gives_it_to_each_appkat
         iss = f.read()
     assert "ExpandConstant('{param:DATADIR|}')" in iss and "Result := ' --data-dir \"' + Folder + '\"';" in iss
     starts = [line.strip() for line in iss.splitlines() if re.search(r"^Filename:.*Check: WantRelaunch|ExecAsOriginalUser\(", line.strip())]
-    assert len(starts) == 2 and "--after-update{code:DataDirArgument}" in starts[0] and "'--setup-stopped=other-account' + DataDirArgument('')" in starts[1]
+    assert len(starts) == 3 and "--after-update{code:DataDirArgument}" in starts[0] and "'--setup-stopped=other-account' + DataDirArgument('')" in starts[1]
+    assert "'--setup-stopped=failed' + DataDirArgument('')" in starts[2]        # (CR1, #869)
     # ...which is one AppKata's own start knows beside each of the setup's words
-    for word in ("--after-update", "--setup-stopped=other-account"):
+    for word in ("--after-update", "--setup-stopped=other-account", "--setup-stopped=failed"):
         assert app.parser().parse_args([word, "--data-dir", folder]).data_dir == folder
     assert ("AppKata's own setup is such a program too: an AppKata it starts is given `--data-dir`'s folder as that argument (R2.11.5)."
             ) in " ".join(reqdocs.item("R1.3").split())

@@ -934,9 +934,15 @@ class Backend(QObject):
     # slow disk, or with the new process being scanned, that is more than the 3 seconds all of them got,
     # and the exit code's line, wrong for it, was said first and the reason after it (#845's review,
     # U01-5). The wait ends when the reason is here, so the longer one costs only a setup that never says.
+    # A setup that stopped while it installed says why too (appkata.iss's DeinitializeSetup, `failed`), and most
+    # often to no AppKata, having closed this one; one it left open (Restart Manager couldn't close it, and the
+    # first file was in use) waits for that reason as for a refusal's, so the exit code's line isn't said before
+    # it (CR1, #869). Inno Setup's exit codes for it: 4, a fatal error while installing, and 5, an install the
+    # user or an error's default answer ended.
     SETUP_REASON_WAIT = 3.0
     SETUP_REFUSAL_WAIT = 30.0
     SETUP_REFUSED = 7
+    SETUP_FAILED = (4, 5)
 
     def _restart_self(self) -> bool:
         """True when this AppKata is closing: it quits, or (Windows) its setup is running and closes it."""
@@ -976,7 +982,7 @@ class Backend(QObject):
                             self._keep_exit_code()
                         self._setup_runs = False
                         self.busyChanged.emit()
-                        self._setup_reason.wait(self.SETUP_REFUSAL_WAIT if end == self.SETUP_REFUSED else self.SETUP_REASON_WAIT)
+                        self._setup_reason.wait(self.SETUP_REFUSAL_WAIT if end in (self.SETUP_REFUSED, *self.SETUP_FAILED) else self.SETUP_REASON_WAIT)
                 except Exception as e:      # noqa: BLE001  (whatever kept it from starting is said, and AppKata is open again)
                     end = e
                 self._setupEnded.emit(end)

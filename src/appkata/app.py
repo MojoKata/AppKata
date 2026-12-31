@@ -381,8 +381,12 @@ def one_at_a_time(a, link: str):
     holds it an AppKata is there, whatever its socket says: a start asks again until it is
     answered or the lock is its own."""
     import logging
+    from appkata_core.install import SETUP_CLOSED_APPKATA
     from .single import ASK_AGAIN_S, TAKEN, ask_again, be_first, hand_over, let_go, start_id
     msg = {"link": link, "tray": bool(a.tray), "setupStopped": a.setup_stopped or "", "start": start_id()}
+    # The setup's own start after it had closed AppKata and then failed (CR1, #869): as a start of the user's
+    # below, it opens AppKata when none is there, with its reason kept for the window to say.
+    reopens = a.setup_stopped in SETUP_CLOSED_APPKATA
     with last_resort(a.setup_stopped or ""):
         first = be_first()
         if first is None:
@@ -394,7 +398,7 @@ def one_at_a_time(a, link: str):
         # The setup's own start, and no AppKata that took its reason: none is running, or one is and gave no
         # answer (it is in its last moments, or held). Kept for the next start either way (R2.11.5; U07-2),
         # after what earlier starts left: this start's reason is the later one.
-        if a.setup_stopped:
+        if a.setup_stopped and not reopens:
             try:
                 starts_that_never_ended()
                 return setup_stopped_unheard(a.setup_stopped, running=bool(there))
@@ -411,10 +415,41 @@ def one_at_a_time(a, link: str):
             if handed:          # still there, and silent: no second one beside it (R1.9)
                 logging.getLogger("appkata").warning("an AppKata is running and didn't answer this start in %.0f s of asking: "
                                                      "not opening a second one", ASK_AGAIN_S)
+                if reopens:     # ...and the setup's reason is kept for that one's next start, as any reason is (U07-2)
+                    starts_that_never_ended()
+                    return setup_stopped_unheard(a.setup_stopped, running=True)
                 return 0
             logging.getLogger("appkata").info("the AppKata that didn't answer this start has gone: this one opens")
         starts_that_never_ended()       # the first AppKata: what earlier starts left is said as its window opens
+        if reopens and not setup_closed_appkata(a.setup_stopped):
+            let_go()            # a Quit the user confirmed waited for that setup: this start opens no AppKata
+            return 0
     return None
+
+
+def setup_closed_appkata(why: str) -> bool:
+    """`appkata --setup-stopped=<why>` for a setup that stopped after it had closed AppKata
+    (install.SETUP_CLOSED_APPKATA), with no AppKata running: whether this start opens AppKata. It
+    does, as the AppKata the user had open before pressing Restart AppKata, and its window says the
+    reason once, which is kept in AppKata's record for it as every reason with no window to be said
+    in is (R2.11.5; CR1, #869). It doesn't when a Quit the user confirmed waited for that setup,
+    which AppKata's record says (backend.quitConfirmed): the Quit is kept, the reason waits for the
+    next start, and the note of the Quit is dropped, as every start drops it."""
+    import logging
+    from appkata_core.db import DB
+    from appkata_core.install import SETUP_STOPPED
+    from appkata_core.platform import data_dir
+    from .backend import keep_setup_note, take_quit_waited
+    os.makedirs(data_dir(), exist_ok=True)
+    db = DB(os.path.join(data_dir(), "appkata.db"))
+    kept = keep_setup_note(db, SETUP_STOPPED[why])
+    quit_waited = take_quit_waited(db)
+    logging.getLogger("appkata").warning(
+        "AppKata's setup installed nothing: %s. It had closed AppKata: %s%s", why,
+        "a Quit waited for it, so this start opens nothing and it is said at the next start" if quit_waited
+        else "this start opens it again, and its window says so",
+        "" if kept else " (AppKata has no record to keep it in)")
+    return not quit_waited
 
 
 def quit_kept_over_update() -> bool:

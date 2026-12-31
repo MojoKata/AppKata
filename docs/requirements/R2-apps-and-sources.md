@@ -314,7 +314,14 @@ and installs nothing. Nor does it delete or replace a file under an AppKata that
 any session once Restart Manager has had its turn (one that couldn't be closed, or that the setup
 was told to leave open): `appkata.exe` is the first file it replaces, which Windows refuses while
 that program runs, and it deletes nothing of the older version before that, so the silent setup
-ends there with the installed version as it was (R15.10). A downloaded setup that hasn't been run waits for **Restart AppKata** over a quit
+ends there with the installed version as it was (R15.10). A setup that fails after Restart Manager
+has closed AppKata (a file it can't replace, a full disk) has no AppKata left to tell, so it starts the
+installed AppKata again, as the user who pressed the button, with `--setup-stopped=failed`. With no
+AppKata open, that start opens AppKata, whose window says "Update not installed: setup failed. Restart to try again"
+as a message that stays, and the setup waits for the next restart; when a Quit the user confirmed
+waited for that setup, the start opens nothing and the next start says it. An AppKata the setup left
+open takes that reason as it takes the one above, and gives it the same half a minute after exit
+code 4 or 5, which are the setup's for stopping while it installs. A downloaded setup that hasn't been run waits for **Restart AppKata** over a quit
 and the next start of AppKata; once the version it installs is the one running, AppKata deletes
 the setup and keeps nothing of it. A setup it can't delete just then (Windows refuses while a
 program has the file open) stays named, by its path alone, and is deleted at the next start.

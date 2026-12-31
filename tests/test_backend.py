@@ -2677,7 +2677,7 @@ def test_whatever_quits_appkata_before_it_said_what_its_setup_ended_with_that_is
 def test_a_quit_keeps_no_exit_code_when_there_is_none_to_say_or_more_was_said(be, slow, pending, what, monkeypatch):
     monkeypatch.setattr(be, "SETUP_REASON_WAIT", 0.2 if what == "it was said in the window" else 20), monkeypatch.setattr(be, "SETUP_REFUSAL_WAIT", 20)
     did = pending("everyone")
-    did.ends = 0 if "exit code 0" in what else 5
+    did.ends = 0 if "exit code 0" in what else 3
     be.windowShown()
     be.restartSelf()
     assert wait(did.runs.is_set)
@@ -2687,7 +2687,7 @@ def test_a_quit_keeps_no_exit_code_when_there_is_none_to_say_or_more_was_said(be
     if "own reason" in what:
         be.setupStopped("other-account")                        # said in the window, which is open
     if what == "it was said in the window":
-        assert wait(lambda: not be._setup_begun) and "(exit code 5)" in slow.toasts[-1][1]
+        assert wait(lambda: not be._setup_begun) and "(exit code 3)" in slow.toasts[-1][1]
     be.finish_installs()
     assert "setupNote" not in own_install(be)[1]
     did.over.set(), be._setup_reason.set()
@@ -2736,9 +2736,9 @@ def _prompt_declined(did, monkeypatch):
 
 
 def _ended_with_5(did, monkeypatch):
-    did.answer = 5
-    return ("INFO", "AppKata's setup ended with exit code 5 and this AppKata is still open", True,
-            "Update not installed: setup failed (exit code 5). Restart to try again")
+    did.answer = 3      # (not 4 or 5, a setup that stopped while it installed: it says why itself, and is waited for: #869)
+    return ("INFO", "AppKata's setup ended with exit code 3 and this AppKata is still open", True,
+            "Update not installed: setup failed (exit code 3). Restart to try again")
 
 
 def _ended_with_0(did, monkeypatch):
@@ -3191,6 +3191,95 @@ def test_a_setups_reason_that_finds_no_appkata_running_opens_no_window_and_is_ke
             "before that start arrives), that start opens no window: it keeps the reason in AppKata's record, in place of what was "
             "kept there for the setup's exit code, and the next start says it once the same way."
             ) in " ".join(req[req.index("R2.11.5. "):req.index("R2.11.6. ")].split())
+
+
+# CR1, #869 (read from the setup's script by #845's VM batch). How it slipped past: every end of the setup that
+# installs nothing was tested from the AppKata that waits for it, open, and the one end that has no such AppKata was
+# asked nowhere: the setup closes it (Restart Manager) and then fails. [Run] starts AppKata only for a setup that
+# installed, so AppKata stayed closed and nothing said why. The class is an outcome whose only teller is the
+# program it ended. So each of the setup's reasons is sorted once (install.SETUP_CLOSED_APPKATA): one that comes
+# from a setup that had closed AppKata opens it again, unless the user's last word was Quit; every other opens
+# nothing. Here the start itself runs, as its own process, for each; the setup's half is read from its script.
+@pytest.mark.parametrize("quit_waited", [False, True], ids=["AppKata was closed by the setup", "a confirmed Quit waited for the setup"])
+def test_a_setup_that_failed_after_it_closed_appkata_starts_it_again_and_its_window_says_why_unless_a_quit_waited(be, pending, tmp_path, monkeypatch, quit_waited):
+    import reqdocs
+    from appkata import backend, single
+    from appkata_core import install
+    did = pending("everyone")
+    monkeypatch.setenv("APPKATA_DATA", str(tmp_path))
+    reason = install.SETUP_STOPPED["failed"]
+    assert reason == "Update not installed: setup failed. Restart to try again"
+    assert install.SETUP_CLOSED_APPKATA == {"failed"} and install.SETUP_CLOSED_APPKATA < set(install.SETUP_STOPPED)
+    if quit_waited:
+        backend.note_quit_waited(be.db, True)
+        ran = _starts(tmp_path, "--setup-stopped=failed")
+        assert ran is not None, "the setup's start opened an AppKata after a Quit the user confirmed, which was still running after 30 s"
+        assert ran.returncode == 0, ran.stderr
+        version, rec = own_install(be)
+        assert rec["setupNote"] == reason and "quitWaited" not in rec and (version, rec["pendingSetup"]) == ("9.9.9", did.file)
+        assert ("AppKata's setup installed nothing: failed. It had closed AppKata: a Quit waited for it, so this start opens nothing "
+                "and it is said at the next start") in _app_log(tmp_path)
+        assert single.be_first() and single.let_go() is None    # its lock went with it
+        return
+    ran = _a_start(tmp_path, "--setup-stopped=failed")
+    try:
+        msg = {"link": "", "tray": True, "setupStopped": ""}    # it is an AppKata now, and takes a start
+        assert wait(lambda: ran.poll() is not None or single.hand_over(msg, timeout_ms=200, answer_ms=1000) == single.TAKEN, 60)
+        assert ran.poll() is None, ran.communicate()
+        said = _app_log(tmp_path)
+        assert "AppKata's setup installed nothing: failed. It had closed AppKata: this start opens it again, and its window says so" in said
+        # kept for its window to say when it opens, which with no tray to start in (this test's platform) is at once
+        version, rec = own_install(be)
+        assert rec.get("setupNote") == reason or f"said as the window opens, why AppKata's setup installed nothing: {reason}" in said
+        assert (version, rec["pendingSetup"]) == ("9.9.9", did.file) and os.path.isfile(did.file)      # the setup still waits
+    finally:
+        ran.kill()
+        ran.communicate()
+    rule = " ".join(reqdocs.item("R2.11.5").split())
+    assert ("A setup that fails after Restart Manager has closed AppKata (a file it can't replace, a full disk) has no AppKata left "
+            "to tell, so it starts the installed AppKata again, as the user who pressed the button, with `--setup-stopped=failed`. "
+            'With no AppKata open, that start opens AppKata, whose window says "Update not installed: setup failed. Restart to try '
+            'again" as a message that stays, and the setup waits for the next restart; when a Quit the user confirmed waited for '
+            "that setup, the start opens nothing and the next start says it.") in rule
+
+
+def test_the_setup_says_that_it_failed_only_once_it_has_begun_to_install_and_to_the_appkata_it_starts_again():
+    import re
+    from appkata import app
+    from appkata_core import install
+    iss = _setup_script()
+    # Inno Setup's ssInstall is the step that closes the programs using the files and then replaces them, and
+    # ssPostInstall follows the last file: between the two AppKata may be closed and nothing installed
+    steps = re.search(r"^procedure CurStepChanged\(CurStep: TSetupStep\);.*?^end;", iss, re.M | re.S).group(0)
+    assert re.search(r"if CurStep = ssInstall then\s+Installing := True;", steps) and re.search(r"if CurStep = ssPostInstall then\s+Installed := True;", steps)
+    assert iss.count("Installing := ") == 1 and iss.count("Installed := ") == 1
+    end = re.search(r"^procedure DeinitializeSetup;.*?^end;", iss, re.M | re.S).group(0)
+    again = re.search(r"if WantRelaunch and Installing and not Installed then\s+ExecAsOriginalUser\(ExpandConstant\('\{app\}\\appkata\.exe'\), "
+                      r"'([^']*)' \+ DataDirArgument\(''\)", end)
+    assert again, "a setup that failed after it began to install doesn't start AppKata again"
+    a, rest = app.parser().parse_known_args([again.group(1)])
+    assert rest == [] and a.setup_stopped in install.SETUP_CLOSED_APPKATA and not a.after_update and not a.tray
+    # the refusal before anything is changed is no such reason: AppKata is open then (PrepareToInstall)
+    assert "other-account" not in install.SETUP_CLOSED_APPKATA and "--setup-stopped=other-account" in iss
+
+
+# The setup's reason for a failure comes to an AppKata it left open as PrepareToInstall's does, by a whole start of
+# appkata.exe after the setup has ended, so the codes it ends with then get the refusal's wait (#845's review, U01-5).
+@pytest.mark.parametrize("code", [4, 5])
+def test_a_setup_that_failed_while_installing_and_left_appkata_open_is_given_the_time_its_reason_takes(be, pending, code, monkeypatch):
+    from appkata.backend import Backend
+    from appkata_core import install
+    monkeypatch.setattr(be, "SETUP_REASON_WAIT", 0.05), monkeypatch.setattr(be, "SETUP_REFUSAL_WAIT", 20)
+    did = pending("everyone")
+    did.answer = code
+    be.restartSelf()
+    assert wait(lambda: did.started)
+    assert not wait(lambda: len(did.toasts) > 1, 0.6)           # past every other code's wait: the exit code isn't said meanwhile
+    began = time.monotonic()
+    be.setupStopped("failed")
+    assert wait(lambda: not be._closing) and time.monotonic() - began < 5
+    assert did.toasts[1:] == [("error", install.SETUP_STOPPED["failed"])] and did.quits == []
+    assert Backend.SETUP_FAILED == (4, 5) and Backend.SETUP_REFUSED not in Backend.SETUP_FAILED
 
 
 # #1057's review, P4-4: Qt names the socket in the temp place, which was the checkout's `temp/tests` by its own
@@ -4896,10 +4985,10 @@ def test_a_setup_that_refused_is_given_the_time_its_reason_takes_to_arrive_and_o
     be.setupStopped("other-account")                            # the AppKata the setup started gets here at last
     assert wait(lambda: not be._closing) and time.monotonic() - began < 5      # ...and the wait is over with it
     assert did.toasts[1:] == [("error", install.SETUP_STOPPED["other-account"])] and did.quits == []
-    did.answer = 5                                              # any other code has no reason coming: said after the short wait
+    did.answer = 3                                              # any other code has no reason coming: said after the short wait
     be.restartSelf()
     assert wait(lambda: len(did.toasts) == 4 and not be._closing, 3)
-    assert "(exit code 5)" in did.toasts[3][1]
+    assert "(exit code 3)" in did.toasts[3][1]
     did.answer = 7                                              # a refusal whose reason never comes is said by its code, in the end
     monkeypatch.setattr(be, "SETUP_REFUSAL_WAIT", 0.3)
     be.restartSelf()
@@ -5531,10 +5620,10 @@ def test_keep_appkata_open_cancels_a_quit_that_waits_and_what_it_waited_for_goes
             QMetaObject_call(win, "requestQuit")                  # Quit asks again, as before it was first answered
             assert wait(lambda: confirm.property("opened"))
             QMetaObject_call(confirm, "close")
-            did.ends = 5
+            did.ends = 3
             did.over.set()                                        # the setup ends, having installed nothing: said in the window
             assert wait(lambda: not be._setup_begun) and did.held == [[did.file]] and did.open == []
-            assert slow.toasts[-1][0] == "error" and "(exit code 5)" in slow.toasts[-1][1] and "setupNote" not in own_install(be)[1]
+            assert slow.toasts[-1][0] == "error" and "(exit code 3)" in slow.toasts[-1][1] and "setupNote" not in own_install(be)[1]
         assert not wait(lambda: did.quits or slow.quits, 0.3)     # and AppKata doesn't quit when what the Quit waited for ends
         assert win.isVisible() and not be._closing
         be.keepOpen()                                             # with no Quit waiting it does nothing

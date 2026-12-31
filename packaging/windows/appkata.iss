@@ -76,6 +76,11 @@ function GetCurrentProcessId: DWORD;
 function ProcessIdToSessionId(dwProcessId: DWORD; var pSessionId: DWORD): BOOL;
   external 'ProcessIdToSessionId@kernel32.dll stdcall';
 
+var
+  { How far this Setup got: Installing from the step that closes the programs using AppKata's files
+    (Restart Manager's pass) and then replaces them, Installed once every file is in place. }
+  Installing, Installed: Boolean;
+
 function WantRelaunch: Boolean;
 begin
   Result := ExpandConstant('{param:RELAUNCH|0}') = '1';
@@ -181,6 +186,30 @@ begin
       ExecAsOriginalUser(ExpandConstant('{app}\appkata.exe'), '--setup-stopped=other-account' + DataDirArgument(''), '',
                          SW_SHOWNORMAL, ewNoWait, Code);
   end;
+end;
+
+procedure CurStepChanged(CurStep: TSetupStep);
+begin
+  if CurStep = ssInstall then
+    Installing := True;
+  if CurStep = ssPostInstall then
+    Installed := True;
+end;
+
+{ A Setup that stops after Restart Manager's pass has closed AppKata, and installs nothing (a file it
+  can't replace, a full disk): [Run] starts AppKata again only for a Setup that installed, so AppKata's
+  own update (/RELAUNCH=1) ended with AppKata closed and nothing said (CR1, #869). The installed
+  AppKata is started as the user who pressed the button, told why (--setup-stopped=failed, R2.11.5):
+  with no AppKata open, that start opens it and its window says so; one that Restart Manager left open
+  takes the reason as it takes PrepareToInstall's. A Setup stopped before the pass never comes here
+  with Installing set: AppKata is open then, and says the exit code itself. }
+procedure DeinitializeSetup;
+var
+  Code: Integer;
+begin
+  if WantRelaunch and Installing and not Installed then
+    ExecAsOriginalUser(ExpandConstant('{app}\appkata.exe'), '--setup-stopped=failed' + DataDirArgument(''), '',
+                       SW_SHOWNORMAL, ewNoWait, Code);
 end;
 
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
