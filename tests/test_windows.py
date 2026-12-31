@@ -364,6 +364,95 @@ def test_command_links(tmp_path):
     assert not os.path.exists(p)
 
 
+def test_removing_a_command_link_leaves_a_file_the_user_put_in_its_place(windows_road, env, server, tmp_path, monkeypatch):
+    # CR1, #369: write_shim never replaces a .cmd without AppKata's first line, and remove_shim deleted whatever was
+    # at the recorded path: the user's own wrapper of the same name went at the app's next update that no longer
+    # wanted the link, and at its uninstall. How it slipped past: the test removed only AppKata's own link. The
+    # class is a path from a record taken for what was once written there, so both callers are run here.
+    from appkata_core import install
+    taken = []
+    monkeypatch.setattr(w, "remove_from_user_path", taken.append)
+    mine = tmp_path / "bin" / "mine.cmd"
+    mine.parent.mkdir()
+    mine.write_bytes(b"@echo my own script\r\n")
+    w.remove_shim(str(mine))
+    assert mine.read_bytes() == b"@echo my own script\r\n" and taken == []         # left, and its folder on the PATH
+    root, base = server
+    for removed_by in ("an update without the link", "the uninstall"):
+        a = Asset(_plain_zip(root, "1.0"), f"{base}/tool-1.0-win-x64.zip")
+        p = install.Portable(folder=str(tmp_path / "apps"), stable_name=True, command_dir=str(tmp_path / "bin"))
+        rec = install.install(env, {**APP, "name": "Tool", "installVersion": "1.0"}, a, "zip", [a], portable=p)
+        (link,) = rec["shims"]
+        assert w.is_shim(link)
+        with open(link, "wb") as f:
+            f.write(b"@echo off\r\nrem my wrapper\r\ntool.exe --quiet %*\r\n")           # the user's own, in its place
+        if removed_by == "the uninstall":
+            install.uninstall(env, APP["url"])
+        else:
+            a2 = Asset(_plain_zip(root, "2.0"), f"{base}/tool-2.0-win-x64.zip")
+            rec = install.install(env, {**APP, "name": "Tool", "installVersion": "2.0"}, a2, "zip", [a2],
+                                  portable=install.Portable(folder=str(tmp_path / "apps"), stable_name=True))
+            assert rec["shims"] == []
+            install.uninstall(env, APP["url"])
+        with open(link, "rb") as f:
+            assert f.read() == b"@echo off\r\nrem my wrapper\r\ntool.exe --quiet %*\r\n", removed_by
+        os.remove(link)
+    assert taken == []
+
+
+class _UserPath:
+    """A stand-in for the user's PATH (`HKCU\\Environment`), edited by windows.py's own rules."""
+
+    def __init__(self, monkeypatch, value=""):
+        self.value = value
+        monkeypatch.setattr(w, "_user_path", self.update)
+
+    def update(self, change):
+        before, self.value = self.value, change(self.value)
+        return self.value != before
+
+    @property
+    def folders(self):
+        return [f for f in self.value.split(";") if f]
+
+
+def test_the_last_command_link_takes_its_folder_off_the_path_only_when_appkata_put_it_there(tmp_path, monkeypatch):
+    # CR1, #360: the folder came off the PATH with the last command link whoever had put it there. The command links
+    # folder is a setting: pointed at a folder the user had on the PATH already, with their own programs in it, the
+    # last link took their entry with it. How it slipped past: every test's folder was one AppKata had added. The
+    # class is undoing what was never done, so what AppKata did is recorded, and the undo asks the record.
+    monkeypatch.setenv("APPKATA_DATA", str(tmp_path / "data"))
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "local"))
+    theirs, ours, default = str(tmp_path / "Tools"), str(tmp_path / "links"), w.command_dir_default()
+    path = _UserPath(monkeypatch, f"C:\\Windows;{theirs}")
+    for folder in (theirs, ours):
+        one, two = w.write_shim(folder, "one", "C:\\one.exe"), w.write_shim(folder, "two", "C:\\two.exe")
+        assert folder in path.folders
+        w.remove_shim(one)
+        assert folder in path.folders                           # not the last one
+        with open(os.path.join(folder, "mine.cmd"), "wb") as f:
+            f.write(b"@echo mine\r\n")                          # (the user's own .cmd beside them is no command link)
+        w.remove_shim(two)
+    assert path.folders == ["C:\\Windows", theirs] and w.path_added() == []       # theirs stays; AppKata's own went
+    # the record outlasts the process, one folder at a time, and a folder is known by its name whatever its case
+    w.write_shim(ours, "one", "C:\\one.exe")
+    assert w.path_added() == [ours] and os.listdir(tmp_path / "data") == ["path-added.json"] and w.added_to_path(ours + os.sep)
+    w.write_shim(ours, "two", "C:\\two.exe")
+    assert w.path_added() == [ours]
+    w.remove_shim(os.path.join(ours, "one.cmd"))
+    w.remove_shim(os.path.join(ours, "two.cmd"))
+    assert ours not in path.folders and w.path_added() == []
+    # the default folder is AppKata's own: it comes off with no record of it (a record that was lost)
+    w.write_shim(default, "one", "C:\\one.exe")
+    os.remove(tmp_path / "data" / "path-added.json")
+    w.remove_shim(os.path.join(default, "one.cmd"))
+    assert path.folders == ["C:\\Windows", theirs]
+    (tmp_path / "data" / "path-added.json").write_text("{not json")                 # a record that can't be read names none
+    assert w.path_added() == [] and not w.added_to_path(theirs)
+    import reqdocs
+    assert "only if AppKata had added it" in " ".join(reqdocs.item("R15.6").split())
+
+
 def test_a_command_link_is_written_in_the_code_page_cmd_reads_it_in_with_each_percent_sign_doubled(tmp_path, monkeypatch):
     # CR1, #348: the .cmd was written as UTF-8 with the program's path as it is. cmd.exe reads a batch file in the
     # computer's OEM code page, so "ö" arrived as two other characters and the link of every account named so said

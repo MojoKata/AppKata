@@ -1337,18 +1337,65 @@ def write_shim(folder: str, name: str, program: str) -> str:
     os.makedirs(folder, exist_ok=True)
     with open(path, "wb") as f:
         f.write(data)
-    if IS_WINDOWS:
-        add_to_user_path(folder)
+    if add_to_user_path(folder):                # AppKata put it there, so AppKata takes it off again (remove_shim)
+        _note_path(folder, True)
     return path
 
 
 def remove_shim(path: str) -> None:
-    if not os.path.exists(path):
+    """Remove a command link AppKata wrote (R15.6). What is at its path now and isn't one (a script the user
+    put in its place, under the same name) is the user's: it stays, with its folder on the PATH, as
+    write_shim never replaces one. Whatever was at a recorded path was deleted, at an update that no longer
+    wanted the link and at uninstall (CR1, #369)."""
+    if not os.path.exists(path) or not is_shim(path):
         return
     os.remove(path)
     folder = os.path.dirname(path)
-    if IS_WINDOWS and not any(f.lower().endswith(".cmd") for f in os.listdir(folder)):
+    if any(f.lower().endswith(".cmd") and is_shim(os.path.join(folder, f)) for f in os.listdir(folder)):
+        return                                  # not the last one of AppKata's
+    # The folder comes off the PATH only when AppKata put it there (R15.6). It was taken off whoever had: the
+    # command links folder is a setting, and one pointed at a folder that was on the user's PATH before
+    # (`C:\Tools`, with their own programs in it) lost its place there with the last link (CR1, #360).
+    if added_to_path(folder):
         remove_from_user_path(folder)
+        _note_path(folder, False)
+
+
+def _same_folder(a: str, b: str) -> bool:
+    return os.path.normcase(a.rstrip("\\/")) == os.path.normcase(b.rstrip("\\/"))
+
+
+def _path_record() -> str:
+    """Where AppKata keeps which folders it added to the user's PATH: a file in its data folder (R1.8)."""
+    from .platform import data_dir
+    return os.path.join(data_dir(), "path-added.json")
+
+
+def path_added() -> list[str]:
+    """The folders AppKata added to the user's PATH itself, by its record."""
+    try:
+        with open(_path_record(), encoding="utf-8") as f:
+            found = json.load(f)
+    except (OSError, ValueError):
+        return []
+    return [x for x in found if isinstance(x, str)] if isinstance(found, list) else []
+
+
+def _note_path(folder: str, added: bool) -> None:
+    """Record that AppKata added `folder` to the user's PATH, or that it is no longer there by AppKata."""
+    folders = [f for f in path_added() if not _same_folder(f, folder)] + ([folder] if added else [])
+    record = _path_record()
+    os.makedirs(os.path.dirname(record), exist_ok=True)
+    tmp = f"{record}.{os.getpid()}.tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(folders, f)
+    os.replace(tmp, record)
+
+
+def added_to_path(folder: str) -> bool:
+    """Whether the folder is on the user's PATH by AppKata's doing: its record says so, or it is the default
+    command links folder, which is AppKata's own (`%LOCALAPPDATA%\\AppKata\\bin`) and nobody else's to add."""
+    return _same_folder(folder, command_dir_default()) or any(_same_folder(f, folder) for f in path_added())
 
 
 def path_with(path_value: str, folder: str) -> str:
@@ -1363,7 +1410,11 @@ def path_without(path_value: str, folder: str) -> str:
                     os.path.normcase(p.rstrip("\\")) != os.path.normcase(folder.rstrip("\\")))
 
 
-def _user_path(update) -> None:
+def _user_path(update) -> bool:
+    """Change the user's PATH (`HKCU\\Environment`) by `update`, and tell every program (R15.6). Whether it
+    changed; off Windows there is none, and nothing does."""
+    if not IS_WINDOWS:
+        return False
     import winreg
     with winreg.OpenKey(winreg.HKEY_CURRENT_USER, "Environment", 0, winreg.KEY_READ | winreg.KEY_WRITE) as k:
         try:
@@ -1372,17 +1423,19 @@ def _user_path(update) -> None:
             cur, kind = "", winreg.REG_EXPAND_SZ
         new = update(cur)
         if new == cur:
-            return
+            return False
         winreg.SetValueEx(k, "Path", 0, kind, new)
     _broadcast_environment()
+    return True
 
 
-def add_to_user_path(folder: str) -> None:
-    _user_path(lambda cur: path_with(cur, folder))
+def add_to_user_path(folder: str) -> bool:
+    """Put the folder at the end of the user's PATH; False when it was there already."""
+    return _user_path(lambda cur: path_with(cur, folder))
 
 
-def remove_from_user_path(folder: str) -> None:
-    _user_path(lambda cur: path_without(cur, folder))
+def remove_from_user_path(folder: str) -> bool:
+    return _user_path(lambda cur: path_without(cur, folder))
 
 
 def _broadcast_environment() -> None:

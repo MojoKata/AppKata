@@ -205,8 +205,10 @@ R15.6. **Command links** (R4.3.1.3) are `<app>.cmd` files: a first line `@rem ma
 `%LOCALAPPDATA%\AppKata\bin`.
 
 - When AppKata writes the first one, it adds the folder to the user's PATH (`HKCU\Environment`,
-  then a `WM_SETTINGCHANGE` broadcast; terminals opened afterward see it). When it removes the
-  last one, it removes the folder from the PATH.
+  then a `WM_SETTINGCHANGE` broadcast; terminals opened afterward see it), and records that it
+  did. When it removes the last one, it removes the folder from the PATH only if AppKata had added
+  it: a folder that was on the PATH before AppKata used it stays there. The default folder is
+  AppKata's own and always comes off.
 - The file is written in the code page `cmd.exe` reads it in (the computer's OEM code page, such as
   850 or 437), with each `%` in the path doubled, so a program under a folder named `Jörg` or
   `100% Juice` is started. A path with a letter that code page has none for is written by Windows'
@@ -215,7 +217,9 @@ R15.6. **Command links** (R4.3.1.3) are `<app>.cmd` files: a first line `@rem ma
   command was added: the Command Prompt's code page (850) can't write …, and Windows has no short
   name for it." A Command Prompt switched to another code page (`chcp`) reads a letter outside
   ASCII in a command link as another.
-- AppKata never replaces a `.cmd` it didn't write (one without that first line).
+- AppKata never replaces a `.cmd` it didn't write (one without that first line), and never removes
+  one: a file the user put in a command link's place stays when the app is updated or uninstalled,
+  and is no command link when the last one is counted.
 - A `.cmd` has two known limits next to a small launcher `.exe`: Ctrl+C in a console app asks
   "Terminate batch job (Y/N)?", and `cmd.exe` can expand a `%` in the arguments. Neither matters
   much for the desktop apps AppKata mostly installs, and a `.cmd` needs no program of AppKata's own.
