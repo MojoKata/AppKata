@@ -950,6 +950,44 @@ def test_start_at_login_is_on_when_its_run_value_is_there_and_task_manager_hasnt
     assert "`Explorer\\StartupApproved\\Run`" in reqdocs.item("R15.14")
 
 
+# CR1, #603: the uninstaller removes the start-at-login entry of the account it runs as. An Everyone install
+# uninstalled through an administrator's account left the user's own entry, and every other account's, naming an
+# appkata.exe that was gone. As the owner decided, the documents say whose entry goes, and AppKata drops an entry
+# whose program is gone when it starts. The rule is a function of the value and of what is on the disk.
+@pytest.mark.parametrize("command, there, stale", [
+    ('"C:\\Program Files\\AppKata\\appkata.exe" --tray', False, True),
+    ('C:\\Program Files\\AppKata\\appkata.exe --tray', False, True),
+    ('"C:\\Program Files\\AppKata\\appkata.exe"', False, True),
+    ('"C:\\Program Files\\AppKata\\appkata.exe" --tray', True, False),
+    ('C:\\Program Files\\AppKata\\appkata.exe --tray', True, False),
+    ('"C:\\Python\\pythonw.exe" -m appkata --tray', True, False),
+    ("", False, False), ("appkata.exe --tray", False, False)])
+def test_a_start_at_login_entry_is_stale_when_the_program_it_starts_is_gone(command, there, stale, monkeypatch):
+    asked = []
+
+    def exists(path):
+        asked.append(path)
+        return there
+    assert w.autostart_stale(command, exists) is stale
+    assert asked in ([], ["C:\\Program Files\\AppKata\\appkata.exe"], ["C:\\Python\\pythonw.exe"])
+    # a start clears a stale one and leaves any other (on Windows; elsewhere there is no such entry)
+    removed = []
+    monkeypatch.setattr(w, "IS_WINDOWS", True)
+    monkeypatch.setattr(w, "autostart_get", lambda: command)
+    monkeypatch.setattr(w, "autostart_set", removed.append)
+    monkeypatch.setattr(w.os.path, "isfile", lambda path: there)
+    assert w.clear_stale_autostart() is stale and removed == ([""] if stale else [])
+    monkeypatch.setattr(w, "IS_WINDOWS", False)
+    assert w.clear_stale_autostart() is False
+    import reqdocs
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    with open(os.path.join(root, "src", "appkata", "backend.py"), encoding="utf-8") as f:
+        start = f.read()
+    assert start.index("self._adopt_windows_setup()\n") < start.index("windows.clear_stale_autostart()") < start.index("# ---------------------------------------------------------------- installing itself")
+    assert "removed when an AppKata next starts in that account" in " ".join(reqdocs.item("R15.14").split())
+    assert "The start-at-login entry (R15.14) it removes is that account's too" in " ".join(reqdocs.item("R15.10").split())
+
+
 @on_windows
 def test_registering_with_windows():
     import winreg
@@ -968,6 +1006,12 @@ def test_registering_with_windows():
         assert desktop.autostart_on() and w.autostart_approved() is None
         desktop.set_autostart(False)
         assert not desktop.autostart_on()
+        # an entry whose program is gone is cleared by a start, and one whose program is there stays (CR1, #603)
+        import sys
+        w.autostart_set('"C:\\Program Files\\AppKata gone\\appkata.exe" --tray')
+        assert w.clear_stale_autostart() and w.autostart_get() == ""
+        w.autostart_set(f'"{sys.executable}" --tray')
+        assert not w.clear_stale_autostart() and w.autostart_get() == f'"{sys.executable}" --tray'
         assert desktop.register_scheme(True) and desktop.scheme_registered() and w.scheme_get().endswith('" -- "%1"')          # (CR1, #376)
         desktop.register_scheme(False)
         assert not desktop.scheme_registered()

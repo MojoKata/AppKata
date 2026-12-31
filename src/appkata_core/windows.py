@@ -2365,6 +2365,30 @@ def autostart_on() -> bool:
     return autostart_enabled(autostart_get(), autostart_approved())
 
 
+def autostart_stale(command: str, exists=None) -> bool:
+    """Whether a Run value starts a program that is no longer there: its program, quoted or not, is named by a
+    whole path and no file is at it. No value is none, and a program named without its folder can't be told."""
+    import ntpath
+    program = split_command(command)[0]
+    return bool(program) and ntpath.isabs(program) and not (exists or os.path.isfile)(program)
+
+
+def clear_stale_autostart() -> bool:
+    """Remove AppKata's start-at-login entry when the program it starts is gone, as AppKata starts (R15.14);
+    whether it did. The uninstaller removes the entry of the account it runs as, which for an Everyone install
+    uninstalled through an administrator's account is not the user's, and never another account's: each kept a
+    value that named an appkata.exe that was gone (CR1, #603). An AppKata that starts in such an account, from
+    another folder, clears it. One that is installed where the value says leaves it: its program is there."""
+    if not IS_WINDOWS:
+        return False
+    command = autostart_get()
+    if not autostart_stale(command):
+        return False
+    autostart_set("")
+    log.info("removed the start-at-login entry: the program it started is gone (%s)", split_command(command)[0])
+    return True
+
+
 def autostart_set(command: str) -> None:
     """command "" removes the value. Either way Windows' own switch for the entry goes (STARTUP_APPROVED): an
     entry with none is on, so turning it on in Settings turns on one that Task Manager had turned off."""

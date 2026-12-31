@@ -372,6 +372,11 @@ class Backend(QObject):
                       (APPKATA_REPO, "AppKata", APPKATA_VERSION, "", os.path.basename(image), "appimage", json.dumps(rec), now()))
             log.info("adopted the running AppImage %s", image)
         self._adopt_windows_setup()
+        try:                            # a start-at-login entry left by an AppKata that is gone (R15.14; CR1, #603)
+            from appkata_core import windows
+            windows.clear_stale_autostart()
+        except OSError as e:
+            log.warning("the start-at-login entry wasn't looked at: %s", e)
         take_quit_waited(self.db)       # a start that opens AppKata: a Quit that waited for its setup is over (R2.11.5)
         if selfinstall.installed(self.db):          # links and autostart follow the stable link (R2.11.3.1)
             desktop.LAUNCH_OVERRIDE = json.loads(self.db.one("SELECT record FROM installs WHERE url=?", (APPKATA_REPO,))["record"])["exec"]

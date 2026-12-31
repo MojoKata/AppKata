@@ -349,7 +349,9 @@ overrides allowed:
   then asked about the data. `%LOCALAPPDATA%` is here the folder of the account the uninstaller
   runs as: where an Everyone install is uninstalled through another account's administrator
   rights, it is that account's data and caches that are offered and removed, and those of the
-  account that used AppKata stay.
+  account that used AppKata stay. The start-at-login entry (R15.14) it removes is that account's
+  too: the entry of any other account that turned it on stays, and AppKata clears it there
+  (R15.14).
 - It deletes or replaces no file of an installed AppKata while that AppKata is open, in any
   account. It closes the one in its own session (Restart Manager). Then `appkata.exe` is the first
   file it replaces, which Windows refuses while an AppKata of that folder runs, and the older
@@ -409,7 +411,9 @@ R15.14. **Registering with Windows.** All of this is under HKCU and needs no UAC
   `Software\Microsoft\Windows\CurrentVersion\Run` that runs `"…\appkata.exe" --tray`. Settings
   shows the entry's real state, because Task Manager can also turn it off: it leaves the `Run`
   value and writes its own switch (`Explorer\StartupApproved\Run`), which AppKata reads too. An
-  entry turned off there shows as off, and turning it on in Settings turns it on again.
+  entry turned off there shows as off, and turning it on in Settings turns it on again. An entry
+  whose program is no longer there (an AppKata uninstalled from another account, R15.10) is
+  removed when an AppKata next starts in that account.
 - **Open appkata:// links** (R11.3): `Software\Classes\appkata`, with `URL Protocol` and
   `shell\open\command` set to `"…\appkata.exe" -- "%1"`. The setup registers it (R15.10); the
   setting does it for other builds. AppKata takes exactly one argument after `--`, the link, and

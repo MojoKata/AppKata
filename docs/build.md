@@ -423,6 +423,9 @@ scripts/build-windows.sh     # → releases/AppKata-<version>-setup.exe + .sha25
      default (Abort, exit code 5, nothing changed).
    - The uninstaller removes the start-at-login entry, offers to delete `%LOCALAPPDATA%\AppKata`
      (No by default, and kept when silent), and says the apps AppKata installed stay installed.
+     The entry and the folder are those of the account the uninstaller runs as: for an Everyone
+     install that is whoever answered the UAC prompt. Another account's entry stays, and an
+     AppKata that starts in that account removes one whose program is gone (R15.14).
 
 `packaging/windows/appkata.ico` is made from `src/appkata/qml/assets/appkata.svg` with
 `.venv/bin/python packaging/windows/make_ico.py`; run it again when the logo changes.
