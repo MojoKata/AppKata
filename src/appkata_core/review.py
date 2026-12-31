@@ -85,7 +85,9 @@ def save(path: str, app: str, source: str, tags: list[str], trust: int | None, r
         gitsig.git(st.top, "add", "--", rel)
         if not gitsig.git(st.top, "diff", "--cached", "--name-only", "--", rel).strip():
             return res                                     # nothing changed
-        gitsig.git(st.top, "commit", "--quiet", "-m", f"Review {app} {version}" if version else f"Review {app}", "--", rel)
+        # (the save's commit and its push are what the user asked for and waits for: a program that signs, or the
+        # remote's sign-in, may ask them, R1.3)
+        gitsig.git(st.top, "commit", "--quiet", "-m", f"Review {app} {version}" if version else f"Review {app}", "--", rel, user_waits=True)
         res.committed = gitsig.git(st.top, "rev-parse", "HEAD").strip()
     except gitsig.GitError as e:
         res.error = f"Commit failed: {e}"
@@ -97,7 +99,7 @@ def save(path: str, app: str, source: str, tags: list[str], trust: int | None, r
             res.error = f"Commit {res.committed[:7]} isn't signed, so it wasn't pushed."
             return res
         try:
-            gitsig.git(st.top, "push", "--quiet", "origin", "HEAD", timeout=180)
+            gitsig.git(st.top, "push", "--quiet", "origin", "HEAD", user_waits=True)
             res.pushed = True
         except gitsig.GitError as e:
             res.error = f"Push failed: {e}"
@@ -109,7 +111,7 @@ def amend_signed(path: str) -> SaveResult:
     st = repo_state(path)
     res = SaveResult(True)
     try:
-        gitsig.git(st.top, "commit", "--quiet", "--amend", "--no-edit", "-S")
+        gitsig.git(st.top, "commit", "--quiet", "--amend", "--no-edit", "-S", user_waits=True)
         res.committed = gitsig.git(st.top, "rev-parse", "HEAD").strip()
         res.signed = gitsig.git(st.top, "log", "-1", "--format=%G?", check=False).strip() not in ("", "N")
     except gitsig.GitError as e:

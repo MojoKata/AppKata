@@ -9,3 +9,9 @@ ZLIBNG_WINDOWS=2.2.4
 GOOGLE_RE2=1.1.20261208
 ABSEIL=20250814.1
 PYBIND11=3.0.0
+# Code copied into AppKata's own source, which both builds carry with it: the file, where it is from, its license.
+# src/appkata_core/messages.py is messages/messages.py of https://github.com/EpiphanySoft/agents, as it is at
+# the commit the agents/ submodule is pinned to (tests/test_messages.py holds the copy to that file byte for
+# byte), under the MIT license in that repository's LICENSE file (copyright EpiphanySoft). messages.txt here is
+# that LICENSE file (tests/test_third_party_notices.py holds it to it byte for byte), which the notices give.
+MESSAGES_PY=EpiphanySoft/agents messages/messages.py, at the agents/ pin, MIT

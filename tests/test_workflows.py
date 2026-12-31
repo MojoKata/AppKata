@@ -392,7 +392,8 @@ def shortcut_faults(text, path=".github/workflows/ci.yml"):
     and `actions`), fetches the head's parents and the submodules, and runs same_tree.py on this
     workflow's own runs; every job but it and `ci` that a pull request runs (an `if` that keeps it to
     a tag or a push runs on none) needs `changes` and is skipped when it found the tree tested; and
-    `ci` needs `changes`, passes at once on it, and keeps a pull request's tree as `tested-tree`."""
+    `ci` needs `changes`, passes at once on it, and keeps a pull request's tree as `tested-tree`, with the run
+    a shortcut matched beside it (`changes`' `tested_run`, written as `run` where the tree was tested)."""
     found, faults = jobs(text), []
     changes = found.get("changes")
     if changes is None:
@@ -424,6 +425,16 @@ def shortcut_faults(text, path=".github/workflows/ci.yml"):
     kept = [st for st in rest if _uses(st, UPLOAD) and st["with"].get("name") == "tested-tree"]
     if not (kept and kept[0].get("if") == "github.event_name == 'pull_request'"):
         faults.append("ci doesn't keep a pull request's tree")
+    # a shortcut run names the run it matched: `changes` hands it on, `ci` writes it beside the tree where the tree
+    # was tested, and the artifact is the folder that holds both (the pr-stack skill since agents#48)
+    wrote = [st for st in rest if "/tested/tree" in st.get("run", "")]
+    names = any(line.split("#")[0].strip() == "tested_run: ${{ steps.tested.outputs.tested_run }}" for line in changes) \
+        and wrote and wrote[0].get("env", {}).get("TESTED_RUN") == "${{ needs.changes.outputs.tested_run }}" \
+        and wrote[0].get("env", {}).get("TESTED") == "${{ needs.changes.outputs.tested }}" \
+        and 'if [ "$TESTED" = true ]; then echo "$TESTED_RUN" > "$RUNNER_TEMP/tested/run"; fi' in wrote[0]["run"] \
+        and kept and kept[0]["with"].get("path") == "${{ runner.temp }}/tested/"
+    if not names:
+        faults.append("ci's kept tree doesn't name the run a shortcut matched")
     return faults
 
 
@@ -543,7 +554,14 @@ def test_every_job_a_pull_request_runs_is_skipped_when_its_tree_was_tested():
     assert shortcut_faults(_changed(ci, 'if [ "$TESTED" = "success true" ]; then', 'if false; then')) == [
         "ci doesn't pass at once on a tested tree"]
     assert shortcut_faults(_changed(ci, "          name: tested-tree\n", "          name: tree\n")) == [
-        "ci doesn't keep a pull request's tree"]
+        "ci doesn't keep a pull request's tree", "ci's kept tree doesn't name the run a shortcut matched"]
+    # ...or keeping the tree without the run a shortcut matched (agents#48): not handed on, not written, or left out of the artifact
+    for was, now in (("      tested_run: ${{ steps.tested.outputs.tested_run }}", "      other: ${{ steps.tested.outputs.tested_run }}"),
+                     ('          if [ "$TESTED" = true ]; then echo "$TESTED_RUN" > "$RUNNER_TEMP/tested/run"; fi\n', ""),
+                     ("          TESTED_RUN: ${{ needs.changes.outputs.tested_run }}\n", "          TESTED_RUN: ${{ github.run_id }}\n"),
+                     ("          path: ${{ runner.temp }}/tested/\n", "          path: ${{ runner.temp }}/tested/tree\n")):
+        assert shortcut_faults(_changed(ci, was, now)) == ["ci's kept tree doesn't name the run a shortcut matched"], was
+    assert "tested_run={run or ''}" in _read("agents/skills/pr-stack/same_tree.py")         # what `changes` hands on is the script's own output
     assert shortcut_faults(_changed(ci, ' --workflow .github/workflows/ci.yml\n', "\n")) == [
         "changes doesn't look in .github/workflows/ci.yml's runs"]
     assert shortcut_faults(_changed(ci, "          fetch-depth: 3 ", "          fetch-depth: 1 ")) == [
@@ -554,6 +572,86 @@ def test_every_job_a_pull_request_runs_is_skipped_when_its_tree_was_tested():
     assert {"pages", "version", "sign", "release"}.isdisjoint(
         j for j, lines in jobs(ci).items() if "changes" in needs(lines))
     assert shortcut_faults(workflows()["mutate.yml"]) == ["there is no changes job"]
+    # #1057's review, P1-7 (a regression of the commit that named the matched run in the artifact): the document
+    # gained "a tool follows `run` and never reads a log's words" and kept, two bullets below, the matched run as
+    # "`changes` names in its log" with the id handed to coverage_impact.py by hand: two ways written for one thing,
+    # and no word of which the tool takes. One account now: the artifact's `run`, which coverage_impact.py --pr N
+    # follows (its own tests hold it to that), and the document names no log as the way to the run.
+    doc = " ".join(_read("docs/github-workflows.md").split())
+    one = ("A skipped run keeps no coverage, tour or site of its own: the run it matched has them, and the skipped run's `tested-tree` artifact "
+           "names that run (`run`, above), the one way to it. `scripts/coverage_impact.py --pr N` follows it")
+    assert one in doc and "so a tool after what a full run built (its pages, its reports) follows `run`" in doc
+    assert "names in its log" not in doc and "takes the matched run by its id" not in doc
+    assert 'gh(["run", "download", str(run), "--repo", REPO, "--name", ARTIFACT, "--dir", tmp])' in _read("scripts/coverage_impact.py")
+    kept = [st for st in steps(jobs(ci)["ci"]) if _uses(st, UPLOAD)]
+    assert [st["with"]["name"] for st in kept] == ["tested-tree"] and 'ARTIFACT = "tested-tree"' in _read("scripts/coverage_impact.py")
+
+
+# #1057's review, P1-6 (a regression of the trace's own pull request). `appimage-trace` runs on a pull request that
+# changes one of the files its `paths` name, and the list left out `scripts/lib-python.sh`, which the AppImage's build
+# sources and which picks the Python the AppImage carries: a change of it built another AppImage with no trace. How
+# it slipped past: the workflow's run proves its steps, and the paths are the one part of it no run can prove, since
+# a path that is missing shows as a run that never started; nothing read the trigger. The class is "a list that
+# decides whether a check runs at all, held by nothing": so the list is held here to what the document says (the
+# pins, the trim list, the AppImage's build and test scripts, the trace's tools, the workflow), and to what the build
+# and the test read by themselves: every file one of them sources is in it.
+TRACED = [".github/workflows/appimage-trace.yml", "packaging/versions.env", "packaging/appimage-trim.txt", "scripts/build-appimage.sh",
+          "scripts/lib-python.sh", "scripts/test-appimage.sh", "scripts/appimage_trace.sh", "scripts/appimage_trim.py"]
+
+
+def triggers(text):
+    """{event: the paths it is held to} of a workflow's `on:`, as this repository writes one; a shape it doesn't know
+    is refused."""
+    lines = text.splitlines()
+    found, event = {}, None
+    for line in lines[lines.index("on:") + 1:]:
+        if re.match(r"\S", line):
+            break
+        named, path = re.fullmatch(r"  (\w+):", line), re.fullmatch(r"      - (\S+)", line)
+        if named:
+            event = named.group(1)
+            found[event] = []
+        elif path and event:
+            found[event].append(path.group(1))
+        else:
+            assert line in ("", "    paths:") and (not line or event), f"in on: {line}"
+    return found
+
+
+def sourced(script):
+    """The files of the repository a shell script reads into itself (`. "$HERE/<file>"`)."""
+    return re.findall(r'(?m)^\. "\$HERE/([^"]+)"', _read(script))
+
+
+def trace_faults(text):
+    faults = []
+    on = triggers(text)
+    if set(on) != {"workflow_dispatch", "pull_request"} or on.get("workflow_dispatch"):
+        faults.append("the trace doesn't run by hand and on a pull request, and on nothing else")
+    paths = on.get("pull_request", [])
+    faults += [f"a change of {path} runs no trace" for path in TRACED if path not in paths]
+    faults += [f"{path} is no file the trace is about" for path in paths if path not in TRACED]
+    return faults
+
+
+def test_the_trim_trace_runs_on_a_change_of_each_file_the_appimage_is_built_and_traced_from():
+    trace = workflows()["appimage-trace.yml"]
+    assert trace_faults(trace) == []
+    assert all(os.path.isfile(written.path(path)) for path in TRACED)
+    # what the build and the test read by themselves is in the list: a file one of them comes to source is asked for here
+    read = sourced("scripts/build-appimage.sh") + sourced("scripts/test-appimage.sh")
+    assert set(read) == {"packaging/versions.env", "scripts/lib-python.sh"} <= set(TRACED), read
+    # what it finds: a path dropped, each of them; one that is no file of the trace's; a trigger more or less
+    for path in TRACED:
+        assert trace_faults(_changed(trace, f"      - {path}\n", "")) == [f"a change of {path} runs no trace"]
+    assert trace_faults(_changed(trace, "      - packaging/versions.env\n", "      - packaging/versions.env\n      - src/**\n")) == [
+        "src/** is no file the trace is about"]
+    for was, now in (("  workflow_dispatch:\n", ""), ("  pull_request:\n", "  push:\n")):
+        assert trace_faults(_changed(trace, was, now))[0] == "the trace doesn't run by hand and on a pull request, and on nothing else"
+    doc = " ".join(_read("docs/github-workflows.md").split())
+    assert ("A pull request that changes `packaging/versions.env`, the trim list, the AppImage's build or test scripts (with "
+            "`scripts/lib-python.sh`, which the build reads), the trace's tools or the workflow runs it, and so does Run workflow on the "
+            "Actions page.") in doc
 
 
 # the release job as it was until CR1's #592: every artifact of the run, and every file of the folder

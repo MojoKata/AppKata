@@ -38,6 +38,14 @@ OPTS="-q -i $VM_SSH_KEY -o StrictHostKeyChecking=no -o UserKnownHostsFile=$VM_KN
 SSH="ssh $OPTS -p $VM_SSH_PORT $R"
 SCP="scp $OPTS -P $VM_SSH_PORT"
 D=C:/Users/Public/appkata-test
+# The copy of the sources that --tests and --e2e run in is under the VM account's own profile, not under $D. A
+# run's temp place is in its checkout (temp\tests: tests/conftest.py), so a test's folders are below the copy,
+# and three tests of tests/test_windows.py ask of a folder for everyone's apps that no other account can rename
+# or replace a folder above it: every folder from C:\Users\Public down gives each signed-in user (INTERACTIVE)
+# the right to, and the three failed there from the day the temp place moved (ef113e9; #1057's Windows VM run
+# on d815afc). A profile is its account's, the system's and the administrators' alone. PowerShell reads the
+# name where it runs: the VM's own, whatever the account's folder is called.
+P='$env:USERPROFILE/appkata-test'
 UNINST='HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\{8E3B9C51-6A2D-4F7E-B1C4-3D5A7E9F0B12}_is1'
 APP='$env:LOCALAPPDATA\Programs\AppKata'
 run() { $SSH "$1" 2>&1 | tr -d '\r' | grep -v '^$' || true; }
@@ -87,16 +95,20 @@ if [ "$TESTS" = 1 ] || [ "$E2E" = 1 ]; then
     [ "$V" = "${PYTHON_BUILD%%+*}" ] || { echo "FAIL: the tests' Python is $V, the release's ${PYTHON_BUILD%%+*}"; exit 1; }
     echo "== copy the sources"
     # what the tests read: every file git lists but the screenshots' images (100 MB, which no test
-    # reads). Only five paths went once, then seven, and each time a test reading another file failed
-    # there: GENESIS.md was the last.
-    (cd "$HERE" && rm -f build/src-tests.zip && git ls-files -co --exclude-standard |
+    # reads), a submodule's files among them. Only five paths went once, then seven, and each time a
+    # test reading another file failed there: GENESIS.md, and then agents/skills/pr-stack/same_tree.py
+    # (#1057's Windows VM run). `git ls-files -co` names a submodule as one entry, its folder, so the
+    # copy had agents/ and coworker/ empty; --recurse-submodules names each one's files, and git
+    # allows it only for tracked files (no -o), so the list is the two listings together.
+    (cd "$HERE" && rm -f build/src-tests.zip && { git ls-files -co --exclude-standard; git ls-files --recurse-submodules; } | sort -u |
         grep -v -e '/__pycache__/' -e '\.egg-info/' -e '^screenshots/.*\.png$' | zip -q build/src-tests.zip -@)
     $SCP "$HERE/build/src-tests.zip" "$R:$D/src.zip"
-    run "Remove-Item -Recurse -Force $D/src -ErrorAction SilentlyContinue; Expand-Archive $D/src.zip $D/src"
+    # (an earlier run's copy, and one from when the copy was under $D)
+    run "Remove-Item -Recurse -Force $P/src, $D/src -ErrorAction SilentlyContinue; New-Item -ItemType Directory -Force $P | Out-Null; Expand-Archive $D/src.zip $P/src"
 fi
 if [ "$E2E" = 1 ]; then
     echo "== installing real apps (scripts/windows_e2e.py)"
-    OUT=$(run "cd $D/src; & $PY scripts/windows_e2e.py")
+    OUT=$(run "cd $P/src; & $PY scripts/windows_e2e.py")
     echo "$OUT"
     expect "$OUT" "PASS"
 fi
@@ -121,7 +133,7 @@ if [ "$TESTS" = 1 ]; then
     T="$HERE/build/windows-tests.txt"
     mkdir -p "$HERE/build"; rm -f "$T" "$T.ssh" "$T.part"
     ANSWERED=0
-    ssh ${OPTS#-q } -p "$VM_SSH_PORT" "$R" "cd $D/src; \$env:Path = 'C:/Program Files/Git/cmd;' + \$env:Path; \$env:APPKATA_SKIPS = 'windows'
+    ssh ${OPTS#-q } -p "$VM_SSH_PORT" "$R" "cd $P/src; \$env:Path = 'C:/Program Files/Git/cmd;' + \$env:Path; \$env:APPKATA_SKIPS = 'windows'
           & $PY -m pytest -q -p no:cacheprovider 2>&1 | ForEach-Object { [string]\$_ }
           'pytest exit: ' + \$LASTEXITCODE
           exit 0" > "$T.part" 2> "$T.ssh" || ANSWERED=$?

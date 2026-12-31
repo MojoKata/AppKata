@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import contextlib
 import ctypes
 import errno
 import os
 import platform as _p
 import shutil
+import stat
 import sys
 
 OS = "windows" if os.name == "nt" else "macos" if sys.platform == "darwin" else "linux"
@@ -455,11 +457,53 @@ GITS_REPOSITORY = frozenset({
 # is, which every git AppKata runs reads, and names no repository: a mirror or a proxy for a host is set so
 # (`url.<base>.insteadOf`), and the demo's build fetches its Trusts that way (scripts/demo_data.py).
 GITS_CONFIGURATION = frozenset({"GIT_CONFIG", "GIT_CONFIG_PARAMETERS", "GIT_CONFIG_COUNT"})
+# The name by which an environment tells gpg which terminal its agent may ask on: GnuPG's manual has every user
+# set it in their shell's startup (`export GPG_TTY=$(tty)`), so an AppKata started from a shell has it. A git that
+# signs a commit starts gpg, gpg asks the user's agent for the key's passphrase and names it that terminal, and the
+# agent's passphrase program opens the terminal by its name, which a session of its own (git_session) doesn't take
+# away: a user whose program asks on a terminal (pinentry-curses, pinentry-tty) was asked there for the passphrase
+# of a review's signed commit, while the dialog showed "Saving..." for up to ten minutes (#1057's review, P4-1).
+# No git is given the name, so gpg names no terminal: such a program fails where it asked, and one that asks in a
+# window does as before. (An agent that was itself started from a shell has that shell's name in its own
+# environment, which nothing given to a git reaches.)
+GPGS_TERMINAL = frozenset({"GPG_TTY"})
 
 
-def git_env(settings: dict | None = None, env: dict | None = None) -> dict[str, str]:
+# What keeps a git from asking on a terminal, in every run: git's own question there is off. AppKata is a window,
+# and a question on the terminal it was started from, if it has one, is a question nobody sees: the run can only
+# wait on it until its time is over (the owner's decision of Dec 30, in place of "as the user has it" where the
+# user waits). git_session takes the terminal itself away, for what ssh asks there by itself.
+GIT_ASKS_NO_TERMINAL = {"GIT_TERMINAL_PROMPT": "0"}
+# What keeps a git from asking its user anything, each a way it can: git's own question on a terminal, the program
+# git starts for a password and the one ssh starts (an empty name is no program), and the window of Git Credential
+# Manager, the credential helper Git for Windows turns on in its system configuration. That one reads none of the
+# first three: it shows its sign-in window whenever it runs in a desktop session, on Linux wherever `DISPLAY` or
+# `WAYLAND_DISPLAY` is set, and a Trust whose https repository answers 401 (deleted, renamed away, made private)
+# opened it at every background Sync, which nobody asked for and which the run then waited on (CR1 #1046; read from
+# GCM's own `docs/environment.md`). A credential that is stored still works with all four.
+GIT_NEVER_ASKS = {**GIT_ASKS_NO_TERMINAL, "GIT_ASKPASS": "", "SSH_ASKPASS": "", "GCM_INTERACTIVE": "never"}
+# What a run the user waits for tells ssh: to turn to its password program whatever the session. Left to itself
+# OpenSSH starts that program only where the session has a display it reads, and that is `DISPLAY` alone before
+# OpenSSH 9.9: on Ubuntu 24.04's 9.6 a Wayland session without `DISPLAY` had no question, and a key's passphrase
+# failed where a window could have asked (#1057's review, P4-2; the owner's decision of Dec 30, the walk thru's
+# item 15). A git has no terminal (git_session), so the program is the only one who can ask. A user who has set the
+# name has said how ssh is to ask, and that stays; a run nobody waits for is given no program and not this either.
+SSH_ASKS_WHATEVER_THE_SESSION = {"SSH_ASKPASS_REQUIRE": "force"}
+
+
+def git_env(settings: dict | None = None, env: dict | None = None, user_waits: bool = False) -> dict[str, str]:
     """The environment of a git AppKata runs: the user's (child_env), without the names that tell git which
-    repository it is in (GITS_REPOSITORY), and with the run's own settings over it.
+    repository it is in (GITS_REPOSITORY) and the one that names gpg a terminal to ask on (GPGS_TERMINAL), with
+    what keeps git from asking anything (GIT_NEVER_ASKS), and with the run's own settings over it.
+
+    A git never asks, unless the user started what it is run for and waits for it (`user_waits`: Add trust's
+    Check, a review's save and push), where a sign-in window is an answer to what they did. There only a window
+    may ask: git's question on a terminal is off as in every run (GIT_ASKS_NO_TERMINAL), and the other three names
+    are as the user has them, so Git Credential Manager's window opens, and the password program the user has set
+    is the one git and ssh start; ssh is told to start it whatever the session (SSH_ASKS_WHATEVER_THE_SESSION),
+    unless the user has said how it is to ask. Every other run is work AppKata started itself (a Sync, a background
+    check), and is the default, so a run nobody marked asks nothing (R1.3; the owner's decisions on #1046 and of
+    Dec 30). Each run is marked once, where it is called.
 
     AppKata names the repository of every git it runs (`-C`, a clone's folder, an address), and git reads these
     names before that: started from a shell that has `GIT_DIR` (a hook, a rebase's `exec` line, a tool that sets
@@ -469,8 +513,75 @@ def git_env(settings: dict | None = None, env: dict | None = None) -> dict[str, 
     other git names (a proxy, an SSH command, configuration and where it is read from) are the user's
     environment and stay. `env` is a test's: the environment in child_env's place."""
     users = child_env() if env is None else env
-    return {**{name: value for name, value in users.items() if (name.upper() if OS == "windows" else name) not in GITS_REPOSITORY},
-            **(settings or {})}
+    left_out = GITS_REPOSITORY | GPGS_TERMINAL
+    as_named = {(name.upper() if OS == "windows" else name): name for name in users}       # (a name is the same in any case on Windows)
+    waits = {**{name: value for name, value in SSH_ASKS_WHATEVER_THE_SESSION.items() if name not in as_named}, **GIT_ASKS_NO_TERMINAL}
+    return {**{name: value for name, value in users.items() if (name.upper() if OS == "windows" else name) not in left_out},
+            **(waits if user_waits else GIT_NEVER_ASKS), **(settings or {})}
+
+
+def git_session(input: bytes | None = None) -> dict:
+    """How every git AppKata runs is started, beside its environment (git_env), as the arguments its start is
+    given: in a session of its own, with no terminal, whoever waits for it, and with nothing to read but what
+    AppKata gives it (`input`).
+
+    ssh asks by itself, on the terminal of the process that started it: a key's passphrase, a password, whether to
+    trust a host it hasn't seen are read from `/dev/tty`, which nothing in GIT_NEVER_ASKS reaches. An AppKata
+    started from a terminal, whose background Sync fetched an SSH Trust with a key no agent holds or from a host not
+    yet known, printed ssh's question there, and the Sync's git waited on it until its time was over (#1057's
+    review, P1-1). In a session of its own a git has no terminal, nor has the ssh it starts: ssh then turns to its
+    askpass program. In a run nobody waits for that is none (`SSH_ASKPASS` is empty), and the question fails.
+    Where the user waits it is the one the user has, a window, and an agent that holds the key answers before
+    any question; with neither, the question fails there too, in place of a question on a terminal that the user
+    of a window never sees (R1.3; the owner's decision of Dec 30: only a window may ask). Left to itself ssh
+    starts the program only where the session has a display it reads (#1057's review, P4-2), so where the user
+    waits git_env tells it to whatever the session, unless the user's `SSH_ASKPASS_REQUIRE` says otherwise.
+
+    A git that was given nothing to read had AppKata's own input, which is the terminal where AppKata was started
+    from a shell: a session of its own takes `/dev/tty` away, not a file the process has open. git hands that
+    input to the program that signs a commit with an ssh key (`ssh-keygen -Y sign`; a fetch's ssh has git's own
+    pipe), and ssh-keygen, with no terminal to open, read the key's passphrase from it, its prompt in the output
+    AppKata keeps: the question showed nowhere, the user's password program was never started, and a review's
+    signed commit waited its ten minutes, or took what was next typed in that shell (#1057's review, P4-5). So
+    a git reads `input`, or nothing (the null device): ssh-keygen then turns to the password program, and fails
+    at once where the user has none.
+
+    On Windows only that: a session is POSIX's, and no program AppKata starts there has a console
+    (start_programs_as_the_users)."""
+    import subprocess
+    reads = {"stdin": subprocess.DEVNULL} if input is None else {"input": input}
+    return reads if OS == "windows" else {**reads, "start_new_session": True}
+
+
+def remove_tree(path: str) -> None:
+    """Remove a folder of AppKata's own making with all it holds. Whatever can't be removed stays and nothing is
+    raised, as with `shutil.rmtree(path, ignore_errors=True)`; on Windows what is only read-only goes too
+    (not_read_only).
+
+    For a clone above all: git writes every object of a repository read-only, and on Windows that attribute stops
+    a file's removal. A Trust's clone removed the plain way lost its other files and kept its objects, with no
+    error, and the new clone was then moved to the Trust's folder, which was still there, and so into it: the
+    Trust's gits read the half-removed old one, and a third clone ended in "Destination path ... already exists".
+    A failed import's clone stayed too, and each one a forge's file list is read from (#1042's Windows VM run,
+    item 5; CR1 #1058)."""
+    if OS == "windows":
+        shutil.rmtree(path, onexc=not_read_only)       # which takes every error, as ignore_errors does
+    else:
+        shutil.rmtree(path, ignore_errors=True)
+
+
+def not_read_only(func, path, exc) -> None:
+    """`shutil.rmtree`'s `onexc` for Windows (remove_tree, and install._remove_tree for an app's folder): a file
+    or a folder that couldn't be removed has its read-only attribute taken off and is removed again. Whatever
+    still fails stays, and is named as not removed by who asked. Never through a link or a junction: the
+    attribute would be taken off what it leads to, outside the tree."""
+    if func not in (os.unlink, os.rmdir) or not isinstance(exc, PermissionError):
+        return
+    with contextlib.suppress(OSError):
+        if os.path.islink(path) or os.path.isjunction(path):
+            return
+        os.chmod(path, stat.S_IWRITE)
+        func(path)
 
 
 def desktop_dir() -> str:

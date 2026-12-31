@@ -302,15 +302,35 @@ def test_an_areas_mutation_testing_is_its_latest_records_and_what_changed_since(
     m = hardening._mutate()
     same = m.blob(root / "src/appkata_core/urls.py")
     (records / "baseline-sources.json").write_text(json.dumps({
-        "mutants": 9, "killed": 5, "timeout": 1, "survived": 3, "no tests": 0,
+        "mutants": 11, "killed": 5, "timeout": 1, "survived": 3, "no tests": 0, "not run": 2,
         "files": {"src/appkata_core/urls.py": {"content": same}, "src/appkata_core/http.py": {"content": "old"}}}))
     got = hardening.mutation(root, records)
-    assert got["sources"] == {"record": "baseline-sources.json", "mutants": 9, "killed": 5, "timeout": 1,
-                              "survived": 3, "noTests": 0, "changed": ["src/appkata_core/http.py"], "new": []}
+    assert got["sources"] == {"record": "baseline-sources.json", "mutants": 11, "killed": 5, "timeout": 1, "survived": 3,
+                              "noTests": 0, "notRun": 2, "changed": ["src/appkata_core/http.py"], "new": []}
     assert got["trust"] == {"record": None, "changed": [], "new": ["src/appkata_core/review.py"]}
     text = hardening.page([point(1, 50.0, 0)], ["trust"], "https://github.com/SomeOne/Store", [], got)
     assert _data(text)["mutation"] == got
-    assert "baseline, changed since" in hardening.PAGE.read_text(encoding="utf-8")
+    shown = hardening.PAGE.read_text(encoding="utf-8")
+    assert "baseline, changed since" in shown
+    # the changes with no outcome are shown beside the survivors, where there are any: "survived of" alone would
+    # read as every change tried (the baselines of 2026-11-21 hold 1,450, the sandbox's 1,293 of its 4,868)
+    assert "${m.survived} survived of ${m.mutants}</span>${unrun}${flag}" in shown
+    assert "const unrun = m.notRun ? ` <span class=\"chip\"" in shown and "${m.notRun} not run</span>` : ''" in shown
+
+
+def test_the_checkouts_records_say_how_many_changes_have_no_outcome():
+    import glob
+
+    got = hardening.mutation()
+    for path in glob.glob(os.path.join(ROOT, "docs", "hardening", "mutation", "*.json")):
+        with open(path, encoding="utf-8") as f:
+            record = json.load(f)
+        area = os.path.basename(path).removesuffix(".json").removeprefix("baseline-")
+        assert got[area]["notRun"] == record["not run"], area
+        # and a record's outcomes add up to its changes, its files' to the area's
+        counted = ("killed", "timeout", "survived", "no tests", "other", "not run")
+        assert record["mutants"] == sum(record[k] for k in counted), area
+        assert all(record[k] == sum(f[k] for f in record["files"].values()) for k in ("mutants", *counted)), area
 
 
 def test_the_checkouts_records_are_read_when_none_are_given():

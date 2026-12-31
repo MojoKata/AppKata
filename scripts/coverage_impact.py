@@ -6,7 +6,10 @@ branch coverage before and after, from the per-area table CI's `coverage` job pr
     coverage_impact.py BASE_RUN HEAD_RUN   two runs of ci.yml, by id
 
 Before is master's last CI run whose coverage job passed, After the pull request's on its head
-commit (a run counts by its coverage job, so a deploy that failed after it doesn't hide it). A row
+commit (a run counts by its coverage job, so a deploy that failed after it doesn't hide it). A
+head whose run passed by the CI shortcut measured nothing: `--pr N` then reads the run that tested
+its tree, which that run's `tested-tree` artifact names (`run`), through a chain of such runs, and
+says so. Two runs given by id are compared as given. A row
 is an area that moved by MOVE points or more, in lines or in branches; the total, `all`, is always
 there. Each After figure carries its band's mark (BANDS), and a Legend line under the table says
 what they mean. The figures are worked out from the counts, unrounded."""
@@ -15,16 +18,20 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import subprocess
 import sys
+import tempfile
 from collections.abc import Callable
 from dataclasses import dataclass
 
 REPO = "MojoKata/AppKata"
 WORKFLOW = "ci.yml"
 JOB = "coverage"
+ARTIFACT = "tested-tree"  # what a pull request's passing run keeps: its tree, and a shortcut's `run`
 LOOK_BACK = 10  # runs looked through for one whose coverage job passed
+FOLLOWED = 10  # shortcut runs followed, one to the run it matched, before giving up
 MOVE = 0.5  # points, in lines or in branches, for an area's row
 TOTAL = "all"
 BANDS = ((95.0, "⭐"), (80.0, "🟢"), (60.0, "🟡"), (0.0, "🔴"))
@@ -126,12 +133,42 @@ def _coverage_job(gh: Gh, run: int | str) -> str | None:
     return str(passed[0]["databaseId"]) if passed else None
 
 
-def _measured(gh: Gh, run: int) -> bool:
-    return _coverage_job(gh, run) is not None
+def _matched(gh: Gh, run: int | str) -> str | None:
+    """The run whose tree a shortcut run matched: the `run` its tested-tree artifact holds
+    (docs/github-workflows.md, "The CI shortcut"). None where the run kept no artifact (it
+    failed, or its 30 days are over), where the artifact names no run (a full run's), and where
+    what it names is no run's id."""
+    with tempfile.TemporaryDirectory() as tmp:
+        try:
+            gh(["run", "download", str(run), "--repo", REPO, "--name", ARTIFACT, "--dir", tmp])
+        except subprocess.CalledProcessError:
+            return None
+        named = os.path.join(tmp, "run")
+        if not os.path.isfile(named):
+            return None
+        with open(named, encoding="utf-8", errors="replace") as f:
+            text = f.read(64).strip()
+    return text if text.isascii() and text.isdigit() else None
 
 
-def _green(gh: Gh, filters: list[str]) -> dict[str, str]:
-    """The newest run of ci.yml under `filters` whose coverage job passed."""
+def _measuring(gh: Gh, run: int | str, follow: bool) -> str | None:
+    """The run whose coverage job measured `run`'s tree: `run` itself, or with `follow`, where it
+    passed by the CI shortcut and measured nothing, the run it matched, through a chain of
+    shortcuts FOLLOWED long at most. None where that leads to no run whose coverage job passed."""
+    seen: list[str] = []
+    at: str | None = str(run)
+    while at is not None and at not in seen:
+        if _coverage_job(gh, at) is not None:
+            return at
+        seen.append(at)
+        at = _matched(gh, at) if follow and len(seen) <= FOLLOWED else None
+    return None
+
+
+def _green(gh: Gh, filters: list[str], follow: bool = False) -> dict[str, str]:
+    """The newest run of ci.yml under `filters` whose coverage job passed: {id, sha}. With
+    `follow`, a run that passed by the CI shortcut counts by the run that tested its tree, which
+    is then the `id`, with the shortcut run's own as `for`."""
     found = json.loads(
         gh(
             [
@@ -152,19 +189,24 @@ def _green(gh: Gh, filters: list[str]) -> dict[str, str]:
         )  # fmt: skip
     )
     for run in found:
-        if _measured(gh, run["databaseId"]):
-            return {"id": str(run["databaseId"]), "sha": run["headSha"]}
+        own = str(run["databaseId"])
+        measured = _measuring(gh, own, follow)
+        if measured is not None:
+            return {"id": measured, "sha": run["headSha"], **({} if measured == own else {"for": own})}
     raise SystemExit(
         f"coverage_impact: no {WORKFLOW} run for {' '.join(filters)} whose {JOB} job passed"
+        + (", itself or the run it matched" if follow else "")
     )
 
 
 def runs_for_pr(gh: Gh, pr: int) -> tuple[dict[str, str], dict[str, str]]:
-    """Master's last green run, and the pull request's on its head commit."""
+    """Master's last green run, and the pull request's on its head commit. The pull request's
+    may have passed by the CI shortcut, with nothing measured: the run that tested its tree is
+    then the one read. A push to master always runs in full, so nothing is followed there."""
     head = json.loads(gh(["pr", "view", str(pr), "--repo", REPO, "--json", "headRefOid"]))
     return (
         _green(gh, ["--branch", "master", "--event", "push"]),
-        _green(gh, ["--commit", head["headRefOid"]]),
+        _green(gh, ["--commit", head["headRefOid"]], follow=True),
     )
 
 
@@ -186,6 +228,11 @@ def report(gh: Gh, base: dict[str, str], head: dict[str, str]) -> str:
     table, the legend."""
 
     def name(r: dict[str, str]) -> str:
+        if r.get("for"):
+            return (
+                f"{r['sha'][:8]} (run {r['id']}, which tested the tree that run {r['for']} "
+                "passed on by the CI shortcut)"
+            )
         return f"{r['sha'][:8]} (run {r['id']})" if r.get("sha") else f"run {r['id']}"
 
     return f"Before: master at {name(base)}. After: this branch at {name(head)}.\n\n" + table(

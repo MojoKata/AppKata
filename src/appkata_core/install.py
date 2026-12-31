@@ -35,6 +35,7 @@ from .db import DB, now
 from .forges import Asset
 from .http import UA
 from .platform import OS, apps_dir, child_env, data_dir, desktop_dir
+from .platform import not_read_only as _not_read_only       # Windows' rule for what is read-only, an app's files or a clone's
 
 
 log = logging.getLogger("appkata.install")
@@ -2004,7 +2005,7 @@ def _remove_tree(path: str) -> None:
     folder that has it: an app, or its archive, that leaves one kept its folder at uninstall
     ("Not removed: ..."), and so did a version an update or Remove forgets (CR1.4-74). There the
     attribute is taken off what couldn't be removed and that one is removed again
-    (:func:`_not_read_only`)."""
+    (`platform.not_read_only`, which a Trust's clone is removed with too)."""
     if OS == "windows":
         from .windows import long_path
         shutil.rmtree(long_path(path), onexc=_not_read_only)       # which takes every error, as ignore_errors does
@@ -2013,20 +2014,6 @@ def _remove_tree(path: str) -> None:
     if OS == "linux" and os.path.lexists(path):
         sandbox._give_folders_back(path)
         shutil.rmtree(path, ignore_errors=True)
-
-
-def _not_read_only(func, path, exc) -> None:
-    """`shutil.rmtree`'s `onexc` for Windows (:func:`_remove_tree`): a file or a folder that
-    couldn't be removed has its read-only attribute taken off and is removed again. Whatever
-    still fails stays, and is named as not removed by who asked. Never through a link or a
-    junction: the attribute would be taken off what it leads to, outside the tree."""
-    if func not in (os.unlink, os.rmdir) or not isinstance(exc, PermissionError):
-        return
-    with contextlib.suppress(OSError):
-        if os.path.islink(path) or os.path.isjunction(path):
-            return
-        os.chmod(path, stat.S_IWRITE)
-        func(path)
 
 
 def _check_before_placing(prev: dict, app: dict, portable: "Portable", app_id: str, target: str, kind: str = "") -> None:

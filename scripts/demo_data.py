@@ -263,6 +263,7 @@ def ssh_commit(repo, who, msg, date):
 # to fetch that host's addresses from there, with git's own setting for a mirror (`url.<base>.insteadOf`), in this
 # process's environment alone: AppKata is given the addresses as it would be given any, and has no switch for it.
 # A Trust is named by its file's title, as the screens have it, which the made-up host's path wouldn't give.
+# An address is a repository's root and ends in `.git`, so each of these folders does.
 TRUSTS_AT = "https://reviews.example/"
 
 
@@ -319,7 +320,7 @@ def build(d: str) -> None:
     sync.sync_own(db, sync.own_trust(db, path))
 
     # Mara's FOSS picks: OpenPGP, key published in .appkata/keys/ (R10.7)
-    mara = os.path.join(repos, "foss-picks")
+    mara = os.path.join(repos, "foss-picks.git")
     subprocess.run(["git", "init", "-q", "-b", "main", mara], check=True)
     home = os.path.join(d, "gnupg-mara")
     fpr, pub = devtools.gpg_keygen(home, "Mara Lindqvist <mara@lindqvist.se>")
@@ -327,14 +328,14 @@ def build(d: str) -> None:
     write(mara, pub, ".appkata/keys/mara.asc")
     devtools.commit(mara, "Picks", author="Mara Lindqvist", email="mara@lindqvist.se", gpg_key=fpr, gnupghome=home,
                     date="2026-03-12T10:00:00Z")
-    demo_trust(db, http, "foss-picks", "Mara's FOSS picks")
+    demo_trust(db, http, "foss-picks.git", "Mara's FOSS picks")
 
     # The desk collective: six SSH-signing members, one of them disabled, and a new signer (R10.8)
-    desk = os.path.join(repos, "desk-reviews")
+    desk = os.path.join(repos, "desk-reviews.git")
     subprocess.run(["git", "init", "-q", "-b", "main", desk], check=True)
     write(desk, "# Desk Collective reviews\n\nReviewed by the Desk Collective members.\n\n" + DESK.replace("| 5 | 4 |\n| OBS", "| 4 | 4 |\n| OBS"), "docs/AppKata.md")
     ssh_commit(desk, "jo", "First reviews", "2025-03-12T09:00:00Z")
-    tid, p = demo_trust(db, http, "desk-reviews", "Desk Collective reviews")
+    tid, p = demo_trust(db, http, "desk-reviews.git", "Desk Collective reviews")
     for k in ("rp", "tk", "ab", "ln", "sv"):          # earlier-approved members
         name, email, seed = PEOPLE[k]
         from appkata_core import sshsig
@@ -352,11 +353,11 @@ def build(d: str) -> None:
     sync.sync_trust(db, http, tid)
 
     # Kenji's app reviews: SSH, two authorities
-    kenji = os.path.join(repos, "app-reviews")
+    kenji = os.path.join(repos, "app-reviews.git")
     subprocess.run(["git", "init", "-q", "-b", "main", kenji], check=True)
     write(kenji, "# Kenji's app reviews\n\n" + KENJI)
     ssh_commit(kenji, "kj", "Reviews", "2025-06-01T08:00:00Z")
-    tid, p = demo_trust(db, http, "app-reviews", "Kenji's app reviews")
+    tid, p = demo_trust(db, http, "app-reviews.git", "Kenji's app reviews")
     name, email, seed = PEOPLE["ay"]
     from appkata_core import sshsig
     blob = devtools.ed25519_pub_blob(seed)
@@ -1093,9 +1094,9 @@ def history(db: DB, tz=None, now=None) -> None:
     v = {r["url"].rsplit("/", 1)[-1].lower(): r["version"] for r in ins}
     rows = [
         (at(14, 9, 2), "you", "setting", "chose the review file", "~/src/reviews/AppKata.md", "", ""),
-        (at(14, 9, 5), "you", "trust", "added", "Mara's FOSS picks", "github.com/mara-dev/foss-picks", '{"file": "AppKata.md", "commit": "8129f1f", "apps": 12}'),
+        (at(14, 9, 5), "you", "trust", "added", "Mara's FOSS picks", "github.com/mara-dev/foss-picks.git", '{"file": "AppKata.md", "commit": "8129f1f", "apps": 12}'),
         (at(14, 9, 5), "you", "authority", "added", "Mara Lindqvist", "", '{"trust": "Mara\'s FOSS picks", "type": "gpg"}'),
-        (at(14, 9, 11), "you", "trust", "added", "Desk Collective reviews", "codeberg.org/desk-collective/reviews", '{"file": "docs/AppKata.md", "apps": 11}'),
+        (at(14, 9, 11), "you", "trust", "added", "Desk Collective reviews", "codeberg.org/desk-collective/reviews.git", '{"file": "docs/AppKata.md", "apps": 11}'),
         (at(13, 18, 40), "you", "source", "added", "keepassxreboot/keepassxc", GH + "keepassxreboot/keepassxc", ""),
         (at(13, 18, 41), "you", "app", "installed", "KeePassXC", GH + "keepassxreboot/keepassxc", json.dumps({"version": v.get("keepassxc", ""), "file": "KeePassXC-x86_64.AppImage"})),
         (at(12, 8, 15), "you", "source", "added", "syncthing/syncthing", GH + "syncthing/syncthing", ""),

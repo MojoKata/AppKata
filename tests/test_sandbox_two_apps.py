@@ -282,7 +282,7 @@ def test_appkatas_start_and_the_users_save_keep_where_a_granted_folder_led(be, t
     assert open(lp).read() == text and be._heal_launchers() == []
 
 
-def test_a_save_of_the_sandbox_judges_only_the_folders_it_adds(be, two, tmp_path_factory, monkeypatch):
+def test_a_save_of_the_sandbox_judges_only_the_folders_it_adds(be, two, another_tmp_path, monkeypatch):
     # The owner's decision of 2026-11-26, on #735 (R17.4): the user's Save judged every granted
     # folder anew, so a link an app had put on a kept grant's way, which each launch refused,
     # became the grant at the next Save made for any other reason (the network turned off). A
@@ -310,7 +310,7 @@ def test_a_save_of_the_sandbox_judges_only_the_folders_it_adds(be, two, tmp_path
     text = open(_rec(be, B)["launcher"]).read()
     assert f'leads "$g1" {home}/disk/A || g1=\n' in text and f'leads "$g3" {home}/proj/data || g3=\n' in text, text
     # so the launch still drops both, and says how each is judged anew
-    _, bw, r, _ = _launched(tmp_path_factory.mktemp("launch"), monkeypatch, None, gs=sb.normalize(_rec(be, B)["sandbox"]), home=home, leads=_rec(be, B)["sandboxLeads"])
+    _, bw, r, _ = _launched(another_tmp_path("launch"), monkeypatch, None, gs=sb.normalize(_rec(be, B)["sandbox"]), home=home, leads=_rec(be, B)["sandboxLeads"])
     assert r.returncode == 0 and str(home / "Music") in _binds(bw), r.stderr
     assert not [w for w in bw if "/Documents" in w or "/Docs" in w or "/proj/data" in w or "/disk" in w], bw
     said = [line for line in r.stderr.splitlines() if "isn't given" in line]

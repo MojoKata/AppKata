@@ -2478,7 +2478,8 @@ def test_a_quit_that_waited_for_appkatas_setup_leaves_what_the_setup_was_stopped
 # they didn't ask for, so both sides are asked: what the quitting AppKata leaves, and what each kind of start does
 # with it, the setup's own run as a process.
 # A user the system has no name for: no entry in the password database, and no name in the environment (a
-# container run as a bare uid, as CI's is). The start is made in a process whose `pwd` answers as it does there.
+# container run as a bare uid, as CI's was until scripts/lib-tier1.sh gave tier 1's user an entry). The start is
+# made in a process whose `pwd` answers as it does there.
 _NO_NAME = ("import pwd, runpy, sys\n"
             "def none(uid): raise KeyError(f'getpwuid(): uid not found: {uid}')\n"
             "pwd.getpwuid = none\n"
@@ -3190,6 +3191,35 @@ def test_a_setups_reason_that_finds_no_appkata_running_opens_no_window_and_is_ke
             "before that start arrives), that start opens no window: it keeps the reason in AppKata's record, in place of what was "
             "kept there for the setup's exit code, and the next start says it once the same way."
             ) in " ".join(req[req.index("R2.11.5. "):req.index("R2.11.6. ")].split())
+
+
+# #1057's review, P4-4: Qt names the socket in the temp place, which was the checkout's `temp/tests` by its own
+# path, and in a checkout of 75 bytes or more every test here that listens failed with "QLocalServer::listen: Name
+# error". The run's place has a short name now (conftest.short_name), and this holds Qt's own answer in it: where
+# it names AppKata's socket, that the name fits, and where its limit is (conftest.SOCKET_MAX).
+@pytest.mark.skipif(os.name == "nt", reason="a local server's name is no path on Windows")
+def test_the_socket_one_appkata_finds_another_by_has_a_name_qt_takes_in_the_runs_temp_place(be, tmp_path, monkeypatch):
+    import conftest
+    from PySide6.QtNetwork import QLocalServer
+    from appkata import single
+    monkeypatch.setenv("APPKATA_DATA", str(tmp_path))
+    server, name = QLocalServer(), single.server_name()
+    assert re.fullmatch(r"appkata-[0-9a-f]{12}", name) and server.listen(name), server.errorString()
+    at = server.fullServerName()
+    server.close()
+    assert at == os.path.join(conftest.RUN_TEMP_NAME, name) and len(os.fsencode(at)) <= conftest.SOCKET_MAX, at
+    # Qt's limit, in a folder of the test's own: a path of SOCKET_MAX bytes listens, and one byte more doesn't
+    with conftest.outside_on_purpose():
+        import tempfile
+        folder = tempfile.mkdtemp(prefix="", dir=conftest.short_parent())
+    try:
+        for size, listens in ((conftest.SOCKET_MAX, True), (conftest.SOCKET_MAX + 1, False)):
+            server, path = QLocalServer(), os.path.join(folder, "s" * (size - len(os.fsencode(folder)) - 1))
+            assert len(os.fsencode(path)) == size and server.listen(path) is listens, (size, server.errorString())
+            server.close()
+    finally:
+        import shutil
+        shutil.rmtree(folder, ignore_errors=True)
 
 
 # #845's review, U07-2. How it slipped past: #889's test above runs the setup's start with no AppKata at all, and
@@ -4240,7 +4270,7 @@ def test_tier_1_tells_its_container_the_pyside6_it_installed(tmp_path, named):
         os.makedirs(tmp_path / os.path.dirname(rel), exist_ok=True)
         shutil.copy(os.path.join(here, rel), tmp_path / rel)
     (tmp_path / "scripts" / "lib-tier1.sh").write_text(
-        'tier1_setup() { . "$1/packaging/versions.env"; PYT="$1/py"; IMG=img; SITE="$1/site"; }\n')
+        'tier1_setup() { . "$1/packaging/versions.env"; PYT="$1/py"; IMG=img; SITE="$1/site"; }\ntier1_user() { PASSWD="$1/passwd"; GROUP="$1/group"; }\n')
     stubs = {"coworker/bin/deps": "exit 0\n",
              # docker: what the container would be given as PYSIDE, by `-e NAME=value` or by `-e NAME` from its own
              "bin/docker": 'while [ $# -gt 0 ]; do\n  if [ "$1" = -e ]; then\n'
@@ -6287,6 +6317,7 @@ _TOASTS = [
     ("removeSource", 'Source not removed: built in'),
     ("removeSource", '{} uninstalled.{}'),
     ("addTrustScored", 'That Trust is already added.'),
+    ("removeTrust", '{} removed.{}'),
     ("setSandbox", "That sandbox choice can't be applied: {}."),
     ("setSandbox", 'Not shared: {}. No app is ever given these folders.'),
     ("_apply_sandbox", "Couldn't change the sandbox of {}: {}. It couldn't all be put back either: {} {}'t as {}."),
@@ -6303,7 +6334,7 @@ _TOASTS = [
     ("showAppLog", 'App log not opened: {}'),
 ]
 # ...and how many each function says with a text made elsewhere
-_TOASTS_MADE_ELSEWHERE = {"_say_cancelled": 1, "_say": 1, "_say_stopped": 1, "_say_setup_end": 3, "_tell": 1, "adopt": 1, "_install": 1, "_uninstall": 1, "openApp": 1, "setPinned": 1, "addSourceWith": 1, "removeSource": 1, "_tell_sandboxed": 1, "openFolder": 1, "importFrom": 1}
+_TOASTS_MADE_ELSEWHERE = {"_say_cancelled": 1, "_say": 1, "_say_stopped": 1, "_say_setup_end": 3, "_tell": 1, "adopt": 1, "_install": 1, "_uninstall": 1, "openApp": 1, "_open_link": 1, "setPinned": 1, "addSourceWith": 1, "removeSource": 1, "_tell_sandboxed": 1, "openFolder": 1, "importFrom": 1}
 
 
 def test_every_toast_the_backend_writes_is_held_to_its_words():
@@ -6484,9 +6515,43 @@ def test_no_text_of_the_code_names_the_app_but_where_it_is_kept():
                 named.append(f"{rel}:{line}: {text}")
     assert named == [], "\n".join(named)
     assert kept == _KEPT, _KEPT - kept                          # (and the list holds nothing the code no longer says)
+    assert "and the app never named as the speaker" in " ".join(reqdocs.item("R5.5.2").split())
+
+
+# The rule for a message is the owner's shared one since agents#49 ("Messages an app shows", agents/CLAUDE.md), and by
+# that file's "Rules that belong here" a project's own copy of a rule goes once its pin includes it. R5.5.2 held the
+# copy: the reason, the action's form with examples in an older one ("... missing. Update again", where the rule has
+# the remedy in brackets), and "what works". Two texts of one rule drift apart, and a reader of the requirement
+# would take the older. So R5.5.2 cites the section and keeps what the section leaves to the app, and both ends are
+# held here: the requirement names the section and repeats none of it, and the section at the pin says each thing
+# R5.5.2 leans on it for.
+def test_r5_5_2_cites_the_shared_rules_for_a_message_and_keeps_only_what_is_appkatas_own():
+    import reqdocs
+    here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     r = " ".join(reqdocs.item("R5.5.2").split())
-    assert "never names AppKata: its reader is in it." in r and 'tersely, as "<thing> <state>: <cause> (<action>)"' in r
-    assert "Where a limit or a form is broken, it states what works, not what doesn't" in r
+    assert 'follows the rules of "Messages an app shows" in the shared [`agents/CLAUDE.md`](../../agents/CLAUDE.md), which are not repeated here' in r
+    for copied in ("its reader is in it", "<thing> <state>", "what works", "what is wrong", "Update again", "must be"):
+        assert copied not in r, copied
+    # The requirement said every message follows those rules, and only two kinds of message are made from codes so
+    # far: the rest is a gap, cited where the claim is made, so the requirement says no more than is built (the
+    # owner's decision of Dec 30). When the gap closes, the sentence goes, and this line with it.
+    assert ("Only the faults of a Trust's address (R7.6.1) and of a link (R1.3) are made from codes; every other message is a gap, "
+            "[G#1071](https://github.com/MojoKata/AppKata/issues/1071).") in r
+    from appkata_core import wording
+    assert {code.split("-")[0] for code in wording.TABLE} == {"address", "link", "label"}       # (what the table holds is what the sentence names)
+    # what the section leaves to the app: contractions, the owner's answer of Dec 29, and where the name stays
+    assert 'AppKata\'s text uses contractions ("can\'t", "isn\'t", "doesn\'t").' in r
+    assert "One exception is AppKata's own. The rule stops at the window:" in r and "(**Restart AppKata**, **Keep AppKata open**" in r
+    with open(os.path.join(here, "agents", "CLAUDE.md"), encoding="utf-8") as f:
+        shared = f.read()
+    assert shared.count("\n# Messages an app shows\n") == 1
+    section = " ".join(shared.split("\n# Messages an app shows\n")[1].split("\n# ")[0].split())
+    for rule in ("**Which form: can the screen point at the value to change?**", "**Every error is found and shown**",
+                 '"<thing> <state>: <cause> (<remedy>)"', "**What works, not what doesn't**", "**Each problem has a stable code**",
+                 "**One table of codes to templates**", "**A message's words are text, never markup.**",
+                 "**Contractions** (\"can't\", \"isn't\") are each project's choice: its owner is asked, and the answer is recorded in the app's requirements.",
+                 "**The app never names itself as the speaker**, in any message it shows", "where the app's requirements list an exception of its own"):
+        assert rule in section, rule
 
 
 def test_the_rule_for_a_message_stops_at_the_window_and_a_launchers_terminal_text_names_the_app():
@@ -6815,6 +6880,9 @@ _HELD = {
     # in no list a quit reads, as each of the above was before #848. The same fixture asks the same of them.
     "an import": ("the import", "Import (Importing…)"),
     "the saving of a review": ("the saving of the review of Demo", "Demo (Saving its review…)"),
+    # #1057's review, P2-5: "Amend with signing" ran its git on the window's thread, which is no thread a quit waits
+    # for and no place for a git that may take ten minutes. It is held as the save's commit is.
+    "the signing of a review's commit": ("the signing of the review's commit", "Your review (Signing its commit…)"),
 }
 
 
@@ -6833,7 +6901,9 @@ def held(request, be, slow, monkeypatch):
         assert w.gate.wait(20)
         w.at.append("ended")
         return {"an uninstall": [], "an import": {"sources": 1, "trusts": 0, "skipped": 0, "problems": []},
-                "the saving of a review": types.SimpleNamespace(saved=True, committed="", signed=False, pushed=False, error="")}.get(w.which, "ok")
+                "the saving of a review": types.SimpleNamespace(saved=True, committed="", signed=False, pushed=False, error=""),
+                "the signing of a review's commit": types.SimpleNamespace(saved=True, committed="c0ffee1234", signed=True, pushed=False, error=""),
+                }.get(w.which, "ok")
     monkeypatch.setattr(be, "_heal_launchers", lambda actor: [])
     queue = be._install
 
@@ -6868,6 +6938,12 @@ def held(request, be, slow, monkeypatch):
         monkeypatch.setattr(sync, "sync_own", lambda db, tid: None)
         be.reviewSaved.connect(lambda out: w.saved.append(dict(out)))
         w.start = lambda: be.saveReview(URL, [], None, None, "", True, True)
+    elif w.which == "the signing of a review's commit":
+        from appkata_core import review
+        w.saved = []
+        monkeypatch.setattr(review, "amend_signed", step)               # its git, which may ask for a passphrase
+        be.reviewSaved.connect(lambda out: w.saved.append(dict(out)))
+        w.start = be.amendSigned
     elif w.which == "the sandbox's repair":
         monkeypatch.setattr(sandbox, "other_bwrap_profiles", lambda: [])
         monkeypatch.setattr(sandbox, "remove_profile", step)
@@ -6932,8 +7008,8 @@ def test_work_that_is_no_install_and_has_ended_holds_no_quit_and_asks_nothing(be
 
 
 def test_an_import_or_a_review_asked_for_while_appkata_quits_says_it_wasnt_done_and_an_imports_sync_isnt_begun_after_the_quit(be, slow, held):
-    if held.which not in ("an import", "the saving of a review"):
-        return                                              # the two CR1, #863 brought in: the others have no word to say
+    if held.which not in ("an import", "the saving of a review", "the signing of a review's commit"):
+        return                                              # the two CR1, #863 brought in, and the amend: the others have no word to say
     held.start()
     assert wait(lambda: held.at == ["running"])
     be.quitConfirmed({})
@@ -6945,6 +7021,11 @@ def test_an_import_or_a_review_asked_for_while_appkata_quits_says_it_wasnt_done_
         assert wait(lambda: slow.quits)                     # AppKata goes when what the import writes is written...
         assert not wait(lambda: held.synced, 0.3)           # ...and its sync isn't begun under a quit (CR1, #911, below)
         assert be.finishing == [] and slow.toasts[-1] == ("info", "Imported 1 sources and 0 trusts.")
+    elif held.which == "the signing of a review's commit":
+        assert held.saved == [{"saved": True, "committed": "", "signed": False, "pushed": False, "amended": True,
+                               "error": "Commit not signed: quit in progress"}]
+        held.go()
+        assert wait(lambda: slow.quits and len(held.saved) == 2) and (held.saved[1]["committed"], held.saved[1]["signed"]) == ("c0ffee1", True)
     else:
         assert held.saved == [{"saved": False, "error": "Review not saved: quit in progress"}]
         held.go()
@@ -7036,7 +7117,7 @@ def test_the_requirement_says_a_quit_stops_a_sync():
 # CR1, #960 (the walk thru of Dec 27, #845's item 33): the sentences named the app and were long ("AppKata's update is being
 # installed, which closes AppKata, so the review wasn't saved."). The owner's rule for a message: it doesn't name the app, and
 # an error says what is wrong and what to do, tersely; and the owner's words, written out here for each state: {} is
-# "save" or "import".
+# "save" or "import". (And "sign", for Amend with signing, held since #1057's review, P2-5: the same states, in the same words.)
 _CLOSED_BY = {
     "a Quit that waits": "quit in progress",
     "Restart AppKata waiting for an install": "restart in progress ({} again after the restart)",
@@ -7050,7 +7131,7 @@ _CLOSED_BY = {
 
 @pytest.mark.parametrize("closed_by", list(_CLOSED_BY))
 def test_an_import_or_a_review_refused_while_appkata_takes_nothing_on_says_why_by_what_closes_it(be, slow, pending, held, closed_by, monkeypatch):
-    if held.which not in ("an import", "the saving of a review"):
+    if held.which not in ("an import", "the saving of a review", "the signing of a review's commit"):
         return
     monkeypatch.setattr(be, "SETUP_REASON_WAIT", 20), monkeypatch.setattr(be, "SETUP_REFUSAL_WAIT", 20)
     did = pending("everyone")
@@ -7079,6 +7160,9 @@ def test_an_import_or_a_review_refused_while_appkata_takes_nothing_on_says_why_b
     why = _CLOSED_BY[closed_by]
     if held.which == "an import":
         assert slow.toasts == [("info", "Import not started: " + why.format("import"))]
+    elif held.which == "the signing of a review's commit":
+        assert held.saved == [{"saved": True, "committed": "", "signed": False, "pushed": False, "amended": True,
+                               "error": "Commit not signed: " + why.format("sign")}]
     else:
         assert held.saved == [{"saved": False, "error": "Review not saved: " + why.format("save")}]
     said = slow.toasts[0][1] if held.which == "an import" else held.saved[0]["error"]
@@ -7087,7 +7171,9 @@ def test_an_import_or_a_review_refused_while_appkata_takes_nothing_on_says_why_b
                     "Review not saved: update being installed (save again once it's done)", "Review not saved: update just finished (save again)",
                     "Import not started: quit in progress", "Import not started: restart in progress (import again after the restart)",
                     "Import not started: update being installed (import again once it's done)",
-                    "Import not started: update just finished (import again)"}
+                    "Import not started: update just finished (import again)",
+                    "Commit not signed: quit in progress", "Commit not signed: restart in progress (sign again after the restart)",
+                    "Commit not signed: update being installed (sign again once it's done)", "Commit not signed: update just finished (sign again)"}
     be._busy.pop(URL, None), did.over.set(), be._setup_reason.set()
 
 
@@ -7098,7 +7184,8 @@ def test_the_requirement_and_the_window_say_what_else_quitting_finishes():
     said = " ".join(req[req.index("R1.7.3. "):req.index("R1.7.4. ")].split())
     assert ("An uninstall that runs an uninstaller or a package manager (R15.8.2, R16.4.3), the install of the Visual C++ run-time "
             "(R15.18.3), the sandbox's one-time setup or repair (R17.10), an import while it writes what it brings (R11.2; the sync "
-            "after it is stopped like any other) and the saving of a review, with its commit and its push (R8.5), can't be stopped "
+            "after it is stopped like any other) and the saving of a review, with its commit and its push, or the signing of its "
+            "commit by **Amend with signing** (R8.5), can't be stopped "
             "either: while one runs, Quit, Restart "
             'AppKata and Install ask the same question, which lists it under "Finished first", it runs to its end the same way, and '
             "no other is started in the meantime.") in said
@@ -7412,6 +7499,31 @@ def test_a_downloaded_setup_that_is_no_update_any_more_is_forgotten_with_its_fil
     assert not next(a for a in be._apps if a.get("self"))["restartNeeded"]
 
 
+# The walk thru of Dec 29 (decision 12; R1.3). A link that is no URL as it is written (a space, a `"`, a control
+# character, no scheme) is refused, and the click said nothing: the window looked as if it didn't work. How it
+# slipped past: the refusal was built and tested at the desktop's function, which returns False, and no test asked
+# what its caller, the window's slot, does with that. The class is "a refusal that ends in a return value nobody
+# reads", so the slot is held here to saying every fault of a refused link, by the faults' codes, and to opening
+# nothing for it; and the backend's own link goes the same road.
+def test_a_link_that_is_refused_says_each_fault_where_it_was_clicked_and_opens_nothing(be, monkeypatch):
+    from appkata_core import desktop, wording
+    opened, toasts = [], []
+    monkeypatch.setattr(desktop, "_open", opened.append)
+    be.toast.connect(lambda kind, text: toasts.append((kind, text)))
+    for link, codes in (("https://example.org/a b", [desktop.LINK_SPACE]), ('myapp:a" --flag="b\x01', [desktop.LINK_SPACE, desktop.LINK_CONTROL, desktop.LINK_QUOTE]),
+                        ("docs/guide.md", [desktop.LINK_SCHEME]), ("", [desktop.LINK_REQUIRED])):
+        be.openLink(link)
+        assert desktop.link_faults(link) == codes
+        # a message apart from any field: each fault a line, with the label that says what it is about
+        assert toasts == [("error", "\n".join(wording.say(code, label="Link address") for code in codes))] and opened == [], link
+        toasts.clear()
+    be.openLink("https://example.org/jo/app")
+    assert opened == ["https://example.org/jo/app"] and toasts == []
+    # the backend's own link, a self-managed AppKata's releases page, is opened by the same function
+    be._open_link("https://example.org/jo app/releases")
+    assert toasts == [("error", wording.say(desktop.LINK_SPACE, label="Link address"))] and len(opened) == 1
+
+
 # CR1 #1024 (found after #961's sweep). The mockups' renderer, screenshots/src/render.js, kept the messages' old
 # wording: about twenty texts that name the app as the speaker ("AppKata couldn't tell whether ...", "... to let
 # AppKata choose", "AppKata will use github.com without a token"), which the window no longer says. How it slipped
@@ -7511,3 +7623,389 @@ def test_the_mockups_texts_that_name_the_app_are_the_windows_words_or_listed_wit
     speaks = re.compile(r"\bAppKata (can't|couldn't|doesn't|won't|will|looks|asks|only|keeps to|adds|downloads|installs it|shows)\b|by AppKata\b|let AppKata\b|with AppKata\b")
     assert [(line, text) for line, text in texts if speaks.search(text) and text not in _MOCKUP_ONLY] == []
     assert len([t for _, t in texts if _names_it(t)]) > 30         # (the reader reads: the names on buttons and titles are there)
+
+
+# #1042's Windows VM run, item 3 (Dec 30; fixed in #1057). With Qt's caches told their places in the data folder (CR1
+# #1026), Qt still made an empty `%LOCALAPPDATA%\AppKata\AppKata\cache\qtpipelinecache-<abi>\` at every start, with
+# `--data-dir` too, where R1.8 says "never in a place of Qt's own choosing". Why (qsgrhisupport.cpp at Qt 6.12.1):
+# Qt Quick has a pipeline cache of its own beside the file AppKata names, on unless it is turned off, in a folder
+# under Qt's cache place for the application; and to look for a file to read it makes that folder
+# (automaticPipelineCacheDir), whenever no file to read is named. AppKata names its file to read only once there is
+# one, and on Windows there never is: Direct3D keeps only shaders it compiled from source, and Qt Quick's own come
+# compiled, so Qt has nothing to save and writes no file (finalizePipelineCache; qrhid3d11.cpp). How it slipped
+# past: #1026's test holds what Qt is told, and what Qt then writes was left to the VM's run, the only place that
+# looked. The class is #1026's, "a file AppKata's process writes that AppKata's data folder doesn't hold", so a real
+# Qt window is drawn here, set up as AppKata's start sets Qt up, with a QRhi that needs no graphics card, and what
+# Qt left in its own place afterward is read: nothing.
+_ONE_WINDOW = """
+import os, sys
+from appkata import app as appkata_app
+folder = appkata_app.qt_cache_in_the_data_folder()          # as main() does, before Qt is
+from PySide6.QtCore import QStandardPaths, QUrl
+from PySide6.QtGui import QGuiApplication
+from PySide6.QtQuick import QQuickView
+app = QGuiApplication(sys.argv[:1])
+app.setApplicationName("AppKata")
+app.setOrganizationName("AppKata")
+view = QQuickView()
+view.setSource(QUrl.fromLocalFile(sys.argv[1]))
+view.frameSwapped.connect(app.quit)
+view.show()
+app.exec()
+view.destroy()
+del view
+print(folder)
+print(QStandardPaths.writableLocation(QStandardPaths.StandardLocation.CacheLocation))
+"""
+
+
+def test_qt_keeps_its_caches_in_the_data_folder_and_makes_nothing_in_a_place_of_its_own(tmp_path):
+    import subprocess
+    import sys
+    from appkata import app
+    qml = tmp_path / "one.qml"
+    qml.write_text('import QtQuick\n\nRectangle {\n    width: 200; height: 100\n    Text { anchors.centerIn: parent; text: "one window" }\n}\n')
+    home, data = tmp_path / "home", tmp_path / "data"
+    home.mkdir()
+    set_by_appkata = ("QML_DISK_CACHE_PATH", "QSG_RHI_PIPELINE_CACHE_SAVE", "QSG_RHI_PIPELINE_CACHE_LOAD", "QT_DISABLE_SHADER_DISK_CACHE")
+    env = {name: value for name, value in os.environ.items() if name not in set_by_appkata and not name.startswith("XDG_")}
+    # a home of the test's own, so Qt's own place is in it; and a QRhi, which the offscreen platform has only when asked
+    # for by name (it draws with the software backend otherwise, which has no pipeline and makes no such folder)
+    env.update(PYTHONPATH=os.pathsep.join(p for p in sys.path if p), HOME=str(home), LOCALAPPDATA=str(home / "Local"), APPKATA_DATA=str(data),
+               QT_QPA_PLATFORM="offscreen", QT_QUICK_BACKEND="rhi", QSG_RHI_BACKEND="null", QSG_INFO="1")
+    # (the deadline is for a busy machine: the window draws in under a second)
+    ran = subprocess.run([sys.executable, "-B", "-c", _ONE_WINDOW, str(qml)], env=env, capture_output=True, text=True, timeout=300)
+    assert ran.returncode == 0, ran.stderr
+    assert "Creating QRhi with backend Null" in ran.stderr and "Shader/pipeline cache collection: 1" in ran.stderr, ran.stderr
+    folder, qts_own = ran.stdout.split("\n")[:2]
+    # (Qt writes a path with "/" on every system, and its place ends in `cache` on Windows)
+    under = os.path.relpath(os.path.normpath(qts_own), str(home)).split(os.sep)
+    assert folder == os.path.join(str(data), app.QT_CACHE) and under[0] != os.pardir and "AppKata" in under, ran.stdout
+    # the compiled QML is in the data folder, and Qt's own place holds nothing: it had `qtpipelinecache-<abi>`
+    assert [name for name in os.listdir(os.path.join(folder, "qml")) if name.endswith(".qmlc")], os.listdir(folder)
+    left = [os.path.relpath(os.path.join(at, name), qts_own) for at, folders, files in os.walk(qts_own) for name in folders + files]
+    assert left == [], left
+    # whatever else the window's start made under the home is none of Qt's caches either
+    assert not [at for at, _, _ in os.walk(str(home)) if "qtpipelinecache" in at or "qmlcache" in at or "qtshadercache" in at]
+
+
+# ---------------------------------------------------------------- the previews Add trust holds (#1057's review, P2-1)
+# A preview that can be added holds its Check's clone in the temp place, and the backend let go of a preview only
+# by adding it: a Check the user closed, each one a second Check took the place of, and one found added already
+# kept its clone for good. How it slipped past: no test started a Check through the backend at all, and none read
+# the temp place (tests/test_trust.py has the Check's own half, and why the temp place never showed). The class
+# is "a folder made in the temp place with no owner", so each way a preview leaves the backend is taken here, on
+# the real threads, with the real dialog closed each way a user can, and the temp place is read after each.
+TRUST, OTHER_TRUST = "https://git.example.org/jo/reviews.git", "https://git.example.org/sam/reviews.git"
+
+
+@pytest.fixture
+def checks(be, monkeypatch):
+    """Add trust's Check with a stand-in for what it reads of a repository (sync._check_trust): its folder is
+    made, kept and removed by the real code, and the clone in it is a repository made here, so a Trust is really
+    added from it. `left()` is the Checks' folders in the temp place, `shown` each preview the dialog was told
+    of; `gate` cleared stops a Check before it ends (`running`), and `refusal` is what the next ones end with."""
+    import subprocess
+    import tempfile
+    import devtools
+    c = types.SimpleNamespace(shown=[], gate=threading.Event(), running=threading.Event(), refusal="")
+    c.gate.set()
+    c.left = lambda: sorted(name for name in os.listdir(tempfile.tempdir) if name.startswith("appkata-trust-"))
+
+    def check(http, url, loc, dest):
+        repo = os.path.join(dest, "repo")
+        subprocess.run(["git", "init", "-q", "-b", "main", repo], check=True)
+        with open(os.path.join(repo, "AppKata.md"), "w", encoding="utf-8") as f:
+            f.write("| App | Source | Tags | Trust | Rating |\n|---|---|---|---|---|\n| Demo | https://github.com/example/demo | foss | 5 | 4 |\n")
+        subprocess.run(["git", "-C", repo, "add", "-A"], check=True)
+        at = devtools.commit(repo, "first")
+        c.running.set()
+        assert c.gate.wait(20)
+        return sync.Preview(url, "Reviews", "AppKata.md", at, "2026-01-01", apps=1, repo_dir=repo, start=at, error=c.refusal)
+    monkeypatch.setattr(sync, "_check_trust", check)
+    monkeypatch.setattr(sync, "sync_app", lambda *a, **k: None)         # the sync of a new Trust's apps: no network here
+    be.trustPreview.connect(lambda res: c.shown.append(dict(res)))
+    return c
+
+
+def test_a_check_another_takes_the_place_of_is_dropped_and_the_one_added_leaves_nothing_in_the_temp_place(be, checks):
+    toasts = []
+    be.toast.connect(lambda kind, text: toasts.append((kind, text)))
+    be.previewTrust(f"  {TRUST} ")                           # as typed
+    assert wait(lambda: checks.shown) and not checks.shown[0]["error"]
+    first = checks.left()
+    assert len(first) == 1 and list(be._previews) == [TRUST]
+    be.previewTrust(TRUST)                                  # Check, once more: the first one's clone goes
+    assert wait(lambda: len(checks.shown) == 2)
+    assert len(checks.left()) == 1 and checks.left() != first
+    be.addTrustScored(TRUST, 4)
+    clone = sync.trust_dir(TRUST)
+    assert checks.left() == [] and be._previews == {}
+    assert be.db.one("SELECT score FROM trusts WHERE url=?", (TRUST,))["score"] == 4 and os.path.isdir(os.path.join(clone, ".git"))
+    # Checked again and found added already: said, and its clone goes too
+    be.previewTrust(TRUST)
+    assert wait(lambda: len(checks.shown) == 3) and len(checks.left()) == 1
+    be.addTrustScored(TRUST, 4)
+    assert toasts == [("error", "That Trust is already added.")] and checks.left() == [] and be._previews == {}
+    assert os.path.isdir(os.path.join(clone, ".git"))        # the Trust's own clone is as it was
+
+
+@pytest.mark.parametrize("check", ["has ended", "was refused", "still runs"])
+@pytest.mark.parametrize("ended_by", ["Add trust closing", "a quit"])
+def test_what_add_trust_checked_and_didnt_add_is_dropped_when_it_closes_and_at_a_quit(be, checks, ended_by, check):
+    end = be.addTrustClosed if ended_by == "Add trust closing" else be.finish_installs
+    checks.refusal = "The commit that last changed AppKata.md (c0ffee1) isn't signed." if check == "was refused" else ""
+    if check == "still runs":
+        checks.gate.clear()
+    be.previewTrust(TRUST)
+    be.previewTrust(OTHER_TRUST)                            # the address changed, and Checked too: both are held
+    if check == "still runs":
+        assert wait(lambda: len(checks.left()) == 2 and checks.running.is_set()) and checks.shown == []
+        end()
+        checks.gate.set()                                   # they end with nobody to show them to, or to add them
+        assert wait(lambda: checks.left() == []), checks.left()
+        assert not wait(lambda: checks.shown, 0.3)          # (a wait for what doesn't happen: no preview is shown)
+    else:
+        assert wait(lambda: len(checks.shown) == 2) and [bool(p["error"]) for p in checks.shown] == [check == "was refused"] * 2
+        assert len(checks.left()) == (0 if check == "was refused" else 2)      # a refused Check's folder is gone by itself
+        end()
+        assert checks.left() == []
+    assert be._previews == {}
+    be.addTrustScored(TRUST, 3)                             # nothing is there to add
+    assert not be.db.all("SELECT 1 FROM trusts WHERE own=0")
+    if ended_by == "Add trust closing":                     # the dialog's next opening has its Checks kept as ever
+        checks.refusal = ""
+        del checks.shown[:]
+        be.previewTrust(TRUST)
+        assert wait(lambda: checks.shown) and len(checks.left()) == 1 and list(be._previews) == [TRUST]
+        be.addTrustClosed()
+        assert checks.left() == []
+
+
+@pytest.mark.parametrize("closed_by", ["Cancel", "the x", "Esc", "Trust this signer"])
+def test_the_add_trust_dialog_leaves_nothing_in_the_temp_place_however_it_closes(be, checks, closed_by):
+    from PySide6.QtCore import Q_ARG, QCoreApplication, QEvent, QMetaObject, QObject, Qt, QUrl
+    from PySide6.QtQml import QQmlApplicationEngine
+    from PySide6.QtTest import QTest
+    from test_sandbox_ui_surfaces import _items
+    engine = QQmlApplicationEngine()
+    for name, value in (("backend", be), ("appVersion", "test"), ("themeOverride", ""), ("tourMode", False), ("platformOs", "linux")):
+        engine.rootContext().setContextProperty(name, value)
+    engine.loadData(b'import QtQuick\nimport QtQuick.Controls.Basic\nimport "../src/appkata/qml"\n'
+                    b'ApplicationWindow { width: 1920; height: 1040; visible: true; AddTrustDialog { objectName: "addTrust" } }',
+                    QUrl.fromLocalFile(os.path.join(os.path.dirname(os.path.abspath(__file__)), "add-trust.qml")))
+    assert engine.rootObjects(), "Add trust did not load"
+    root = engine.rootObjects()[0]
+    try:
+        dlg = root.findChild(QObject, "addTrust")
+        QMetaObject.invokeMethod(dlg, "openWith", Qt.ConnectionType.DirectConnection, Q_ARG("QVariant", TRUST))    # which Checks at once
+        assert wait(lambda: dlg.property("opened") and len(checks.shown) == 1) and len(checks.left()) == 1
+        field = next(o for o in _items(dlg) if o.property("placeholder") == "https://github.com/owner/reviews.git")
+        field.setProperty("text", OTHER_TRUST)              # another address, Checked in the same opening
+        QMetaObject.invokeMethod(dlg, "check", Qt.ConnectionType.DirectConnection)
+        assert wait(lambda: len(checks.shown) == 2 and not dlg.property("checking")) and len(checks.left()) == 2
+        if closed_by == "Esc":
+            QTest.keyClick(root, Qt.Key.Key_Escape)
+        else:
+            kind, named = ("IconButton", {"icon": "x"}) if closed_by == "the x" else ("FButton", {"text": closed_by})
+            buttons = [o for o in _items(dlg) if o.property("visible") is True and o.metaObject().className().startswith(kind)
+                       and all(o.property(k) == v for k, v in named.items())]
+            assert len(buttons) == 1, [b.metaObject().className() for b in buttons]
+            buttons[0].clicked.emit()
+        assert wait(lambda: not dlg.property("opened") and checks.left() == []), (closed_by, checks.left())
+        assert be._previews == {}
+        added = [t["url"] for t in be.db.all("SELECT url FROM trusts WHERE own=0")]
+        assert added == ([OTHER_TRUST] if closed_by == "Trust this signer" else [])        # the one the field names
+    finally:
+        root.deleteLater()
+        engine.deleteLater()
+        QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)      # before the backend goes
+
+
+# ---------------------------------------------------------------- a message from the table is shown as text
+# "A message's words are text, never markup" (the shared rule for a message, agents#49; R5.5.2): a QML `Text` reads
+# HTML-like text as markup unless it names its format, and the two that show a Trust address's faults, the line
+# under Add trust's field and Trust Detail's problem, named none. Both also show what isn't AppKata's own (git's
+# lines, a server's answer), which was read for markup the same way. How it slipped past: no message that reaches
+# them had a "<" in it, and no test looked at how one is drawn. The class is "an item that shows a message in
+# Qt's default format", held here for the items that show a message of the one table (`wording.TABLE`), in a real
+# window, with the real faults and with a text that reads as markup. The toast draws its text escaped already
+# (Toast.qml's `plain`); the items of the app's other messages are the message sweep unit's.
+def test_a_trust_addresss_faults_are_shown_as_text_under_add_trusts_field_and_in_trust_detail(be, checks):
+    from PySide6.QtCore import Q_ARG, QCoreApplication, QEvent, QMetaObject, QObject, Qt, QUrl
+    from PySide6.QtQml import QQmlApplicationEngine, QQmlExpression, qmlContext
+    from appkata_core import gitsig, wording
+    from test_sandbox_ui_surfaces import _items
+    faulty = "exa mple.org/jo/reviews?x"
+    codes = [gitsig.A_FORM, gitsig.A_ROOT, gitsig.NO_SPACE, gitsig.NO_QUERY]
+    assert gitsig.address_faults(faulty) == codes
+    markup = "<b>Trust address</b> must have <i>no</i> space\nsecond line &amp; <a href='x'>more</a>"
+    apart = wording.faults(wording.TRUST_ADDRESS, codes)
+    tids = [be.db.x("INSERT INTO trusts(url, name, path, enabled, verified_commit, added_at, problem, problem_detail) VALUES(?,?,?,?,?,?,?,?)",
+                    (f"https://example.org/jo/r{n}.git", f"Reviews {n}", "AppKata.md", 1, "", "", "unreachable", detail)).lastrowid
+            for n, detail in enumerate((apart, markup))]
+    be.reload()
+    engine = QQmlApplicationEngine()
+    for name, value in (("backend", be), ("appVersion", "test"), ("themeOverride", ""), ("tourMode", False), ("platformOs", "linux")):
+        engine.rootContext().setContextProperty(name, value)
+    engine.loadData(b'import QtQuick\nimport QtQuick.Controls.Basic\nimport "../src/appkata/qml"\n'
+                    b'ApplicationWindow { width: 1920; height: 1040; visible: true\n'
+                    b'    TrustPanel { objectName: "panel"; width: 600; height: 1000 }\n    AddTrustDialog { objectName: "addTrust" } }',
+                    QUrl.fromLocalFile(os.path.join(os.path.dirname(os.path.abspath(__file__)), "shown-as-text.qml")))
+    assert engine.rootObjects(), "the window did not load"
+    root = engine.rootObjects()[0]
+    plain = 0                                                   # Text.PlainText (Qt.TextFormat.PlainText)
+
+    def shown(under, text):
+        """The visible Text items under `under` that show exactly `text`, each as (its format, its lines)."""
+        return [(QQmlExpression(qmlContext(o), o, "textFormat === Text.PlainText ? 0 : 1").evaluate()[0], o.property("lineCount")) for o in _items(under)
+                if o.metaObject().className().startswith("QQuickText") and o.property("text") == text and o.property("visible") is True]
+    try:
+        # under Add trust's field: the real Check of an address with four faults, a line each
+        dlg = root.findChild(QObject, "addTrust")
+        QMetaObject.invokeMethod(dlg, "openWith", Qt.ConnectionType.DirectConnection, Q_ARG("QVariant", faulty))
+        under = wording.faults(wording.ADDRESS, codes)
+        assert wait(lambda: dlg.property("opened") and len(checks.shown) == 1) and checks.shown[0]["error"] == under and checks.left() == []
+        assert wait(lambda: shown(dlg, under) != []) and shown(dlg, under) == [(plain, 4)]
+        # ...and a text that reads as markup is its characters, on its two lines (as markup it is one line of other words)
+        dlg.setProperty("p", {"url": faulty, "error": markup})
+        assert wait(lambda: shown(dlg, markup) != []) and shown(dlg, markup) == [(plain, 2)]
+        QMetaObject.invokeMethod(dlg, "close", Qt.ConnectionType.DirectConnection)
+        assert wait(lambda: not dlg.property("opened"))
+        # in Trust Detail: a Trust's problem, apart from any field
+        panel = root.findChild(QObject, "panel")
+        for tid, detail, lines in zip(tids, (apart, markup), (4, 2)):
+            QMetaObject.invokeMethod(panel, "select", Qt.ConnectionType.DirectConnection, Q_ARG("QVariant", tid))
+            assert wait(lambda: shown(panel, detail) != []) and shown(panel, detail) == [(plain, lines)], detail
+    finally:
+        root.deleteLater()
+        engine.deleteLater()
+        QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)      # before the backend goes
+
+
+# ---------------------------------------------------------------- Remove trust (R7.5; #1057's review, P2-4)
+# Remove trust deleted the Trust's row and left its clone in the data folder for good: only adding a Trust at the
+# same address again removed it. A Trust added by the Check has the repository's whole history there (P1-2). How
+# it slipped past: no test removed a Trust through the backend, and the tests of adding one read the database.
+# The class is P2-1's, "a folder with no owner once its row is gone": so a Trust is added here as the dialog
+# adds one, removed as the dialog removes it, and the data folder is read.
+def test_removing_a_trust_removes_its_clone_from_the_data_folder_and_says_what_it_couldnt(be, checks, monkeypatch, tmp_path):
+    import reqdocs
+    toasts, tids = [], {}
+    be.toast.connect(lambda kind, text: toasts.append((kind, text)))
+    for n, address in enumerate((TRUST, OTHER_TRUST), 1):
+        be.previewTrust(address)
+        assert wait(lambda: len(checks.shown) == n)
+        be.addTrustScored(address, 4)
+        tids[address] = be.db.one("SELECT id FROM trusts WHERE url=?", (address,))["id"]
+    clone, other = sync.trust_dir(TRUST), sync.trust_dir(OTHER_TRUST)
+    assert os.path.isdir(os.path.join(clone, ".git", "objects")) and os.path.isdir(os.path.join(other, ".git")) and clone != other
+    assert os.path.dirname(clone) == str(tmp_path / ".local" / "share" / "appkata" / "trusts")           # the test's own data folder
+    os.makedirs(os.path.join(clone + ".tmp", ".git"))           # and what a clone of it that was cut short left beside it
+    be.removeTrust(tids[TRUST], False)
+    assert not be.db.one("SELECT 1 FROM trusts WHERE url=?", (TRUST,))
+    assert not os.path.lexists(clone) and not os.path.lexists(clone + ".tmp"), os.listdir(os.path.dirname(clone))
+    assert os.path.isdir(os.path.join(other, ".git")) and toasts == []           # another Trust's is its own, and nothing is said
+    assert [(a["action"], a["subject"]) for a in audit.page(be.db, kind="trust")][:1] == [("removed", "Reviews")]
+    # a clone that can't be removed whole: the Trust is removed all the same, and the folder that is left is named
+    monkeypatch.setattr(sync, "remove_tree", lambda path: None)
+    be.removeTrust(tids[OTHER_TRUST], True)
+    assert not be.db.all("SELECT 1 FROM trusts WHERE own=0") and toasts == [("info", f"Reviews removed. Not removed: {other}.")]
+    # the user's own file is no clone: nothing is looked for, or removed, for it
+    asked = []
+    monkeypatch.setattr(sync, "remove_clone", lambda url, root=None: asked.append(url) or "")
+    mine = sync.own_trust(be.db, str(tmp_path / "AppKata.md"))
+    be.removeTrust(mine, False)
+    be.removeTrust(12345, False)                                # nor for a Trust that isn't there
+    assert asked == [] and len(toasts) == 1
+    assert ("The Trust's clone of its repository is removed from AppKata's data folder with it; if it can't be removed whole, a "
+            "notice names the folder that is left.") in " ".join(reqdocs.item("R7.5").split())
+
+
+# ---------------------------------------------------------------- Amend with signing (R8.5; #1057's review, P2-5)
+# "Amend with signing" ran its git in the slot, on the window's thread. That git is one the user waits for (R1.3):
+# it may ask for a passphrase, and since P1-8 it has ten minutes to end, so a question left unanswered, or its
+# window behind AppKata's, held the whole window for ten minutes. How it slipped past: the save beside it was
+# moved to a thread of its own and held for a quit (CR1, #863), and each test of the amend called
+# `review.amend_signed` itself, never the slot, so where the slot ran it was asked by nothing; P1-8's longer time
+# was tested by what a git is given. The class is #463's, read the other way: "work that waits for a person, on
+# the thread that draws the window". So the slot is called here as the dialog calls it, with its git held, and
+# asked where it runs, what the window shows meanwhile and what a quit does (`held`, above, asks the last).
+@pytest.mark.parametrize("ends", ["signed", "git's refusal", "an error nobody expected"])
+def test_amend_with_signing_runs_off_the_windows_thread_and_answers_however_it_ends(be, monkeypatch, ends):
+    from appkata_core import review
+    ran, gate, saved = [], threading.Event(), []
+
+    def amend_signed(path):
+        ran.append(on_main())
+        assert gate.wait(20)
+        if ends == "an error nobody expected":
+            raise RuntimeError("something nobody\nexpected")
+        if ends == "git's refusal":
+            return review.SaveResult(True, error="Signing failed: gpg: signing failed: No pinentry")
+        return review.SaveResult(True, committed="c0ffee1234", signed=True)
+    monkeypatch.setattr(review, "amend_signed", amend_signed)
+    be.reviewSaved.connect(lambda out: saved.append((on_main(), dict(out))))
+    be._prefs["reviewPath"] = "/home/jo/reviews/AppKata.md"
+    began = time.monotonic()
+    be.amendSigned()                                        # it comes back while its git still waits for its passphrase
+    assert time.monotonic() - began < 10 and saved == []
+    assert wait(lambda: ran) and ran == [False]             # the git is on no thread of the window's
+    assert be.finishing == ["Your review (Signing its commit…)"] and be.quitAsks and saved == []
+    gate.set()
+    assert wait(lambda: saved) and wait(lambda: be.finishing == [])
+    answer = {"saved": True, "committed": "", "signed": False, "pushed": False, "amended": True, "error": ""}
+    answer.update({"signed": {"committed": "c0ffee1", "signed": True}, "git's refusal": {"error": "Signing failed: gpg: signing failed: No pinentry"},
+                   "an error nobody expected": {"error": "Signing failed: something nobody expected"}}[ends])
+    assert saved == [(True, answer)]                        # the dialog's one answer, on the window's thread
+    logged = [(a["action"], a["subject"], json.loads(a["detail"])) for a in audit.page(be.db, kind="review")]
+    assert logged == ([("re-signed the last commit", "AppKata.md", {"commit": "c0ffee1", "signed": True})] if ends == "signed" else [])
+
+
+def test_the_review_dialog_is_busy_as_for_a_save_while_amend_with_signing_runs(be, monkeypatch):
+    from PySide6.QtCore import QCoreApplication, QEvent, QMetaObject, QObject, Qt, QUrl
+    from PySide6.QtQml import QQmlApplicationEngine
+    from appkata_core import review
+    from test_sandbox_ui_surfaces import _items
+    ran, gate, toasts = [], threading.Event(), []
+
+    def amend_signed(path):
+        ran.append(on_main())
+        assert gate.wait(20)
+        return review.SaveResult(True, committed="c0ffee1234", signed=True)
+    monkeypatch.setattr(review, "amend_signed", amend_signed)
+    be.toast.connect(lambda kind, text: toasts.append((kind, text)))
+    engine = QQmlApplicationEngine()
+    for name, value in (("backend", be), ("appVersion", "test"), ("themeOverride", ""), ("tourMode", False), ("platformOs", "linux")):
+        engine.rootContext().setContextProperty(name, value)
+    engine.loadData(b'import QtQuick\nimport QtQuick.Controls.Basic\nimport "../src/appkata/qml"\n'
+                    b'ApplicationWindow { width: 1920; height: 1040; visible: true; ReviewDialog { objectName: "review" } }',
+                    QUrl.fromLocalFile(os.path.join(os.path.dirname(os.path.abspath(__file__)), "review-amend.qml")))
+    assert engine.rootObjects(), "the review dialog did not load"
+    root = engine.rootObjects()[0]
+    try:
+        dlg = root.findChild(QObject, "review")
+        QMetaObject.invokeMethod(dlg, "open", Qt.ConnectionType.DirectConnection)
+        assert wait(lambda: dlg.property("opened"))
+
+        def primary():
+            (button,) = [o for o in _items(dlg) if o.property("visible") is True and o.metaObject().className().startswith("FButton")
+                         and o.property("primary") is True]
+            return button
+        assert (primary().property("text"), primary().property("enabledButton")) == ("Save", True)
+        # a save that committed and couldn't sign, as the backend answers it: the button is the amend
+        be.reviewSaved.emit({"saved": True, "committed": "c0ffee1", "signed": False, "pushed": False,
+                             "error": "Commit c0ffee1 isn't signed, so it wasn't pushed."})
+        assert wait(lambda: primary().property("text") == "Amend with signing") and primary().property("enabledButton") is True
+        primary().clicked.emit()
+        assert dlg.property("saving") is True               # at once: the click came back, and the git hasn't ended
+        assert (primary().property("text"), primary().property("enabledButton")) == ("Saving…", False)
+        assert wait(lambda: ran) and ran == [False]
+        gate.set()
+        assert wait(lambda: not dlg.property("opened")), "the dialog stayed open after the commit was signed"
+        assert dlg.property("saving") is False and toasts == [("info", "Review saved and committed (c0ffee1).")]
+    finally:
+        gate.set()
+        root.deleteLater()
+        engine.deleteLater()
+        QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)      # before the backend goes

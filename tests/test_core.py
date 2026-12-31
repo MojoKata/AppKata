@@ -6,12 +6,15 @@ import os
 import re
 import subprocess
 import sys
+import sysconfig
 
 import pytest
 
 from appkata_core import assets, metadata, scoring, trustfile, urls, versions
 from appkata_core.catalog import eligible_release
 from appkata_core.forges import Asset
+
+import written
 
 
 # ---------------------------------------------------------------- urls (R2.3, R2.5)
@@ -567,6 +570,77 @@ def _lines_run(mod, calls):
     return ran
 
 
+class TooManySteps(AssertionError):
+    pass
+
+
+SLACK = 3       # lines: what two counts of the same work may differ by where the run is measured (_steps)
+# where what is installed beside Python is: its packages' folders (coverage.py's among them)
+_INSTALLED = tuple(sorted({os.path.join(folder, "") for folder in (sysconfig.get_path("purelib"), sysconfig.get_path("platlib")) if folder}))
+
+
+def _steps(call, at_most):
+    """How many lines of Python a call runs, its own and those of whatever it calls, and what it gave: a count
+    of the work done, the same on a busy machine as on an idle one. Past `at_most` the call is stopped where it
+    is (TooManySteps), so work that has grown out of all measure fails at once instead of being waited for.
+    Read by `sys.monitoring` under a tool of its own, as _lines_run is, beside whatever measures coverage.
+
+    The lines counted are AppKata's and the standard library's. Those of what is installed beside Python are
+    left out: coverage.py's own run in this thread where a run is measured, and they are none of the call's
+    work. A measured run still counts a line more the first time it meets a piece of code (tier 1 measured, as
+    CI runs it, counted 12 lines for a check that is 11): SLACK is what a comparison of two counts allows for it.
+
+    For the tests that held work to a length of time (the owner's decision of Dec 30, the walk thru's item 20):
+    a bound of a quarter second or a second on some milliseconds of work is a guess at a machine's load, and one
+    stall failed such a test on CI's runner (#1057's run on a41345f). What those tests mean to bound is how the
+    work grows with what it is given, and that is counted."""
+    monitoring, count = sys.monitoring, [0]
+    tool = next(i for i in (3, 4, monitoring.PROFILER_ID) if monitoring.get_tool(i) is None)
+
+    def line(code, number):
+        if code.co_filename.startswith(_INSTALLED):
+            return monitoring.DISABLE           # not the call's: it isn't told of again
+        count[0] += 1
+        if count[0] > at_most:
+            monitoring.set_events(tool, 0)
+            raise TooManySteps(f"more than {at_most} lines of Python run")
+
+    monitoring.use_tool_id(tool, "the lines a call runs, counted")
+    try:
+        monitoring.register_callback(tool, monitoring.events.LINE, line)
+        monitoring.set_events(tool, monitoring.events.LINE)
+        return count, call()
+    finally:
+        monitoring.set_events(tool, 0)
+        monitoring.register_callback(tool, monitoring.events.LINE, None)
+        monitoring.free_tool_id(tool)
+
+
+def test_the_count_of_steps_is_of_the_lines_a_call_runs_and_stops_a_call_past_its_bound():
+    def work(n):
+        total = 0
+        for i in range(n):
+            total += i
+        return total
+    (few,), got = _steps(lambda: work(10), 1000)
+    (more,), _ = _steps(lambda: work(110), 1000)
+    assert got == 45 and abs(more - few - 200) <= SLACK and few < 40      # two lines a round, and the same every time it is asked
+    assert abs(_steps(lambda: work(10), 1000)[0][0] - few) <= SLACK
+    with pytest.raises(TooManySteps, match="more than 1000 lines of Python run"):
+        _steps(lambda: work(10 ** 9), 1000)                                # (stopped at the bound, never run to its end)
+    # the standard library's lines count (the work may be there), and those of what is installed beside Python don't
+    import difflib
+    assert _steps(lambda: difflib.SequenceMatcher(None, "abab" * 20, "aabb" * 20).ratio(), 10 ** 6)[0][0] > 500
+    assert _INSTALLED and all(os.path.isabs(folder) and folder.endswith(os.sep) for folder in _INSTALLED)
+    assert pytest.__file__.startswith(_INSTALLED) and not difflib.__file__.startswith(_INSTALLED) and not assets.__file__.startswith(_INSTALLED)
+    theirs, own = (compile("a = 1\n" * 50, os.path.join(folder, "module.py"), "exec")
+                   for folder in (os.path.join(_INSTALLED[0], "some_package"), os.path.join(ROOT, "tests", "no-such-folder")))      # (not under src/ or scripts/: coverage.py would look for the file)
+    (installed,), _ = _steps(lambda: exec(theirs), 1000)
+    (ours,), _ = _steps(lambda: exec(own), 1000)
+    assert installed <= 1 + SLACK and abs(ours - installed - 50) <= SLACK, (installed, ours)
+    assert all(sys.monitoring.get_tool(i) != "the lines a call runs, counted" for i in range(6))
+
+
 def _not_timed(mod, without=()):
     """The calls of this module that run a pattern in a `def` or a `lambda` and are on no line the
     timed roads run, as (where, the line): the roads of every timed name, at a length that takes no
@@ -592,16 +666,23 @@ def test_tied_names_are_told_apart_at_once_however_many_and_however_long_they_ar
     # two letters by turns beside one cost up to 105 ms a pair at that length, for every file that
     # ranks the same, 3.6 s for 50 of them and 55 s for 1,000 (P2-1). How it slipped past: the test
     # bounded the length the finding named and timed one shape and three files. The class: work on
-    # a release's names that grows faster than their text. So what tells names apart is timed on the
+    # a release's names that grows faster than their text. So what tells names apart is measured on the
     # shapes that were dearest, on as many files as a release holds, and on names of any length.
-    import time
-
-    def timed(cands, why, picked, what):
-        start = time.perf_counter()
-        c = assets.best(cands, why, picked=picked)
-        took = time.perf_counter() - start
-        # 5 to 10 ms, measured; the finding's took 55 s
-        assert c.asset is not None and took < 0.25, f"telling {what} apart took {took:.2f} s"
+    #
+    # Measured by its steps, never by a clock (the walk thru's item 20). It was held to a quarter second, for 5
+    # to 10 ms of work: a guess at a machine's load, where the property is how the work grows. One pass over a
+    # name is at most three lines of Python for each of its characters (the loop that walks two names from
+    # their start, then from their end), and the rest is a set number a name: 0.53 to 3.39 lines a character,
+    # counted, the same for 100 names as for 1,000 and for names of 1,000 characters as of 32,000. The
+    # finding's road ran the names against each other again and again, thousands of lines a character.
+    def counted(cands, why, picked, what):
+        characters = sum(len(c[2].name) for c in cands)
+        try:
+            (steps,), c = _steps(lambda: assets.best(cands, why, picked=picked), 4 * characters)
+        except TooManySteps as e:
+            raise AssertionError(f"telling {what} apart: {e}, four for each of the names' {characters} characters") from None
+        assert c.asset is not None
+        return steps / characters
 
     for saved, theirs in TIED_SHAPES:
         picked = "Win-" + (saved * 255)[:247] + ".zip"
@@ -609,10 +690,16 @@ def test_tied_names_are_told_apart_at_once_however_many_and_however_long_they_ar
         cands, why = assets.offered(rel, "windows", "x86_64")
         assert len(picked) == 255 and {len(c[2].name) for c in cands} == {255}
         assert len(cands) == 1000 and len({c[0] for c in cands}) == 1, "the files rank the same, every one"
-        timed(cands, why, picked, f"1,000 names of 255 characters ({saved!r} beside {theirs!r})")
-    long = "x" * 8000
-    rel = A(f"Tool-1.0-win64-{long}-a.zip", f"Tool-1.0-win64-{long}-b.zip", f"Tool-1.0-win64-{long}-c.zip")
-    timed(*assets.offered(rel, "windows", "x86_64"), f"Tool-0.9-win64-{long}-b.zip", "three names of 8,000 characters")
+        each = counted(cands, why, picked, f"1,000 names of 255 characters ({saved!r} beside {theirs!r})")
+        # ...and a tenth of the files is a tenth of the work: the same for each character, whatever their number
+        fewer = counted(cands[:100], why, picked, f"100 names of 255 characters ({saved!r} beside {theirs!r})")
+        assert abs(each - fewer) < 0.01, (saved, theirs, each, fewer)             # (lines a character: a line or two in 25,000 is nothing)
+    by_length = {}
+    for length in (8000, 32000):
+        long = "x" * length
+        rel = A(f"Tool-1.0-win64-{long}-a.zip", f"Tool-1.0-win64-{long}-b.zip", f"Tool-1.0-win64-{long}-c.zip")
+        by_length[length] = counted(*assets.offered(rel, "windows", "x86_64"), f"Tool-0.9-win64-{long}-b.zip", f"three names of {length} characters")
+    assert abs(by_length[8000] - by_length[32000]) < 0.05, by_length          # four times the text is four times the work, no more
     # and the likeness still picks the file most like the saved one (R4.9.3)
     short = A("Tool-2.0-win64-legacy.zip", "Tool-2.0-win64.zip")
     assert assets.choose(short, "windows", "x86_64", picked="Tool-1.0-win64-legacy.zip").asset.name == "Tool-2.0-win64-legacy.zip"
@@ -1342,7 +1429,6 @@ def _kept_but_not_read(pattern):
 
 
 def test_a_filter_longer_than_256_characters_is_not_valid_by_any_road_and_is_never_given_to_re2(compiles, fresh, tmp_path):
-    import time
     from appkata_core import transfer
     assert assets.FILTER_LENGTH == 256
     why = "must be 256 characters or less"
@@ -1351,23 +1437,34 @@ def test_a_filter_longer_than_256_characters_is_not_valid_by_any_road_and_is_nev
     assert not _read_as_valid(longest + "x", tmp_path) and assets.filter_fault(longest + "x") == why and compiles == [longest]
     with pytest.raises(assets.FilterError, match=re.escape(why)):
         assets.name_filter(longest + "x")
-    # the finding's filters, all `\PL`: 128 KiB took 6.5 s and 1.4 GB to be called too large, and 1 MiB is past this test's memory
+    # the finding's filters, all `\PL`: 128 KiB took 6.5 s and 1.4 GB to be called too large, and 1 MiB is past this test's memory.
+    # What took the time and the memory was RE2's reading of the text, so what is held is that RE2 is given none
+    # of it (`compiles`), and that nothing else is done with it either: the check of a text of a megabyte runs
+    # no more lines of Python than the check of one a character too long, counted (the walk thru's item 20: this
+    # was "under a second", for 10 ms of work, a guess at a machine's load). 11 lines each, measured; the first
+    # check a process makes runs a line more, so the one compared with is made twice.
     del compiles[:]
-    start = time.perf_counter()
+    for _ in range(2):
+        (a_character_too_long,), fault = _steps(lambda: assets.filter_fault(longest + "x"), 1000)
+    assert fault == why and a_character_too_long < 50
     for size in (8, 32, 64, 128, 1024):
         heavy = (r"\PL" * (size * 342))[:size * 1024 - 1] + fresh
-        assert assets.filter_fault(heavy) == why and not _read_as_valid(heavy, tmp_path)
-    assert time.perf_counter() - start < 1 and compiles == []           # 10 ms, measured
+        (steps,), fault = _steps(lambda: assets.filter_fault(heavy), 1000)
+        assert steps <= a_character_too_long + SLACK and fault == why, (size, steps, a_character_too_long)
+        assert not _read_as_valid(heavy, tmp_path)
+    assert compiles == []
     # and nothing is kept of a text that long
     assert not [key for key in list(assets._asked.now) + list(assets._asked.before) if fresh in key[1] and len(key[1]) > assets.FILTER_LENGTH]
-    # an import's file: 20 Sources with a filter of 15 KB each stopped every other thread for 12.6 s
-    problems, kept = [], []
-    start = time.perf_counter()
-    for i in range(20):
-        heavy = (r"\PL" * 5000) + f"{fresh}{i}"
-        kept.append(transfer._valid_filters({"forge": "github", "asset_filters": {"linux-x86_64": heavy, "windows-x86_64": longest}},
-                                            f"https://github.com/o/r{i}", problems))
-    assert time.perf_counter() - start < 1 and compiles == []
+    # an import's file: 20 Sources with a filter of 15 KB each stopped every other thread for 12.6 s, in RE2's
+    # reading of each. None is given to it, and each Source's check runs no more lines of Python than the check
+    # of a filter a character too long does (the first two, of which the second is the one compared with)
+    problems, kept, taken = [], [], []
+    for i, heavy in enumerate([longest + "x"] * 2 + [(r"\PL" * 5000) + f"{fresh}{i}" for i in range(20)], -2):
+        (steps,), settings = _steps(lambda: transfer._valid_filters(
+            {"forge": "github", "asset_filters": {"linux-x86_64": heavy, "windows-x86_64": longest}}, f"https://github.com/o/r{i}", problems if i >= 0 else []), 5000)
+        taken.append(steps)
+        kept += [settings] if i >= 0 else []
+    assert max(taken[2:]) <= taken[1] + SLACK and taken[1] < 200 and compiles == [], taken
     assert kept == [{"forge": "github", "asset_filters": {"windows-x86_64": longest}}] * 20
     assert problems == [f"https://github.com/o/r{i}: the download filter (linux-x86_64) “" + r"\PL" * 26 + r"\P" + f"…” isn't valid RE2 syntax ({why}); it's left out"
                         for i in range(20)]
@@ -1562,7 +1659,6 @@ def test_a_catalog_build_compiles_each_filter_once_whatever_the_cache_keeps_and_
 
 
 def test_a_filter_re2_runs_in_its_slow_way_costs_a_trusts_apps_once_and_not_at_every_build(asked, fresh, tmp_path):
-    import time
     from appkata_core import catalog
     compiled, searched = asked
     # the finding's filter, valid and 18 characters, for every app of a Trust's table; it finds no
@@ -1574,24 +1670,23 @@ def test_a_filter_re2_runs_in_its_slow_way_costs_a_trusts_apps_once_and_not_at_e
                                                     "1.x86_64.rpm", "amd64.deb", "arm64.deb", "linux-riscv64.tar.gz", "src.tar.gz"))
     db, names, release = _catalog(tmp_path, [slow] * 150, files)
     del compiled[:], searched[:]
-    start = time.perf_counter()
     first = catalog.build(db, "linux", "x86_64")
-    took_first = time.perf_counter() - start
     assert _chosen(first) == [n[0] for n in names]
     assert compiled == [] and len(searched) == 150 * 14 and len(set(searched)) == 150 * 14
+    # The next build, and the one after it, ask RE2 nothing. The slow way's cost is RE2's own, paid at each
+    # search (0.14 ms a name for this filter, where a plain one takes a hundredth of that), so a build that
+    # searches nothing pays none of it. Measured: 0.30 s the first build, then 0.02 s, as with a plain filter; it
+    # was 0.30 s at every build. It is counted here and never timed: this compared the second build's time with a
+    # plain filter's second, 0.02 s each, and one stall in a window that short failed it on a busy runner (0.19 s
+    # against 0.03 s, in #1057's CI run on a41345f, whose changes reach no part of a build).
     del searched[:]
-    start = time.perf_counter()
-    again = catalog.build(db, "linux", "x86_64")
-    took_again = time.perf_counter() - start
-    assert again == first and searched == []
-    plain = fresh + r"-linux-x86_64\.AppImage$"
-    db2, names2, _ = _catalog(tmp_path / "plain", [plain] * 150, files)
-    catalog.build(db2, "linux", "x86_64")
-    start = time.perf_counter()
-    catalog.build(db2, "linux", "x86_64")
-    took_plain = time.perf_counter() - start
-    # measured: 0.30 s the first build, then 0.02 s, as with a plain filter; it was 0.30 s at every build
-    assert took_again < took_plain * 3 + 0.05, (took_first, took_again, took_plain)
+    for _ in range(2):
+        assert catalog.build(db, "linux", "x86_64") == first
+    assert (compiled, searched) == ([], [])
+    # a release that came in is asked about, in the slow way too, and nothing else is
+    new = release(db, 7, "1.1")
+    assert _chosen(catalog.build(db, "linux", "x86_64"))[7] == new[0]
+    assert compiled == [] and searched == [(slow, n) for n in new]
     with open(os.path.join(ROOT, "docs", "requirements", "R2-apps-and-sources.md"), encoding="utf-8") as f:
         said = " ".join(f.read().split()).split("R2.6.4.")[1].split("R2.6.5.")[0]
     assert "is still the filter's to set" in said and "keeps what a filter answered for a name" in said
@@ -1829,9 +1924,11 @@ def _patterns_not_the_codes_own(path):
 
 
 def test_no_pattern_from_outside_runs_on_pythons_re():
+    # the code as written (tests/written.py): in a mutation run the copy's module is mutmut's, every change at
+    # once, where a call of `re` with its pattern replaced is no longer one of the code's own
     found = {}
-    for path in sorted(glob.glob(os.path.join(ROOT, "src", "**", "*.py"), recursive=True)):
-        rel = os.path.relpath(path, ROOT).replace(os.sep, "/")
+    for path in sorted(glob.glob(os.path.join(written.root(), "src", "**", "*.py"), recursive=True)):
+        rel = os.path.relpath(path, written.root()).replace(os.sep, "/")
         for pattern, line in _patterns_not_the_codes_own(path):
             found.setdefault((rel, pattern), []).append(line)
     new = {k: v for k, v in found.items() if k not in ITS_OWN}

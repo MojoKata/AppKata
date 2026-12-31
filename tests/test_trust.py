@@ -15,7 +15,8 @@ import pytest
 
 import devtools
 import reqdocs
-from appkata_core import gitsig, sshsig, sync
+import written
+from appkata_core import gitsig, sshsig, sync, wording
 from appkata_core.db import DB
 from appkata_core.http import Http, NotFound, RateLimited, SourceError, Unreachable
 
@@ -29,6 +30,14 @@ def write(repo, text, path="AppKata.md"):
     with open(full, "w") as f:
         f.write(text)
     subprocess.run(["git", "-C", repo, "add", "-A"], check=True)
+
+
+def staged(repo, text, path):
+    """A file put into the next commit without being written to the folder: one whose name no folder may hold (a
+    line break or 500 characters, on Windows), which git holds all the same. (`write` after it, before the
+    commit, would take it out again: its `add -A` stages what the folder has.)"""
+    blob = subprocess.run(["git", "-C", repo, "hash-object", "-w", "--stdin"], input=text.encode(), capture_output=True, check=True).stdout.decode().strip()
+    subprocess.run(["git", "-C", repo, "-c", "core.protectNTFS=false", "update-index", "--add", "--cacheinfo", "100644", blob, path], check=True)
 
 
 class Repo(str):
@@ -4020,17 +4029,32 @@ def test_a_key_file_is_read_whatever_characters_its_name_holds(env, gnupg, name)
 
 @pytest.mark.parametrize("folder", ["r\u00e9zensionen", pytest.param('the "best"', marks=no_such_name_on_windows), "\u65e5\u672c"],
                          ids=["an accent", "a quote", "another script"])
-def test_a_trusts_file_is_found_in_a_folder_whatever_characters_its_name_holds(env, folder):
+def test_a_file_in_a_folder_of_another_name_is_no_trusts_file_whatever_characters_the_name_holds(env, folder):
+    from appkata_core import transfer
     repo, db, root = env
     write(repo, TABLE + row("Xz", 5), folder + "/AppKata.md")
     first = devtools.commit(repo, "first", ssh_seed=A)
-    assert gitsig.find_file(repo, first, folder + "/AppKata.md") == folder + "/AppKata.md"
-    import urllib.parse
-    p = sync.preview_trust(Http(), f"{repo.url}/blob/main/{urllib.parse.quote(folder)}/AppKata.md")       # as a browser gives it
-    assert not p.error and p.path == folder + "/AppKata.md", p.error
-    tid = sync.add_trust(db, p, root)
-    write(repo, TABLE + row("Xz", 2), folder + "/AppKata.md")
+    # the folder's file is listed as it is named, and isn't the one looked for: the root's, then docs/'s (R7.6.2)
+    assert folder + "/AppKata.md" in gitsig.git(repo, "ls-tree", "-r", "-z", "--name-only", first).split("\0")
+    with pytest.raises(gitsig.GitError, match="no AppKata.md in the repository root or docs/ folder"):
+        gitsig.find_file(repo, first)
+    # ...nor where an import's entry names it: an address names no file (R7.6.1), and an entry's `path` is read by
+    # nothing. It was the Trust's file, one Add trust of the same address never gave (#1057's review, P1-4)
+    mine = [{"kind": "ssh", "fingerprint": SshKeys().fingerprint(0), "key": SshKeys().key(0)}]
+    entry = {"url": repo.url, "path": folder + "/AppKata.md", "name": "Reviews", "authorities": mine}
+    out = transfer.apply(db, Http(), {"trusts": [entry]}, root)
+    assert out["trusts"] == 0 and out["problems"] == ["Reviews: no AppKata.md in the repository root or docs/ folder"], out
+    assert sync.preview_trust(Http(), repo.url).error == "no AppKata.md in the repository root or docs/ folder"
+    # with one in docs/, that is the file, for the import as for Add trust, and at each sync after it
+    write(repo, TABLE + row("Xz", 3), "docs/AppKata.md")
     devtools.commit(repo, "second", ssh_seed=A)
+    out = transfer.apply(db, Http(), {"trusts": [entry]}, root)
+    assert out["trusts"] == 1 and not out["problems"], out
+    t = db.one("SELECT id, path FROM trusts")
+    assert t["path"] == "docs/AppKata.md" == sync.preview_trust(Http(), repo.url).path and rows(db, t["id"])["Xz"]["trust"] == 3
+    tid = t["id"]
+    write(repo, TABLE + row("Xz", 2), "docs/AppKata.md")
+    devtools.commit(repo, "third", ssh_seed=A)
     t = synced(env, tid)
     assert t["problem"] == "" and rows(db, tid)["Xz"]["trust"] == 2
 
@@ -4819,6 +4843,41 @@ def test_a_gpg_that_does_not_answer_ends_that_trusts_sync_and_the_next_trust_is_
     assert two["problem"] == "" and rows(db, tids[1])["Xz"]["trust"] == 4
 
 
+# ---------------------------------------------------------------- the tests' own addresses
+# A Trust's address ends in `.git` (R7.6.1), and a test's repository is a work tree in a folder of any name, so each
+# of the tests' two servers gives a folder the address with the ending and reads it back. The server that runs where
+# there is no openssl (the Windows tier) is run by no other tier, so both are held here, on every one that has both.
+# (The one that needs openssl is a row only where there is one: a row that skipped would be a skip no list names.)
+SERVERS = ["GitRedirect"] + (["GitServer"] if shutil.which("openssl") and os.name != "nt" else [])
+
+
+@pytest.mark.parametrize("server", SERVERS)
+def test_each_of_the_tests_servers_serves_a_folder_at_an_address_that_ends_in_git(tmp_path, monkeypatch, server):
+    at = tmp_path / "at"
+    at.mkdir()
+    served = getattr(devtools, server)(str(tmp_path), str(at))
+    try:
+        for name, value in served.env.items():
+            monkeypatch.setenv(name, value)
+        tips = {}
+        for folder in ("reviews", "more/my reviews", "bare.git"):
+            repo = str(tmp_path / folder)
+            os.makedirs(repo)
+            subprocess.run(["git", "init", "-q", "-b", "main", repo], check=True)
+            write(repo, TABLE + row(folder, 5))
+            tips[folder] = devtools.commit(repo, "first", ssh_seed=A)
+        for n, (folder, tip) in enumerate(tips.items()):
+            url = served.url(str(tmp_path / folder))
+            assert url.endswith(".git") and not url.endswith(".git.git") and gitsig.locate(url).clone_url == url
+            dest = str(tmp_path / "clones" / str(n))
+            assert gitsig.fetch(gitsig.locate(url), dest) == tip                                    # the first clone
+            write(str(tmp_path / folder), TABLE + row(folder, 4))
+            second = devtools.commit(str(tmp_path / folder), "second", ssh_seed=A)
+            assert gitsig.fetch(gitsig.locate(url), dest) == second                                 # and each fetch after it
+    finally:
+        served.close()
+
+
 # ---------------------------------------------------------------- a Trust's address (CR1 #228)
 OPTIONS = ["--upload-pack=touch {marker};:", "-c", "-ucore.sshCommand=touch {marker}", " --template={marker}",
            "ext::sh -c 'touch {marker}'", "ext::touch%20{marker}", "fd::3", "ssh://-oProxyCommand=touch%20{marker}/x",
@@ -4837,23 +4896,65 @@ OPTIONS = ["--upload-pack=touch {marker};:", "-c", "-ucore.sshCommand=touch {mar
            "ssh://example.org/jo/x%0Ay", "ssh://example.org/jo/x%00y", "ssh://example.org/jo/x%7f"]
 
 
-def refusal(url):
-    """What an address that is refused is told (R7.6.1): what an SSH address is held to when it has the shape of
-    one, an `ssh://` URL or `user@host:`, what an https address is held to when it starts `https://`, and else
-    which addresses a Trust can have."""
+def faults_of(url):
+    """The faults an address is refused with (R7.6.1), each by its code: `locate` raises an AddressError that holds
+    them, and its own text is the message that stands apart from the field. Tests tell faults apart by their
+    codes, and take the words a place shows from the code's (`address_words`), so the words can change
+    with no test changing."""
+    with pytest.raises(gitsig.AddressError) as e:
+        gitsig.locate(url)
+    found = e.value.faults
+    assert found and found == gitsig.address_faults(url.strip() if isinstance(url, str) else "") and set(found) <= set(address_words()), found
+    assert str(e.value) == apart(found) and len(set(found)) == len(found)
+    return found
+
+
+def address_words():
+    """Each fault's words after its label, by its code, as R7.6.1 lists them. They are the one table's
+    (`wording.TABLE`, which `gitsig` and every place that tells a fault make their text from): a fault's text there
+    starts with the label it is given, and what follows is the fault's own."""
+    words = {}
+    for code in wording.codes("address-"):
+        line = wording.say(code, label="\0")
+        assert line.startswith("\0 ") and "\0" not in line[1:], code
+        words[code] = line[2:]
+    return words
+
+
+def under_the_field(faults):
+    """Add trust's message for an address with these faults: each a line, after the field's own word."""
+    return "\n".join(f"Address {address_words()[fault]}" for fault in faults)
+
+
+def apart(faults):
+    """...and where it stands apart from the field (a Trust's problem): each a line, after the label that says whose."""
+    return "\n".join(f"Trust address {address_words()[fault]}" for fault in faults)
+
+
+def in_an_import(faults):
+    """...and in an import's problem, which is one line."""
+    return "; ".join(f"Trust address {address_words()[fault]}" for fault in faults)
+
+
+def read_as_an_address(url):
+    """Whether `url` has the start of one of the three forms, told here apart from the code: a scheme in whatever
+    letters, or a user before an "@" with no "/", ":" or "\\" in it."""
     u = url.strip() if isinstance(url, str) else ""
-    if u.lower().startswith("https://"):            # (in whatever letters the scheme is written: its message says which it takes)
-        return gitsig.NOT_AN_HTTPS_ADDRESS
-    return gitsig.NOT_AN_SSH_ADDRESS if u.lower().startswith("ssh://") or re.match(r"[^\s@/:]+@[^\s/]*:", u) else gitsig.NOT_AN_ADDRESS
+    return u.lower().startswith(("https://", "ssh://")) or bool(re.match(r"[^@/:\\]+@", u))
 
 
 @pytest.mark.parametrize("url", OPTIONS)
 def test_an_address_git_would_read_as_something_else_is_refused(url, tmp_path):
     # R7.6.1: a Trust is a git repository URL. An option, a helper to run and a transport AppKata doesn't use aren't
     url = url.format(marker=tmp_path / "marker") if url else url
-    with pytest.raises(gitsig.GitError) as e:
-        gitsig.locate(url)
-    assert str(e.value) == refusal(url)
+    found = faults_of(url)
+    # (refused as it is read, whatever it ends in: none of them is given to git with `.git` after it either)
+    for u in (url or "", (url or "").strip() + ".git"):
+        assert not gitsig.https_target(u) and not gitsig.ssh_target(u), u
+    if not (url or "").strip():
+        assert found == [gitsig.REQUIRED]
+    else:
+        assert (found[0] == gitsig.A_FORM) == (not read_as_an_address(url)), found
 
 
 # CR1 #925 (#881's pass 5, D5-3): an SSH address that the strict reading refuses was told "it is an https or ssh URL
@@ -4861,36 +4962,36 @@ def test_an_address_git_would_read_as_something_else_is_refused(url, tmp_path):
 # ssh:// URL", also when it was an ssh:// URL, or a short form with its user: advice nobody could follow, and no
 # word of what was refused. How it slipped past: B4-2's fix added refusals and every test of a refusal asserted the
 # one message there was. The class is "a refusal that says what another refusal is about", so each refused
-# address is now held to the message for its shape (`refusal`), and the ones the finding names are here.
-@pytest.mark.parametrize("url", ["ssh://jo+x@example.org/jo/r.git", "ssh://example.org:99999/jo/r.git", "git@example.org:jo/x@[a]/r.git",
-                                 "jo+x@example.org:jo/r.git", "git@example.org:-x", "ssh://example.org", "git@[example.org]:jo/r.git"])
-def test_an_ssh_address_that_is_refused_is_told_what_an_ssh_address_is_held_to(url, env):
+# address is now held to the faults it has and no other, and the ones the finding names are here.
+@pytest.mark.parametrize("url, faults", [
+    ("ssh://jo+x@example.org/jo/r.git", ["A_USER"]), ("ssh://example.org:99999/jo/r.git", ["A_PORT"]),
+    ("git@example.org:jo/x@[a]/r.git", ["NO_HOST_IN_BRACKETS_AFTER_ITS_HOST"]), ("jo+x@example.org:jo/r.git", ["A_USER"]),
+    ("git@example.org:-x.git", ["A_SHORT_PATHS_START"]), ("git@example.org:a://b.git", ["NO_SCHEME_IN_A_SHORT_PATH"]),
+    ("ssh://example.org", ["A_PATH", "A_ROOT"]), ("git@[example.org]:jo/r.git", ["AN_SSH_HOST"]), ("git@example.org", ["A_SHORT_PATH", "A_ROOT"]),
+    ("git@example.org/jo/r.git", ["A_SHORT_PATH"]), ("ssh://münchen.example/jo/r.git", ["AN_SSH_HOST"])])
+def test_an_ssh_address_that_is_refused_is_told_each_fault_it_has_at_each_place_an_address_comes_from(url, faults, env):
     from appkata_core import transfer
     repo, db, root = env
-    said = gitsig.NOT_AN_SSH_ADDRESS
-    assert said != gitsig.NOT_AN_ADDRESS and "add the user" not in said and "it is an https" not in said
-    for part in ('letters, digits, ".", "-" and "_"', "IPv6 address in brackets", "a number up to 65535", 'holds "@["', 'starts with "-"', '"://"'):
-        assert part in said, part
-    with pytest.raises(gitsig.GitError) as e:
-        gitsig.locate(url)
-    assert str(e.value) == said == refusal(url)
-    assert sync.preview_trust(Http(), url).error == said[:1].upper() + said[1:] + "."          # the Add trust dialog
+    said = [getattr(gitsig, name) for name in faults]
+    assert faults_of(url) == said
+    p = sync.preview_trust(Http(), url)
+    assert p.faults == said and p.error == under_the_field(said)                               # the Add trust dialog
     out = transfer.apply(db, Http(), {"sources": [], "trusts": [{"url": url, "name": "Reviews", "authorities": []}]}, root)
-    assert out["problems"] == ["Reviews: " + said]                                             # an import's problem
+    assert out["problems"] == ["Reviews: " + in_an_import(said)]                                   # an import's problem
     tid = db.x("INSERT INTO trusts(url, name, path, enabled, verified_commit, added_at) VALUES(?,?,?,?,?,?)", (url, "r", "AppKata.md", 1, "", "")).lastrowid
     sync.sync_trust(db, Http(), tid, root)
-    assert db.one("SELECT problem_detail FROM trusts WHERE id=?", (tid,))["problem_detail"] == said        # a Trust's row
-    # an address of no such shape is told which addresses a Trust can have, as before
-    assert refusal("example.org:jo/r.git") == refusal("@example.org:jo/r.git") == refusal("http://example.org/r") == gitsig.NOT_AN_ADDRESS
-    r = " ".join(reqdocs.item("R7.6.1").split())
-    assert "for an address in the form of an SSH one, what an SSH address is held to" in r
+    assert db.one("SELECT problem_detail FROM trusts WHERE id=?", (tid,))["problem_detail"] == apart(said)        # a Trust's row
+    # an address of no such shape is told which starts an address has, and what holds of any address
+    for other in ("example.org:jo/r.git", "@example.org:jo/r.git", "http://example.org/r.git"):
+        assert faults_of(other) == [gitsig.A_FORM]
+    assert faults_of("http://example.org/r") == [gitsig.A_FORM, gitsig.A_ROOT]
 
 
 # The short form with a host that is an IPv6 address, in brackets as git wants it (#881's review, C3-1): R7.6.1 takes
 # the short form with its user, and this one was refused with "add the user". What git makes of each is below.
-IPV6_SHORT = {"git@[::1]:jo/reviews.git": ("git@::1", "jo/reviews.git"), "jo@[2001:db8::1]:reviews": ("jo@2001:db8::1", "reviews"),
+IPV6_SHORT = {"git@[::1]:jo/reviews.git": ("git@::1", "jo/reviews.git"), "jo@[2001:db8::1]:reviews.git": ("jo@2001:db8::1", "reviews.git"),
               "git@[::ffff:192.0.2.1]:r.git": ("git@::ffff:192.0.2.1", "r.git"), "git@[::1]:/srv/git/reviews.git": ("git@::1", "/srv/git/reviews.git"),
-              "git@[2001:DB8:0:0:0:0:0:1]:~/reviews": ("git@2001:DB8:0:0:0:0:0:1", "~/reviews")}
+              "git@[2001:DB8:0:0:0:0:0:1]:~/reviews.git": ("git@2001:DB8:0:0:0:0:0:1", "~/reviews.git")}
 
 
 def whole(path, text, mode=0o644):
@@ -4901,32 +5002,77 @@ def whole(path, text, mode=0o644):
     os.replace(part, path)
 
 
-def given_to_ssh(url, folder):
-    """What git starts ssh with for the address `url`, None when it starts none: `git ls-remote` with a stand-in for
-    ssh that writes down what it was started with and connects to nothing. git reads the text itself (connect.c),
-    before anything of the platform's is asked. The stand-in is a shell script where there is a shell, as it is
-    started once an address and a Python one cost a tenth of a second each (#881's review, D5-2), and each call
-    writes to a file of its own, so calls can run side by side."""
+_one_writer = threading.Lock()
+
+
+def ssh_stand_in(folder):
+    """The command of a stand-in for ssh in `folder`, which writes down what it was started with (in the file
+    `SEEN` names) and connects to nothing; the stand-in is made if the folder has none. A shell script where
+    there is a shell, as it is started once an address and a Python one cost a tenth of a second each (#881's
+    review, D5-2).
+
+    It is written once, by one caller, whatever calls start together. Each call of given_to_ssh wrote it where it
+    found none, and the test that asks git four addresses at a time had four threads find none and write it, each
+    over the others'. On Windows a file can't be replaced while a program has it open, and git had started the
+    first one's Python on it by then: "PermissionError: [WinError 5] Access is denied: 'ssh.py.3972' -> 'ssh.py'",
+    now and then (#1057's Windows VM run on d815afc). How it slipped past: POSIX replaces a file a program has
+    open, so the race showed nowhere else, and on Windows only when the threads met. The class is a file every
+    caller makes for itself where they share it."""
     import sys
-    import uuid
-    seen = folder / f"seen-{uuid.uuid4().hex}"
-    if os.name == "nt":
-        stand_in = folder / "ssh.py"
-        if not stand_in.exists():
-            whole(stand_in, "import os, sys\nopen(os.environ['SEEN'], 'w').write('\\0'.join(sys.argv[1:]))\nsys.exit(1)\n")
-        command = f'"{sys.executable}" "{stand_in}"'.replace("\\", "/")
-    else:
+    with _one_writer:
+        if os.name == "nt":
+            stand_in = folder / "ssh.py"
+            if not stand_in.exists():
+                # (written as UTF-8, and read so below: in Windows' own code page a user or a host of another script
+                # couldn't be written at all, the file stayed empty, and the tests of such addresses failed there on
+                # an answer of no words: #1042's Windows VM run, item 5; CR1 #1058)
+                whole(stand_in, "import os, sys\nopen(os.environ['SEEN'], 'w', encoding='utf-8').write('\\0'.join(sys.argv[1:]))\nsys.exit(1)\n")
+            return f'"{sys.executable}" "{stand_in}"'.replace("\\", "/")
         stand_in = folder / "ssh.sh"
         if not stand_in.exists():
             whole(stand_in, '#!/bin/sh\nfor a in "$@"; do printf \'%s\\0\' "$a"; done > "$SEEN"\nexit 1\n', 0o755)
-        command = f'"{stand_in}"'
+        return f'"{stand_in}"'
+
+
+def given_to_ssh(url, folder):
+    """What git starts ssh with for the address `url`, None when it starts none: `git ls-remote` with a stand-in for
+    ssh that writes down what it was started with and connects to nothing (ssh_stand_in). git reads the text itself
+    (connect.c), before anything of the platform's is asked. Each call writes to a file of its own, so calls can
+    run side by side."""
+    import uuid
+    seen = folder / f"seen-{uuid.uuid4().hex}"
+    command = ssh_stand_in(folder)
     env = {**os.environ, "GIT_SSH_COMMAND": command, "GIT_SSH_VARIANT": "ssh", "GIT_TERMINAL_PROMPT": "0", "SEEN": str(seen)}
     subprocess.run(["git", "ls-remote", "--", url], env=env, capture_output=True, timeout=60)
     if not seen.exists():
         return None
-    text = seen.read_text()
+    text = seen.read_text(encoding="utf-8")
     seen.unlink()
     return text.rstrip("\0").split("\0") if os.name != "nt" else text.split("\0")
+
+
+def test_the_stand_in_for_ssh_is_written_once_whatever_calls_start_together(tmp_path, monkeypatch):
+    import sys
+    from concurrent.futures import ThreadPoolExecutor
+    wrote, real, together = [], whole, threading.Barrier(4)
+
+    def watched(path, text, mode=0o644):
+        wrote.append(path.name)
+        # Every caller that got as far as writing waits here for the others. Where each writes for itself all four
+        # arrive, and go on to write over one another. Where one writes, it waits alone: a wait for what must
+        # not come, which is the one place a test waits out a length of time.
+        with contextlib.suppress(threading.BrokenBarrierError):
+            together.wait(1)
+        real(path, text, mode)
+    monkeypatch.setattr(sys.modules[__name__], "whole", watched)
+    with ThreadPoolExecutor(4) as pool:
+        commands = list(pool.map(lambda _: ssh_stand_in(tmp_path), range(4)))
+    name = "ssh.py" if os.name == "nt" else "ssh.sh"
+    assert wrote == [name] and len(set(commands)) == 1 and str(tmp_path / name).replace("\\", "/") in commands[0]
+    assert sorted(os.listdir(tmp_path)) == [name]                 # and no part of another's left beside it
+    # a call after it finds the one that is there, and git is started with it
+    assert given_to_ssh("git@example.org:jo/reviews.git", tmp_path)[-2:] == ["git@example.org", "git-upload-pack 'jo/reviews.git'"]
+    assert wrote == [name]
 
 
 @pytest.mark.parametrize("url", list(IPV6_SHORT) + ["git@example.org:jo/reviews.git", "git@c:jo/reviews.git"])
@@ -4946,7 +5092,7 @@ def test_git_reads_the_short_form_with_a_user_as_an_ssh_address(url, tmp_path):
 # folder is refused. How it slipped past: the test of git's reading asks `git ls-remote`, which has no such lookup.
 # The class is B4-2's, an address git reads otherwise than AppKata; here git is asked as `fetch` asks it.
 @pytest.mark.skipif(os.name == "nt", reason="a folder's name can't hold ':' on Windows")
-@pytest.mark.parametrize("url, folder", [("git@example.org:jo", "git@example.org:jo"), ("ssh://example.org/jo", "ssh:/example.org/jo")])
+@pytest.mark.parametrize("url, folder", [("git@example.org:jo.git", "git@example.org:jo.git"), ("ssh://example.org/jo.git", "ssh:/example.org/jo.git")])
 def test_the_first_clone_reads_an_ssh_address_as_an_address_whatever_folder_is_where_appkata_runs(tmp_path, monkeypatch, url, folder):
     here = tmp_path / "here"
     local = here / folder
@@ -4963,7 +5109,7 @@ def test_the_first_clone_reads_an_ssh_address_as_an_address_whatever_folder_is_w
     with pytest.raises(gitsig.GitError):                # the stand-in for ssh connects to nothing
         gitsig.fetch(gitsig.locate(url), dest)
     assert not os.path.exists(dest)                     # it was a clone of the folder, with the folder's path as its origin
-    assert seen.read_text().rstrip("\0").split("\0")[-2:] == ["git@example.org" if "@" in url else "example.org", "git-upload-pack 'jo'" if "@" in url else "git-upload-pack '/jo'"]
+    assert seen.read_text(encoding="utf-8").rstrip("\0").split("\0")[-2:] == ["git@example.org" if "@" in url else "example.org", "git-upload-pack 'jo.git'" if "@" in url else "git-upload-pack '/jo.git'"]
     assert os.getcwd() == str(here) and not os.path.exists(dest + ".tmp")
 
 
@@ -4977,12 +5123,14 @@ SSH_USERS = ["", "git@", "jo.b-c@"]
 SSH_HOSTS = ["example.org", "reviews", "[::1]", "[2001:db8::1]", "[evil.example]"]
 SSH_AFTER_HOST = ["", ":2222", ":022", ":000022", ":0000000022", ":65535", ":65536", ":99999", ":+22", ":0x16", ":", "?@evil.example", "#@evil.example", "\\@evil.example", "@evil.example",
                   "%40evil.example", ":22@evil.example", "%2F@evil.example", "%3A2222", "@[evil.example]", "@[evil.example:2222]", LONG_22, LONG_NO_PORT]
-SSH_PATHS = ["jo/reviews.git", "~jo/reviews", "a@b/x.git", "x@evil.example:y", "x[evil.example]/y", "my%20reviews", "x%2540%255Bevil.example%255D/y",
+# (each path a repository's root, which ends in `.git`: R7.6.1)
+SSH_PATHS = [path if path.endswith(".git") else path + ".git" for path in [
+             "jo/reviews.git", "~jo/reviews", "a@b/x.git", "x@evil.example:y", "x[evil.example]/y", "my%20reviews", "x%2540%255Bevil.example%255D/y",
              "x@[evil.example]/y", "x@[evil.example]:y", "x@[evil.example:2222]/y", "x/@[::1]:y", "x%40%5Bevil.example%5D/y",
              "x%40[evil.example:2222]/y", "x@%5bevil.example%5d:y",
              # what makes git start no ssh at all for a short form (CR1 #927): a path it takes for an option, and "://"
              # anywhere, before which it looks for a protocol's name
-             "-x", "-oProxyCommand=x/y", "a://b", "jo/x://y"]
+             "-x", "-oProxyCommand=x/y", "a://b", "jo/x://y"]]
 
 
 def test_git_starts_ssh_for_the_user_host_and_port_an_address_is_read_as(tmp_path):
@@ -5001,8 +5149,10 @@ def test_git_starts_ssh_for_the_user_host_and_port_an_address_is_read_as(tmp_pat
             continue
         port = after[1:] if form.startswith("ssh") and after[1:].isdigit() else ""
         taken.append((url, (user[:-1], host.strip("[]"), port)))         # as its reader has it: what it starts with
-    # git is asked about each, four at a time (D5-2: one at a time, under CI's coverage, took 104 s)
+    # git is asked about each, four at a time (D5-2: one at a time, under CI's coverage, took 104 s); the stand-in
+    # for ssh that the four share is made first, before any of them starts
     from concurrent.futures import ThreadPoolExecutor
+    ssh_stand_in(tmp_path)
     with ThreadPoolExecutor(4) as pool:
         asked = list(pool.map(lambda url: given_to_ssh(url, tmp_path), [url for url, _ in taken]))
     for (url, read), args in zip(taken, asked):
@@ -5013,9 +5163,9 @@ def test_git_starts_ssh_for_the_user_host_and_port_an_address_is_read_as(tmp_pat
     for url, read in taken:
         assert gitsig.ssh_target(url) == read, url
     # and the ones that are taken: each user, each kind of host, a port, an "@" in the path that starts no bracket
-    for url in ("ssh://example.org/jo/reviews.git", "ssh://git@example.org:2222/~jo/reviews", "ssh://jo.b-c@[2001:db8::1]:022/a@b/x.git",
-                "ssh://[::1]/my%20reviews", "git@reviews:x@evil.example:y", "jo.b-c@[::1]:x[evil.example]/y", "git@example.org:2222:a@b/x.git",
-                "ssh://git@example.org/x%2540%255Bevil.example%255D/y"):
+    for url in ("ssh://example.org/jo/reviews.git", "ssh://git@example.org:2222/~jo/reviews.git", "ssh://jo.b-c@[2001:db8::1]:022/a@b/x.git",
+                "ssh://[::1]/my%20reviews.git", "git@reviews:x@evil.example:y.git", "jo.b-c@[::1]:x[evil.example]/y.git", "git@example.org:2222:a@b/x.git",
+                "ssh://git@example.org/x%2540%255Bevil.example%255D/y.git"):
         assert url in dict(taken), url
     # a port is a number up to 65535 however many digits write it (CR1 #928): git reads it as a number, and so does ssh
     for url, port in (("ssh://example.org:000022/jo/reviews.git", "000022"), ("ssh://git@[::1]:0000000022/jo/reviews.git", "0000000022"),
@@ -5024,8 +5174,8 @@ def test_git_starts_ssh_for_the_user_host_and_port_an_address_is_read_as(tmp_pat
     assert not any(LONG_NO_PORT in url for url, _ in taken if url.startswith("ssh://"))
     assert not any(":65536" in url or ":99999" in url for url, _ in taken if url.startswith("ssh://"))
     # (a URL's path may start with "-" or hold "://": git starts ssh for it; the short form's may not)
-    assert "ssh://example.org/-x" in dict(taken) and "ssh://example.org/a://b" in dict(taken)
-    assert not any(url in dict(taken) for url in ("git@example.org:-x", "git@example.org:a://b", "git@example.org:jo/x://y"))
+    assert "ssh://example.org/-x.git" in dict(taken) and "ssh://example.org/a://b.git" in dict(taken)
+    assert not any(url in dict(taken) for url in ("git@example.org:-x.git", "git@example.org:a://b.git", "git@example.org:jo/x://y.git"))
     assert len(taken) > 150 and all("evil.example" not in read[1] for _, read in taken), len(taken)
     assert gitsig.ssh_target("https://example.org/jo/reviews.git") is None
     r = " ".join(reqdocs.item("R7.6.1").split())
@@ -5054,7 +5204,7 @@ HTTPS_HOSTS = ["example.org", "127.0.0.1", "exa_mple.org", "[2001:db8::1]", "[ev
 HTTPS_AFTER_HOST = ["", ":8443", ":000443", ":65535", ":65536", ":+443", ":", "?@evil.example", "#@evil.example", "\\@evil.example", "@evil.example",
                     "%40evil.example", ":443@evil.example", "%2F@evil.example", "%2eevil.example", "%5c@evil.example", "%23@evil.example",
                     "\\.evil.example", "%3A8443", LONG_22, LONG_NO_PORT]
-HTTPS_PATHS = ["/jo/x@evil.example/y@evil.example", "/jo/x@evil.example/y?b#c@evil.example", ""]
+HTTPS_PATHS = ["/jo/x@evil.example/y@evil.example.git", "/jo/x@evil.example/y?b#c@evil.example.git", "/r.git", ""]
 
 
 def asked_to_connect(url):
@@ -5101,9 +5251,10 @@ def test_git_connects_to_the_host_and_port_an_https_address_is_read_as(tmp_path)
     for rest in made:
         try:
             assert gitsig.locate("https://" + rest).clone_url == "https://" + rest
-        except gitsig.GitError as e:
-            # (a path with `?` or `#` is refused for itself, whatever stands before it: #1042's review, P1-C151)
-            assert gitsig.https_target("https://" + rest) is None or "?b#c" in rest and str(e) == gitsig.PATH_NOT_PLAIN, rest
+        except gitsig.AddressError as e:
+            # (what follows the host is refused for itself, whatever stands before it: a `?` and a `#`, #1042's review
+            # P1-C151, and no path at all)
+            assert gitsig.https_target("https://" + rest) is None or set(e.faults) <= {gitsig.NO_QUERY, gitsig.NO_FRAGMENT, gitsig.A_PATH, gitsig.A_ROOT}, rest
             continue
         taken.append("https://" + rest)
     from concurrent.futures import ThreadPoolExecutor
@@ -5118,13 +5269,14 @@ def test_git_connects_to_the_host_and_port_an_https_address_is_read_as(tmp_path)
             wrong.append((url, connect))
     assert not wrong, wrong[:20]
     # and the ones that are taken: each user that is one, each kind of host, a port, an "@" after the first "/"
-    for url in ("https://example.org", "https://git@example.org:8443/jo/x@evil.example/y@evil.example", "https://jo.b-c@[2001:db8::1]:000443",
-                "https://127.0.0.1:65535/jo/x@evil.example/y@evil.example", "https://exa_mple.org", "https://example.org@127.0.0.1",
-                f"https://git@example.org{LONG_22}", "https://münchen.example/jo/x@evil.example/y@evil.example", "https://git@ｅxample.org:8443"):
+    long = "/jo/x@evil.example/y@evil.example.git"
+    for url in ("https://example.org/r.git", "https://git@example.org:8443" + long, "https://jo.b-c@[2001:db8::1]:000443/r.git",
+                "https://127.0.0.1:65535" + long, "https://exa_mple.org/r.git", "https://example.org@127.0.0.1/r.git",
+                f"https://git@example.org{LONG_22}/r.git", "https://münchen.example" + long, "https://git@ｅxample.org:8443/r.git"):
         assert url in taken, url
     # where git connects for a host outside ASCII is its IDNA form, which the loop above held each one to
-    assert dict(zip(taken, asked))["https://münchen.example"] == "xn--mnchen-3ya.example:443"
-    assert dict(zip(taken, asked))["https://ｅxample.org:8443"] == "example.org:8443"
+    assert dict(zip(taken, asked))["https://münchen.example/r.git"] == "xn--mnchen-3ya.example:443"
+    assert dict(zip(taken, asked))["https://ｅxample.org:8443/r.git"] == "example.org:8443"
     assert gitsig.https_target("https://münchen.example:8443/x") == ("", "münchen.example", "8443")         # as written
     assert not any(LONG_NO_PORT in url for url in taken) and not any(gitsig.https_target(url)[1] in ("straße.example", "ὀδός.example") for url in taken)
     # what stands before an "@" is the user, as in an SSH address, and never part of where it is fetched from: with
@@ -5132,26 +5284,27 @@ def test_git_connects_to_the_host_and_port_an_https_address_is_read_as(tmp_path)
     assert gitsig.https_target("https://example.org@evil.example") == ("example.org", "evil.example", "")
     assert len(taken) > 60 and not any("evil.example" in gitsig.https_target(url)[1] for url in taken if not gitsig.https_target(url)[0])
     assert gitsig.https_target("ssh://example.org/jo/reviews.git") is None and gitsig.https_target("https://example.org:8443/x") == ("", "example.org", "8443")
+    # (an address with no path names who and where, and is no Trust's: it has a path, which ends in `.git`)
+    assert faults_of("https://example.org") == [gitsig.A_PATH, gitsig.A_ROOT] and faults_of("https://example.git") == [gitsig.A_PATH]
     r = " ".join(reqdocs.item("R7.6.1").split())
     assert ("An `https` address is read the same way: `https://`, a user if it has one, the host and a port if it has one, each spelled "
-            "as an SSH address's, and then nothing or `/` and the path.") in r and "no password" in r
+            "as an SSH address's, and then `/` and the path.") in r and "no password" in r
     assert ("where it is one name in every reading of IDNA, and the address is fetched from that name's IDNA form "
-            "(`https://münchen.example/reviews` from `xn--mnchen-3ya.example`).") in r
+            "(`https://münchen.example/reviews.git` from `xn--mnchen-3ya.example`).") in r
 
 
-@pytest.mark.parametrize("url", ["https://example.org@evil.example:99999/x", "https://user:pw@example.org/x", "https://example.org%2eevil.example/x",
-                                 "https://%65vil.example/x", "https://example.org\\@evil.example/x", "https://example.org?@evil.example/x"])
-def test_an_https_address_that_is_refused_is_told_what_an_https_address_is_held_to(url):
+@pytest.mark.parametrize("url, faults", [
+    ("https://example.org@evil.example:99999/x.git", ["A_PORT"]), ("https://user:pw@example.org/x.git", ["NO_PASSWORD"]),
+    ("https://example.org%2eevil.example/x.git", ["AN_HTTPS_HOST"]), ("https://%65vil.example/x.git", ["AN_HTTPS_HOST"]),
+    ("https://example.org\\@evil.example/x.git", ["A_USER"]), ("https://example.org?@evil.example/x.git", ["A_USER", "NO_QUERY"]),
+    ("https://jo+x:pw@evil.example:+443/x.git", ["A_USER", "NO_PASSWORD", "A_PORT"]), ("https://[evil.example]/x.git", ["AN_HTTPS_HOST"]),
+    ("https://example.org:/x.git", ["A_PORT"])])
+def test_an_https_address_that_is_refused_is_told_each_fault_it_has(url, faults):
     # (a host over one of a name's limits is told that limit, in a message of its own: the test below)
-    said = gitsig.NOT_AN_HTTPS_ADDRESS
-    for part in ("https://host/path", 'letters, digits, ".", "-" and "_"', "IPv6 address in brackets", "a number up to 65535", "no password",
-                 "one name in every reading of IDNA"):
-        assert part in said, part
-    assert "AppKata" not in said and "253" not in said and len(said) <= 420           # (it never names the app; an import's problem has room for it: `transfer._PROBLEM_MOST`)
-    with pytest.raises(gitsig.GitError) as e:
-        gitsig.locate(url)
-    assert str(e.value) == said == refusal(url)
-    assert sync.preview_trust(Http(), url).error == said[:1].upper() + said[1:] + "."
+    said = [getattr(gitsig, name) for name in faults]
+    assert faults_of(url) == said and gitsig.https_target(url) is None
+    p = sync.preview_trust(Http(), url)
+    assert p.faults == said and p.error == under_the_field(said)
 
 
 # P1-3 and P2-1 (#965's review, passes 1 and 2). #953 and #963 gave an https host a name's limits, and the message that
@@ -5166,77 +5319,70 @@ def test_an_https_address_that_is_refused_is_told_what_an_https_address_is_held_
 # no other, at `locate`, at Add trust's check and at an import, and for the hosts of every other test's lists:
 # one that is told a limit is over it by a count made here, apart from the rule, and a host in ASCII that is
 # refused is always told one.
-OVER_A_LIMIT = {"253-written": (".".join(["a" * 50] * 5), "Trust address unsupported: host name must be less than 254 characters"),
-                "253-written-and-a-final-dot": (".".join(["a" * 50] * 5) + ".", "Trust address unsupported: host name must be less than 254 characters"),
-                "253-written-in-another-script": (".".join(["u\u0308" * 31] * 4 + ["aaa"]), "Trust address unsupported: host name must be less than 254 characters"),
-                "253-as-sent": (".".join(["ü" * 50] * 4 + ["a" * 26]), "Trust address unsupported: host name must be less than 254 characters in its IDNA form"),
-                "a-part-of-64": ("a" * 64 + ".example", "Trust address unsupported: each part of the host name must be less than 64 characters"),
-                "a-part-of-64-in-another-script": ("u\u0308" * 32 + ".example", "Trust address unsupported: each part of the host name must be less than 64 characters"),
-                "a-part-of-64-as-sent": ("ü" * 58 + ".example", "Trust address unsupported: each part of the host name must be less than 64 characters in its IDNA form"),
-                "an-empty-part": ("a..example", "Trust address unsupported: each part of the host name must have at least one character"),
-                "an-empty-part-last": ("example.org..", "Trust address unsupported: each part of the host name must have at least one character"),
-                "an-empty-part-in-another-script": ("münchen..example", "Trust address unsupported: each part of the host name must have at least one character")}
+OVER_A_LIMIT = {"253-written": (".".join(["a" * 50] * 5), "address-host-too-long"),
+                "253-written-and-a-final-dot": (".".join(["a" * 50] * 5) + ".", "address-host-too-long"),
+                "253-written-in-another-script": (".".join(["u\u0308" * 31] * 4 + ["aaa"]), "address-host-too-long"),
+                "253-as-sent": (".".join(["ü" * 50] * 4 + ["a" * 26]), "address-host-too-long-in-idna"),
+                "a-part-of-64": ("a" * 64 + ".example", "address-host-part-too-long"),
+                "a-part-of-64-in-another-script": ("u\u0308" * 32 + ".example", "address-host-part-too-long"),
+                "a-part-of-64-as-sent": ("ü" * 58 + ".example", "address-host-part-too-long-in-idna"),
+                "an-empty-part": ("a..example", "address-host-part-empty"),
+                "an-empty-part-last": ("example.org..", "address-host-part-empty"),
+                "an-empty-part-in-another-script": ("münchen..example", "address-host-part-empty")}
 
 
 @pytest.mark.parametrize("host, said", [pytest.param(*case, id=name) for name, case in OVER_A_LIMIT.items()])
-def test_an_https_host_over_a_limit_of_a_name_is_told_that_limit_and_nothing_else(tmp_path, host, said):
+def test_an_https_host_over_a_limit_of_a_name_is_told_that_limit_and_nothing_else_of_its_host(tmp_path, host, said):
     from appkata_core import transfer
     assert said in (gitsig.HOST_TOO_LONG, gitsig.HOST_TOO_LONG_AS_SENT, gitsig.PART_TOO_LONG, gitsig.PART_TOO_LONG_AS_SENT, gitsig.EMPTY_PART)
-    # the owner's rule for a message (CR1 #1009): never the app's name, "<thing> <state>: <cause>", and of a limit what
-    # works ("must be less than", "must have at least"), never what the host is over
-    assert len(said) <= 110 and "AppKata" not in said and gitsig._over_a_limit(host) == said
-    assert re.fullmatch(r"Trust address unsupported: (host name|each part of the host name) must (be less than (254|64) characters( in its IDNA form)?"
-                        r"|have at least one character)", said) and " over " not in said
-    for url in (f"https://{host}/jo/reviews.git", f"https://git@{host}:8443/jo/AppKata.md", f"https://git@{host}:8443/jo/reviews.git/AppKata.md",
-                f"https://{host}"):
-        with pytest.raises(gitsig.GitError) as e:
-            gitsig.locate(url)
-        assert str(e.value) == said and gitsig.https_target(url) is None
-        assert sync.preview_trust(Http(), url).error == said[:1].upper() + said[1:] + "."
+    # the owner's rule for a message about a value: never the app's name, what a correct one has ("must have ... less
+    # than", "must have at least"), never what the host is over
+    words = address_words()[said]
+    assert len(words) <= 110 and "AppKata" not in words and gitsig._over_a_limit(host) == said
+    assert re.fullmatch(r"must have .*(less than (254|64) characters|at least one character).*", words) and " over " not in words
+    for url in (f"https://{host}/jo/reviews.git", f"https://git@{host}:8443/jo/Reviews.GIT"):
+        assert faults_of(url) == [said] and gitsig.https_target(url) is None
+        p = sync.preview_trust(Http(), url)
+        assert p.faults == [said] and p.error == under_the_field([said])
+    # (with nothing after the host, that too)
+    assert faults_of(f"https://{host}") == [said, gitsig.A_PATH, gitsig.A_ROOT]
     db = DB(str(tmp_path / "appkata.db"))
     out = transfer.apply(db, Http(), {"trusts": [{"url": f"https://{host}/jo/reviews.git", "name": "One"}]}, str(tmp_path))
-    assert out == {**out, "trusts": 0, "problems": [f"One: {said}"]}
-    # an address that is no https address but for its host is told what one is held to, as it was: the scheme in
-    # capitals, a password, and a host in brackets, which is no name
-    for url in (f"HTTPS://{host}/x", f"https://jo:pw@{host}/x", f"https://[{host}]/x"):
-        with pytest.raises(gitsig.GitError) as e:
-            gitsig.locate(url)
-        assert str(e.value) == gitsig.NOT_AN_HTTPS_ADDRESS
-    # and an SSH address's host has no such limit (P1-7): it is taken, or told what an SSH address is held to
-    for url in (f"ssh://git@{host}/x", f"git@{host}:jo/reviews.git"):
+    assert out == {**out, "trusts": 0, "problems": ["One: " + in_an_import([said])]}
+    # each other fault the address has is told beside the limit: the scheme in capitals and a password. A host in
+    # brackets is no name, and has no limit of one.
+    assert faults_of(f"HTTPS://{host}/x.git") == [gitsig.HTTPS_IN_SMALL_LETTERS, said]
+    assert faults_of(f"https://jo:pw@{host}/x.git") == [gitsig.NO_PASSWORD, said]
+    assert faults_of(f"https://[{host}]/x.git") == [gitsig.AN_HTTPS_HOST]
+    # and an SSH address's host has no such limit (P1-7): it is taken, or told what an SSH address's host is
+    for url in (f"ssh://git@{host}/x.git", f"git@{host}:jo/reviews.git"):
         if host.isascii():
             assert gitsig.locate(url).clone_url == url
         else:
-            with pytest.raises(gitsig.GitError) as e:
-                gitsig.locate(url)
-            assert str(e.value) == gitsig.NOT_AN_SSH_ADDRESS
+            assert faults_of(url) == [gitsig.AN_SSH_HOST]
     r = " ".join(reqdocs.item("R7.6.1").split())
-    assert ("for one that starts `https://`, what an https address is held to, or, when its host is over one of a name's limits, what works for "
-            "that limit and nothing else, as \"Trust address unsupported: host name must be less than 254 characters\": the host name less than 254 "
-            "characters or each part of it less than 64, as it is written or \"in its IDNA form\", or each part with at least one character.") in r
+    assert "an `https` host over one of a name's limits is told that limit and nothing else of its host" in r
 
 
 # CR1 #975 (#965's pass 3). R7.6.1 named three messages, the SSH one, the https one and a limit's, "that limit and
 # nothing else", and went on "Either message says that the scheme is written in small letters": read together, a
 # limit's message said only the limit and said the scheme too. How it slipped past: the sentence was written when
 # there were two messages, and the third was added before it (7c47251) with no test reading the two together.
-# The class is a sentence of a requirement that counts what another has since added to, so the sentence names its
-# two messages, and each message is held here to what it says of them and of a limit's.
-def test_a_limits_message_says_nothing_of_the_scheme_and_is_told_only_where_it_is_in_small_letters():
-    for said in (gitsig.NOT_AN_SSH_ADDRESS, gitsig.NOT_AN_HTTPS_ADDRESS):
-        assert ":// in small letters" in said
+# The class is a sentence of a requirement that counts what another has since added to. Each fault has a message
+# of its own since the walk thru of Dec 29, so a limit's says nothing of the scheme, the scheme's nothing of a
+# limit, and an address with both is told both.
+def test_a_limits_message_says_nothing_of_the_scheme_which_has_a_message_of_its_own():
+    words = address_words()
+    for said in (gitsig.HTTPS_IN_SMALL_LETTERS, gitsig.SSH_IN_SMALL_LETTERS):
+        assert "://" in words[said] and "host" not in words[said]
     for said in (gitsig.HOST_TOO_LONG, gitsig.HOST_TOO_LONG_AS_SENT, gitsig.PART_TOO_LONG, gitsig.PART_TOO_LONG_AS_SENT, gitsig.EMPTY_PART):
-        assert "small letters" not in said and "://" not in said and "scheme" not in said
+        assert "small letters" not in words[said] and "://" not in words[said] and "scheme" not in words[said]
     for host, _ in OVER_A_LIMIT.values():
         assert gitsig._over_a_limit(host)
         for scheme in ("HTTPS", "Https", "httpS"):
-            with pytest.raises(gitsig.GitError) as e:
-                gitsig.locate(f"{scheme}://{host}/jo/reviews.git")
-            assert str(e.value) == gitsig.NOT_AN_HTTPS_ADDRESS
+            assert faults_of(f"{scheme}://{host}/jo/reviews.git") == [gitsig.HTTPS_IN_SMALL_LETTERS, gitsig._over_a_limit(host)]
     r = " ".join(reqdocs.item("R7.6.1").split())
-    assert ("The SSH message and the https one say that the scheme is written in small letters, and an address "
-            "whose scheme isn't is told the one for its form; a limit's message is given only to an address whose scheme is, and says "
-            "nothing of it.") in r and "Either message" not in r
+    assert "Either message" not in r and all(f'"{words[said]}"' in r for said in (gitsig.HTTPS_IN_SMALL_LETTERS, gitsig.SSH_IN_SMALL_LETTERS))
 
 
 # CR1 #972 (#965's pass 3). The message's rule made a part's IDNA form by nameprep and Punycode, and the codec that
@@ -5260,9 +5406,7 @@ def test_an_https_host_with_a_part_that_has_no_idna_form_is_told_no_limit_in_tha
         host.encode("idna")
     assert e.value.reason in ("Label starts with ACE prefix", "label empty")
     assert gitsig._over_a_limit(host) == ""
-    with pytest.raises(gitsig.GitError) as e:
-        gitsig.locate(f"https://{host}/jo/reviews.git")
-    assert str(e.value) == gitsig.NOT_AN_HTTPS_ADDRESS
+    assert faults_of(f"https://{host}/jo/reviews.git") == [gitsig.AN_HTTPS_HOST]
 
 
 # CR1 #973 (#965's pass 3). The message's rule split a host at the four dots Python's codec ends a part at, and the
@@ -5292,11 +5436,9 @@ IDNA_DOTS = {"first": ("。example.org", ""), "first-full-width": ("．example.o
 @pytest.mark.parametrize("host, limit", [pytest.param(*case, id=name) for name, case in IDNA_DOTS.items()])
 def test_an_https_host_with_another_of_idnas_dots_is_told_a_limit_only_as_the_rule_reads_its_parts(host, limit):
     said = getattr(gitsig, limit) if limit else ""
-    assert gitsig._HTTPS.match(f"https://{host}/x") and gitsig._over_a_limit(host) == said
-    for url in (f"https://{host}/jo/reviews.git", f"https://{host}"):
-        with pytest.raises(gitsig.GitError) as e:
-            gitsig.locate(url)
-        assert str(e.value) == (said or gitsig.NOT_AN_HTTPS_ADDRESS)
+    assert gitsig._HOST.fullmatch(host) and gitsig._over_a_limit(host) == said
+    assert faults_of(f"https://{host}/jo/reviews.git") == [said or gitsig.AN_HTTPS_HOST]
+    assert faults_of(f"https://{host}") == [said or gitsig.AN_HTTPS_HOST, gitsig.A_PATH, gitsig.A_ROOT]
 
 
 # CR1 #1013 (#1011's pass 1). The name's 253 in its IDNA form was counted with that form's final dot left out only
@@ -5330,9 +5472,7 @@ def test_a_host_whose_idna_form_ends_in_a_dot_nameprep_made_is_told_253_in_that_
     # the rule's own count of the form, one final dot apart and no second one: over 253 exactly where the host is told so
     if limit != "HOST_TOO_LONG":
         assert (len(sent) - sent.endswith(".") > http._LONGEST_NAME) == (limit == "HOST_TOO_LONG_AS_SENT")
-    with pytest.raises(gitsig.GitError) as e:       # (refused either way: `㏇` and `‥` are no letters)
-        gitsig.locate(f"https://{host}/jo/reviews.git")
-    assert str(e.value) == (said or gitsig.NOT_AN_HTTPS_ADDRESS)
+    assert faults_of(f"https://{host}/jo/reviews.git") == [said or gitsig.AN_HTTPS_HOST]         # (refused either way: `㏇` and `‥` are no letters)
 
 
 def hosts_the_count_draws():
@@ -5347,7 +5487,7 @@ def hosts_the_count_draws():
     hosts |= {h for case in OVER_A_LIMIT.values() for h in case[:1]} | set(HOSTS_OF_OTHER_SCRIPTS) | set(HOSTS_NO_TRUST_CAN_HAVE)
     hosts |= {h for case in NO_IDNA_FORM.values() for h in case[:1]} | {h for case in IDNA_DOTS.values() for h in case[:1]}
     hosts |= {case[0] for case in A_DOT_NAMEPREP_MADE.values()}
-    return sorted(h for h in hosts if gitsig._HTTPS.match(f"https://{h}/x"))
+    return sorted(h for h in hosts if gitsig._HOST.fullmatch(h))
 
 
 def test_a_host_is_told_a_limit_only_when_it_is_over_it_and_a_refused_host_in_ascii_always_is():
@@ -5461,7 +5601,7 @@ HOSTS_NO_TRUST_CAN_HAVE = ["straße.example", "ὀδός.example", "نامه\u20
 def test_an_https_host_of_another_script_is_taken_when_it_is_one_name_and_git_connects_to_that_name():
     assert all(not host.isascii() for host in [*HOSTS_OF_OTHER_SCRIPTS, *HOSTS_NO_TRUST_CAN_HAVE])
     for host in HOSTS_OF_OTHER_SCRIPTS:
-        for form in ("https://{}/jo/reviews.git", "https://git@{}:8443", "https://{}"):
+        for form in ("https://{}/jo/reviews.git", "https://git@{}:8443/r.git", "https://{}/a.git"):
             assert gitsig.locate(form.format(host)).clone_url == form.format(host), host
         assert gitsig.https_target(f"https://git@{host}:8443/x") == ("git", host, "8443")             # as written
     from concurrent.futures import ThreadPoolExecutor
@@ -5469,17 +5609,17 @@ def test_an_https_host_of_another_script_is_taken_when_it_is_one_name_and_git_co
         asked = dict(zip(HOSTS_OF_OTHER_SCRIPTS, pool.map(lambda host: asked_to_connect(f"https://{host}/jo/reviews.git"), HOSTS_OF_OTHER_SCRIPTS)))
     assert asked == {host: f"{name}:443" for host, name in HOSTS_OF_OTHER_SCRIPTS.items()}
     for host in HOSTS_NO_TRUST_CAN_HAVE:
-        for form in ("https://{}/jo/reviews.git", "https://git@{}:8443", "https://{}"):
-            with pytest.raises(gitsig.GitError) as e:
-                gitsig.locate(form.format(host))
-            # (each is told what an https address is held to, but the one with an empty part, which is told that: P2-1)
-            assert str(e.value) == (gitsig.EMPTY_PART if ".." in host else gitsig.NOT_AN_HTTPS_ADDRESS) and gitsig.https_target(form.format(host)) is None, host
-    assert "one name in every reading of IDNA" in gitsig.NOT_AN_HTTPS_ADDRESS
-    assert sync.preview_trust(Http(), "https://ตัวอย่าง.ไทย:99999/x").error.startswith("Trust address unsupported: an https address must be https://host/path")
+        for form in ("https://{}/jo/reviews.git", "https://git@{}:8443/r.git"):
+            found = faults_of(form.format(host))
+            # (each is told what an https host is, but the one with an empty part, which is told that, P2-1; and one
+            # with white space in it is told that besides)
+            assert found[0] == (gitsig.EMPTY_PART if ".." in host else gitsig.AN_HTTPS_HOST) and set(found[1:]) <= {gitsig.NO_SPACE}, (host, found)
+            assert (gitsig.NO_SPACE in found) == any(c.isspace() for c in host) and gitsig.https_target(form.format(host)) is None, host
+    assert sync.preview_trust(Http(), "https://ตัวอย่าง.ไทย:99999/x").faults == [gitsig.A_PORT, gitsig.A_ROOT]
     r = " ".join(reqdocs.item("R7.6.1").split())
     assert ("A host may be written in another script, in an `https` address alone: with letters, the marks they are written with, and "
             "digits, of any script") in r
-    assert "(`https://münchen.example/reviews` from `xn--mnchen-3ya.example`)" in r
+    assert "(`https://münchen.example/reviews.git` from `xn--mnchen-3ya.example`)" in r
 
 
 # U05-2a (#945's review, pass 3; latent). B4-3's rule reads a host's characters and its IDNA 2003 form, and never the shape of
@@ -5502,9 +5642,7 @@ def held_to_git(refused, taken):
     the name given."""
     from appkata_core import http
     for host in refused:
-        with pytest.raises(gitsig.GitError) as e:
-            gitsig.locate(f"https://{host}/jo/reviews.git")
-        assert str(e.value) == gitsig.NOT_AN_HTTPS_ADDRESS and gitsig.https_target(f"https://git@{host}:8443") is None, host
+        assert faults_of(f"https://{host}/jo/reviews.git") == [gitsig.AN_HTTPS_HOST] and gitsig.https_target(f"https://git@{host}:8443") is None, host
     for host in taken:
         assert gitsig.https_target(f"https://{host}/x") == ("", host, ""), host
     asked = where_git_connects([*refused, *taken])
@@ -5674,9 +5812,7 @@ def test_an_https_host_longer_than_a_name_can_be_as_written_or_as_sent_is_refuse
     # 58 as written; of the two git fetches, the name's 253 and a part's 63 as written (#965's review, P2-1)
     said = [gitsig.HOST_TOO_LONG_AS_SENT] * 2 + [gitsig.HOST_TOO_LONG] * 5 + [gitsig.PART_TOO_LONG_AS_SENT, gitsig.HOST_TOO_LONG, gitsig.PART_TOO_LONG]
     for h, told in zip([*too_long, *strict], said, strict=True):
-        with pytest.raises(gitsig.GitError) as e:
-            gitsig.locate(f"https://{h}/jo/reviews.git")
-        assert str(e.value) == told and gitsig.https_target(f"https://git@{h}:8443") is None, h
+        assert faults_of(f"https://{h}/jo/reviews.git") == [told] and gitsig.https_target(f"https://git@{h}:8443") is None, h
     for h in fits:
         assert gitsig.https_target(f"https://{h}/x") == ("", h, ""), h
     asked = where_git_connects([*fits, *too_long, *strict])
@@ -5711,9 +5847,7 @@ def test_an_https_host_in_ascii_longer_than_a_name_can_be_is_refused_and_git_is_
         assert gitsig.https_target(f"https://{h}/x") == ("", h, "") and gitsig.https_target(f"https://git@{h}:8443/x") == ("git", h, "8443"), h
         assert gitsig.locate(f"https://{h}/jo/reviews.git").clone_url == f"https://{h}/jo/reviews.git"
     for h in too_long:
-        with pytest.raises(gitsig.GitError) as e:
-            gitsig.locate(f"https://{h}/jo/reviews.git")
-        assert str(e.value) == gitsig.HOST_TOO_LONG and gitsig.https_target(f"https://git@{h}:8443") is None, h
+        assert faults_of(f"https://{h}/jo/reviews.git") == [gitsig.HOST_TOO_LONG] and gitsig.https_target(f"https://git@{h}:8443") is None, h
     # git reads no ASCII host by IDNA and measures none: it asks for each as it is written, the ones no name is as long as too.
     # (The assertion let git ask for one of those or for none, which is less than this says and than git does:
     # #965's review, P1-5. What refuses them is the rule, above, whatever git does with them.)
@@ -5749,9 +5883,7 @@ def test_an_https_host_in_ascii_with_a_part_no_name_has_is_refused_and_git_is_as
         assert gitsig.https_target(f"https://{h}/x") == ("", h, "") and gitsig.https_target(f"https://git@{h}:8443/x") == ("git", h, "8443"), h
         assert gitsig.locate(f"https://{h}/jo/reviews.git").clone_url == f"https://{h}/jo/reviews.git"
     for h, told in zip(no_name, [gitsig.PART_TOO_LONG] * 6 + [gitsig.EMPTY_PART] * 4, strict=True):         # (each is told which: P2-1)
-        with pytest.raises(gitsig.GitError) as e:
-            gitsig.locate(f"https://{h}/jo/reviews.git")
-        assert str(e.value) == told and gitsig.https_target(f"https://git@{h}:8443") is None, h
+        assert faults_of(f"https://{h}/jo/reviews.git") == [told] and gitsig.https_target(f"https://git@{h}:8443") is None, h
     # one rule for a host, Http's: what is refused here is no name as Http sends one, and what is taken is
     assert not any(http._a_name_as_sent(h) for h in no_name) and all(http._a_name_as_sent(h) for h in fits)
     # and the same beside a part of another script, where each limit was asked already (the shapes IDNA 2008 has no
@@ -5762,7 +5894,10 @@ def test_an_https_host_in_ascii_with_a_part_no_name_has_is_refused_and_git_is_as
         assert gitsig.https_target(f"https://ü.{h}/x") == ("", f"ü.{h}", ""), h
     # git reads no ASCII host by IDNA and counts nothing of it: it asks for each as it is written
     asked = where_git_connects([*fits, *no_name])
-    assert asked == {h: f"{h}:443" for h in [*fits, *no_name]}
+    # (but for the one that ends in two dots, which Git for Windows' curl asks for nowhere: on the Windows VM of Dec 30,
+    # in both runs. Either answer is no fetch from another host, and the rule refuses it before git is asked.)
+    two_dots = asked.pop("example.org..")
+    assert two_dots in ("example.org..:443", None) and asked == {h: f"{h}:443" for h in [*fits, *no_name] if h != "example.org.."}
     # an SSH address's host is as it was (it may be an alias of the user's SSH configuration, of any shape and length:
     # with `Host <262 characters>` and a `HostName` there, ssh connects, so the address fetches), and R7.6.1's limit
     # says whose it is: it read "Every host that is a name", an SSH one too (#965's review, P1-7; the owner's answer: A)
@@ -5829,15 +5964,15 @@ def test_a_trusts_address_on_a_host_longer_than_any_is_refused_at_once(tmp_path,
         gitsig.locate(url)
     # an SSH address's host is read by no codec either, refused or taken
     gitsig.ssh_target(f"ssh://git@{host}/x"), gitsig.ssh_target(f"git@{host}:jo/reviews.git")
-    assert sync.preview_trust(Http(), url).error == "Trust address unsupported: host name must be less than 254 characters."
+    assert sync.preview_trust(Http(), url).faults == [gitsig.HOST_TOO_LONG]
     # an import, of a file someone else wrote: each such Trust of it is a problem, and nothing of its host is read
     db = DB(str(tmp_path / "appkata.db"))
-    out = transfer.apply(db, Http(), {"trusts": [{"url": url, "name": "One"}, {"url": url + "/AppKata.md", "name": "Two"}]}, str(tmp_path))
+    out = transfer.apply(db, Http(), {"trusts": [{"url": url, "name": "One"}, {"url": url[:-4] + ".GIT", "name": "Two"}]}, str(tmp_path))
     assert read == []
     # (the count sees a codec: a host that is taken, and one refused within a name's limits, are read, a name's length of them)
     assert gitsig.https_target("https://ü.xn--tda.example/x") and not gitsig.https_target("https://ü.xn--abc.example/x") and 0 < max(read) <= 253 and len(read) < 200
     assert out["trusts"] == 0 and len(out["problems"]) == 2
-    assert out["problems"] == [f"{name}: {gitsig.HOST_TOO_LONG}" for name in ("One", "Two")]
+    assert out["problems"] == [f"{name}: {in_an_import([gitsig.HOST_TOO_LONG])}" for name in ("One", "Two")]
     assert db.all("SELECT 1 FROM trusts") == []
 
 
@@ -5874,34 +6009,35 @@ def test_no_xn_part_is_read_back_before_the_limits_of_a_name_are_asked(monkeypat
 # The times: a case here takes under 0.2 s as it is, and the two that don't end `.md` took 23 s and more on the parent's
 # code at `locate` alone, so the 5 s they are held to is 25 times the one and a fifth of the other, and a
 # slow runner fails nothing (P2-4).
-LONG_PATHS = {"a-forges-words": ("https://example.org/a" + "/blob/b" * 60_000 + "/x", None),
-              "slashes": ("https://example.org/" + "/" * 300_000 + "x", None),
-              "a-forges-words-to-a-file": ("https://example.org/a" + "/blob/b" * 60_000 + "/x.md", ("https://example.org/a", "b")),
-              # (after the part that ends its repository: without one such an address is refused, CR1 #1010)
-              "slashes-to-a-file": ("https://example.org/r.git" + "/" * 300_000 + "x.MD", ("https://example.org/r.git", "")),
-              "slashes-to-a-file-with-no-repository": ("https://example.org/" + "/" * 300_000 + "x.MD", "refused"),
-              "a-forges-words-ssh": ("ssh://git@example.org/a" + "/blob/b" * 60_000 + "/x.md", None),
-              "slashes-short-ssh": ("git@example.org:a" + "/" * 300_000 + "x", None)}
+# The walk thru of Dec 29: the two file patterns went with the addresses of files, and an address is read piece by
+# piece, each once (`gitsig._read`). The rows stay, in the shapes the rules now stop at: a part to decode at every
+# "/", an escape at every part of an SSH URL, and an ending that isn't there.
+LONG_PATHS = {"a-forges-words": "https://example.org/a" + "/blob/b" * 60_000 + "/x.git",
+              "slashes": "https://example.org/" + "/" * 300_000 + "x.git",
+              "escapes-and-dots": "https://example.org/" + "a%20b/.../.x/" * 40_000 + "x.git",
+              "no-ending": "https://example.org/a" + "/blob/b" * 60_000 + "/x.md",
+              "a-dot-part-last": "https://example.org/" + "a%2e/" * 60_000 + "%2E%2e/x.git",
+              "a-forges-words-ssh": "ssh://git@example.org/a" + "/blob/b" * 60_000 + "/x.git",
+              "escapes-ssh": "ssh://git@example.org/" + "a%40b%5D/" * 60_000 + "x.git",
+              "slashes-short-ssh": "git@example.org:a" + "/" * 300_000 + "x.git"}
+REFUSED_LONG_PATHS = {"no-ending": ["A_ROOT"], "a-dot-part-last": ["NO_DOT_PARTS"]}
 
 
-@pytest.mark.parametrize("url, a_file", [pytest.param(*case, id=name) for name, case in LONG_PATHS.items()])
-def test_a_trusts_address_with_a_path_of_any_length_is_read_in_a_time_that_grows_with_it(tmp_path, monkeypatch, url, a_file):
+@pytest.mark.parametrize("name", LONG_PATHS)
+def test_a_trusts_address_with_a_path_of_any_length_is_read_in_a_time_that_grows_with_it(tmp_path, monkeypatch, name):
     from appkata_core import transfer
+    url = LONG_PATHS[name]
     started = time.monotonic()
-    if a_file == "refused":
-        with pytest.raises(gitsig.GitError, match="must name its repository"):
-            gitsig.locate(url)
+    if name in REFUSED_LONG_PATHS:
+        assert faults_of(url) == [getattr(gitsig, fault) for fault in REFUSED_LONG_PATHS[name]]
         assert time.monotonic() - started < 5
         return
     loc = gitsig.locate(url)
     assert time.monotonic() - started < 5
-    # what it names is what it named: the repository and the branch before the first of a forge's words, or the
-    # repository before the first `/`, and the file after it; without the ending, or as an SSH address, itself
-    repository, ref = a_file or (url, "")
-    assert (loc.clone_url, loc.ref) == (repository, ref) and bool(loc.path) == bool(a_file) and len(loc.clone_url + loc.ref + loc.path) <= len(url)
+    assert loc == gitsig.Location(url)                  # what it names is itself: the repository, and nothing else
     asked = []
 
-    def fetch(loc, dest):
+    def fetch(loc, dest, **kw):
         asked.append(loc)
         raise gitsig.GitError("no such repository")
     monkeypatch.setattr(gitsig, "fetch", fetch)
@@ -5954,7 +6090,7 @@ USERS_NO_ADDRESS_CAN_HAVE = ["a⒈b", "a²b", "a¼b", "a①b", "Ⅷ", "a☃b", "
 
 
 @pytest.mark.parametrize("form", ["ssh://{}@example.org/jo/reviews.git", "ssh://{}@example.org:2222/jo/reviews.git", "{}@example.org:jo/reviews.git",
-                                  "https://{}@example.org/jo/reviews.git", "https://{}@example.org:8443"])
+                                  "https://{}@example.org/jo/reviews.git", "https://{}@example.org:8443/r.git"])
 def test_a_user_is_spelled_with_letters_marks_and_digits_of_any_script_and_no_number_that_is_no_digit(form, tmp_path):
     target = gitsig.https_target if form.startswith("https") else gitsig.ssh_target
     for user in USERS_OF_OTHER_SCRIPTS:
@@ -5963,9 +6099,8 @@ def test_a_user_is_spelled_with_letters_marks_and_digits_of_any_script_and_no_nu
             given = given_to_ssh(form.format(user), tmp_path)
             assert given and given[-2] == f"{user}@example.org", (user, given)              # as written
     for user in USERS_NO_ADDRESS_CAN_HAVE:
-        with pytest.raises(gitsig.GitError) as e:
-            gitsig.locate(form.format(user))
-        assert str(e.value) == refusal(form.format(user)) and target(form.format(user)) is None, user
+        found = faults_of(form.format(user))            # (white space in one is told besides)
+        assert found[0] == gitsig.A_USER and set(found[1:]) <= {gitsig.NO_SPACE} and target(form.format(user)) is None, (user, found)
     r = " ".join(reqdocs.item("R7.6.1").split())
     assert "A user's letters, with the marks they are written with, and digits are those of any script; a number that is no digit" in r
 
@@ -5973,10 +6108,7 @@ def test_a_user_is_spelled_with_letters_marks_and_digits_of_any_script_and_no_nu
 @pytest.mark.parametrize("form", ["ssh://git@{}/jo/reviews.git", "ssh://{}:2222/jo/reviews.git", "git@{}:jo/reviews.git"])
 def test_an_ssh_host_outside_ascii_is_refused_as_git_gives_it_to_ssh_as_written(form, tmp_path):
     for host in [*HOSTS_OF_OTHER_SCRIPTS, *HOSTS_NO_TRUST_CAN_HAVE[:3]]:
-        with pytest.raises(gitsig.GitError) as e:
-            gitsig.locate(form.format(host))
-        assert str(e.value) == gitsig.NOT_AN_SSH_ADDRESS and gitsig.ssh_target(form.format(host)) is None, host
-    assert "the host in ASCII" in gitsig.NOT_AN_SSH_ADDRESS
+        assert faults_of(form.format(host)) == [gitsig.AN_SSH_HOST] and gitsig.ssh_target(form.format(host)) is None, host
     # why: git hands ssh the host as it is written, in no IDNA form, and ssh looks up the text it is given
     for host in ("münchen.example", "ｅxample.org", "उदाहरण.परीक्षा"):
         given = given_to_ssh(form.format(host), tmp_path)
@@ -6028,198 +6160,171 @@ def test_git_connects_to_the_name_idna_2003_makes_for_each_host_taken_and_the_ho
 # is the name of a remote helper, a program `git-remote-<name>`, which isn't there, so such a Trust was added and
 # could never be fetched. How it slipped past: the test held what AppKata takes, not what git does with it. The
 # class is B4-2's, an address git reads otherwise than AppKata, so git itself is asked here.
-@pytest.mark.parametrize("url", ["SSH://git@example.org:2222/jo/reviews", "Ssh://example.org/jo/reviews", "HTTPS://example.org/jo/reviews.git",
-                                 "hTTps://example.org/jo/reviews", "HTTPS://github.com/jo/reviews/blob/main/docs/AppKata.md"])
+@pytest.mark.parametrize("url", ["SSH://git@example.org:2222/jo/reviews.git", "Ssh://example.org/jo/reviews.git", "HTTPS://example.org/jo/reviews.git",
+                                 "hTTps://example.org/jo/reviews.git"])
 def test_an_address_whose_scheme_isnt_in_small_letters_is_refused_as_git_has_no_such_transport(url, tmp_path):
-    with pytest.raises(gitsig.GitError) as e:
-        gitsig.locate(url)
-    # It is told what its own form is held to, which says the scheme is written in small letters. It was told which
-    # addresses a Trust can have, "an https or ssh URL ..., or the short SSH form with its user": what it already
-    # was, with no word of the capitals (#945's review, B2-4; #925's class, a refusal that says what another is about)
-    said = gitsig.NOT_AN_SSH_ADDRESS if url.lower().startswith("ssh") else gitsig.NOT_AN_HTTPS_ADDRESS
-    assert str(e.value) == said == refusal(url) and f"{url[:url.index(':')].lower()}:// in small letters" in said
-    assert sync.preview_trust(Http(), url).error == said[:1].upper() + said[1:] + "."
+    # It is told that its scheme is written in small letters, and nothing else: it was told which addresses a Trust
+    # can have, "an https or ssh URL ..., or the short SSH form with its user", what it already was, with no word
+    # of the capitals (#945's review, B2-4; #925's class, a refusal that says what another is about)
+    fault = gitsig.SSH_IN_SMALL_LETTERS if url.lower().startswith("ssh") else gitsig.HTTPS_IN_SMALL_LETTERS
+    assert faults_of(url) == [fault]
+    assert sync.preview_trust(Http(), url).faults == [fault]
     assert gitsig.locate(url[:url.index(":")].lower() + url[url.index(":"):])          # the same address in small letters is one
     # what git makes of it: no ssh is started, and it looks for a program named after the scheme
     assert given_to_ssh(url, tmp_path) is None
     said = subprocess.run(["git", "ls-remote", "--", url], capture_output=True, text=True, timeout=60,
                           env={**os.environ, "GIT_TERMINAL_PROMPT": "0", "GIT_SSH_COMMAND": "false"})
-    assert said.returncode != 0 and f"remote-{url[:url.index(':')]}" in said.stderr, said.stderr
+    if os.name == "nt" and url.lower().startswith("https"):
+        # On Windows a program's file is found in whatever letters it is asked for, so `git-remote-HTTPS` is
+        # git-remote-https.exe there and git does fetch such an address (`SSH` has no program of its own, and fails
+        # as it does everywhere). The refusal is R7.6.1's on every system, one spelling for an address that is
+        # exported and imported between them; here git only finds no repository. The test asked Windows' git for
+        # Linux's answer (#1042's Windows VM run, item 5; CR1 #1058).
+        assert said.returncode != 0 and "remote-" not in said.stderr, said.stderr
+    else:
+        assert said.returncode != 0 and f"remote-{url[:url.index(':')]}" in said.stderr, said.stderr
     r = " ".join(reqdocs.item("R7.6.1").split())
     assert "written in small letters" in r
-    assert "The SSH message and the https one say that the scheme is written in small letters, and an address whose scheme isn't is told the one for its form;" in r
+    assert f'"{address_words()[fault]}"' in r
+
+
+# The walk thru of Dec 29 (decision 7; the owner: AppKata signs and pushes to a Trust's repository, so what an
+# address may be is narrow). A Trust was added by its repository's address or by the address of a file in it: a
+# forge's page of the file (`/blob/main/docs/AppKata.md`), or a path after a part that ends in `.git`. Each reading
+# of a file's address was a rule about where the repository ends, found by the cases that broke it (CR1 #1010, and
+# #1042's review P1-102, P1-103, P1-108, P1-152). An address is now the repository's root and nothing else: it ends
+# in `.git`, whatever its form, and the Trust's file is looked for (R7.6.2). The rows are each form that is taken,
+# and each way an address was a file's or isn't a root, with the faults it is told.
+#
+# The owner's decision of Dec 30 (the walk thru's item 6, B): a name stands before `.git`, in the last part of the
+# path. `https://host/.git`, `git@host:.git` and `ssh://host/.git` were among the roots here because they end in
+# `.git`, which is all the rule asked; they are a work tree's own folder as a server shows it, or a slip. They are
+# told the root's fault, whose words now name the name. A name is any character, one too, a dot too, and a folder
+# before the last part may be `.git`.
+ROOTS = ["https://example.org/jo/reviews.git", "https://127.0.0.1:8443/jo/reviews.git", "https://example.org/jo/Reviews.GIT", "https://example.org/jo/reviews.Git",
+         "https://example.org/reviews.git", "https://git@example.org:8443/a/b/c/reviews.git", "https://example.org/jo/notes.md.git", "https://example.org/jo/reviews.git/mirror.git",
+         "https://example.org/jo/r.git", "https://example.org/r.GIT", "https://münchen.example/jo/reviews.git", "https://example.org/jo/blob/main/x.git",
+         "ssh://git@example.org/jo/reviews.git", "ssh://git@example.org:2222/jo/reviews.GIT", "git@example.org:jo/reviews.git",
+         "jo.b-c@example.org:jo/reviews.git", "deploy@reviews:jo/reviews.git", "git@c:jo/reviews.git", "git@1:reviews.git",
+         "git@_:reviews.git", "ssh://git@[::1]/jo/reviews.git", "ssh://[2001:db8::1]:2222/jo/reviews.git", "ssh://example.org/r.git",
+         "ssh://deploy@reviews/~jo/a@b/x[1].git", "git@example.org:a@b/x.git", "ssh://example.org/my%20reviews.git", "git@example.org:r.git",
+         "https://example.org/jo/..git", "https://example.org/.git/reviews.git", "git@example.org:.git/r.git", "ssh://example.org/jo/.git.git"]
+NO_ROOT = {
+    "no-name-before-the-ending": ("https://example.org/.git", ["A_ROOT"]),
+    "no-name-before-it-in-a-folder": ("https://example.org/jo/.git", ["A_ROOT"]),
+    "no-name-before-it-in-capitals": ("https://example.org/jo/.GIT", ["A_ROOT"]),
+    "no-name-before-it-after-a-git-part": ("https://example.org/jo/reviews.git/.git", ["A_ROOT"]),
+    "an-ssh-url-with-no-name-before-it": ("ssh://example.org/.git", ["A_ROOT"]),
+    "an-ssh-url-with-no-name-before-it-in-a-folder": ("ssh://git@example.org:2222/x/.git", ["A_ROOT"]),
+    "a-short-form-with-no-name-before-it": ("git@example.org:.git", ["A_ROOT"]),
+    "a-short-form-with-no-name-before-it-in-a-folder": ("git@example.org:jo/.git", ["A_ROOT"]),
+    "the-ending-alone": (".git", ["A_FORM", "A_ROOT"]),
+    "no-form-and-no-name-before-it": ("example.org/jo/.git", ["A_FORM", "A_ROOT"]),
+    "no-ending": ("https://example.org/jo/reviews", ["A_ROOT"]),
+    "a-slash-after-it": ("https://example.org/jo/reviews.git/", ["A_ROOT"]),
+    "something-after-it": ("https://example.org/jo/reviews.gitx", ["A_ROOT"]),
+    "git-in-a-name": ("https://example.org/jo/reviews.github", ["A_ROOT"]),
+    "the-ending-without-its-dot": ("https://example.org/jo/reviewsgit", ["A_ROOT"]),
+    "a-space-and-more-after-it": ("https://example.org/jo/reviews.git x", ["A_ROOT", "NO_SPACE"]),
+    "a-forge's-page-of-a-file": ("https://github.com/jo/reviews/blob/main/docs/AppKata.md", ["A_ROOT"]),
+    "a-forge's-raw-file": ("https://github.com/jo/reviews/raw/main/AppKata.md", ["A_ROOT"]),
+    "a-forge's-file-with-a-dash": ("https://gitlab.com/jo/reviews/-/blob/main/docs/AppKata.md", ["A_ROOT"]),
+    "a-forge's-file-by-src-branch": ("https://example.org/jo/reviews/src/branch/main/AppKata.md", ["A_ROOT"]),
+    "a-file-after-a-git-part": ("https://example.org/jo/reviews.git/docs/AppKata.md", ["A_ROOT"]),
+    "a-forge's-words-after-a-git-part": ("https://github.com/jo/reviews.git/blob/main/AppKata.md", ["A_ROOT"]),
+    "a-file-at-the-host": ("https://example.org/AppKata.md", ["A_ROOT"]),
+    "a-page's-query": ("https://github.com/jo/reviews/blob/main/AppKata.md?plain=1", ["A_ROOT", "NO_QUERY"]),
+    "the-host-alone": ("https://example.org", ["A_PATH", "A_ROOT"]),
+    "the-host-and-a-slash": ("https://example.org/", ["A_ROOT"]),
+    "a-host-that-ends-so": ("https://example.git", ["A_PATH"]),
+    "an-ssh-url-without-it": ("ssh://git@example.org:2222/jo/reviews", ["A_ROOT"]),
+    "an-ssh-url-of-a-file": ("ssh://git@example.org/jo/reviews.git/AppKata.md", ["A_ROOT"]),
+    "an-ssh-url-with-a-slash-after-it": ("ssh://example.org/", ["A_ROOT"]),
+    "an-ssh-host-that-ends-so": ("ssh://example.git", ["A_PATH"]),
+    "a-short-form-without-it": ("git@1:reviews", ["A_ROOT"]),
+    "a-short-form-of-a-file": ("git@example.org:jo/reviews/AppKata.md", ["A_ROOT"]),
+    "a-short-form-with-a-slash-after-it": ("git@example.org:jo/reviews.git/", ["A_ROOT"]),
+    "a-short-form's-host-that-ends-so": ("git@example.git", ["A_SHORT_PATH"]),
+    "no-form-and-no-ending": ("example.org/jo/reviews", ["A_FORM", "A_ROOT"]),
+    "no-form-with-the-ending": ("example.org/jo/reviews.git", ["A_FORM"]),
+}
 
 
 def test_the_addresses_a_trust_may_have():
-    # R7.6.1: an https or an ssh URL, or the short SSH form with its user (any user, and then any host: one
-    # character too, which no git reads as a drive after "user@"), and a forge's web address of a file
-    loc = gitsig.Location
-    for url in ("https://example.org/jo/reviews", "https://example.org/jo/reviews.git", "https://127.0.0.1:8443/jo/reviews",
-                "ssh://git@example.org/jo/reviews.git", "ssh://git@example.org:2222/jo/reviews", "git@example.org:jo/reviews.git",
-                "jo.b-c@example.org:jo/reviews.git", "deploy@reviews:jo/reviews.git", "git@c:jo/reviews.git", "git@1:reviews",
-                "git@_:reviews", *IPV6_SHORT, "ssh://git@[::1]/jo/reviews.git", "ssh://[2001:db8::1]:2222/jo/reviews.git", "ssh://example.org/",
-                "ssh://deploy@reviews/~jo/a@b/x[1].git", "git@example.org:a@b/x.git", "ssh://example.org/my%20reviews.git"):
-        assert gitsig.locate(url) == loc(url, "") == gitsig.locate(f"  {url}\n"), url
-    assert gitsig.locate("https://github.com/jo/reviews/blob/main/docs/AppKata.md") == loc("https://github.com/jo/reviews.git", "docs/AppKata.md", "main")
-
-
-# #1042's review, P1-102 (Low, latent): github.com's address of a file whose repository part is written with its
-# `.git` was given the ending again, and the Trust was cloned from `.../jo/reviews.git.git`, which isn't there. How
-# it slipped past: the one github.com row above has no `.git`. The class is an ending added without looking: so
-# each way the part can be written is a row.
-@pytest.mark.parametrize("repository, cloned", [("jo/reviews", "jo/reviews.git"), ("jo/reviews.git", "jo/reviews.git"), ("jo/Reviews.GIT", "jo/Reviews.GIT"),
-                                                ("jo/reviews.github", "jo/reviews.github.git"), ("jo/git", "jo/git.git"), ("jo/x.git.io", "jo/x.git.io.git")])
-def test_a_github_address_of_a_file_is_cloned_by_its_git_address_once(repository, cloned):
-    for words in ("blob", "raw"):
-        assert gitsig.locate(f"https://github.com/{repository}/{words}/main/docs/AppKata.md") == \
-            gitsig.Location(f"https://github.com/{cloned}", "docs/AppKata.md", "main")
-    # another forge's repository is as it is written, with the ending or without
-    assert gitsig.locate(f"https://example.org/{repository}/src/branch/main/AppKata.md") == gitsig.Location(f"https://example.org/{repository}", "AppKata.md", "main")
-
-
-# CR1 #1010 (found after #976; the owner's answer A, Dec 28). An https address of a file without a forge's words
-# was split at the first `/` after its host: `https://example.org/jo/reviews.git/docs/AppKata.md` and
-# `https://example.org/jo/reviews/AppKata.md` both gave a repository at `https://example.org`, with the rest as the
-# file's path, so the Trust was fetched from an address that is no repository's. How it slipped past: the one test of
-# an address of a file is a forge's, with its words, and #976 left this form as "a case of its own". The class is
-# "an address read by where a pattern happens to stop", so the rule is said (R7.6.1): the repository ends at the
-# first part that ends in `.git`, an address without one is refused with what it needs, and both are held here
-# for each shape of such an address.
-A_FILE_WITHOUT_A_FORGES_WORDS = {
-    "in-the-repository": ("https://example.org/jo/reviews.git/AppKata.md", "https://example.org/jo/reviews.git", "AppKata.md"),
-    "in-a-folder": ("https://example.org/jo/reviews.git/docs/AppKata.md", "https://example.org/jo/reviews.git", "docs/AppKata.md"),
-    "a-repository-at-the-host": ("https://example.org/reviews.git/AppKata.md", "https://example.org/reviews.git", "AppKata.md"),
-    "a-user-and-a-port": ("https://git@example.org:8443/a/b/c/reviews.git/x/y/AppKata.md", "https://git@example.org:8443/a/b/c/reviews.git", "x/y/AppKata.md"),
-    "the-first-such-part": ("https://example.org/jo/reviews.git/mirror.git/AppKata.md", "https://example.org/jo/reviews.git", "mirror.git/AppKata.md"),
-    "in-capitals": ("https://example.org/jo/Reviews.GIT/APPKATA.MD", "https://example.org/jo/Reviews.GIT", "APPKATA.MD"),
-    "percent-encoded-in-the-file": ("https://example.org/jo/reviews.git/my%20docs/AppKata.md", "https://example.org/jo/reviews.git", "my docs/AppKata.md"),
-    "a-host-of-another-script": ("https://münchen.example/jo/reviews.git/AppKata.md", "https://münchen.example/jo/reviews.git", "AppKata.md"),
-    "a-file-named-as-a-repository-is": ("https://example.org/jo/reviews.git/notes.git.md", "https://example.org/jo/reviews.git", "notes.git.md"),
-}
-NO_PART_ENDS_THE_REPOSITORY = {
-    "no-such-part": "https://example.org/jo/reviews/AppKata.md", "a-file-at-the-host": "https://example.org/AppKata.md",
-    "git-in-a-name": "https://example.org/jo/reviews.github/AppKata.md", "the-ending-alone": "https://example.org/jo/.git/AppKata.md",
-    "the-file-is-the-part": "https://example.org/jo/AppKata.git.md", "the-ending-is-the-files": "https://example.org/jo/reviews/x.git.md",
-    "a-long-path": "https://example.org/" + "a/b/" * 40_000 + "AppKata.md",
-}
-
-
-# #1042's review, P1-152 (Low, latent; the question's answer A, applied for the owner's review). A forge's words were
-# read first wherever they stood, so a file's address with a `name.git` part and a folder named `raw`, `blob` or
-# `src/branch` further on ended its repository inside the file's path: `.../jo/reviews.git/assets/raw/photos/AppKata.md`
-# was the branch `photos` of `.../jo/reviews.git/assets`. How it slipped past: #1010's rows have a `.git` part or a
-# forge's words, never both. The class is #1010's, an address read by where a pattern happens to stop. So the order
-# is said (R7.6.1) and each way the two can stand in one path is a row: (the address, its repository, the file, the
-# branch).
-A_GIT_PART_AND_A_FORGES_WORDS = {
-    "a-folder-named-raw": ("https://example.org/jo/reviews.git/assets/raw/photos/AppKata.md", "https://example.org/jo/reviews.git",
-                           "assets/raw/photos/AppKata.md", ""),
-    "a-folder-named-blob": ("https://example.org/jo/reviews.git/x/blob/main/AppKata.md", "https://example.org/jo/reviews.git", "x/blob/main/AppKata.md", ""),
-    "a-folder-src-branch": ("https://example.org/jo/reviews.git/a/b/src/branch/main/AppKata.md", "https://example.org/jo/reviews.git",
-                            "a/b/src/branch/main/AppKata.md", ""),
-    "a-dash-and-the-words-further-on": ("https://example.org/jo/reviews.git/docs/-/blob/main/AppKata.md", "https://example.org/jo/reviews.git",
-                                        "docs/-/blob/main/AppKata.md", ""),
-    "the-words-in-capitals": ("https://example.org/jo/reviews.git/docs/RAW/main/AppKata.md", "https://example.org/jo/reviews.git", "docs/RAW/main/AppKata.md", ""),
-    # straight after the part, the words are the forge's own
-    "the-words-straight-after": ("https://example.org/jo/reviews.git/raw/main/docs/AppKata.md", "https://example.org/jo/reviews.git", "docs/AppKata.md", "main"),
-    "a-dash-straight-after": ("https://gitlab.com/jo/reviews.git/-/blob/main/AppKata.md", "https://gitlab.com/jo/reviews.git", "AppKata.md", "main"),
-    "src-branch-straight-after": ("https://example.org/jo/reviews.git/src/branch/main/AppKata.md", "https://example.org/jo/reviews.git", "AppKata.md", "main"),
-    "github-straight-after": ("https://github.com/jo/reviews.git/blob/main/AppKata.md", "https://github.com/jo/reviews.git", "AppKata.md", "main"),
-    # and a part after the words is the branch's or the file's
-    "the-part-is-the-branch": ("https://example.org/jo/reviews/blob/main.git/docs/AppKata.md", "https://example.org/jo/reviews", "docs/AppKata.md", "main.git"),
-    "the-part-is-in-the-file": ("https://example.org/jo/reviews/raw/main/mirror.git/AppKata.md", "https://example.org/jo/reviews", "mirror.git/AppKata.md", "main"),
-    "the-part-is-the-word": ("https://example.org/jo/reviews.git/blob.git/raw/main/AppKata.md", "https://example.org/jo/reviews.git",
-                             "blob.git/raw/main/AppKata.md", ""),
-}
-
-
-@pytest.mark.parametrize("url, repository, path, branch", [pytest.param(*case, id=name) for name, case in A_GIT_PART_AND_A_FORGES_WORDS.items()])
-def test_a_git_part_before_a_forges_words_ends_the_repository_and_r7_6_1_says_the_order(url, repository, path, branch):
-    assert gitsig.locate(url) == gitsig.Location(repository, path, branch) == gitsig.locate(f" {url}\n")
-    assert gitsig.https_target(repository) is not None
+    # R7.6.1: a repository's root, as an https or an ssh URL or in the short SSH form with its user (any user, and
+    # then any host: one character too, which no git reads as a drive after "user@"), that ends in `.git`
+    for url in [*ROOTS, *IPV6_SHORT]:
+        assert gitsig.locate(url) == gitsig.Location(url) == gitsig.locate(f"  {url}\n"), url
+        assert gitsig.address_faults(url) == [] and url[-4:].lower() == ".git" and re.split(r"[/:]", url)[-1].lower() != ".git"
+    # an address names its repository and nothing else: no file of it, and no branch
+    assert [f.name for f in __import__("dataclasses").fields(gitsig.Location)] == ["clone_url"]
     said = " ".join(reqdocs.item("R7.6.1").split())
-    assert ("Such a part is read before a forge's words (`blob`, `raw`, `src/branch`) that stand further on in the path, which are then a "
-            "folder's name in the file's path (`https://example.org/jo/reviews.git/assets/raw/photos/AppKata.md` is "
-            "`assets/raw/photos/AppKata.md` in `https://example.org/jo/reviews.git`); straight after the part, the words are the forge's "
-            "own.") in said
+    assert ("A Trust (R2.1) is added by the URL of its git repository's root, the address git clones it by, which ends in a name and "
+            "`.git`, in any case, with nothing after it (no `/` either). The name is what stands before `.git` in the last part of the "
+            "path, so an address whose last part is `.git` alone is refused (`https://host/.git`, `git@host:.git`, `ssh://host/x/.git`). "
+            "It names no file and no branch: the Trust's file is looked for in the repository (R7.6.2), on its default branch.") in said
+    # the three the requirement names, and the words they are told, which name the name
+    for url in ("https://host/.git", "git@host:.git", "ssh://host/x/.git"):
+        assert gitsig.address_faults(url) == [gitsig.A_ROOT], url
+    assert address_words()[gitsig.A_ROOT] == "must be a git repository root URL (ending in a name and .git)"
+    assert f'"{address_words()[gitsig.A_ROOT]}", for an address that doesn\'t end in `.git` and for one with no name before it' in said
+    assert "or point to a specific `AppKata.md` file" not in said and "blob" not in said and "`name.git`" not in said
 
 
-@pytest.mark.parametrize("url, repository, path", [pytest.param(*case, id=name) for name, case in A_FILE_WITHOUT_A_FORGES_WORDS.items()])
-def test_an_https_address_of_a_file_ends_its_repository_at_the_first_part_that_ends_in_git(url, repository, path):
-    assert gitsig.locate(url) == gitsig.Location(repository, path) == gitsig.locate(f" {url}\n")
-    assert gitsig.https_target(repository) is not None          # the repository is an address git is given
+@pytest.mark.parametrize("url, faults", [pytest.param(*case, id=name) for name, case in NO_ROOT.items()])
+def test_an_address_that_is_no_repositorys_root_is_refused_before_git_and_told_that_it_ends_in_git(tmp_path, monkeypatch, url, faults):
+    from appkata_core import transfer
+    monkeypatch.setattr(subprocess, "run", lambda *a, **k: pytest.fail(f"a program was started: {a}"))
+    said = [getattr(gitsig, name) for name in faults]
+    assert faults_of(url) == said
+    p = sync.preview_trust(Http(), url)
+    assert p.faults == said and p.error == under_the_field(said)
+    out = transfer.apply(DB(str(tmp_path / "appkata.db")), Http(), {"trusts": [{"url": url, "name": "One"}]}, str(tmp_path))
+    assert out == {**out, "trusts": 0, "problems": ["One: " + in_an_import(said)]}
+    # ...and with a name and the ending it is one, where that is all it lacked: the ending, where its last part is a
+    # name already, and both after a "/" of its own, where its last part is none or is `.git` alone
+    if said == [gitsig.A_ROOT]:
+        whole = url + ".git" if re.split(r"[/:]", url)[-1].lower() not in ("", ".git") else url.rstrip("/") + "/reviews.git"
+        assert gitsig.locate(whole).clone_url == whole
+
+
+def test_a_trust_reads_its_repositorys_default_branch(env):
+    # R7.6.1: an address names no branch. The file is the default branch's, whatever other branches hold.
+    repo, db, root = env
+    write(repo, TABLE + row("Xz", 5))
+    devtools.commit(repo, "first", ssh_seed=A)
+    git_(repo, "checkout", "-q", "-b", "other")
+    write(repo, TABLE + row("Xz", 1))
+    devtools.commit(repo, "on another branch", ssh_seed=A)
+    git_(repo, "checkout", "-q", "main")
+    p = sync.preview_trust(Http(), repo.url)
+    assert not p.error and p.path == "AppKata.md", p.error
+    tid = sync.add_trust(db, p, root)
+    assert rows(db, tid)["Xz"]["trust"] == 5
 
 
 # #1042's review, P1-103 (Low, a regression: #1010 made the form addable). A Trust was named by reading its address
 # as a Source's (`urls.parse`), which knows nothing of the `.git` rule: one added from
 # `https://example.org/jo/reviews.git/docs/AppKata.md` was "docs / AppKata.md" in Add trust's preview, the Trust's
-# row, the Audit and an export, where R7.6.3 has the repository's owner and name. How it slipped past: #1010's test
-# holds what `locate` reads, and no test asks what a Trust of such an address is called. The class: an address read
-# twice, by two readers. So the name is made from what `locate` read, and held here for every row of both tables.
-TRUSTS_NAME = {"in-the-repository": "jo / reviews", "in-a-folder": "jo / reviews", "a-repository-at-the-host": "reviews", "a-user-and-a-port": "c / reviews",
-               "the-first-such-part": "jo / reviews", "in-capitals": "jo / Reviews", "percent-encoded-in-the-file": "jo / reviews",
-               "a-host-of-another-script": "jo / reviews", "a-file-named-as-a-repository-is": "jo / reviews",
-               "a-folder-named-raw": "jo / reviews", "a-folder-named-blob": "jo / reviews", "a-folder-src-branch": "jo / reviews",
-               "a-dash-and-the-words-further-on": "jo / reviews", "the-words-in-capitals": "jo / reviews", "the-words-straight-after": "jo / reviews",
-               "a-dash-straight-after": "jo / reviews", "src-branch-straight-after": "jo / reviews", "github-straight-after": "jo / reviews",
-               "the-part-is-the-branch": "jo / reviews", "the-part-is-in-the-file": "jo / reviews", "the-part-is-the-word": "jo / reviews"}
+# row, the Audit and an export, where R7.6.3 has the repository's owner and name. An address is the repository's
+# root now, so its name is read from the address without its ending, in each way that is written.
+TRUSTS_NAME = {"https://example.org/jo/reviews.git": "jo / reviews", "https://example.org/jo/Reviews.GIT": "jo / Reviews",
+               "https://git@example.org:8443/a/b/c/reviews.git": "c / reviews", "https://münchen.example/jo/reviews.git": "jo / reviews",
+               "https://github.com/jo/reviews.git": "jo / reviews", "git@example.org:jo/reviews.git": "jo / reviews",
+               "ssh://git@example.org/jo/reviews.git": "jo / reviews", "https://example.org/jo/reviews.git/mirror.git": "reviews.git / mirror"}
 
 
-def test_a_trust_added_from_a_files_address_is_named_after_its_repository(tmp_path):
+def test_a_trust_is_named_after_its_repository(tmp_path):
     from appkata_core import transfer
-    rows = {**A_FILE_WITHOUT_A_FORGES_WORDS, **A_GIT_PART_AND_A_FORGES_WORDS}
-    assert set(rows) == set(TRUSTS_NAME)
-    for row, (url, repository, *_rest) in rows.items():
-        # the same name as the Trust by its repository's address, whatever the file says its title is
-        at_the_host = row == "a-repository-at-the-host"            # no owner there: the file's title, or the repository's name
-        assert sync.trust_name(url, "") == TRUSTS_NAME[row] == sync.trust_name(repository, ""), row
-        assert sync.trust_name(url, "# Jo's picks\n") == ("Jo's picks" if at_the_host else TRUSTS_NAME[row]) == sync.trust_name(repository, "# Jo's picks\n"), row
-    # a forge's address, an SSH one and a repository's are named as before, and an address that is none by the file's title
-    assert sync.trust_name("https://github.com/jo/reviews/blob/main/docs/AppKata.md", "") == "jo / reviews" == sync.trust_name("git@example.org:jo/reviews.git", "")
+    for url, name in TRUSTS_NAME.items():
+        assert sync.trust_name(url, "") == name == sync.trust_name(url, "# Jo's picks\n"), url         # whatever the file says its title is
+    # a repository at the host has no owner: the file's title, or the repository's name
+    assert sync.trust_name("https://example.org/reviews.git", "") == "reviews" and sync.trust_name("https://example.org/reviews.git", "# Jo's picks\n") == "Jo's picks"
     assert sync.trust_name("nothing", "# Picks\n") == "Picks" and sync.trust_name("nothing", "") == "nothing"
     # the two places a Trust is named: Add trust's preview and an import with no name of its own
     source = inspect.getsource(sync) + inspect.getsource(transfer)
-    assert source.count("trust_name(") == 3 and "Preview(url, trust_name(url, content)" in source and 'sync.trust_name(t["url"], "")' in source
+    assert source.count("trust_name(") == 3 and "Preview(url, trust_name(url, content)" in source and 'sync.trust_name(url, "")' in source
     assert "the repo owner and name, or the file's title" in " ".join(reqdocs.item("R7.6.3").split())
-
-
-@pytest.mark.parametrize("url", [pytest.param(url, id=name) for name, url in NO_PART_ENDS_THE_REPOSITORY.items()])
-def test_an_https_address_of_a_file_that_names_no_repository_is_refused_with_what_it_needs(tmp_path, url):
-    from appkata_core import transfer
-    said = gitsig.FILE_WITHOUT_ITS_REPOSITORY
-    # the owner's rule for a message: never the app's name, "<thing> <state>: <cause> (<action>)", and what works
-    assert said == ('Trust address unsupported: the address of a file must name its repository with ".git" at its end '
-                    "(https://host/path/name.git/file.md)")
-    assert "AppKata" not in said and not re.search(r"\b(isn't|not|no|cannot|can't|without)\b", said)
-    started = time.monotonic()
-    with pytest.raises(gitsig.GitError) as e:
-        gitsig.locate(url)
-    assert str(e.value) == said and time.monotonic() - started < 2
-    assert sync.preview_trust(Http(), url).error == said + "."
-    out = transfer.apply(DB(str(tmp_path / "appkata.db")), Http(), {"trusts": [{"url": url, "name": "One"}]}, str(tmp_path))
-    assert out == {**out, "trusts": 0, "problems": [f"One: {transfer._said(said)}" if len(url) < 500 else out["problems"][0]]}
-    assert len(out["problems"]) == 1 and out["problems"][0].startswith("One: Trust address unsupported: the address of a file must")
-
-
-def test_r7_6_1_says_where_the_repository_of_a_files_address_ends_and_other_addresses_are_read_as_before():
-    said = " ".join(reqdocs.item("R7.6.1").split())
-    # (the code's rule, in the requirement's words: it said "a part of its path that ends in `.git`", which `.git` alone
-    # does, and `Reviews.GIT` doesn't: #1042's review, P1-101. The rows above hold each word of it: `the-ending-alone`
-    # and `git-in-a-name` are no such part, `in-capitals` is one, and `the-first-such-part` is the first)
-    assert ("Any other `https` address of a file (one that ends in `.md`) names its repository by a part of its path that is a name "
-            "followed by `.git` (`name.git`), in any case: the repository ends at the first such part, and what follows is the file's "
-            "path in it") in said
-    assert "that ends in `.git`" not in said
-    assert A_FILE_WITHOUT_A_FORGES_WORDS["in-capitals"][1].endswith("/Reviews.GIT") and NO_PART_ENDS_THE_REPOSITORY["the-ending-alone"].endswith("/jo/.git/AppKata.md")
-    assert gitsig.locate("https://example.org/jo/.git/x.git/AppKata.md") == gitsig.Location("https://example.org/jo/.git/x.git", "AppKata.md")
-    assert gitsig.FILE_WITHOUT_ITS_REPOSITORY in said
-    loc = gitsig.Location
-    # a forge's address of a file, by its words; a repository, whatever it ends in; and an SSH address, which names no file
-    assert gitsig.locate("https://example.org/jo/reviews/src/branch/main/AppKata.md") == loc("https://example.org/jo/reviews", "AppKata.md", "main")
-    assert gitsig.locate("https://gitlab.com/jo/reviews/-/blob/main/docs/AppKata.md") == loc("https://gitlab.com/jo/reviews", "docs/AppKata.md", "main")
-    for url in ("https://example.org/jo/notes.md.git", "https://example.org/jo/reviews.git", "ssh://git@example.org/jo/reviews.git/AppKata.md",
-                "git@example.org:jo/reviews/AppKata.md"):
-        assert gitsig.locate(url) == loc(url, "")
 
 
 # ---------------------------------------------------------------- nothing but https and ssh (the owner's decision 5 on #839)
@@ -6285,19 +6390,16 @@ def test_an_address_that_is_not_https_or_ssh_is_refused_before_anything_looks_at
     real_stat, real_run, seen, started = os.stat, subprocess.run, [], []
     monkeypatch.setattr(os, "stat", lambda path, *args, **kw: (seen.append(str(path)), real_stat(path, *args, **kw))[1])
     monkeypatch.setattr(subprocess, "run", lambda cmd, *args, **kw: (started.append(cmd), real_run(cmd, *args, **kw))[1])
-    with pytest.raises(gitsig.GitError) as e:
-        gitsig.locate(url)
-    said = refusal(url)
-    assert str(e.value) == said
-    assert gitsig.NOT_AN_ADDRESS == ("Trust address unsupported: must be an https or ssh URL of a git repository, or the short SSH form "
-                                     "with its user (git@host:path); for a short form without one (host:path), add the user or write an ssh:// URL")
+    said = faults_of(url)
+    # (an address with the start of none of the three forms is told so first; one with such a start, what of it is no address's)
+    assert (said[0] == gitsig.A_FORM) == (not read_as_an_address(url))
     p = sync.preview_trust(Http(), url)                                # typed
-    assert p.error == said[:1].upper() + said[1:] + "." and not p.signers and not p.repo_dir
+    assert p.error == under_the_field(said) and not p.signers and not p.repo_dir
     out = transfer.apply(db, Http(), {"sources": [], "trusts": [{"url": url + " ", "name": "Reviews", "authorities": mine}]}, root)      # imported
-    assert out["trusts"] == 0 and out["problems"] == ["Reviews: " + said]
+    assert out["trusts"] == 0 and out["problems"] == ["Reviews: " + in_an_import(said)]
     sync.sync_trust(db, Http(), tid, root)                             # and the address a Trust already has
     t = db.one("SELECT * FROM trusts WHERE id=?", (tid,))
-    assert (t["problem"], t["problem_detail"], t["verified_commit"]) == ("unreachable", said, first)
+    assert (t["problem"], t["problem_detail"], t["verified_commit"]) == ("unreachable", apart(said), first)
     # nothing was started, and nothing asked about the folder, a share or a path that only looks like one
     assert started == [], started
     assert not [path for path in seen if "share" in path or "reviews" in path or path in (str(repo), "/" + repo)], seen
@@ -6305,135 +6407,176 @@ def test_an_address_that_is_not_https_or_ssh_is_refused_before_anything_looks_at
     assert ("The URL is an `https` or `ssh` URL, or the short SSH form with its user (`user@host:path`, as in `git@host:path`; "
             "any user, and a host that is an IPv6 address in brackets, `git@[::1]:path`), and nothing else") in r
     assert ("The short form without a user (`host:path`) is refused too, since what stands before its colon may be a host, an "
-            "alias of the user's SSH configuration or, on Windows, a drive: the message says to add the user or to write an "
-            "`ssh://` URL.") in r
+            "alias of the user's SSH configuration or, on Windows, a drive.") in r
+    assert f'- "{address_words()[gitsig.A_FORM]}", which a short form without its user is told too' in r
     assert "before anything on this computer or the network is asked about it" in r and "folder or file on this computer" in r
 
 
-# ---------------------------------------------------------------- the file an address names (#839's review, P3-2)
-# A forge's address of a file is a web URL, and a browser's address bar gives it percent-encoded: `a%20b`,
-# `r%C3%A9zensionen`. Its path was looked for as written, wasn't found, and the root's AppKata.md was taken
-# in its place without a word: a Trust added for a file its address doesn't name. How it slipped past: P2-3's
-# tests gave the folder's name decoded, as a path on this computer, and no test named a file that isn't there.
-# The class is "a fallback for one case that answers another": looking in the root and docs/ is for an address
-# that names no file (R7.6.2), so each form of an address that names one is held to that file or to a refusal.
-WEB = "https://example.org/jo/reviews/blob/"
-ENCODED = {"an accent": ("main/r%C3%A9zensionen/AppKata.md", "main", "r\u00e9zensionen/AppKata.md"),
-           "a space": ("main/a%20b/AppKata.md", "main", "a b/AppKata.md"),
-           "a percent sign": ("main/100%25/AppKata.md", "main", "100%/AppKata.md"),
-           "lower-case escapes": ("main/r%c3%a9zensionen/AppKata.md", "main", "r\u00e9zensionen/AppKata.md"),
-           "the branch too": ("r%C3%A9vision/docs/AppKata.md", "r\u00e9vision", "docs/AppKata.md"),
-           "nothing encoded": ("main/docs/AppKata.md", "main", "docs/AppKata.md"),
-           "no escape at all": ("main/50%/x%zz/AppKata.md", "main", "50%/x%zz/AppKata.md")}
-
-
-@pytest.mark.parametrize("rest, ref, path", ENCODED.values(), ids=ENCODED.keys())
-def test_a_forge_address_names_its_file_and_branch_percent_encoded_as_a_browser_gives_it(rest, ref, path):
-    assert gitsig.locate(WEB + rest) == gitsig.Location("https://example.org/jo/reviews", path, ref)
-    # ...and with no forge's words, after the part that ends its repository (CR1 #1010: it was read from the host on)
-    assert gitsig.locate("https://example.org/jo/reviews.git/" + rest.split("/", 1)[1]) == gitsig.Location("https://example.org/jo/reviews.git", path)
-
-
-@pytest.mark.parametrize("rest", ["main/a%00b/AppKata.md", "main/a%0Ab/AppKata.md", "main/docs/AppKata%7F.md", "ma%1Fin/docs/AppKata.md",
-                                  "main/%09/AppKata.md"])
-def test_an_address_whose_encoded_path_holds_a_control_character_is_refused(rest):
-    # (with the path's own message, which says what works: it was told the general one, which such an address
-    # meets: #1042's review, P1-157)
-    with pytest.raises(gitsig.GitError, match="Trust address unsupported: the path of an https address must be the names"):
-        gitsig.locate(WEB + rest)
-    if rest.startswith("main/"):
-        with pytest.raises(gitsig.GitError, match="Trust address unsupported: the path of an https address must be the names"):
-            gitsig.locate("https://example.org/jo/reviews.git/" + rest[5:])
-
-
-# #1042's review, P1-C151 with P1-157 and P1-158 (Low, latent; the question's answer A, applied for the owner's
-# review). An https address's path was read for a file's ending and a `.git` part and otherwise handed on: with
-# `?plain=1` after `.md` (GitHub's own page offers it) the address was no file's any more and was cloned whole, a `#`
-# or `?` before the `.git` part went to git inside the repository's address, an escaped control character was refused
-# for a file with the general message and taken for a repository, and a `..` part was found only after the clone.
-# How it slipped past: #1010's rows are shapes of a well-formed path, and #927 closed "git's own line for an address
-# AppKata could have refused" for SSH alone. The class: a part of an address nobody reads before git does. So the
-# path has one rule, for every https address, and it is held here for each place such a part can stand.
-NO_PLAIN_PATH = {
-    "a-query-after-the-file": "https://github.com/jo/reviews/blob/main/AppKata.md?plain=1",
-    "a-fragment-after-the-file": "https://github.com/jo/reviews/blob/main/AppKata.md#signers",
-    "a-query-after-a-git-part's-file": "https://example.org/jo/reviews.git/docs/AppKata.md?plain=1",
-    "a-fragment-before-the-git-part": "https://example.org/a#/jo/reviews.git/AppKata.md",
-    "a-query-before-the-git-part": "https://example.org/a?/jo/reviews.git/AppKata.md",
-    "a-repository-with-a-query": "https://example.org/jo/reviews.git?ref=main",
-    "a-repository-with-a-fragment": "https://example.org/jo/reviews#readme",
-    "a-control-character-in-a-repository": "https://example.org/jo/a%00b",
-    "a-line-end-in-a-repository": "https://example.org/jo/reviews%0A.git",
-    "a-control-character-in-a-file": "https://example.org/jo/reviews.git/a%1fb/AppKata.md",
-    "up-a-folder-in-the-file": "https://example.org/jo/reviews.git/../AppKata.md",
-    "up-a-folder-escaped": "https://example.org/jo/reviews.git/docs/%2e%2E/AppKata.md",
-    "up-a-folder-in-the-repository": "https://example.org/jo/../reviews.git",
-    "up-a-folder-half-escaped": "https://example.org/jo/.%2e/reviews",
-    "the-same-folder": "https://example.org/jo/./reviews.git/AppKata.md",
-    "the-same-folder-escaped": "https://example.org/jo/reviews/blob/main/%2E/AppKata.md",
-    "up-a-folder-at-the-end": "https://example.org/jo/reviews/..",
-    "with-a-user-and-a-port": "https://git@example.org:8443/jo/reviews.git?x",
-    "a-long-path": "https://example.org/" + "a/b/" * 40_000 + "%00/AppKata.md",
-    # #1042's review, P2-2 (Low, a regression of the rule itself): a part was split at the "/" as written and each
-    # decoded alone, and the file's path is then decoded whole, so a "." or ".." beside an escaped "/" stood in it
-    # and was refused only after the clone. How it slipped past: the rows above escape the dots, never the "/"
-    # between the parts. The class: a rule that reads a text in one form while its user reads it in another.
-    "up-a-folder-with-an-escaped-slash": "https://example.org/jo/reviews.git/docs/..%2FAppKata.md",
-    "up-a-folder-with-a-small-escaped-slash": "https://example.org/jo/reviews.git/docs%2f..%2fAppKata.md",
-    "the-same-folder-between-escaped-slashes": "https://example.org/jo/reviews.git/a%2F.%2Fb/AppKata.md",
-    "up-two-folders-on-a-forge": "https://github.com/jo/reviews/blob/main/docs%2F..%2F..%2FAppKata.md",
-    "up-a-folder-in-a-repository-with-escaped-slashes": "https://example.org/jo/x%2F..%2Freviews.git",
-    "up-a-folder-all-escaped": "https://example.org/jo/reviews.git/docs%2F%2e%2E%2FAppKata.md",
-    "up-a-folder-with-a-backslash": "https://example.org/jo/reviews.git/docs\\..\\AppKata.md",
-    "up-a-folder-with-an-escaped-backslash": "https://example.org/jo/reviews.git/docs%5C..%5cAppKata.md",
-    "up-a-folder-with-one-of-each": "https://example.org/jo/reviews.git/docs%2F..\\AppKata.md",
-    "up-a-folder-at-an-escaped-end": "https://example.org/jo/reviews%2F..",
-    "the-same-folder-at-an-escaped-start": "https://example.org/jo/.%5Creviews.git",
+# ---------------------------------------------------------------- what an address has, whatever its form
+# #1042's review, P1-C151 with P1-157 and P1-158 (Low, latent), and P2-2. An https address's path was read for a
+# file's ending and a `.git` part and otherwise handed on: a `#` or `?` before the `.git` part went to git inside
+# the repository's address, an escaped control character was taken for a repository, a `..` part was found only
+# after the clone, and a `.` or `..` beside an escaped `/` was read one way by the rule and another by its user.
+# The class: a part of an address nobody reads before git does. The walk thru of Dec 29 (decisions 7 and 18) made
+# it one rule for every address: no `?`, no `#`, no control character and no escaped `/` or `\`, whatever the
+# form, and in an https path no `.` or `..` part. Each is a fault of its own, told with every other the address
+# has, and held here for each place such a part can stand.
+NOT_A_ROOTS_ADDRESS = {
+    "a-query-after-the-ending": ("https://example.org/jo/reviews.git?ref=main", ["A_ROOT", "NO_QUERY"]),
+    "a-query-before-the-ending": ("https://example.org/a?/jo/reviews.git", ["NO_QUERY"]),
+    "a-fragment-after-the-ending": ("https://example.org/jo/reviews.git#readme", ["A_ROOT", "NO_FRAGMENT"]),
+    "a-fragment-before-the-ending": ("https://example.org/a#/jo/reviews.git", ["NO_FRAGMENT"]),
+    "both": ("https://example.org/jo/x?b#c@evil.example.git", ["NO_QUERY", "NO_FRAGMENT"]),
+    "with-a-user-and-a-port": ("https://git@example.org:8443/jo/reviews.git?x", ["A_ROOT", "NO_QUERY"]),
+    "a-query-in-an-ssh-url": ("ssh://git@example.org/jo/reviews?x.git", ["NO_QUERY"]),
+    "a-fragment-in-an-ssh-url": ("ssh://git@example.org/jo/reviews#x.git", ["NO_FRAGMENT"]),
+    "a-query-in-a-short-form": ("git@example.org:jo/reviews.git?x", ["A_ROOT", "NO_QUERY"]),
+    "a-fragment-in-a-short-form": ("git@example.org:jo/re#views.git", ["NO_FRAGMENT"]),
+    "a-control-character": ("https://example.org/jo/a%00b.git", ["NO_CONTROL"]),
+    "a-line-end": ("https://example.org/jo/reviews%0A.git", ["NO_CONTROL"]),
+    "a-line-end-in-small-letters": ("https://example.org/jo/reviews%0a.git", ["NO_CONTROL"]),
+    "the-last-control-character": ("https://example.org/jo/reviews%1F.git", ["NO_CONTROL"]),
+    "a-delete": ("https://example.org/jo/reviews%7f.git", ["NO_CONTROL"]),
+    "a-tab": ("https://example.org/jo/%09/reviews.git", ["NO_CONTROL"]),
+    "a-control-character-in-an-ssh-url": ("ssh://example.org/jo/x%0Ay.git", ["NO_CONTROL"]),
+    "a-control-character-in-a-short-form": ("git@example.org:jo/x%00y.git", ["NO_CONTROL"]),
+    "a-control-character-written-out": ("https://example.org/jo/revi\x07ews.git", ["NO_CONTROL"]),
+    "up-a-folder": ("https://example.org/jo/../reviews.git", ["NO_DOT_PARTS"]),
+    "up-a-folder-escaped": ("https://example.org/jo/%2e%2E/reviews.git", ["NO_DOT_PARTS"]),
+    "up-a-folder-half-escaped": ("https://example.org/jo/.%2e/reviews.git", ["NO_DOT_PARTS"]),
+    "the-same-folder": ("https://example.org/jo/./reviews.git", ["NO_DOT_PARTS"]),
+    "the-same-folder-escaped": ("https://example.org/jo/%2E/reviews.git", ["NO_DOT_PARTS"]),
+    "up-a-folder-at-the-end": ("https://example.org/jo/reviews.git/..", ["A_ROOT", "NO_DOT_PARTS"]),
+    "up-a-folder-with-a-backslash": ("https://example.org/jo\\..\\reviews.git", ["NO_DOT_PARTS"]),
+    "a-long-path": ("https://example.org/" + "a/b/" * 40_000 + "%00/reviews.git", ["NO_CONTROL"]),
+    # decision 18: every escaped "/" or "\" (it took one between plain names, and refused one beside a "." or ".." part)
+    "an-escaped-slash-between-names": ("https://example.org/jo/docs%2Freviews.git", ["NO_ESCAPED_SLASH"]),
+    "a-small-escaped-slash": ("https://example.org/jo%2freviews.git", ["NO_ESCAPED_SLASH"]),
+    "an-escaped-backslash": ("https://example.org/jo/docs%5Creviews.git", ["NO_ESCAPED_SLASH"]),
+    "a-small-escaped-backslash": ("https://example.org/jo/docs%5creviews.git", ["NO_ESCAPED_SLASH"]),
+    "up-a-folder-with-an-escaped-slash": ("https://example.org/jo/docs/..%2Freviews.git", ["NO_ESCAPED_SLASH", "NO_DOT_PARTS"]),
+    "up-a-folder-between-escaped-slashes": ("https://example.org/jo/x%2F..%2Freviews.git", ["NO_ESCAPED_SLASH", "NO_DOT_PARTS"]),
+    "the-same-folder-between-escaped-slashes": ("https://example.org/jo/a%2F.%2Fb/reviews.git", ["NO_ESCAPED_SLASH", "NO_DOT_PARTS"]),
+    "up-a-folder-all-escaped": ("https://example.org/jo/docs%2F%2e%2E%2Freviews.git", ["NO_ESCAPED_SLASH", "NO_DOT_PARTS"]),
+    "up-a-folder-with-an-escaped-backslash": ("https://example.org/jo/docs%5C..%5creviews.git", ["NO_ESCAPED_SLASH", "NO_DOT_PARTS"]),
+    "up-a-folder-with-one-of-each": ("https://example.org/jo/docs%2F..\\reviews.git", ["NO_ESCAPED_SLASH", "NO_DOT_PARTS"]),
+    "the-same-folder-at-an-escaped-start": ("https://example.org/jo/.%5Creviews.git", ["NO_ESCAPED_SLASH", "NO_DOT_PARTS"]),
+    "an-escaped-slash-in-an-ssh-url": ("ssh://git@example.org/jo%2Freviews.git", ["NO_ESCAPED_SLASH"]),
+    "an-escaped-backslash-in-a-short-form": ("git@example.org:jo%5creviews.git", ["NO_ESCAPED_SLASH"]),
+    "an-escaped-slash-before-the-host": ("https://example.org%2F@evil.example/reviews.git", ["A_USER", "NO_ESCAPED_SLASH"]),
 }
 
 
-@pytest.mark.parametrize("url", [pytest.param(url, id=name) for name, url in NO_PLAIN_PATH.items()])
-def test_an_https_address_whose_path_is_more_than_names_is_refused_before_git_with_what_works(tmp_path, monkeypatch, url):
+@pytest.mark.parametrize("url, faults", [pytest.param(*case, id=name) for name, case in NOT_A_ROOTS_ADDRESS.items()])
+def test_an_address_that_holds_what_no_roots_address_does_is_refused_before_git_with_each_fault(tmp_path, monkeypatch, url, faults):
     from appkata_core import transfer
-    said = gitsig.PATH_NOT_PLAIN
-    assert said == ('Trust address unsupported: the path of an https address must be the names of folders and files between "/" alone '
-                    '(remove "?" or "#" and what follows it, a "." or ".." part, and a control character written as %00 to %1F or %7F)')
-    assert "AppKata" not in said and not re.search(r"\b(isn't|not|no|cannot|can't|without)\b", said)
+    said = [getattr(gitsig, name) for name in faults]
     monkeypatch.setattr(subprocess, "run", lambda *a, **k: pytest.fail(f"a program was started: {a}"))
     started = time.monotonic()
-    with pytest.raises(gitsig.GitError) as e:
-        gitsig.locate(url)
-    assert str(e.value) == said and time.monotonic() - started < 2
-    assert sync.preview_trust(Http(), url).error == said + "."
+    assert faults_of(url) == said and time.monotonic() - started < 2
+    p = sync.preview_trust(Http(), url)
+    assert p.faults == said and p.error == under_the_field(said)
     out = transfer.apply(DB(str(tmp_path / "appkata.db")), Http(), {"trusts": [{"url": url, "name": "One"}]}, str(tmp_path))
-    assert out["trusts"] == 0 and len(out["problems"]) == 1 and out["problems"][0].startswith("One: Trust address unsupported: the path of an https")
+    assert out["trusts"] == 0 and out["problems"] == ["One: " + in_an_import(said)]
 
 
-def test_what_an_https_path_may_hold_is_still_taken_and_r7_6_1_says_the_paths_rule():
-    loc = gitsig.Location
-    for url in ("https://example.org/jo/reviews", "https://example.org/jo/reviews/", "https://example.org/jo/my%20reviews.git", "https://example.org/~jo/a..b",
-                "https://example.org/jo/...", "https://example.org/jo/.reviews", "https://example.org/jo/reviews..git", "https://example.org/jo/100%25.git",
-                "https://example.org/jo/a%3Fb", "https://example.org/jo/a%23b", "https://example.org/jo/r%C3%A9zensionen"):
-        assert gitsig.locate(url) == loc(url, ""), url
-    assert gitsig.locate("https://example.org/jo/reviews.git/a..b/.hidden/AppKata.md") == loc("https://example.org/jo/reviews.git", "a..b/.hidden/AppKata.md")
-    assert gitsig.locate("https://example.org/jo/reviews.git/a%3Fb/AppKata.md") == loc("https://example.org/jo/reviews.git", "a?b/AppKata.md")
-    # an escaped "/" or a "\\" between names that are no "." or ".." is taken as before (P2-2 refuses only those parts)
-    assert gitsig.locate("https://example.org/jo/reviews.git/docs%2FAppKata.md") == loc("https://example.org/jo/reviews.git", "docs/AppKata.md")
-    assert gitsig.locate("https://example.org/jo/reviews.git/a..%2F.b%5C...%2Fc/AppKata.md") == loc("https://example.org/jo/reviews.git", "a../.b\\.../c/AppKata.md")
-    assert gitsig.locate("https://example.org/jo/a%2Fb..%5Creviews") == loc("https://example.org/jo/a%2Fb..%5Creviews", "")
-    # (an escape is read once: "%252E" is the text "%2E", no dot)
-    assert gitsig.locate("https://example.org/jo/reviews.git/%252E%252E%252FAppKata.md") == loc("https://example.org/jo/reviews.git", "%2E%2E%2FAppKata.md")
-    # an SSH address's path is git's and ssh's to read, as before
-    for url in ("ssh://git@example.org/jo/../reviews.git", "git@example.org:jo/reviews.git?x", "ssh://git@example.org/jo/reviews#x"):
-        assert gitsig.locate(url) == loc(url, ""), url
+def test_what_a_roots_path_may_hold_is_still_taken_and_r7_6_1_says_the_rule():
+    for url in ("https://example.org/jo/my%20reviews.git", "https://example.org/~jo/a..b.git", "https://example.org/jo/.../r.git",
+                "https://example.org/jo/.reviews.git", "https://example.org/jo/reviews..git", "https://example.org/jo/100%25.git",
+                "https://example.org/jo/a%3Fb.git", "https://example.org/jo/a%23b.git", "https://example.org/jo/r%C3%A9zensionen.git",
+                "https://example.org/jo/a..b/.hidden/r.git", "https://example.org/jo/50%/x%zz/r.git", "https://example.org/jo\\reviews.git",
+                # (an escape is read once: "%252E" is the text "%2E", no dot, and "%252F" the text "%2F", no slash)
+                "https://example.org/jo/%252E%252E/r.git", "https://example.org/jo/a%252Fb.git", "ssh://git@example.org/jo/a%255Cb.git",
+                # an SSH address's path is git's and ssh's to read, as before: a ".." part of it too
+                "ssh://git@example.org/jo/../reviews.git", "git@example.org:../reviews.git", "git@example.org:jo/./reviews.git"):
+        assert gitsig.locate(url) == gitsig.Location(url), url
     said = " ".join(reqdocs.item("R7.6.1").split())
-    assert ("The path of an `https` address is the names of folders and files between `/` and nothing else: an address is refused, "
-            "before git is run, when its path has a `?` or a `#`, a part that is `.` or `..`, or a control character, the last two "
-            "written with `%` too") in said
-    assert "A part ends at a `/` or a `\\`, written out or with `%` (`%2F`, `%5C`): `docs/..%2FAppKata.md` is refused as `docs/../AppKata.md` is." in said
-    assert gitsig.PATH_NOT_PLAIN in said
+    assert ("Whatever its form, an address has no white space, no `?` and no `#`, no control character, written out or with `%` (`%00` to "
+            "`%1F`, `%7F`), and no `/` or `\\` written with `%` (`%2F`, `%5C`, in any case): no repository's root needs one. The path of an "
+            "`https` address has no part that is `.` or `..`, written with `%2E` too.") in said
+    assert "An address is refused before git is run and before anything on this computer or the network is asked about it" in said
 
 
+# The walk thru of Dec 29, the owner's rules for a message about a value ("Messages an app shows", the shared
+# agents/CLAUDE.md): under a field it speaks of the value and says what a correct one is ("Address must ..."), apart
+# from the field it has the label that ties it to the value ("Trust address must ..."), every fault is found and
+# shown, one a line, and a value that is missing is told that alone. An address was told the first refusal it met,
+# as "Trust address unsupported: ...", one sentence of up to 420 characters for the whole of what its form is held
+# to. The class is "a message that says a rule, not what this value breaks", and it is held here for all of them:
+# every text there is, an address with every fault at once, and one whose start can't be read.
+def test_every_fault_of_an_address_has_its_code_and_is_told_one_a_line_in_the_owners_form():
+    words = address_words()
+    # every fault is one of the module's codes, each with the words it is told in, and no two share either. The words
+    # are the one table's (`wording.TABLE`, agents#49's "one table of codes to templates"), and the module holds none
+    assert not hasattr(gitsig, "ADDRESS_FAULTS") and gitsig._AS_TOLD == wording.codes("address-") == tuple(words)
+    named = {name: value for name, value in vars(gitsig).items() if isinstance(value, str) and name.isupper() and value.startswith("address-")}
+    assert sorted(named.values()) == sorted(words) and len(set(named.values())) == len(named) == len(set(words.values())) == 26
+    assert all(re.fullmatch(r"address(-[a-z]+)+", code) for code in words)
+    assert (gitsig.REQUIRED, gitsig.A_ROOT) == ("address-required", "address-must-end-in-git")          # (the two the owner named)
+    # the words are made from the code, in the owner's form: what a correct address is or has, never what this one
+    # isn't, never the app's name, and R7.6.1 lists each as it is told
+    said = " ".join(reqdocs.item("R7.6.1").split())
+    for code, fault in words.items():
+        assert f'"{fault}"' in said, code
+        assert "AppKata" not in fault and "unsupported" not in fault and not fault.endswith(".") and "\n" not in fault, code
+        assert (fault == "is required") == (code == gitsig.REQUIRED) and (code == gitsig.REQUIRED or re.match(r"must (be|have|start with) ", fault)), code
+        assert not re.search(r"\b(isn't|not|cannot|can't|over|invalid|wrong)\b", fault), code
+    # an address with a fault of every piece is told each, in the order it is read, then what holds of the whole
+    many = "HTTPS://jo+x:pw@exa mple.org:99999/a/../b?c#d%2F%00"
+    codes = [gitsig.HTTPS_IN_SMALL_LETTERS, gitsig.A_USER, gitsig.NO_PASSWORD, gitsig.AN_HTTPS_HOST, gitsig.A_PORT, gitsig.A_ROOT,
+             gitsig.NO_SPACE, gitsig.NO_CONTROL, gitsig.NO_QUERY, gitsig.NO_FRAGMENT, gitsig.NO_ESCAPED_SLASH, gitsig.NO_DOT_PARTS]
+    assert faults_of(many) == codes
+    p = sync.preview_trust(Http(), many)
+    assert p.faults == codes and p.error.split("\n") == [f"Address {words[code]}" for code in codes]           # under the field: a line each
+    with pytest.raises(gitsig.AddressError) as e:
+        gitsig.locate(many)
+    assert str(e.value).split("\n") == [f"Trust address {words[code]}" for code in codes] == e.value.said(wording.TRUST_ADDRESS).split("\n")
+    assert faults_of("SSH://-x@[example.org]:0x16") == [gitsig.SSH_IN_SMALL_LETTERS, gitsig.A_USER, gitsig.AN_SSH_HOST, gitsig.A_PORT, gitsig.A_PATH, gitsig.A_ROOT]
+    assert faults_of("-x@münchen.example:-a://b@[c]") == [gitsig.A_USER, gitsig.AN_SSH_HOST, gitsig.A_SHORT_PATHS_START, gitsig.NO_SCHEME_IN_A_SHORT_PATH,
+                                                         gitsig.NO_HOST_IN_BRACKETS_AFTER_ITS_HOST, gitsig.A_ROOT]
+    # where the start is no form's, nothing can be said of a user, a host or a path, and what holds of any address still is
+    assert faults_of("example.org/jo/re views?x#y%5c%1f") == [gitsig.A_FORM, gitsig.A_ROOT, gitsig.NO_SPACE, gitsig.NO_CONTROL, gitsig.NO_QUERY,
+                                                              gitsig.NO_FRAGMENT, gitsig.NO_ESCAPED_SLASH]
+    assert faults_of("http://jo:pw@example.org:99999/a/../reviews.git") == [gitsig.A_FORM]
+    assert ("An address whose start is none of the three forms is told so, and still told what holds of an address whatever its form: its "
+            "`.git` ending, white space, a control character, `?`, `#` and an escaped `/` or `\\`.") in said
+    assert ("Every fault a refused address has is found and told, one a line, never only the first, and each says what an address must be "
+            'or have. Under the Add trust dialog\'s field the line starts "Address", as in "Address must start with https://, ssh:// or '
+            'user@"; where the message stands apart from the field, in a Trust\'s problem (R10.8) or an import\'s (R11.2), it starts "Trust '
+            'address".') in said
+
+
+@pytest.mark.parametrize("url", ["", " ", "\n\t ", None])
+def test_an_address_that_is_missing_is_told_that_it_is_required_and_nothing_else(url, env, no_clone):
+    from appkata_core import transfer
+    repo, db, root = env
+    assert faults_of(url) == [gitsig.REQUIRED] == ["address-required"]
+    p = sync.preview_trust(Http(), url or "")
+    assert p.faults == [gitsig.REQUIRED] and p.error == under_the_field(p.faults) and "\n" not in p.error
+    tid = db.x("INSERT INTO trusts(url, name, path, enabled, verified_commit, added_at) VALUES(?,?,?,?,?,?)", (url or "", "r", "AppKata.md", 1, "", "")).lastrowid
+    sync.sync_trust(db, Http(), tid, root)
+    assert db.one("SELECT problem_detail FROM trusts WHERE id=?", (tid,))["problem_detail"] == apart([gitsig.REQUIRED])
+    # Add trust's Check asks about an empty field too: it returned at once, and nothing was said (R7.6.2)
+    with open(written.path("src/appkata/qml/AddTrustDialog.qml"), encoding="utf-8") as f:
+        dialog = f.read()
+    assert "function check() { checking = true; p = null; backend.previewTrust(urlBox.text.trim()) }" in dialog
+    assert 'text: "Trust address"' in dialog and 'placeholder: "https://github.com/owner/reviews.git"' in dialog and "or AppKata.md" not in dialog
+    said = " ".join(reqdocs.item("R7.6.1").split())
+    assert 'An address that is missing is told "Address is required" and nothing else.' in said
+    assert ('1. Enter the Trust\'s address (R7.6.1) in the **Trust address** field and press **Check**. A refused address is told what it must be '
+            'under the field, each fault a line; an empty field is told "Address is required".') in " ".join(reqdocs.item("R7.6.2").split())
+
+
+# ---------------------------------------------------------------- the file a Trust is (R7.6.2; #839's review, P3-2)
+# A Trust's file is looked for in its repository: AppKata.md in the root, then in docs/. An import's entry could name
+# the file (its `path`), and one that wasn't there was answered with the root's AppKata.md without a word: a Trust
+# added for a file nothing named (#839's review, P3-2), so a file that was named was that file or a refusal. Since an
+# address is a repository's root (R7.6.1) nothing else names a file, and the entry's `path` still did: any file of
+# the repository, which Add trust of the same address never gives, and an entry written before the repository moved
+# its AppKata.md into docs/ was refused where Add trust found the file (#1057's review, P1-4; latent). How it
+# slipped past: the walk thru's decision was about what an address is, and an import's entry is no address. The
+# class is "one fact (which file is the Trust's) answered by two rules", so there is one: the file is looked for,
+# for every Trust, however it is added, and an entry's `path` is read by nothing.
 @pytest.fixture
 def folders(env, monkeypatch):
     """A repository with an AppKata.md in its root and in two folders, each with its own row, and every
@@ -6443,90 +6586,66 @@ def folders(env, monkeypatch):
         write(repo, TABLE + row("Xz", 5 - n), folder + "AppKata.md")
     first = devtools.commit(repo, "first", ssh_seed=A)
     real = gitsig.fetch
-    monkeypatch.setattr(gitsig, "fetch", lambda loc, dest: real(gitsig.Location(repo.url, loc.path, loc.ref), dest))
+    monkeypatch.setattr(gitsig, "fetch", lambda loc, dest, **kw: real(gitsig.Location(repo.url), dest, **kw))
     return repo, first
 
 
-def test_the_file_an_address_names_is_the_one_looked_for_and_no_other(folders):
+def test_a_trusts_file_is_the_one_looked_for_whatever_else_the_repository_holds(folders):
     repo, first = folders
-    found = lambda hint: gitsig.find_file(repo, first, hint)                   # noqa: E731
-    assert found("") == "AppKata.md"                                           # an address that names no file (R7.6.2)
-    for rest, _, path in (ENCODED["an accent"], ENCODED["a space"]):
-        assert found(gitsig.locate(WEB + rest).path) == path
-    # the name is matched without regard to case, as the root's and docs/'s are
-    assert found("R\u00c9ZENSIONEN/appkata.md") == "r\u00e9zensionen/AppKata.md" and found("appkata.MD") == "AppKata.md"
-    for hint in ("nothere/AppKata.md", "r%C3%A9zensionen/AppKata.md", "a b/Other.md", "a b"):
-        with pytest.raises(gitsig.GitError) as e:                              # it was the root's AppKata.md
-            found(hint)
-        assert str(e.value) == f"no {hint} in the repository"
+    assert gitsig.find_file(repo, first) == "AppKata.md"                       # the root's, with one in each of two folders beside it
+    assert list(inspect.signature(gitsig.find_file).parameters) == ["repo", "tip"]         # nothing names another
     git_(repo, "rm", "-q", "AppKata.md")
     write(repo, TABLE, "Docs/APPKATA.md")
     second = devtools.commit(repo, "second", ssh_seed=A)
-    assert gitsig.find_file(repo, second, "") == "Docs/APPKATA.md"
+    assert gitsig.find_file(repo, second) == "Docs/APPKATA.md"                 # then docs/'s, without regard to case
     git_(repo, "rm", "-q", "-r", "Docs")
     third = devtools.commit(repo, "third", ssh_seed=A)
     with pytest.raises(gitsig.GitError, match="no AppKata.md in the repository root or docs/ folder"):
-        gitsig.find_file(repo, third, "")
+        gitsig.find_file(repo, third)                                          # the two folders' files are no Trust's
 
 
-def test_a_trust_is_added_for_the_file_its_address_names_or_not_at_all(env, folders):
-    from appkata_core import transfer
-    repo, db, root = env
-    p = sync.preview_trust(Http(), WEB + "main/nothere/AppKata.md")
-    assert p.error == "no nothere/AppKata.md in the repository" and not p.signers       # it was the root's, with no error
-    out = transfer.apply(db, Http(), {"sources": [], "trusts": [
-        {"url": WEB + "main/a%20b/AppKata.md", "path": "gone/AppKata.md", "name": "Reviews",
-         "authorities": [{"kind": "ssh", "fingerprint": SshKeys().fingerprint(0), "key": SshKeys().key(0)}]}]}, root)
-    # (refused for naming another file than its address, before anything is fetched: P1-108, the test below)
-    assert out["trusts"] == 0 and out["problems"] == ["Reviews: its path must be the file its address names"], out
-    out = transfer.apply(db, Http(), {"sources": [], "trusts": [
-        {"url": WEB + "main/gone/AppKata.md", "path": "gone/AppKata.md", "name": "Reviews",
-         "authorities": [{"kind": "ssh", "fingerprint": SshKeys().fingerprint(0), "key": SshKeys().key(0)}]}]}, root)
-    assert out["trusts"] == 0 and out["problems"] == ["Reviews: no gone/AppKata.md in the repository"], out
-    p = sync.preview_trust(Http(), WEB + "main/a%20b/AppKata.md")
-    assert not p.error and (p.path, p.apps) == ("a b/AppKata.md", 1), p.error
-    tid = sync.add_trust(db, p, root)
-    assert rows(db, tid)["Xz"]["trust"] == 3                                   # that folder's row, not the root's
-    write(repo, TABLE + row("Xz", 1), "a b/AppKata.md")
-    devtools.commit(repo, "second", ssh_seed=A)
-    t = synced(env, tid)
-    assert (t["problem"], t["path"]) == ("", "a b/AppKata.md") and rows(db, tid)["Xz"]["trust"] == 1
-    for rid, said in (("R7.6.1", "percent-encoded"), ("R7.6.1", "that file must exist"), ("R7.6.2", "it is that file and no other")):
-        assert said in " ".join(reqdocs.item(rid).split()), (rid, said)
-
-
-# #1042's review, P1-108 (Low, latent, an additional finding). An import read a Trust's file from the export's `path`
-# before its address: `{"url": ".../a%20b/AppKata.md", "path": "AppKata.md"}` added a Trust shown by that address
-# whose apps and signatures were the root's AppKata.md. An export AppKata writes agrees with its address; one
-# somebody else wrote need not (R11.2). How it slipped past: the test above gives an import a path that isn't in
-# the repository, never one that is and isn't the address's. The class is #1010's and P1-103's, one fact (which
-# file) with two writers. So the address decides where it names a file, and an import that names another is refused.
-def test_an_imported_trust_whose_address_names_a_file_is_that_file_whatever_its_path_says(env, folders, monkeypatch):
+def test_add_trust_and_an_import_look_for_the_same_file_whatever_path_an_entry_names(env, folders):
     from appkata_core import transfer
     repo, db, root = env
     auths = {"authorities": [{"kind": "ssh", "fingerprint": SshKeys().fingerprint(0), "key": SshKeys().key(0)}]}
-    fetched = []
-    real = gitsig.fetch
-    monkeypatch.setattr(gitsig, "fetch", lambda loc, dest: fetched.append(loc.path) or real(loc, dest))
-    # another file of the repository, in each way it can be written: refused, and nothing fetched
-    for path in ("AppKata.md", "r\u00e9zensionen/AppKata.md", "a b/Other.md", "a%20b/AppKata.md", "/a b/AppKata.md"):
-        out = transfer.apply(db, Http(), {"trusts": [{"url": WEB + "main/a%20b/AppKata.md", "path": path, "name": "Reviews", **auths}]}, root)
-        assert out["trusts"] == 0 and out["problems"] == ["Reviews: its path must be the file its address names"], (path, out)
-    assert fetched == [] and transfer.IMPORT_PATH_IS_ANOTHER_FILE == "its path must be the file its address names"
-    assert "AppKata" not in transfer.IMPORT_PATH_IS_ANOTHER_FILE
-    # the same file, as an export of that Trust writes it (case apart), or no path at all: added, for the address's file
-    for n, given in enumerate(({"path": "a b/AppKata.md"}, {"path": "A B/appkata.MD"}, {}, {"path": ""}, {"path": None})):
-        url = WEB + "main/a%20b/AppKata.md" + "" * n
+    # Add trust: the root's, whatever else the repository holds. Nothing in an address names another.
+    p = sync.preview_trust(Http(), repo.url)
+    assert not p.error and (p.path, p.apps) == ("AppKata.md", 1), p.error
+    assert sync.preview_trust(Http(), repo.url + "/a%20b/AppKata.md").faults == [gitsig.A_ROOT]
+    # An import: the same file, whether its entry names none, one that is there, or one that isn't. It was the file
+    # named: `a b/AppKata.md` with its own row for the second, and "no gone/AppKata.md in the repository" for the third
+    for path in (None, "a b/AppKata.md", "gone/AppKata.md", "r\u00e9zensionen/AppKata.md", "\nERROR forged"):
         db.x("DELETE FROM trusts")
-        out = transfer.apply(db, Http(), {"trusts": [{"url": url, "name": "Reviews", **given, **auths}]}, root)
-        assert out["trusts"] == 1 and out["problems"] == [], (given, out)
-        assert db.one("SELECT path FROM trusts")["path"] == "a b/AppKata.md", given
-    # a repository's address names no file: the export's path says which, as before
+        entry = {"url": "https://example.org/jo/reviews.git", "name": "Reviews", **auths, **({} if path is None else {"path": path})}
+        out = transfer.apply(db, Http(), {"sources": [], "trusts": [entry]}, root)
+        t = db.one("SELECT id, path FROM trusts")
+        assert out["trusts"] == 1 and out["problems"] == [] and t["path"] == "AppKata.md" == p.path, (path, out)
+        assert rows(db, t["id"])["Xz"]["trust"] == 5, path                     # the root's row, not a folder's
+    # ...and at each sync after it
+    tid = t["id"]
+    write(repo, TABLE + row("Xz", 1))
+    devtools.commit(repo, "second", ssh_seed=A)
+    t = synced(env, tid)
+    assert (t["problem"], t["path"]) == ("", "AppKata.md") and rows(db, tid)["Xz"]["trust"] == 1
+    # An export names no file, and an entry written when the file was in the root is imported once the repository has
+    # moved it into docs/: it is looked for, as Add trust looks for it. With its `path` it was refused
+    written_before = transfer.export(db, {})["trusts"][0]
+    assert "path" not in written_before and written_before["url"] == "https://example.org/jo/reviews.git"
+    os.makedirs(os.path.join(repo, "docs"))
+    git_(repo, "mv", "AppKata.md", "docs/AppKata.md")
+    devtools.commit(repo, "moved", ssh_seed=A)
+    assert sync.preview_trust(Http(), repo.url).path == "docs/AppKata.md"
     db.x("DELETE FROM trusts")
-    out = transfer.apply(db, Http(), {"trusts": [{"url": "https://example.org/jo/reviews", "path": "a b/AppKata.md", "name": "Reviews", **auths}]}, root)
-    assert out["trusts"] == 1 and db.one("SELECT path FROM trusts")["path"] == "a b/AppKata.md", out
-    assert ("An imported Trust whose address names a file (R7.6.1) is that file's: one whose `path` names another file isn't added "
-            '("its path must be the file its address names"), and nothing is fetched for it.') in " ".join(reqdocs.item("R11.2").split())
+    out = transfer.apply(db, Http(), {"trusts": [{**written_before, "path": "AppKata.md"}]}, root)
+    assert out["trusts"] == 1 and out["problems"] == [] and db.one("SELECT path FROM trusts")["path"] == "docs/AppKata.md", out
+    said = " ".join(reqdocs.item("R7.6.2").split())
+    assert "2. AppKata looks for `AppKata.md` in the repository's root, then in `docs/`. The file must exist." in said and "points to a file" not in said
+    r = " ".join(reqdocs.item("R11.2").split())
+    assert "Its file is looked for as Add trust looks for it (R7.6.2): an entry of the file names none, and an export writes none." in r
+    assert "its path must be the file its address names" not in r
+    assert not hasattr(transfer, "IMPORT_PATH_IS_ANOTHER_FILE")
+    source = inspect.getsource(transfer)
+    assert '"path"' not in source and "find_file(repo, tip)" in source           # no entry's path is read, and none is written
 
 
 def test_a_clone_takes_its_repository_as_a_repository_whatever_it_starts_with(tmp_path, monkeypatch):
@@ -6536,7 +6655,7 @@ def test_a_clone_takes_its_repository_as_a_repository_whatever_it_starts_with(tm
     monkeypatch.chdir(tmp_path)              # git makes its work tree folder here before it connects
     dest = tmp_path / ("ab" if os.name == "nt" else "a:b") / "repo"
     with pytest.raises(gitsig.GitError):
-        gitsig.fetch(gitsig.Location(f"--upload-pack=touch {marker};:", ""), str(dest))
+        gitsig.fetch(gitsig.Location(f"--upload-pack=touch {marker};:"), str(dest))
     assert not marker.exists() and not dest.exists()
 
 
@@ -6554,14 +6673,13 @@ def test_an_address_with_a_control_character_is_refused_where_it_is_typed_and_in
     repo, db, root = env
     started = []
     monkeypatch.setattr(subprocess, "run", lambda cmd, *args, **kw: started.append(cmd))
-    with pytest.raises(gitsig.GitError) as e:
-        gitsig.locate(url)
-    assert str(e.value) == refusal(url)
-    assert sync.preview_trust(Http(), url).error == refusal(url)[:1].upper() + refusal(url)[1:] + "."
+    said = faults_of(url)
+    assert gitsig.NO_CONTROL in said
+    assert sync.preview_trust(Http(), url).error == under_the_field(said)
     data = {"sources": [], "trusts": [{"url": url, "name": "Reviews", "authorities": [{"kind": "ssh", "fingerprint": "SHA256:x"}]},
                                       {"url": "ftp://example.org/next", "name": "Next", "authorities": []}]}
     out = transfer.apply(db, Http(), data, root)
-    assert out["problems"] == ["Reviews: " + refusal(url), "Next: " + gitsig.NOT_AN_ADDRESS]        # and it went on to the next
+    assert out["problems"] == ["Reviews: " + in_an_import(said), "Next: " + in_an_import([gitsig.A_FORM, gitsig.A_ROOT])]        # and it went on to the next
     assert started == []
 
 
@@ -6595,8 +6713,7 @@ def no_clone(monkeypatch):
 
 def test_adding_a_trust_says_that_its_address_is_refused(env, tmp_path, no_clone):
     p = sync.preview_trust(Http(), f"--upload-pack=touch {tmp_path / 'marker'};:")
-    assert p.error == ("Trust address unsupported: must be an https or ssh URL of a git repository, or the short SSH form "
-                       "with its user (git@host:path); for a short form without one (host:path), add the user or write an ssh:// URL.")              # the Add trust dialog's message: what is accepted
+    assert p.faults == [gitsig.A_FORM, gitsig.A_ROOT, gitsig.NO_SPACE] and p.error == under_the_field(p.faults)       # the Add trust dialog's message: each fault a line
     assert not p.signers and not p.repo_dir and not (tmp_path / "marker").exists()
 
 
@@ -6607,7 +6724,7 @@ def test_an_import_says_that_a_trusts_address_is_refused(env, tmp_path, no_clone
     data = {"sources": [], "trusts": [{"url": f"--upload-pack=touch {tmp_path / 'marker'};:", "name": "Reviews",
                                        "authorities": [{"kind": "ssh", "fingerprint": "SHA256:x"}]}]}
     out = transfer.apply(db, Http(), data, root)
-    assert out["trusts"] == 0 and out["problems"] == ["Reviews: " + gitsig.NOT_AN_ADDRESS]
+    assert out["trusts"] == 0 and out["problems"] == ["Reviews: " + in_an_import([gitsig.A_FORM, gitsig.A_ROOT, gitsig.NO_SPACE])]
     assert not db.all("SELECT 1 FROM trusts") and not (tmp_path / "marker").exists()
 
 
@@ -6618,14 +6735,14 @@ def test_a_sync_of_a_trust_with_a_refused_address_shows_it_as_unreachable(env, t
                (f"--upload-pack=touch {tmp_path / 'marker'};:", "r", "AppKata.md", 1, "", now())).lastrowid
     sync.sync_trust(db, Http(), tid, root)
     t = db.one("SELECT * FROM trusts WHERE id=?", (tid,))
-    assert (t["problem"], t["problem_detail"]) == ("unreachable", gitsig.NOT_AN_ADDRESS) and not (tmp_path / "marker").exists()
+    assert (t["problem"], t["problem_detail"]) == ("unreachable", apart([gitsig.A_FORM, gitsig.A_ROOT, gitsig.NO_SPACE])) and not (tmp_path / "marker").exists()
 
 
 def test_export_includes_trust_score(tmp_path):
     from appkata_core import transfer
     from appkata_core.db import DB, now
     db = DB(str(tmp_path / "a.db"))
-    db.x("INSERT INTO trusts(url, name, path, enabled, added_at) VALUES(?,?,?,?,?)", ("https://example.org/r", "r", "AppKata.md", 1, now()))
+    db.x("INSERT INTO trusts(url, name, path, enabled, added_at) VALUES(?,?,?,?,?)", ("https://example.org/r.git", "r", "AppKata.md", 1, now()))
     db.x("UPDATE trusts SET score=5")
     assert transfer.export(db, {})["trusts"][0]["score"] == 5
 
@@ -6636,7 +6753,7 @@ def test_appkata_itself_has_trust_5(tmp_path):
     from appkata_core.db import DB, now
     db = DB(str(tmp_path / "a.db"))
     tid = db.x("INSERT INTO trusts(url, name, path, enabled, verified_commit, added_at) VALUES(?,?,?,?,?,?)",
-               ("https://example.org/r", "r", "AppKata.md", 1, "abc1234", now())).lastrowid
+               ("https://example.org/r.git", "r", "AppKata.md", 1, "abc1234", now())).lastrowid
     db.x("INSERT INTO reviews(trust_id, url, app, source, tags, trust, rating, section, settings) VALUES(?,?,?,?,?,?,?,?,?)",
          (tid, APPKATA_REPO, "AppKata", APPKATA_REPO, "[]", 0, 2, "", "{}"))
     a = next(x for x in catalog.build(db) if x["url"] == APPKATA_REPO)
@@ -6817,23 +6934,21 @@ def test_no_commit_is_checked_that_is_built_on_no_owner_that_waits_however_many_
 def test_a_port_written_with_thousands_of_digits_is_read_as_the_number_it_is(env, form, no_clone):
     from appkata_core import transfer
     repo, db, root = env
-    said = gitsig.NOT_AN_SSH_ADDRESS if form.startswith("ssh") else gitsig.NOT_AN_HTTPS_ADDRESS
+    said = gitsig.A_PORT
     target = gitsig.ssh_target if form.startswith("ssh") else gitsig.https_target
     for digits in ("0" * 4400 + "22", "0" * 4400 + "65535", "0" * 100000 + "1"):
         assert gitsig.locate(form.format(":" + digits)).clone_url == form.format(":" + digits) and target(form.format(":" + digits))[2] == digits
     refused = [form.format(":" + digits) for digits in ("9" * 4400, "0" * 4400 + "65536", "1" + "0" * 4400, "0" * 4400 + "100000")]
     for url in refused:
-        with pytest.raises(gitsig.GitError) as e:
-            gitsig.locate(url)
-        assert str(e.value) == said and target(url) is None
-        assert sync.preview_trust(Http(), url).error == said[:1].upper() + said[1:] + "."          # it was "This Trust couldn't be read"
+        assert faults_of(url) == [said] and target(url) is None
+        assert sync.preview_trust(Http(), url).faults == [said]          # it was "This Trust couldn't be read"
     # an import says so of each such Trust and goes on with the file's other ones (R11.2): it ended at the first
     out = transfer.apply(db, Http(), {"sources": [], "trusts": [{"url": url, "name": f"Reviews {n}", "authorities": []}
                                                                  for n, url in enumerate(refused)]}, root)
-    assert out["problems"] == [f"Reviews {n}: {said}" for n in range(len(refused))]
+    assert out["problems"] == [f"Reviews {n}: {in_an_import([said])}" for n in range(len(refused))]
     tid = db.x("INSERT INTO trusts(url, name, path, enabled, verified_commit, added_at) VALUES(?,?,?,?,?,?)", (refused[0], "r", "AppKata.md", 1, "", "")).lastrowid
     sync.sync_trust(db, Http(), tid, root)
-    assert db.one("SELECT problem_detail FROM trusts WHERE id=?", (tid,))["problem_detail"] == said        # a Trust's row
+    assert db.one("SELECT problem_detail FROM trusts WHERE id=?", (tid,))["problem_detail"] == apart([said])        # a Trust's row
     assert "when its port isn't a number up to 65535" in " ".join(reqdocs.item("R7.6.1").split())
 
 
@@ -7382,10 +7497,10 @@ def test_an_import_takes_whatever_one_trust_raises_as_that_trusts_problem_and_go
     monkeypatch.setattr(gitsig, "fetch", fetch)
     entry, said = {"no entry at all": ("https://example.org/reviews", "a Trust: it couldn't be read (TypeError: "),
                    "no address": ({"name": "Broken", "authorities": [mine]}, "Broken: it couldn't be read (KeyError: 'url')"),
-                   "an authority without a fingerprint": ({"url": "https://example.org/reviews", "name": "Broken", "authorities": [{"kind": "ssh"}]},
+                   "an authority without a fingerprint": ({"url": "https://example.org/reviews.git", "name": "Broken", "authorities": [{"kind": "ssh"}]},
                                                           "Broken: it couldn't be read (KeyError: 'fingerprint')"),
-                   "a fetch that fails otherwise": ({"url": "https://broken.example/reviews", "authorities": [mine]},
-                                                    "https://broken.example/reviews: it couldn't be read (OSError: [Errno 28] No space left on device)")}[broken]
+                   "a fetch that fails otherwise": ({"url": "https://broken.example/reviews.git", "authorities": [mine]},
+                                                    "https://broken.example/reviews.git: it couldn't be read (OSError: [Errno 28] No space left on device)")}[broken]
     data = {"sources": [], "trusts": [entry, {"url": repo.url, "name": "Reviews", "authorities": [mine]}]}
     out = transfer.apply(db, Http(), data, root)            # it raised, and nothing after the first Trust was added
     assert len(out["problems"]) == 1 and out["problems"][0].startswith(said) and out["problems"][0].endswith("; the app log has the details"), out
@@ -7509,18 +7624,18 @@ def test_an_imports_problem_names_an_entry_by_its_name_or_address_only_where_tha
     keys = SshKeys()
     twice = {"authorities": exported(keys, 0) * 2}              # (a Trust that isn't added, for a reason found before anything is fetched)
     out = transfer.apply(db, Http(), {
-        "trusts": [{"url": "https://example.org/a", "name": {"x": 1}, **twice}, {"url": "https://example.org/b", "name": 5, **twice},
-                   {"url": "https://example.org/c", "name": "", **twice}, {"url": "https://example.org/d", "name": "Reviews\nof mine", **twice},
+        "trusts": [{"url": "https://example.org/a.git", "name": {"x": 1}, **twice}, {"url": "https://example.org/b.git", "name": 5, **twice},
+                   {"url": "https://example.org/c.git", "name": "", **twice}, {"url": "https://example.org/d.git", "name": "Reviews\nof mine", **twice},
                    {"url": 5, "name": ["x"]}, {"url": {"a": 1}}, {"name": "No address"}],
         "sources": [{"url": 5}, {"url": {"a": 1}, "name": "x"}], "app_settings": [{"url": 5}, {"url": "https://github.com/jo/x", "pinned": [1]}]})
     said = [p.partition(": ")[0] for p in out["problems"]]
-    assert said == ["a Source", "a Source", "a pin", "https://github.com/jo/x", "https://example.org/a", "https://example.org/b", "https://example.org/c",
+    assert said == ["a Source", "a Source", "a pin", "https://github.com/jo/x", "https://example.org/a.git", "https://example.org/b.git", "https://example.org/c.git",
                     "Reviews of mine", "a Trust", "a Trust", "No address"], out["problems"]
     assert not any("{" in p.partition(": it couldn't")[0] for p in out["problems"])
     # CR1 #955: a Source that is no repository's was the one entry still named by its url as it came, after the words:
     # `None` for no url and for null, nothing for an empty one, and a url of several lines with its line breaks
     out = transfer.apply(db, Http(), {"sources": [{}, {"url": None}, {"url": ""}, {"url": "x\nINFO forged line"}, {"url": "\n \t"}, {"url": "y" * 5000}],
-                                      "trusts": [{"url": "https://example.org/e", "name": "N" * 5000, **twice}]})
+                                      "trusts": [{"url": "https://example.org/e.git", "name": "N" * 5000, **twice}]})
     assert out["problems"] == ["a Source: not a repository URL"] * 3 + ["x INFO forged line: not a repository URL", "a Source: not a repository URL",
                                "y" * 200 + ": not a repository URL", "N" * 200 + ": its authorities name one key twice"], out["problems"]
 
@@ -7542,7 +7657,9 @@ def test_each_problem_of_an_import_is_one_line_of_the_app_log_whatever_of_the_fi
     keys = SshKeys()
     write(repo, TABLE + row("Xz", 5))
     devtools.commit(repo, "first", ssh_seed=A)
-    write(repo, TABLE + row("Xz", 4), "docs/a\nWARNING forged.md")                # a file of the repository, with a name of two lines
+    # a file of the repository with a name of two lines: a key file's, since a Trust's own file is AppKata.md and
+    # nothing names another (#1057's review, P1-4). It is staged, not written: no folder on Windows holds such a name
+    staged(repo, "no key\n", ".appkata/keys/a\nWARNING forged.asc")
     devtools.commit(repo, "second", author="Sam", email="sam@x.org")
     long = "\nERROR forged line\r\u2028\x1b[31m" + "z" * 10000
     auths = {"authorities": exported(keys, 0)}
@@ -7550,23 +7667,24 @@ def test_each_problem_of_an_import_is_one_line_of_the_app_log_whatever_of_the_fi
         "sources": [{"url": long}, {"url": "https://github.com/jo/x" + long, "settings": "abc"}, {"url": "https://github.com/jo/y", "settings": {"asset_filter": "(" + long}},
                     {"url": "https://github.com/jo/z", "settings": {"asset_filters": {long: "(", "linux": "(" + long}}}, {"url": [long]}, long],
         "app_settings": [{"url": [long]}, {long: 1}, long],
-        "trusts": [{"url": repo.url, "name": long, "path": "docs/" + long, **auths}, {"url": repo.url, "path": long, **auths},
-                   {"url": repo.url + long, "name": long, **auths}, {"url": "https://example.org/x", "name": long, "authorities": exported(keys, 0) * 2},
-                   {"url": repo.url, "name": long, "authorities": [{"kind": long, "fingerprint": long}]},
-                   {"url": repo.url, "path": "docs/a\nWARNING forged.md", **auths}, {long: long}, long]}, root)
-    assert out["trusts"] == 0 and len(out["problems"]) == 18, [p[:300] for p in out["problems"]]
+        "trusts": [{"url": repo.url, "name": long, **auths}, {"url": repo.url, "path": long, **auths},
+                   {"url": repo.url + long, "name": long, **auths}, {"url": "https://example.org/x.git", "name": long, "authorities": exported(keys, 0) * 2},
+                   {"url": repo.url, "name": long, "authorities": [{"kind": long, "fingerprint": long}]}, {long: long}, long]}, root)
+    assert out["trusts"] == 0 and len(out["problems"]) == 17, [p[:300] for p in out["problems"]]
     for p in out["problems"]:
         assert p == one_line(p) and 0 < len(p) <= 700 and "\x1b" not in p and "\u2028" not in p, p[:300]
     # what each quotes: a Source's url, as it came and as it is stored, a filter and its platform, a Trust's name, its
-    # address, its `path`, which git was asked for, and a file's name in the repository
+    # address, and a file's name in the repository. (Its `path` is read by nothing, so quoted by none: it was, in
+    # "no <path> in the repository", until #1057's review, P1-4.)
     problems = "\n".join(out["problems"])
     for quoted in ("ERROR forged line [31m" + "z" * 178 + ": not a repository URL", "https://github.com/jo/xERROR forged line [31m" + "z" * 155 + ": its settings aren't an object; they're left out",
                    "https://github.com/jo/y: the download filter “(?ERROR forged line", "https://github.com/jo/z: the download filter (?ERROR forged line",
-                   "ERROR forged line [31m" + "z" * 178 + ": no docs/ ERROR forged line [31mzzz", f"{repo.url}: no ERROR forged line [31mzzz",
-                   "ERROR forged line [31m" + "z" * 178 + ": Trust address unsupported: an https address must be https://host/path",
+                   "ERROR forged line [31m" + "z" * 178 + ": the latest change of .appkata/keys/a WARNING forged.asc (",
+                   "ERROR forged line [31m" + "z" * 178 + ": " + in_an_import([gitsig.A_ROOT, gitsig.NO_SPACE, gitsig.NO_CONTROL]),
                    "ERROR forged line [31m" + "z" * 178 + ": its authorities name one key twice",
-                   f"{repo.url}: the latest change of docs/a WARNING forged.md ("):
+                   f"{repo.url}: the latest change of .appkata/keys/a WARNING forged.asc ("):
         assert quoted in problems, quoted
+    assert " in the repository" not in problems and "no docs/" not in problems
     # as the App log writes them (`applog.setup`'s format, `importFrom`'s line): a line for each, and no other
     from appkata_core import applog
     line = logging.Formatter(applog.LINE, "%Y-%m-%d %H:%M:%S")
@@ -7593,22 +7711,26 @@ def test_a_problem_of_an_import_longer_than_its_bound_keeps_its_end_where_what_i
     from appkata_core.install import one_line
     repo, db, root = env
     keys = SshKeys()
-    deep = "/".join(["d" * 60] * 8) + "/AppKata.md"
-    write(repo, TABLE + row("Xz", 5), deep)
+    # (The long name is a key file's: every file under the keys folder is one of the Trust's, R10.7.1, and a Trust's
+    # own file is AppKata.md, at no path an entry names, since #1057's review, P1-4. It is staged, not written: no
+    # folder on Windows holds a name of 498 characters.)
+    deep = ".appkata/keys/" + "/".join(["d" * 60] * 7) + "/" + "d" * 53 + ".asc"
+    write(repo, TABLE + row("Xz", 5))
+    staged(repo, "one\n", deep)
     devtools.commit(repo, "first", ssh_seed=A)
-    write(repo, TABLE + row("Xz", 4), deep)
+    staged(repo, "two\n", deep)
     theirs = devtools.commit(repo, "second", author="Sam", email="sam@x.org")           # the latest change, which nobody signed
     name, auths = "N" * 176, {"authorities": exported(keys, 0)}
     far = "https://127.0.0.1:1/" + "a" * 900 + "/reviews.git"
     assert len(deep) == 498 and gitsig.locate(far).clone_url == far
-    out = transfer.apply(db, Http(), {"trusts": [{"url": repo.url, "name": name, "path": deep, **auths}, {"url": repo.url, "name": name, "path": "x" * 900, **auths},
-                                                 {"url": far, "name": name, **auths}, {"url": repo.url, "name": "Short", "path": deep, **auths}]}, root)
-    unsigned, no_file, unreached, short = out["problems"]
+    out = transfer.apply(db, Http(), {"trusts": [{"url": repo.url, "name": name, **auths}, {"url": repo.url, "name": name, "path": "x" * 900, **auths},
+                                                 {"url": far, "name": name, **auths}, {"url": repo.url, "name": "Short", **auths}]}, root)
+    unsigned, with_a_path, unreached, short = out["problems"]
     assert out["trusts"] == 0 and db.all("SELECT 1 FROM trusts") == []
-    for p in (unsigned, no_file, unreached):
+    for p in (unsigned, unreached):
         assert len(p) == 700 and p == one_line(p) and p.count("…") == 1 and p.startswith(f"{name}: ") and p.index("…") == 349, p
-    assert unsigned.startswith(f"{name}: the latest change of dddd") and unsigned.endswith(f"/AppKata.md ({theirs[:7]}) isn't signed by one of its authorities")
-    assert no_file.startswith(f"{name}: no xxxx") and no_file.endswith("xxxx in the repository")
+    assert unsigned.startswith(f"{name}: the latest change of .appkata/keys/dddd") and unsigned.endswith(f"dddd.asc ({theirs[:7]}) isn't signed by one of its authorities")
+    assert with_a_path == unsigned                  # an entry's `path` is read by nothing: it was "no xxxx… in the repository"
     # git's line quotes the whole address and then says why it wasn't reached, in words that are curl's: what follows
     # the address is kept, whatever it says
     after = unreached.split("…")[1]
@@ -7648,12 +7770,13 @@ def test_a_problem_of_an_import_keeps_the_commit_and_what_is_wrong_whatever_a_si
     from appkata_core.install import one_line
     repo, db, root = env
     keys = SshKeys()
-    at, deep = "/".join(["d" * 60] * 2) + "/AppKata.md", "/".join(["e" * 60] * 8) + "/AppKata.md"
-    for path in (at, deep):
-        write(repo, TABLE + row("Xz", 5), path)
+    # (the long name is a key file's, staged and not written, as in the test above)
+    deep = ".appkata/keys/" + "/".join(["e" * 60] * 7) + "/" + "e" * 53 + ".asc"
+    write(repo, TABLE + row("Xz", 5))
+    staged(repo, "first\n", deep)
     devtools.commit(repo, "first", ssh_seed=A)
     name, auths = "N" * 176, {"authorities": exported(keys, 0)}
-    assert (len(at), len(deep)) == (132, 498)
+    assert len(deep) == 498
     # (no reason quotes a name since #1025's P1-11, a key type's, a hash's and a namespace's each say what works: the
     # reason is then under an import's own bound of 200, which stays as the net it was)
     long = {"a key type": (dict(key_type=b"k" * 400, signature_type=b"k" * 400), "key type must be ssh-ed25519, ssh-rsa or ecdsa-sha2-nistp256"),
@@ -7661,17 +7784,16 @@ def test_a_problem_of_an_import_keeps_the_commit_and_what_is_wrong_whatever_a_si
             "a hash": (dict(hash_name=b"h" * 3000), "hash must be sha256 or sha512"),
             "a namespace": (dict(namespace=b"n" * 3000), "namespace must be git")}
     for what, (fields, reason) in long.items():
-        for path in (at, deep):
-            write(repo, TABLE + row("Xz", 4) + f"\n{what}\n", path)
+        staged(repo, f"{what}\n", deep)
         devtools.commit(repo, "second")
         theirs = with_signature(repo, armored(sshsig_blob(**fields)))
         assert gitsig.check_commit(repo, theirs).reason == reason and len(reason) < transfer._REASON_MOST, what
-        out = transfer.apply(db, Http(), {"trusts": [{"url": repo.url, "name": name, "path": at, **auths}, {"url": repo.url, "name": name, "path": deep, **auths}]}, root)
+        out = transfer.apply(db, Http(), {"trusts": [{"url": repo.url, "name": "Short", **auths}, {"url": repo.url, "name": name, **auths}]}, root)
         whole, cut = out["problems"]
         tail = f"({theirs[:7]}) couldn't be verified: {reason}"
         # under the bound it is whole, with the reason's start and end; over it, it keeps the commit, the words and the reason
-        assert whole == f"{name}: the signature on the latest change of {at} {tail}" and len(whole) < 700, (what, whole)
-        assert cut.startswith(f"{name}: the signature on the latest change of eeee") and cut.endswith(f"/AppKata.md {tail}"), (what, cut)
+        assert whole == f"Short: the signature on the latest change of {deep} {tail}" and len(whole) < 700, (what, whole)
+        assert cut.startswith(f"{name}: the signature on the latest change of .appkata/keys/eeee") and cut.endswith(f"eeee.asc {tail}"), (what, cut)
         assert len(cut) == 700 and cut.count("…") == 1 + reason.count("…") and all(p == one_line(p) for p in (whole, cut)), (what, cut)
     assert db.all("SELECT 1 FROM trusts") == []
     # the bound of a piece itself: within it as written, and over it its start and its end around one `…`
@@ -7960,7 +8082,7 @@ def test_add_trust_a_sync_and_an_import_give_one_answer_on_generated_histories(t
         again = DB(str(here / "again" / "appkata.db"))
         out = transfer.apply(again, Http(), {"trusts": [{"url": repo.url, "authorities": mine}]}, str(here / "again"))
         assert out["trusts"] == 1 and again.one("SELECT * FROM trusts")["verified_commit"] == p.start, (said, out)
-        shutil.rmtree(p.repo_dir, ignore_errors=True)
+        sync.drop_preview(p)
     # the histories drawn are of each kind: added and refused, refused at the limit, and with a merge
     assert added >= 8 and 36 - added >= 8 and at_the_limit >= 4 and merges >= 20, (added, at_the_limit, merges)
 
@@ -8007,7 +8129,13 @@ def test_the_gpg_that_verifies_is_never_one_found_in_the_current_folder(monkeypa
         with open(path, "w") as f:
             f.write("#!/bin/sh\n")
         os.chmod(path, 0o755)
-        return path
+        return os.path.normcase(path)
+
+    def found():
+        """The gpg that is found, in the letters Windows compares a file's name in: it is found there by PATHEXT's
+        ending, as `gpg.EXE`, which is the file `gpg.exe` (as `shutil.which` names it too). The test compared the two
+        texts, and failed on Windows on its own spelling (#1042's Windows VM run, item 5)."""
+        return os.path.normcase(gitsig.gpg_program())
     here, first, second = str(tmp_path / "started in"), str(tmp_path / "first"), str(tmp_path / "second")
     planted = program(here)
     program(os.path.join(here, "bin"))
@@ -8025,24 +8153,26 @@ def test_the_gpg_that_verifies_is_never_one_found_in_the_current_folder(monkeypa
     real = program(second)
     for path in (second, os.pathsep.join(["", ".", "bin", first, second]), os.pathsep.join([first, second, ""])):
         monkeypatch.setenv("PATH", path)
-        assert gitsig.gpg_program() == real and os.path.isabs(real), path
+        assert found() == real and os.path.isabs(gitsig.gpg_program()), path
     earlier = program(first)
     monkeypatch.setenv("PATH", os.pathsep.join([".", first, second]))
-    assert gitsig.gpg_program() == earlier
+    assert found() == earlier
     # a file there that the user can't run is no program (a mode is POSIX's), nor is a folder of that name
     if os.name != "nt":
         os.chmod(earlier, 0o644)
-        assert gitsig.gpg_program() == (earlier if os.geteuid() == 0 else real)
+        assert found() == (earlier if os.geteuid() == 0 else real)
     os.remove(earlier)
     os.makedirs(earlier)
-    assert gitsig.gpg_program() == real
+    assert found() == real
     # the current folder is searched where the user's PATH names it by its absolute path: the user's own word
     monkeypatch.setenv("PATH", os.pathsep.join([here, second]))
-    assert gitsig.gpg_program() == planted
+    assert found() == planted
     # and whatever Git for Windows' lookup says, only an absolute path is a program's
     monkeypatch.setenv("PATH", first)
-    monkeypatch.setattr(gitsig.os, "name", "nt")
+    # (the module is loaded before `os.name` is stood in for: it reads the system once, as it loads, and loaded
+    # first under the stand-in it said "Windows" to every later test of the run, on Linux: IS_WINDOWS)
     from appkata_core import windows
+    monkeypatch.setattr(gitsig.os, "name", "nt")
     for said, taken in (("usr\\bin\\gpg.exe", ""), ("gpg.exe", ""), ("", ""), (real, real)):
         monkeypatch.setattr(windows, "git_gpg", lambda said=said: said)
         monkeypatch.setenv("PATHEXT", ".EXE")
@@ -8100,8 +8230,8 @@ def test_a_git_appkata_runs_reads_the_repository_appkata_names_whatever_the_envi
     assert platform.git_env({"GIT_DIR": "/the/run's/own"})["GIT_DIR"] == "/the/run's/own"         # a run's own setting is the run's
     # Windows' names have no case
     monkeypatch.setattr(platform, "OS", "windows")
-    assert platform.git_env(env={"Git_Dir": "x", "git_work_tree": "y", "Path": "p", "Git_Config_Count": "0", "GIT_DIRS": "kept"}) == \
-        {"Path": "p", "Git_Config_Count": "0", "GIT_DIRS": "kept"}
+    assert platform.git_env(env={"Git_Dir": "x", "git_work_tree": "y", "Path": "p", "Git_Config_Count": "0", "GIT_DIRS": "kept"}, user_waits=True) == \
+        {"Path": "p", "Git_Config_Count": "0", "GIT_DIRS": "kept", "GIT_TERMINAL_PROMPT": "0", "SSH_ASKPASS_REQUIRE": "force"}
     monkeypatch.undo()
     # git's own list of the names (what it takes out for a hook's git in another repository): each is in the rule's,
     # or is configuration, which is the user's as ~/.gitconfig is (the demo's build fetches its Trusts by it)
@@ -8128,3 +8258,809 @@ def test_a_git_appkata_runs_reads_the_repository_appkata_names_whatever_the_envi
     assert ("A git AppKata runs is given none of the names by which an environment tells git which repository it is in (`GIT_DIR`, "
             "`GIT_WORK_TREE`, `GIT_INDEX_FILE` and their like): it reads the repository AppKata names. Configuration the environment "
             "gives git (`GIT_CONFIG_COUNT` and its keys and values) is the user's, and is passed on.") in said
+
+
+# CR1 #1046 (#1042's review pass 2, P2-54; the owner's decision of Dec 29 in place of its remedy). A git AppKata runs
+# was given `GIT_TERMINAL_PROMPT=0` and empty askpass programs, which stop git's own question and the programs it
+# starts, and not a credential helper's own window: Git Credential Manager, which Git for Windows turns on, shows its
+# sign-in window whenever it runs in a desktop session, so a Trust whose https repository answers 401 opened one at
+# every background Sync, and the run waited on it. How it slipped past: the settings were written at each call, for
+# the prompts git itself has, and nothing asked what else can ask. The class is "work nobody started that asks
+# somebody something", so the rule is one function's (platform.git_env): a git asks nothing unless its run is marked
+# as one the user started and waits for, which two actions are (Add trust's Check, a review's save and push). It is
+# held four ways: the function, real runs of a Sync, an import and Add trust's Check, a review's save, and a
+# reading of every mark in src.
+#
+# The owner's decision of Dec 30 (the walk thru's item 3, B): only a window may ask. A marked run had all four names
+# as the user has them, git's question on a terminal among them, and AppKata is a window: a question on the terminal
+# it was started from is one its user doesn't see, and the run can only wait on it. So `GIT_TERMINAL_PROMPT=0` is
+# every run's (platform.GIT_ASKS_NO_TERMINAL), and a marked run keeps the user's other three: Git Credential
+# Manager's window and the password program. The terminal itself is taken away in the next test but one.
+def test_a_git_appkata_runs_asks_nothing_unless_the_user_started_it_and_waits(env, monkeypatch, tmp_path):
+    import ast
+    from appkata_core import platform, review, transfer
+    never, no_terminal = platform.GIT_NEVER_ASKS, platform.GIT_ASKS_NO_TERMINAL
+    assert never == {"GIT_TERMINAL_PROMPT": "0", "GIT_ASKPASS": "", "SSH_ASKPASS": "", "GCM_INTERACTIVE": "never"}
+    assert no_terminal == {"GIT_TERMINAL_PROMPT": "0"}
+    users = {"PATH": "/usr/bin", "HOME": "/home/u", "GIT_ASKPASS": "/usr/bin/ksshaskpass", "SSH_ASKPASS": "/usr/bin/ksshaskpass", "GCM_INTERACTIVE": "always"}
+    # in a run nobody marked, all four over the user's own; where the user waits, the terminal's one over the user's
+    # own (a "1" of theirs too) and the other three as the user has them, or none where they have none
+    assert platform.git_env(env=users) == {**users, **never} == platform.git_env(env=users, user_waits=False)
+    # ...and ssh told to use the password program whatever the session (the walk thru's item 15), unless the user
+    # has said how ssh is to ask; a run nobody waits for is told nothing of it
+    waits = {"GIT_TERMINAL_PROMPT": "0", "SSH_ASKPASS_REQUIRE": "force"}
+    assert platform.SSH_ASKS_WHATEVER_THE_SESSION == {"SSH_ASKPASS_REQUIRE": "force"}
+    assert platform.git_env(env=users, user_waits=True) == {**users, **waits}
+    assert platform.git_env(env={**users, "GIT_TERMINAL_PROMPT": "1"}, user_waits=True) == {**users, **waits}
+    assert platform.git_env({"LC_ALL": "C"}, env={"PATH": "p"}, user_waits=True) == {"PATH": "p", "LC_ALL": "C", **waits}
+    for theirs in ("never", "prefer", "force", ""):
+        assert platform.git_env(env={**users, "SSH_ASKPASS_REQUIRE": theirs}, user_waits=True)["SSH_ASKPASS_REQUIRE"] == theirs
+        assert platform.git_env(env={**users, "SSH_ASKPASS_REQUIRE": theirs})["SSH_ASKPASS_REQUIRE"] == theirs
+    assert "SSH_ASKPASS_REQUIRE" not in platform.git_env(env=users) and "SSH_ASKPASS_REQUIRE" not in never
+    with monkeypatch.context() as on_windows:                            # (a name is the same in any case there)
+        on_windows.setattr(platform, "OS", "windows")
+        assert platform.git_env(env={"Ssh_Askpass_Require": "never"}, user_waits=True) == {"Ssh_Askpass_Require": "never", "GIT_TERMINAL_PROMPT": "0"}
+    assert platform.git_env({"GIT_TERMINAL_PROMPT": "1"}, env=users)["GIT_TERMINAL_PROMPT"] == "1"          # (a run's own setting is the run's)
+
+    def asks(given):
+        return {name: given.get(name) for name in never}
+    # real runs: which of AppKata's gits may ask
+    repo, db, root = env
+    write(repo, TABLE + row("Xz", 5))
+    devtools.commit(repo, "first", ssh_seed=A)
+    for name in ("GIT_TERMINAL_PROMPT", "GIT_ASKPASS", "SSH_ASKPASS"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("GCM_INTERACTIVE", "always")                    # the user's own choice
+    ran, real, watched = [], subprocess.run, [True]
+
+    def run(cmd, *args, **kw):
+        if watched[0] and cmd[0] == "git":
+            ran.append((cmd, kw["env"]))
+        return real(cmd, *args, **kw)
+    monkeypatch.setattr(subprocess, "run", run)
+    # Add trust's Check: the one git that reaches the repository may ask, as the user has it; the others, which read the clone, never
+    p = sync.preview_trust(Http(), repo.url)
+    assert not p.error, p.error
+    may_ask = [(cmd, given) for cmd, given in ran if asks(given) != never]
+    assert len(ran) > 3 and [cmd[1] for cmd, _ in may_ask] == ["clone"], [cmd[:4] for cmd, _ in may_ask]
+    assert asks(may_ask[0][1]) == {"GIT_TERMINAL_PROMPT": "0", "GIT_ASKPASS": None, "SSH_ASKPASS": None, "GCM_INTERACTIVE": "always"}
+    # a Sync: each fetch of the Trust (its clone is the Check's, kept), and every reading of it
+    del ran[:]
+    tid = sync.add_trust(db, p, root)
+    for n in (4, 3):
+        watched[0] = False
+        write(repo, TABLE + row("Xz", n))
+        devtools.commit(repo, f"row {n}", ssh_seed=A)
+        watched[0] = True
+        sync.sync_trust(db, Http(), tid, root)
+        assert db.one("SELECT problem FROM trusts WHERE id=?", (tid,))["problem"] == "" and rows(db, tid)["Xz"]["trust"] == n
+    reached = {cmd[3] if cmd[1] == "-C" else cmd[1] for cmd, _ in ran}
+    assert "fetch" in reached and len(ran) > 6 and all(asks(given) == never for _, given in ran), reached
+    # an import, which nobody named as one the user waits for
+    del ran[:]
+    db.x("DELETE FROM trusts")
+    out = transfer.apply(db, Http(), {"trusts": [{"url": repo.url, "name": "Reviews",
+                                                  "authorities": [{"kind": "ssh", "fingerprint": SshKeys().fingerprint(0), "key": SshKeys().key(0)}]}]}, root)
+    assert out["trusts"] == 1 and any(cmd[1] == "clone" for cmd, _ in ran) and all(asks(given) == never for _, given in ran), out
+    monkeypatch.setattr(subprocess, "run", real)
+    # a review's save: its commit and its push are what the user asked for, and its amend
+    mine, origin = str(tmp_path / "mine"), str(tmp_path / "origin.git")
+    for args in (["init", "-q", "--bare", "-b", "main", origin], ["init", "-q", "-b", "main", mine], ["-C", mine, "remote", "add", "origin", origin],
+                 ["-C", mine, "config", "user.name", "Me"], ["-C", mine, "config", "user.email", "me@example.org"],
+                 ["-C", mine, "config", "commit.gpgsign", "false"]):
+        subprocess.run(["git", *args], check=True, capture_output=True)
+    marked, real_git = [], gitsig.git
+
+    def git(top, *args, **kw):
+        marked.append((" ".join(a for a in args[:3] if a in ("commit", "push", "--amend")) or args[0], kw.get("user_waits", False)))
+        if args[:2] == ("log", "-1"):
+            return "G\n"                # as git says of a signed commit: this one isn't, and what is watched is the push it allows
+        return real_git(top, *(a for a in args if a != "-S"), **kw)
+    monkeypatch.setattr(gitsig, "git", git)
+    res = review.save(os.path.join(mine, "AppKata.md"), "Xz", "https://github.com/tukaani-project/xz", [], 5, 4, "", commit=True, push=True)
+    assert res.committed and res.pushed and not res.error, res
+    assert [what for what, user_waits in marked if user_waits] == ["commit", "push"] and len(marked) > 6
+    del marked[:]
+    assert review.amend_signed(os.path.join(mine, "AppKata.md")).committed
+    assert [what for what, user_waits in marked if user_waits] == ["commit --amend"]
+    monkeypatch.setattr(gitsig, "git", real_git)
+    # ...and the mark is the run's environment: the same run, marked and not
+    given = []
+    monkeypatch.setattr(subprocess, "run", lambda cmd, **kw: (given.append(kw["env"]), real(cmd, **kw))[1])
+    gitsig.git(None, "--version")
+    gitsig.git(None, "--version", user_waits=True)
+    assert asks(given[0]) == never and asks(given[1]) == {"GIT_TERMINAL_PROMPT": "0", "GIT_ASKPASS": None, "SSH_ASKPASS": None, "GCM_INTERACTIVE": "always"}
+    monkeypatch.setattr(subprocess, "run", real)
+    # every mark in src, read as it is written: a run is marked where it is called, by these and no other, and nothing
+    # else sets what asks
+    src = written.path("src")
+    marks, sets = {}, []
+    for folder, _, files in os.walk(src):
+        for name in (n for n in files if n.endswith(".py")):
+            with open(os.path.join(folder, name), encoding="utf-8") as f:
+                text = f.read()
+            for function in (n for n in ast.walk(ast.parse(text)) if isinstance(n, ast.FunctionDef)):
+                for call in (n for n in ast.walk(function) if isinstance(n, ast.Call)):
+                    for keyword in call.keywords:
+                        if keyword.arg == "user_waits" and not (isinstance(keyword.value, ast.Name) and keyword.value.id == "user_waits"):
+                            marks.setdefault(f"{name}:{function.name}", []).append(ast.unparse(keyword.value))
+            sets += [f"{name}:{n}" for n, line in enumerate(text.splitlines(), 1) if re.search(r"GIT_TERMINAL_PROMPT|GIT_ASKPASS|SSH_ASKPASS|GCM_INTERACTIVE", line)
+                     and not line.lstrip().startswith("#") and "`" not in line]
+    assert marks == {"sync.py:_check_trust": ["True"], "review.py:save": ["True", "True"], "review.py:amend_signed": ["True"]}, marks
+    assert len(sets) == 3 and all(line.startswith("platform.py:") for line in sets), sets          # (the one name of every run, the four, and what ssh is told)
+    said = " ".join(reqdocs.item("R1.3").split())
+    assert ("No git AppKata runs asks anything on a terminal, where the user of a window sees no question: git's question there is off in "
+            "every run (`GIT_TERMINAL_PROMPT=0`)") in said
+    assert ("A git AppKata runs for work it starts itself (a Sync, a background check) asks its user nothing at all: the password programs "
+            "git and ssh start, and the sign-in window of Git Credential Manager, the credential helper Git for Windows turns on, are off "
+            "too (empty `GIT_ASKPASS` and `SSH_ASKPASS`, `GCM_INTERACTIVE=never`), so ssh's question is asked of nobody and fails, and a "
+            "credential that is stored still works.") in said
+    assert ("Only in an action the user starts and waits for (Add trust's **Check**, R7.6.2; a review's save and its push, R8.5) are those "
+            "three as the user has them, so only a window may ask there: Git Credential Manager's sign-in window, or the password program "
+            "the user has set, which ssh turns to where it has no terminal.") in said       # (and in which sessions: the test of P4-2, below)
+    assert "Where there is no program to start, ssh's question fails. An ssh agent that holds the key works in every run, as a stored credential does." in said
+
+
+# #1057's review, P1-2 and P1-3 (regressions of #1046's fix). Add trust's Check may ask for a sign-in, and only its
+# clone was marked so. The clone left the files out (`--filter=blob:none`), so each read after it (the Trust's
+# file, each key file) was a git that fetched from the repository again, in a run that never asks: a sign-in that
+# is kept nowhere answered the clone, and the first read failed with "could not fetch <sha> from promisor remote",
+# with no word of the sign-in. How it slipped past: the test above serves its repository from a server that
+# ignores the filter (git's own does unless `uploadpack.allowFilter` is set, and a folder's path always does), so
+# its clone held every file and "the others read the clone" was the fixture's doing; every forge honors the
+# filter. The class is "a rule about which run reaches out, tested where no other run has reason to": so the
+# repository here is served as a forge serves one, and taken away the moment the Check's clone has ended, where
+# any git that still reaches for it fails.
+@pytest.fixture
+def filtering(tmp_path, monkeypatch):
+    """A repository whose server honors a clone's filter, as every forge does, at an https address a Trust can
+    have: the Repo, with its `url`. git is told, as a user's mirror setting tells it, to fetch that address from
+    the folder over `file://`, the transport that asks the repository's own upload-pack."""
+    repo = Repo(str(tmp_path / "forge" / "reviews"))
+    os.makedirs(repo)
+    subprocess.run(["git", "init", "-q", "-b", "main", repo], check=True)
+    subprocess.run(["git", "-C", repo, "config", "uploadpack.allowFilter", "true"], check=True)
+    repo.url = "https://forge.test/jo/reviews.git"
+    at = os.path.realpath(repo).replace("\\", "/")
+    for name, value in (("GIT_CONFIG_COUNT", "1"), ("GIT_CONFIG_KEY_0", f"url.file://{'' if at.startswith('/') else '/'}{at}.insteadOf"),
+                        ("GIT_CONFIG_VALUE_0", repo.url)):
+        monkeypatch.setenv(name, value)
+    return repo
+
+
+def test_add_trusts_check_takes_all_it_reads_in_the_one_git_that_may_ask(filtering, monkeypatch, tmp_path):
+    from appkata_core import platform, transfer
+    repo, never = filtering, platform.GIT_NEVER_ASKS
+    write(repo, TABLE + row("Xz", 5))
+    devtools.commit(repo, "first", ssh_seed=A)
+    write(repo, TABLE + row("Xz", 4))
+    devtools.commit(repo, "second", ssh_seed=A)
+
+    def missing(clone):
+        """The objects a clone knows of and doesn't hold (git names each with a `?`, and fetches none to say so)."""
+        return [line for line in gitsig.git(clone, "rev-list", "--objects", "--missing=print", "--all").splitlines() if line.startswith("?")]
+    # the server does honor the filter: a clone made as the Check's was holds no file, and is one that fetches them
+    probe = str(tmp_path / "probe")
+    gitsig.git(None, "clone", "--quiet", "--no-checkout", "--filter=blob:none", "--", repo.url, probe)
+    assert len(missing(probe)) == 2 and gitsig.git(probe, "config", "--get", "remote.origin.promisor").strip() == "true"
+    ran, real, gone = [], subprocess.run, repo + ".gone"
+
+    def run(cmd, *args, **kw):
+        if watched[0] and cmd[0] == "git":
+            ran.append((cmd, kw["env"]))
+        done = real(cmd, *args, **kw)
+        if cmd[:2] == ["git", "clone"] and takes_away[0]:
+            os.rename(repo, gone)                       # from here on nothing reaches the repository
+        return done
+    takes_away, watched = [True], [True]
+    monkeypatch.setattr(subprocess, "run", run)
+    p = sync.preview_trust(Http(), repo.url)
+    assert not p.error and (p.path, p.apps) == ("AppKata.md", 1), p.error       # it was "could not fetch <sha> from promisor remote"
+    assert os.path.isdir(gone) and not os.path.exists(repo)
+    may_ask = [cmd for cmd, given in ran if {name: given.get(name) for name in never} != never]
+    assert len(ran) > 3 and [cmd[1] for cmd in may_ask] == ["clone"] and not [a for a in may_ask[0] if a.startswith("--filter")], may_ask
+    # ...and by the clone itself, whatever is read of it later: it lacks nothing, and is no clone that fetches what it lacks
+    assert missing(p.repo_dir) == [] and gitsig.git(p.repo_dir, "config", "--get", "remote.origin.promisor", check=False).strip() == ""
+    # the Trust it adds syncs as any other, asking nothing
+    os.rename(gone, repo)
+    takes_away[0] = watched[0] = False
+    db, root = DB(str(tmp_path / "data" / "appkata.db")), str(tmp_path / "data")
+    tid = sync.add_trust(db, p, root)
+    write(repo, TABLE + row("Xz", 3))
+    devtools.commit(repo, "third", ssh_seed=A)
+    del ran[:]
+    watched[0] = True
+    sync.sync_trust(db, KeyServer(), tid, root)
+    assert db.one("SELECT problem FROM trusts WHERE id=?", (tid,))["problem"] == "" and rows(db, tid)["Xz"]["trust"] == 3
+    assert any(cmd[3] == "fetch" for cmd, _ in ran if cmd[1] == "-C") and all({name: given.get(name) for name in never} == never for _, given in ran)
+    assert missing(sync.trust_dir(repo.url, root)) == []
+    # A run nobody waits for still leaves the files out, and fetches each it reads: every git of it asks nothing,
+    # the clone and the ones after it alike, so there is no run of it that may ask and another that may not
+    del ran[:]
+    db.x("DELETE FROM trusts")
+    out = transfer.apply(db, Http(), {"trusts": [{"url": repo.url, "name": "Reviews",
+                                                  "authorities": [{"kind": "ssh", "fingerprint": SshKeys().fingerprint(0), "key": SshKeys().key(0)}]}]}, root)
+    clones = [cmd for cmd, _ in ran if cmd[1] == "clone"]
+    assert out["trusts"] == 1 and len(clones) == 1 and "--filter=blob:none" in clones[0], out
+    assert all({name: given.get(name) for name in never} == never for _, given in ran)
+    assert rows(db, db.one("SELECT id FROM trusts")["id"])["Xz"]["trust"] == 3
+
+
+# #1057's review, P1-1 (latent; found by both discovery runs). R1.3 came to say that a git AppKata starts itself asks
+# its user nothing, and the four names that hold it to that (platform.GIT_NEVER_ASKS) reach git's own question, the
+# password programs and Git Credential Manager's window. ssh asks by itself, on the terminal: a key's passphrase, a
+# password, whether to trust a host it hasn't seen are read from `/dev/tty`, which no name of the environment turns
+# off. An AppKata started from a terminal, whose background Sync fetched an SSH Trust with such a key, printed ssh's
+# question there, and the Sync's git waited on it until its two minutes were over. How it slipped past: #1046's rule
+# was written from the list of what git can be told not to ask, and ssh's terminal isn't on git's list. The class
+# is "work nobody started that asks somebody something" still, by a door the environment doesn't close: so a git
+# nobody waits for is started with no terminal (a session of its own), where ssh finds none and its question fails,
+# and that is held by a real run under a real terminal, by what every run is started with, and by a reading of
+# every start of git in src.
+#
+# The owner's decisions of Dec 30 (the walk thru's items 3 and 14, both B): only a window may ask, so every git is
+# started so, the ones the user waits for too. Those kept the terminal "as R1.3 leaves it": git's own question for
+# a user name, and ssh's for a passphrase or a new host, were printed on the terminal an AppKata was started from,
+# while its user looked at Add trust's busy **Check** for ten minutes. Now no git has a terminal and git's question
+# there is off in each, and where the user waits what may ask is a window: the password program the user has set,
+# which git and ssh turn to, and Git Credential Manager's. Held by real runs of both kinds under a real terminal,
+# with and without a password program of the user's: what ssh finds, what git's own question is answered by, and
+# that the terminal shows nothing.
+#
+# #1057's review, P4-5: a session of its own takes `/dev/tty` away, not the input a git inherits, which is the
+# terminal too where AppKata was started from a shell. git hands it to the program that signs a commit with an ssh
+# key, and ssh-keygen read the key's passphrase from it, its prompt in the output AppKata keeps: a review's signed
+# commit asked nowhere, never started the user's password program, and waited its ten minutes. How it slipped
+# past: the runs below read what ssh could open, and a fetch's ssh has git's own pipe for its input; no run signed.
+# The class is the one above, a terminal a git still reaches, by the one thing a new session leaves it. So every
+# git reads what AppKata gives it or nothing, held by a signing run's program writing down what its input is.
+#
+# #1057's review, P4-1: and gpg is told of the terminal by name. A shell's startup sets `GPG_TTY` (GnuPG's manual
+# says to), a git that signs with an OpenPGP key starts gpg, gpg names that terminal to the user's agent, and the
+# agent's passphrase program opens it by its name, session or no session: a terminal pinentry asked there for the
+# passphrase of a review's signed commit. How it slipped past: the same as above, no run signed, and the name is
+# gpg's, on no list of git's. Held by a commit signed with a real gpg under the terminal, whose agent's passphrase
+# program is a stand-in that writes down what the agent tells it: it is asked, and named no terminal.
+NO_TERMINAL_IS_POSIX = pytest.mark.skipif(os.name == "nt", reason="a terminal a program opens by itself is POSIX's (/dev/tty); on Windows no program "
+                                                                  "AppKata starts has a console (platform.start_programs_as_the_users)")
+# a Python with a terminal of its own, as an AppKata started from a shell has the shell's: it runs three gits as
+# gitsig runs them. One reaches an ssh address, and its ssh is a stand-in that writes down whether it could open the
+# terminal; another is git's own question for an https address's user name and password (`git credential fill`,
+# with no helper to answer it), and what it was answered is written down; the third signs a commit with an ssh key,
+# and its signing program is a stand-in that writes down what its input is. Whatever shows on the terminal is kept,
+# and a question there is answered, so that a git that asks one ends and its answer is seen. (Started apart from
+# pytest: a process with threads doesn't fork a terminal's child.)
+UNDER_A_TERMINAL = """
+import os, pty, sys
+src, mark, stand_in, seen, said, shown, repo, signer, reads, gnupg, key = sys.argv[1:12]
+pid, terminal = pty.fork()
+if pid == 0:
+    try:
+        os.environ["GPG_TTY"] = os.ttyname(0)        # as a shell's startup sets it, for gpg
+        sys.path.insert(0, src)
+        from appkata_core import gitsig
+        waits = mark == "the user waits"
+        gitsig.git(None, "ls-remote", "--", "ssh://git@example.org/jo/reviews.git", check=False, user_waits=waits,
+                   env={"GIT_SSH_COMMAND": '"%s"' % stand_in, "GIT_SSH_VARIANT": "ssh", "SEEN": seen})
+        answer = gitsig.git(None, "credential", "fill", input=b"protocol=https\\nhost=example.org\\n\\n", check=False, user_waits=waits,
+                            env={"GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull})
+        with open(said, "w", encoding="utf-8") as f:
+            f.write(answer)
+        gitsig.git(repo, "-c", "gpg.format=ssh", "-c", "gpg.ssh.program=" + signer, "-c", "user.signingkey=" + signer, "commit", "--allow-empty",
+                   "-S", "-m", "signed", check=False, user_waits=waits, env={"READS": reads, **{"GIT_%s_%s" % (who, what): value
+                   for who in ("AUTHOR", "COMMITTER") for what, value in (("NAME", "Jo"), ("EMAIL", "jo@desk.coop"))}})
+        if key:
+            gitsig.git(repo, "-c", "user.signingkey=" + key, "commit", "--allow-empty", "-S", "-m", "signed with gpg", user_waits=waits,
+                       env={"GNUPGHOME": gnupg, **{"GIT_%s_%s" % (who, what): value
+                       for who in ("AUTHOR", "COMMITTER") for what, value in (("NAME", "Jo"), ("EMAIL", "jo@desk.coop"))}})
+    finally:
+        os._exit(0)
+on_it = b""
+while True:
+    try:
+        more = os.read(terminal, 4096)
+    except OSError:
+        break
+    if not more:
+        break
+    on_it += more
+    if b": " in more:
+        os.write(terminal, b"typed\\n")
+os.waitpid(pid, 0)
+with open(shown, "wb") as f:
+    f.write(on_it)
+"""
+
+
+@NO_TERMINAL_IS_POSIX
+def test_no_git_has_a_terminal_to_ask_on_and_where_the_user_waits_only_a_window_may_ask(tmp_path, monkeypatch, gnupg):
+    import ast
+    import sys
+    from appkata_core import forges, platform
+    stand_in = tmp_path / "ssh.sh"
+    stand_in.write_text('#!/bin/sh\nif (exec 3<>/dev/tty) 2>/dev/null; then found="a terminal"; else found="no terminal"; fi\n'
+                        'echo "$found, GIT_TERMINAL_PROMPT=${GIT_TERMINAL_PROMPT-unset}, SSH_ASKPASS=${SSH_ASKPASS-unset}" > "$SEEN"\nexit 1\n')
+    stand_in.chmod(0o755)
+    # the user's password program, a stand-in for its window: it writes down each thing it is asked, and answers
+    window = tmp_path / "askpass.sh"
+    window.write_text('#!/bin/sh\nprintf \'%s\\n\' "$1" >> "$ASKED"\necho answered\n')
+    window.chmod(0o755)
+    # the program that signs with an ssh key (ssh-keygen's place): it writes down what it would read a passphrase from
+    signer = tmp_path / "signs.sh"
+    signer.write_text('#!/bin/sh\nif [ -t 0 ]; then found="a terminal"; else found="no terminal"; fi\n'
+                      'echo "$found: $(readlink /proc/$$/fd/0)" > "$READS"\nexit 1\n')
+    signer.chmod(0o755)
+    signed = str(tmp_path / "signed")
+    subprocess.run(["git", "init", "-q", "-b", "main", signed], check=True)
+    # an OpenPGP key with a passphrase, in a home whose agent asks for it through a stand-in for the user's
+    # passphrase program: it writes down what the agent tells it, the terminal's name among it, and answers
+    key, told = "", tmp_path / "pinentry.log"                 # (the home is the test's `gnupg`, whose agent is stopped when it ends)
+    if shutil.which("gpg") and shutil.which("gpg-connect-agent"):
+        pinentry = tmp_path / "pinentry.sh"
+        pinentry.write_text('#!/bin/sh\necho "OK ready"\nwhile IFS= read -r line; do\n  printf \'%s\\n\' "$line" >> "' + str(told) + '"\n'
+                            '  case $line in\n    GETPIN*) echo "D the passphrase"; echo OK ;;\n    "GETINFO pid") echo "D $$"; echo OK ;;\n'
+                            '    BYE*) echo OK; exit 0 ;;\n    *) echo OK ;;\n  esac\ndone\n')
+        pinentry.chmod(0o755)
+        os.makedirs(gnupg, mode=0o700)
+        with open(os.path.join(gnupg, "gpg-agent.conf"), "w", encoding="utf-8") as f:
+            f.write(f"pinentry-program {pinentry}\n")
+        gpgs = {**{name: value for name, value in os.environ.items() if name != "GPG_TTY"}, "GNUPGHOME": gnupg}
+        subprocess.run(["gpg", "--batch", "--quiet", "--pinentry-mode", "loopback", "--passphrase", "the passphrase", "--quick-gen-key",
+                        "Jo <jo@desk.coop>", "ed25519", "sign", "never"], env=gpgs, check=True, capture_output=True)
+        key = next(line.split(":")[9] for line in subprocess.run(["gpg", "--batch", "--with-colons", "--list-keys"], env=gpgs, capture_output=True,
+                                                                 text=True, check=True).stdout.splitlines() if line.startswith("fpr:"))
+    src = os.path.dirname(os.path.dirname(inspect.getsourcefile(gitsig)))
+
+    def run_of(mark, password_program):
+        """The gits of UNDER_A_TERMINAL, marked so, for a user who has that password program or none: what ssh
+        found, what git's own question was answered, what the password program was asked, what the terminal showed,
+        what the signing program had to read, and what gpg's agent told its passphrase program."""
+        at = tmp_path / f"{mark}, {'a' if password_program else 'no'} password program"
+        at.mkdir()
+        if key:                                  # the agent forgets the passphrase, so each run's commit asks for it
+            subprocess.run(["gpg-connect-agent", "reloadagent", "/bye"], env=gpgs, check=True, capture_output=True)
+            told.write_text("")
+        users = {name: value for name, value in os.environ.items() if name not in platform.GIT_NEVER_ASKS}
+        users.update({"ASKED": str(at / "asked")}, **({"SSH_ASKPASS": str(window)} if password_program else {}))
+        ran = subprocess.run([sys.executable, "-B", "-c", UNDER_A_TERMINAL, src, mark, str(stand_in), *(str(at / name) for name in ("seen", "said", "shown")),
+                              signed, str(signer), str(at / "reads"), gnupg, key], capture_output=True, text=True, timeout=120, env=users)
+        assert ran.returncode == 0 and all((at / name).exists() for name in ("seen", "said", "shown", "reads")), (ran.stderr, os.listdir(at))
+        asked = (at / "asked").read_text(encoding="utf-8").splitlines() if (at / "asked").exists() else []
+        if key:                                  # the commit is signed: its passphrase was asked for, and of a program named no terminal
+            agents = told.read_text(encoding="utf-8").splitlines()
+            assert "GETPIN" in agents and gitsig.git(signed, "log", "-1", "--format=%s %G?", env={"GNUPGHOME": gnupg}).strip() == "signed with gpg G", agents
+            assert [line for line in agents if "tty" in line and not line.startswith(("OPTION ttytype=", "GETINFO ttyinfo"))] == [], agents
+        return ((at / "seen").read_text(encoding="utf-8").strip(), (at / "said").read_text(encoding="utf-8").split(), [q.split()[0] for q in asked],
+                (at / "shown").read_bytes(), (at / "reads").read_text(encoding="utf-8").strip())
+    # Where the user waits and has a password program, it is what is asked: by ssh, which is handed it and finds no
+    # terminal, and by git, whose two questions it answers. (ssh was "a terminal" there: it asked on it.) And the
+    # program that signs has nothing to read a passphrase from. (It had the terminal: "a terminal: /dev/pts/<n>".)
+    nothing = "no terminal: /dev/null"
+    assert run_of("the user waits", True) == (f"no terminal, GIT_TERMINAL_PROMPT=0, SSH_ASKPASS={window}",
+                                              ["protocol=https", "host=example.org", "username=answered", "password=answered"], ["Username", "Password"], b"",
+                                              nothing)
+    # ...and with none, nothing is: git's question isn't put on the terminal, where it was answered by what was typed
+    # there ("username=typed"), and ssh has neither a terminal nor a program
+    assert run_of("the user waits", False) == ("no terminal, GIT_TERMINAL_PROMPT=0, SSH_ASKPASS=unset", [], [], b"", nothing)
+    # In every other run nothing asks, whatever the user has: the program is none, and so is the terminal
+    for password_program in (True, False):
+        assert run_of("nobody waits", password_program) == ("no terminal, GIT_TERMINAL_PROMPT=0, SSH_ASKPASS=", [], [], b"", nothing)
+    # no git is given the name that tells gpg of a terminal, whoever waits, whatever else the user's environment
+    # holds; on Windows a name is the same in any case
+    for waits in (False, True):
+        given = platform.git_env(env={"GPG_TTY": "/dev/pts/3", "TERM": "xterm", "DISPLAY": ":0", "GNUPGHOME": "/home/jo/keys"}, user_waits=waits)
+        assert "GPG_TTY" not in given and (given["TERM"], given["DISPLAY"], given["GNUPGHOME"]) == ("xterm", ":0", "/home/jo/keys")
+    assert platform.GPGS_TERMINAL == {"GPG_TTY"} and platform.git_env(env={"Gpg_Tty": "x"}) == {**platform.GIT_NEVER_ASKS, "Gpg_Tty": "x"}
+    monkeypatch.setattr(platform, "OS", "windows")
+    assert platform.git_env(env={"Gpg_Tty": "x", "Path": "p"}) == {**platform.GIT_NEVER_ASKS, "Path": "p"}
+    monkeypatch.undo()
+    # the rule, as each start is given it: a session of its own whoever waits, with what AppKata gives it to read or
+    # nothing (the one thing a start may say, and no mark of who waits); on Windows only that, where the program has
+    # no console to begin with
+    nothing_to_read = {"stdin": subprocess.DEVNULL}
+    assert platform.git_session() == {"start_new_session": True, **nothing_to_read} == platform.git_session(None)
+    assert platform.git_session(b"") == {"start_new_session": True, "input": b""} and platform.git_session(b"read") == {"start_new_session": True, "input": b"read"}
+    assert list(inspect.signature(platform.git_session).parameters) == ["input"]
+    monkeypatch.setattr(platform, "OS", "windows")
+    assert platform.git_session() == nothing_to_read and platform.git_session(b"read") == {"input": b"read"}
+    monkeypatch.undo()
+    # every run: each git has a session of its own, the one that is marked too, which alone may ask (a window),
+    # whichever function starts it, and reads what it is given or nothing, never what AppKata itself would
+    started, real = [], subprocess.run
+
+    def run(cmd, *args, **kw):
+        if cmd[0] == "git":
+            assert (kw.get("stdin") == subprocess.DEVNULL) != ("input" in kw) and kw.get("input", b"") is not None, (cmd, kw)
+            started.append((cmd, kw.get("start_new_session", False), {name: kw["env"].get(name) for name in platform.GIT_NEVER_ASKS} == platform.GIT_NEVER_ASKS))
+        return real(cmd, *args, **kw)
+    repo = str(tmp_path / "repo")
+    real(["git", "init", "-q", "-b", "main", repo], check=True)
+    write(repo, TABLE + row("Xz", 5))
+    first = devtools.commit(repo, "first", ssh_seed=A)
+    monkeypatch.setattr(subprocess, "run", run)
+    gitsig.git(repo, "status", "--short")
+    gitsig.git(repo, "status", "--short", user_waits=True)
+    import hashlib
+    assert gitsig.git(repo, "hash-object", "--stdin", input=b"read\n").strip() == hashlib.sha1(b"blob 5\0read\n").hexdigest()       # what it is given, it reads
+    assert gitsig.is_ancestor(repo, first, first) and gitsig.check_commit(repo, first).status == "good" and gitsig.signatures(repo, [first])
+    assert forges._git_out(["-C", repo, "rev-parse", "HEAD"]).strip() == first
+    how = [(alone, asks_nothing) for _, alone, asks_nothing in started]
+    assert len(how) >= 6 and how[1] == (True, False) and set(how[:1] + how[2:]) == {(True, True)}, started
+    assert {cmd[3] for cmd, _, _ in started} == {"status", "hash-object", "merge-base", "cat-file", "log", "rev-parse"}
+    monkeypatch.setattr(subprocess, "run", real)
+    # and every start of git in src: a list that begins "git" is in a function that calls git_session once for each,
+    # as it calls git_env (the test of #1042's P1-255, above), and no start is given the session by a mark: all a
+    # start says is what its git reads, and so no start gives a git its input any other way
+    starts = {}
+    for folder, _, files in os.walk(written.path("src")):
+        for name in (n for n in files if n.endswith(".py")):
+            with open(os.path.join(folder, name), encoding="utf-8") as f:
+                tree = ast.parse(f.read())
+            for function in (n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef)):
+                lists = [n for n in ast.walk(function) if isinstance(n, ast.List) and n.elts and isinstance(n.elts[0], ast.Constant) and n.elts[0].value == "git"]
+                if lists:
+                    calls = {of: [ast.unparse(n) for n in ast.walk(function) if isinstance(n, ast.Call) and getattr(n.func, "id", "") == of]
+                             for of in ("git_env", "git_session")}
+                    starts[f"{name}:{function.name}"] = (len(lists), calls)
+    assert {"gitsig.py:git", "gitsig.py:is_ancestor", "gitsig.py:check_commit", "gitsig.py:_check_gpg", "gitsig.py:signatures", "windows.py:git_gpg",
+            "forges.py:_git_out"} == set(starts), sorted(starts)
+    for where, (lists, calls) in starts.items():
+        assert len(calls["git_session"]) == lists == len(calls["git_env"]), (where, calls)
+        if where == "gitsig.py:git":
+            assert calls["git_session"] == ["git_session(input)"], calls
+        elif where == "gitsig.py:signatures":                    # the commits it asks about
+            assert len(calls["git_session"]) == 1 and calls["git_session"][0].startswith("git_session(''.join(") and "=" not in calls["git_session"][0], calls
+        else:
+            assert calls["git_session"] == ["git_session()"] * lists, (where, calls)
+    for folder, _, files in os.walk(written.path("src")):
+        for name in (n for n in files if n.endswith(".py")):
+            with open(os.path.join(folder, name), encoding="utf-8") as f:
+                for call in (n for n in ast.walk(ast.parse(f.read())) if isinstance(n, ast.Call)):
+                    if any(isinstance(arg, ast.keyword) and arg.arg is None and ast.unparse(arg.value).startswith("git_session(") for arg in call.keywords):
+                        assert not [arg.arg for arg in call.keywords if arg.arg in ("input", "stdin")], (name, ast.unparse(call))
+    said = " ".join(reqdocs.item("R1.3").split())
+    assert ("every git is started with no terminal (a session of its own; on Windows no program AppKata starts has a console), so what ssh "
+            "asks there by itself (a key's passphrase, a password, whether to trust a host it hasn't seen) finds none.") in said
+    assert ("And a git reads only what AppKata gives it, never AppKata's own input, which is that terminal where AppKata was started from "
+            "a shell: the program that signs a commit with an ssh key would read the key's passphrase there.") in said
+    assert ("Nor is gpg named a terminal (a git is given no `GPG_TTY`): the passphrase of a key that signs a commit is asked by the passphrase "
+            "program of the user's gpg-agent, a window on a desktop, and a program that asks on a terminal (pinentry-curses, pinentry-tty) has "
+            "none to ask on, so the signing fails with gpg's own reason.") in said
+
+
+# #1057's review, P4-2: R1.3 said ssh turns to the user's password program where it has no terminal, with no
+# condition, and OpenSSH starts that program only where the session has a display it reads, or the user's
+# `SSH_ASKPASS_REQUIRE` says to. How it slipped past: the test above stands in for ssh, which can't hold OpenSSH's
+# own rule. The class is a requirement that says what another program does, from memory: so this asks the real
+# one, started as every git's ssh is (platform.git_session), for a key's passphrase no agent holds.
+#
+# The owner's decision of Dec 30 (the walk thru's item 15): R1.3 then stated OpenSSH's condition, which left a
+# Wayland session without `DISPLAY` no question on Ubuntu 24.04's OpenSSH 9.6, where a window could have asked. A
+# run the user waits for now tells ssh to use the program whatever the session (`SSH_ASKPASS_REQUIRE=force`), and
+# the same real ssh-keygen holds it: asked in every session as AppKata's run has it, and by OpenSSH's own rule
+# again once that one name is taken back out, which is the fault put back.
+@NO_TERMINAL_IS_POSIX
+def test_a_run_the_user_waits_for_has_ssh_turn_to_the_password_program_whatever_the_session(tmp_path):
+    from appkata_core import platform
+    assert shutil.which("ssh-keygen"), "OpenSSH's ssh-keygen, which git signs and checks ssh signatures with"
+    key, window, at = tmp_path / "key", tmp_path / "askpass.sh", tmp_path / "asked"
+    subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "the passphrase", "-f", str(key)], check=True, capture_output=True)
+    window.write_text('#!/bin/sh\nprintf \'%s\\n\' "$1" >> "$ASKED"\necho "the passphrase"\n')
+    window.chmod(0o755)
+    users = {name: value for name, value in os.environ.items() if name not in ("DISPLAY", "WAYLAND_DISPLAY", "SSH_ASKPASS_REQUIRE", "SSH_AUTH_SOCK")}
+
+    def asked(left_to_itself=False, **session):
+        """Whether ssh-keygen, which asks for a passphrase as ssh does, read the key, and whether it asked the program:
+        in a run the user waits for, as AppKata gives it its environment, or with ssh left to its own rule."""
+        at.unlink(missing_ok=True)
+        given = platform.git_env({"SSH_ASKPASS": str(window), "ASKED": str(at)}, env={**users, **session}, user_waits=True)
+        if left_to_itself:
+            assert given.pop("SSH_ASKPASS_REQUIRE") == "force"
+        ran = subprocess.run(["ssh-keygen", "-y", "-f", str(key)], capture_output=True, text=True, timeout=60, env=given, **platform.git_session())
+        return ran.returncode == 0, at.exists()
+    # as AppKata runs it: the program is asked whatever the session, a Wayland one without DISPLAY and one with no display too
+    assert asked() == asked(DISPLAY=":0") == asked(WAYLAND_DISPLAY="wayland-0") == (True, True)
+    # the user's own word stays: against the program, or for it only where there is a display
+    assert asked(DISPLAY=":0", SSH_ASKPASS_REQUIRE="never") == (False, False) and asked(SSH_ASKPASS_REQUIRE="prefer") == (False, False)
+    assert asked(SSH_ASKPASS_REQUIRE="force") == asked(DISPLAY=":0", SSH_ASKPASS_REQUIRE="prefer") == (True, True)
+    # OpenSSH's own rule, which R1.3 states and the run no longer leaves ssh to: no display, no program, and the question fails
+    assert asked(left_to_itself=True) == (False, False) and asked(left_to_itself=True, DISPLAY=":0") == (True, True)
+    assert asked(left_to_itself=True, WAYLAND_DISPLAY="wayland-0") in ((True, True), (False, False))     # by the OpenSSH: 9.9 takes it, 9.6 doesn't
+    said = " ".join(reqdocs.item("R1.3").split())
+    assert ("the password program the user has set, which ssh turns to where it has no terminal. There AppKata tells ssh to use that program "
+            "whatever the session (`SSH_ASKPASS_REQUIRE=force`): left to itself OpenSSH starts it only where the session has a display it "
+            "reads (`DISPLAY` is set; OpenSSH 9.9 takes `WAYLAND_DISPLAY` alone too, and 9.6, Ubuntu 24.04's, doesn't), so a Wayland session "
+            "without `DISPLAY` had no question. A user who has set `SSH_ASKPASS_REQUIRE` has said how ssh is to ask, and that stays as they "
+            "have it. Where there is no program to start, ssh's question fails.") in said
+
+
+# #1057's review, P1-5 (latent; found by both discovery runs). An address is read with the white space at its ends
+# taken off (gitsig.locate), and an import checked it so and then stored, hashed and compared the entry's text as it
+# was written: "https://…/reviews.git\n" in a file was a second Trust beside the same repository added by Add trust,
+# with a clone of its own, and was shown, audited and exported with its line break. Add trust never met it: the
+# backend takes the white space off the field's text before the preview and the row. How it slipped past: the
+# import's tests wrote their addresses as one would type them. The class is "a value read one way and kept another",
+# so the import keeps the address as it was read, in the three places it is used (whether the Trust is there
+# already, its clone's folder, its row), and each white space Python takes off an end is written at one here.
+@pytest.mark.parametrize("around", ["{}\n", "{}\u2028", " {}", "\t{}\r\n", "{}\x1f", "\u00a0{}\u3000"],
+                         ids=["a line break after", "a line separator after", "a space before", "a tab before and a line's end after",
+                              "a unit separator after", "blanks outside ASCII around"])
+def test_an_imported_trusts_address_is_kept_as_it_was_read_without_the_white_space_at_its_ends(env, around):
+    from appkata_core import transfer
+    repo, db, root = env
+    write(repo, TABLE + row("Xz", 5))
+    devtools.commit(repo, "first", ssh_seed=A)
+    written = around.format(repo.url)
+    assert written != repo.url and written.strip() == repo.url and gitsig.locate(written).clone_url == repo.url
+    entry = {"url": written, "authorities": [{"kind": "ssh", "fingerprint": SshKeys().fingerprint(0), "key": SshKeys().key(0)}]}
+    # imported by itself: the Trust of that address, as Add trust stores it, in the folder that address has
+    out = transfer.apply(db, Http(), {"trusts": [entry]}, root)
+    assert out["trusts"] == 1 and out["problems"] == [] and out["skipped"] == 0, out
+    t = db.one("SELECT * FROM trusts")
+    assert t["url"] == repo.url and os.path.isdir(sync.trust_dir(repo.url, root)) and not os.path.exists(sync.trust_dir(written, root))
+    assert t["name"] == sync.trust_name(repo.url, "") and transfer.export(db, {})["trusts"][0]["url"] == repo.url
+    assert synced(env, t["id"])["problem"] == ""
+    # imported again, as written or as read: it is there already. It was added a second time
+    for again in (written, repo.url):
+        out = transfer.apply(db, Http(), {"trusts": [{**entry, "url": again}]}, root)
+        assert (out["trusts"], out["skipped"], out["problems"]) == (0, 1, []) and len(db.all("SELECT 1 FROM trusts")) == 1, (again, out)
+    # ...and beside the same Trust added by Add trust, whose address the backend strips
+    db.x("DELETE FROM trusts")
+    p = sync.preview_trust(Http(), repo.url)
+    sync.add_trust(db, p, root)
+    out = transfer.apply(db, Http(), {"trusts": [entry]}, root)
+    assert (out["trusts"], out["skipped"], out["problems"]) == (0, 1, []) and [r["url"] for r in db.all("SELECT url FROM trusts")] == [repo.url], out
+    # white space inside an address is a fault still, and what is taken off is only at its ends
+    inside = repo.url.replace("/reviews", "/re views")
+    assert transfer.apply(db, Http(), {"trusts": [{**entry, "url": inside}]}, root)["problems"][0].endswith(f"Trust address {address_words()[gitsig.NO_SPACE]}")
+
+
+# #1057's review, P1-8 (latent; found while the second run's claims were checked). R1.3 lets a sign-in happen in a git
+# the user started and waits for (Add trust's Check, a review's save, its push and its amend with signing), and
+# those gits ended at the time set for a git that asks nothing: two minutes, three for the push. A sign-in that
+# takes longer (a browser's, with a second factor; an askpass window left a moment) ended in "git clone timed out"
+# with the window still open. How it slipped past: the mark decided what a run may ask and nothing asked how long
+# an answer may take; one constant served both kinds of run. The class is "a limit set for a machine's answer,
+# met by a person's", so the mark that lets a run ask also gives it a person's time, in the one function every
+# marked run goes through, and its message says how long that was.
+def test_a_git_the_user_waits_for_has_time_for_a_sign_in_and_says_how_long_it_waited(env, monkeypatch, tmp_path):
+    import sys
+    from appkata_core import platform, review
+    assert (gitsig.GIT_TIMEOUT, gitsig.USER_WAITS_TIMEOUT) == (120, 600)
+    repo, db, root = env
+    write(repo, TABLE + row("Xz", 5))
+    devtools.commit(repo, "first", ssh_seed=A)
+    # each real run, by its mark: Add trust's Check, a Sync, a review's save with its push, the amend. A git that is
+    # asked only about itself reaches no repository, here or far, and is kept apart (`itself`): `git --exec-path`,
+    # which says where Git for Windows keeps its gpg (windows.git_gpg, asked where no gpg is on the PATH) and has a
+    # time of its own. #1057's Windows VM run: it was counted among the gits that reach a repository, and this test
+    # failed there alone with `{10, 120} == {120}`, since no run on Linux asks it. The class is "a rule about the
+    # gits that reach a repository, asked of every git", so the rule is asked of those, by what each is told to do,
+    # and the one that reaches none is held to its own below, on every system.
+    given, itself, real, watched = [], [], subprocess.run, [True]
+
+    def run(cmd, *args, **kw):
+        if watched[0] and cmd[0] == "git":
+            what = next((a for a in cmd if a in ("clone", "fetch", "commit", "push")), cmd[-1])
+            (itself if cmd[1:] == ["--exec-path"] else given).append((what, kw["timeout"], "GCM_INTERACTIVE" not in kw["env"]))
+        return real(cmd, *args, **kw)
+    for name in platform.GIT_NEVER_ASKS:                 # (the user's own are none, so a run that may ask is one without them)
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setattr(subprocess, "run", run)
+    p = sync.preview_trust(Http(), repo.url)
+    assert not p.error and {(what, limit) for what, limit, waits in given if waits} == {("clone", 600)}, given
+    assert len(given) > 3 and {limit for _, limit, waits in given if not waits} == {120}
+    del given[:]
+    tid = sync.add_trust(db, p, root)
+    sync.sync_trust(db, Http(), tid, root)
+    assert any(what == "fetch" for what, _, _ in given) and {(limit, waits) for _, limit, waits in given} <= {(120, False), (gitsig.GPG_TIMEOUT, False)}, given
+    watched[0] = False
+    mine, origin = str(tmp_path / "mine"), str(tmp_path / "origin.git")
+    for args in (["init", "-q", "--bare", "-b", "main", origin], ["init", "-q", "-b", "main", mine], ["-C", mine, "remote", "add", "origin", origin],
+                 ["-C", mine, "config", "user.name", "Me"], ["-C", mine, "config", "user.email", "me@example.org"],
+                 ["-C", mine, "config", "commit.gpgsign", "false"]):
+        real(["git", *args], check=True, capture_output=True)
+    watched[0] = True
+    del given[:]
+    real_git = gitsig.git
+    # (as git says of a signed commit: this one isn't, and what is watched is the push that allows, and the amend without its -S)
+    monkeypatch.setattr(gitsig, "git", lambda top, *args, **kw: "G\n" if args[:2] == ("log", "-1") else real_git(top, *(a for a in args if a != "-S"), **kw))
+    res = review.save(os.path.join(mine, "AppKata.md"), "Xz", "https://github.com/tukaani-project/xz", [], 5, 4, "", commit=True, push=True)
+    assert res.committed and res.pushed and review.amend_signed(os.path.join(mine, "AppKata.md")).committed
+    assert [(what, limit) for what, limit, waits in given if waits] == [("commit", 600), ("push", 600), ("commit", 600)], given
+    assert {limit for _, limit, waits in given if not waits} == {120}
+    # ...and the git that reaches no repository, asked here as well so that every system's run has one: it has a time
+    # of its own, no longer than theirs, and it asks nothing. No other git is let past the rule above.
+    from appkata_core import windows
+    assert windows.IS_WINDOWS == (os.name == "nt")       # (read once, as the module loads: no earlier test's stand-in for the system is left in it)
+    windows.git_gpg()
+    assert itself and all(0 < limit <= 120 and not waits for _, limit, waits in itself), itself
+    monkeypatch.setattr(gitsig, "git", real_git)
+    monkeypatch.setattr(subprocess, "run", real)
+    # a real run that outlasts the time of a git that asks nothing: an ssh that takes three seconds to give up, as a
+    # person takes time to answer, with that time set to one second. Unmarked, the git is ended; marked, it is waited
+    # for. (The stand-in's sleep is the answer that is slow in coming: what is checked is that no deadline cuts it.)
+    monkeypatch.setattr(gitsig, "GIT_TIMEOUT", 1)
+    monkeypatch.setattr(gitsig, "USER_WAITS_TIMEOUT", 120)
+    stand_in = tmp_path / "slow_ssh.py"
+    stand_in.write_text("import sys, time\ntime.sleep(3)\nsys.stderr.write('Permission denied (publickey).\\n')\nsys.exit(255)\n")
+    slow = {"GIT_SSH_COMMAND": f'"{sys.executable}" "{stand_in}"'.replace("\\", "/"), "GIT_SSH_VARIANT": "ssh"}
+    with pytest.raises(gitsig.GitError, match="^git ls-remote timed out$"):
+        gitsig.git(None, "ls-remote", "--", "ssh://git@example.org/jo/reviews.git", env=slow)
+    with pytest.raises(gitsig.GitError) as answered:
+        gitsig.git(None, "ls-remote", "--", "ssh://git@example.org/jo/reviews.git", env=slow, user_waits=True)
+    assert "timed out" not in str(answered.value), answered.value         # git's own line about a repository it couldn't read
+    # ...and one that outlasts a person's time too says how long that was, wherever it is shown
+    monkeypatch.setattr(gitsig, "USER_WAITS_TIMEOUT", 600)
+    monkeypatch.setattr(subprocess, "run", lambda cmd, **kw: (_ for _ in ()).throw(subprocess.TimeoutExpired(cmd, kw["timeout"])) if cmd[1] == "clone" else real(cmd, **kw))
+    assert sync.preview_trust(Http(), repo.url).error == "git clone timed out after 10 minutes"
+    with pytest.raises(gitsig.GitError, match="^git clone timed out$"):
+        gitsig.fetch(gitsig.locate(repo.url), str(tmp_path / "unmarked" / "repo"))
+    # a time a call names is that call's, marked or not
+    monkeypatch.setattr(subprocess, "run", lambda cmd, **kw: (_ for _ in ()).throw(subprocess.TimeoutExpired(cmd, kw["timeout"])))
+    for mark, said in ((False, "git status timed out"), (True, "git status timed out after 3 minutes")):
+        with pytest.raises(gitsig.GitError) as e:
+            gitsig.git(None, "status", timeout=180, user_waits=mark)
+        assert str(e.value) == said
+    monkeypatch.setattr(subprocess, "run", real)
+    assert "timeout=" not in inspect.getsource(review)                   # no marked run names a shorter one
+    said = " ".join(reqdocs.item("R1.3").split())
+    assert ("A git the user waits for has ten minutes to end, time for a sign-in, where one that asks nothing has two, and one that isn't "
+            "done by then says how long it waited.") in said
+
+
+# #1042's Windows VM run, item 5 (Dec 30; CR1 #1058 lists the tests; fixed in #1057). A Trust's clone was removed with
+# `shutil.rmtree(..., ignore_errors=True)`, and git writes every object of a repository read-only. On Windows that
+# attribute stops a file's removal, so the plain removal took the clone's other files and left its objects, with no
+# error; the new clone was then moved to the Trust's folder, which was still there, and so into it (`<folder>\repo`):
+# the Trust's gits read the half-removed old one ("not a git repository"), a Trust added, removed and added again
+# had the old clone under the new name, and the next one ended in "Destination path '…\repo' already exists". The
+# same left each failed import's clone behind, and each clone a forge's file list is read from. How it slipped
+# past: no CI job runs on Windows, and on Linux a file's own mode stops nothing. The class is CR1.4-74's, "a tree
+# removed as if every file in it could be", met again in a module that was never asked: so the rule that Windows
+# needs is one function's now (platform.remove_tree), every clone is removed by it, and it is held here on a real
+# clone with Windows' refusal as a stand-in (the attribute itself where this runs on Windows), and by a reading of
+# the modules that remove one.
+def refusing_what_is_read_only(m):
+    """`os.unlink` and `os.rmdir` refuse what isn't writable, as Windows refuses a file or a folder that has the
+    read-only attribute, and platform's own rule is Windows'. For the `with monkeypatch.context()` it is given."""
+    import errno
+    import stat
+    from appkata_core import platform
+
+    def refusing(real):
+        def remove(path, *, dir_fd=None):
+            mode = os.lstat(path, dir_fd=dir_fd).st_mode
+            if not stat.S_ISLNK(mode) and not mode & stat.S_IWUSR:
+                raise PermissionError(errno.EACCES, "Access is denied", str(path))
+            return real(path, dir_fd=dir_fd)
+        return remove
+    m.setattr(os, "unlink", refusing(os.unlink))
+    m.setattr(os, "rmdir", refusing(os.rmdir))
+    m.setattr(platform, "OS", "windows")
+
+
+def test_a_trusts_clone_is_removed_whole_though_git_writes_its_objects_read_only(env, monkeypatch, tmp_path):
+    import stat
+    from appkata_core import forges, install, platform, transfer
+    repo, db, root = env
+    write(repo, TABLE + row("Xz", 5))
+    devtools.commit(repo, "first", ssh_seed=A)
+    entry = {"url": repo.url, "name": "Reviews", "authorities": [{"kind": "ssh", "fingerprint": SshKeys().fingerprint(0), "key": SshKeys().key(0)}]}
+    assert transfer.apply(db, Http(), {"trusts": [entry]}, root)["trusts"] == 1
+    clone = sync.trust_dir(repo.url, root)
+
+    def files(folder):
+        return sorted(os.path.relpath(os.path.join(at, name), folder) for at, _, names in os.walk(folder) for name in names)
+    read_only = [name for name in files(clone) if not os.stat(os.path.join(clone, name)).st_mode & stat.S_IWUSR]
+    assert read_only and all(name.startswith(os.path.join(".git", "objects")) for name in read_only), read_only      # git's objects
+    copies = [str(tmp_path / "one"), str(tmp_path / "two")]
+    for copy in copies:
+        shutil.copytree(clone, copy)
+        assert [name for name in files(copy) if not os.stat(os.path.join(copy, name)).st_mode & stat.S_IWUSR] == read_only
+    with monkeypatch.context() as m:
+        if os.name != "nt":
+            refusing_what_is_read_only(m)
+        # the plain removal, as it was: the objects stay, and nothing says so
+        shutil.rmtree(copies[0], ignore_errors=True)
+        assert files(copies[0]) == read_only
+        # the rule: the whole of it goes, a tree half removed too, and one that isn't there raises nothing
+        for copy in copies:
+            platform.remove_tree(copy)
+            assert not os.path.lexists(copy), files(copy)
+        platform.remove_tree(copies[0])
+    assert install._not_read_only is platform.not_read_only             # one rule for what is read-only, an app's files or a clone's
+    # each time a Trust's clone is put in its place the one before it is gone: the Trust's folder is the clone, with
+    # none inside it. (On Windows this is the fault itself; here it holds either way.)
+    for _ in range(3):
+        db.x("DELETE FROM trusts")
+        assert transfer.apply(db, Http(), {"trusts": [entry]}, root)["trusts"] == 1
+        assert os.path.isdir(os.path.join(clone, ".git")) and not os.path.lexists(os.path.join(clone, "repo")), os.listdir(clone)
+    for _ in range(3):
+        db.x("DELETE FROM trusts")
+        tid = sync.add_trust(db, sync.preview_trust(Http(), repo.url), root)
+        assert os.path.isdir(os.path.join(clone, ".git")) and not os.path.lexists(os.path.join(clone, "repo")), os.listdir(clone)
+        assert synced(env, tid)["problem"] == ""
+    # and every removal of a clone is the rule's: the modules that make one remove nothing by themselves
+    for module in (sync, transfer, forges):
+        source = inspect.getsource(module)
+        assert "rmtree(" not in source and "remove_tree(" in source, module.__name__
+    assert "remove_tree(tmp)" in inspect.getsource(gitsig.fetch)
+
+
+# ---------------------------------------------------------------- the folder a Check makes (#1057's review, P2-1)
+# Add trust's Check clones into a folder it makes in the temp place, and nothing removed that folder: no refusal,
+# no error, and not the adding of the Trust, which moved the clone out and left the folder empty. Since the
+# Check's clone is whole (P1-2), a refused Trust left its repository's history in the temp place, which on
+# Windows nothing empties. How it slipped past: every test read the preview and none read the temp place, which
+# was the system's for every test, so what a Check left there showed in no run: the tests themselves left a
+# folder for each Check they didn't add. The class is "a folder made in the temp place with no owner": so each
+# test's temp place is its own (conftest.own_temp), each way a Check ends is taken here, and what the temp place
+# holds after it is read. What the backend does with a preview it holds is asked in tests/test_backend.py.
+def checks_left():
+    """The folders of Add trust's Checks in this test's temp place."""
+    return sorted(name for name in os.listdir(tempfile.tempdir) if name.startswith("appkata-trust-"))
+
+
+def test_a_check_keeps_its_folder_only_for_a_trust_that_can_be_added_and_the_adding_removes_it(env, serve, monkeypatch, tmp_path):
+    import conftest
+    from appkata_core import trustfile
+    repo, db, root = env
+    in_the_systems = conftest.checks_left()
+    assert tempfile.gettempdir() == tempfile.tempdir == str(tmp_path) + ".temp" != conftest.SYSTEM_TEMP and checks_left() == []
+    # an address no Trust can have: no folder is made for it
+    assert sync.preview_trust(Http(), "file:///srv/reviews.git").faults and checks_left() == []
+    # a repository that isn't there: the clone fails
+    p = sync.preview_trust(Http(), serve(str(tmp_path / "none")).url)
+    assert p.error and checks_left() == [] and (p.repo_dir, p.temp_dir) == ("", ""), (p.error, checks_left())
+    # a Trust that is refused: its clone was made whole, and all of it goes
+    write(repo, TABLE + row("Xz", 5))
+    devtools.commit(repo, "unsigned")
+    p = sync.preview_trust(Http(), repo.url)
+    assert "isn't signed" in p.error and checks_left() == [] and (p.repo_dir, p.temp_dir) == ("", ""), (p.error, checks_left())
+    # anything raised once the clone is there, an error and what is no error (a Cancelled, the interpreter's end)
+    write(repo, TABLE + row("Xz", 4))
+    devtools.commit(repo, "signed", ssh_seed=A)
+    for raised in (RuntimeError("something nobody expected"), KeyboardInterrupt()):
+        with monkeypatch.context() as m:
+            def parse(text, raised=raised):
+                assert checks_left()                    # (the clone is there by now)
+                raise raised
+            m.setattr(trustfile, "parse", parse)
+            if isinstance(raised, Exception):
+                assert sync.preview_trust(Http(), repo.url).error == "This Trust couldn't be read: something nobody expected."
+            else:
+                with pytest.raises(KeyboardInterrupt):
+                    sync.preview_trust(Http(), repo.url)
+        assert checks_left() == [], raised
+    # a Trust that can be added: the folder is the preview's, with the clone in it
+    p, other = sync.preview_trust(Http(), repo.url), sync.preview_trust(Http(), repo.url)
+    assert not p.error and not other.error and checks_left() == sorted(os.path.basename(x.temp_dir) for x in (p, other))
+    assert os.path.dirname(p.temp_dir) == tempfile.tempdir and os.listdir(p.temp_dir) == ["repo"] and p.repo_dir == os.path.join(p.temp_dir, "repo")
+    assert os.path.isdir(os.path.join(p.repo_dir, ".git", "objects"))
+    # ...until it is dropped, with git's read-only objects where Windows refuses them (platform.remove_tree)
+    with monkeypatch.context() as m:
+        if os.name != "nt":
+            refusing_what_is_read_only(m)
+        sync.drop_preview(other)
+        assert checks_left() == [os.path.basename(p.temp_dir)] and (other.repo_dir, other.temp_dir) == ("", "")
+        sync.drop_preview(other)                        # dropped already, and one with an error, and none: nothing to remove
+        sync.drop_preview(sync.Preview(repo.url, "", "", "", "", error="refused"))
+        sync.drop_preview(None)
+    assert checks_left() == [os.path.basename(p.temp_dir)]
+    # ...or added: the clone is the Trust's, and nothing of the Check stays
+    tid = sync.add_trust(db, p, root)
+    assert checks_left() == [] and (p.repo_dir, p.temp_dir) == ("", "")
+    assert os.path.isdir(os.path.join(sync.trust_dir(repo.url, root), ".git")) and synced(env, tid)["problem"] == ""
+    # ...or not added after all, the clone still in it: the preview is used up either way
+    db.x("DELETE FROM trusts")
+    p = sync.preview_trust(Http(), repo.url)
+    with monkeypatch.context() as m:
+        def move(src, dst):
+            raise OSError(28, "No space left on device")
+        m.setattr(shutil, "move", move)
+        with pytest.raises(OSError):
+            sync.add_trust(db, p, root)
+    assert checks_left() == [] and not db.all("SELECT * FROM trusts")
+    # and the system's temp place has gained none (conftest asks the same of the whole run)
+    assert not conftest.checks_left() - in_the_systems

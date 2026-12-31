@@ -359,8 +359,8 @@ const AVATARS = {
 };
 const TRUSTS = [
   { name: 'Your reviews', short: 'You', url: '~/src/reviews/AppKata.md', apps: 6, synced: 'local', auth: ['me'], own: true, score: 5 },
-  { name: 'mara-dev / foss-picks', short: 'mara-dev', url: 'github.com/mara-dev/foss-picks', apps: 38, synced: '2 h ago', auth: ['mara'], score: 4 },
-  { name: 'desk-collective / reviews', short: 'desk-collective', url: 'codeberg.org/desk-collective/reviews/docs/AppKata.md', apps: 112, synced: '2 h ago',
+  { name: 'mara-dev / foss-picks', short: 'mara-dev', url: 'github.com/mara-dev/foss-picks.git', apps: 38, synced: '2 h ago', auth: ['mara'], score: 4 },
+  { name: 'desk-collective / reviews', short: 'desk-collective', url: 'codeberg.org/desk-collective/reviews.git', apps: 112, synced: '2 h ago',
     auth: ['jo', 'rp', 'tk', 'ab', 'ln', 'sv'], warn: 'New signer', score: 3 },
   { name: 'Kenji’s app reviews', short: 'Kenji', url: 'nostr://npub1k3nj…8f2q/app-reviews', apps: 21, synced: '5 h ago', auth: ['kj', 'ay'], nostr: true, score: 5 },
 ];
@@ -1550,8 +1550,8 @@ function addTrustDialog(T) {         // R7.6.2
   s += rect(dx, dy, dw, dh, 20, T.surface, { filter: 'lift' });
   s += text(x0, dy + 48, 'Add trust', { size: 20, weight: 700, fill: T.text }) + iconBtn(x0 + iw - 12, dy + 42, 'x', T);
   let y = dy + 76;
-  s += text(x0, y + 14, 'Repository or AppKata.md URL', { size: 13, weight: 700, fill: T.muted });
-  s += input(x0, y + 24, iw, T, { value: 'https://github.com/kenji-mori/app-reviews', mono: true, h: 42 });
+  s += text(x0, y + 14, 'Trust address', { size: 13, weight: 700, fill: T.muted });
+  s += input(x0, y + 24, iw, T, { value: 'https://github.com/kenji-mori/app-reviews.git', mono: true, h: 42 });
   s += para(x0, y + 86, iw, 'AppKata.md is looked for in the root or docs/ folder. The commit that last changed it must be signed (GPG or SSH).', T, { size: 12, lh: 16, fill: T.faint }).s;
   y += 126;
   s += text(x0, y + 16, 'Kenji’s app reviews', { size: 16, weight: 700, fill: T.text });
@@ -1814,7 +1814,7 @@ const AUDIT = [
   ['Today', [
     ['you', 'app', 'apps', 'You installed', 'KeePassXC', [['version', '2.7.10'], ['file', 'KeePassXC-2.7.10-x86_64.AppImage']], 'github.com/keepassxreboot/keepassxc', '09:41:07'],
     ['you', 'app', 'apps', 'You updated', 'LocalSend', [['version', '1.17.0'], ['from', '1.16.1']], 'github.com/localsend/localsend', '09:30:52'],
-    ['sync', 'trust', 'shieldCheck', 'Sync applied signed changes from', 'mara-dev / foss-picks', [['commit', 'c41e7d3'], ['apps', '38']], 'github.com/mara-dev/foss-picks', '07:00:12']]],
+    ['sync', 'trust', 'shieldCheck', 'Sync applied signed changes from', 'mara-dev / foss-picks', [['commit', 'c41e7d3'], ['apps', '38']], 'github.com/mara-dev/foss-picks.git', '07:00:12']]],
   ['Yesterday', [
     ['sync', 'trust', 'shieldCheck', 'Sync refused a change to', 'desk-collective / reviews', [['reason', 'unknown-signer']], '', '07:00:09'],
     ['sync', 'authority', 'key', 'Sync found a new signer,', 'nadia@desk.coop', [['trust', 'desk-collective / reviews'], ['changes', '3']], '', '07:00:09'],

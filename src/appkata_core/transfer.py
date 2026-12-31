@@ -9,10 +9,11 @@ import os
 import shutil
 import tempfile
 
-from . import assets, gitsig, sync, trustfile, urls
+from . import assets, gitsig, sync, trustfile, urls, wording
 from .db import DB, now
 from .http import Http
 from .install import one_line
+from .platform import remove_tree
 
 log = logging.getLogger("appkata.transfer")
 
@@ -24,7 +25,8 @@ SKIP_PREFS = {"reviewPath"}          # machine-specific
 def export(db: DB, prefs: dict) -> dict:
     trusts = []
     for t in db.all("SELECT * FROM trusts WHERE own=0 ORDER BY id"):
-        trusts.append({"url": t["url"], "name": t["name"], "path": t["path"], "enabled": bool(t["enabled"]), "score": t["score"] or 3,
+        # (no file is named: an import looks for it, as Add trust does, R7.6.2)
+        trusts.append({"url": t["url"], "name": t["name"], "enabled": bool(t["enabled"]), "score": t["score"] or 3,
                        "authorities": [{k: a[k] for k in ("kind", "fingerprint", "key", "name", "email")} | {"enabled": bool(a["enabled"])}
                                        for a in db.all("SELECT * FROM authorities WHERE trust_id=? AND pending=0", (t["id"],))]})
     return {"format": FORMAT, "version": VERSION, "exported": now(),
@@ -108,14 +110,13 @@ def apply(db: DB, http: Http, data: dict, root: str | None = None) -> dict:
     server = sync.KeyServer()            # the import's: a key server that gave no answer is asked nothing more (R10.7.4)
     for t in _entries(data, "trusts", out):
         try:
-            if db.one("SELECT 1 FROM trusts WHERE url=?", (t["url"],)):
-                out["skipped"] += 1
-                continue
             err = _import_trust(db, http, t, root, server)
         except Exception as e:       # noqa: BLE001
             _couldnt(out, "a Trust", t, e)
             continue
-        if err:
+        if err is None:              # there already
+            out["skipped"] += 1
+        elif err:
             out["problems"].append(f"{_named(t, 'a Trust')}: {err}")
         else:
             out["trusts"] += 1
@@ -124,7 +125,8 @@ def apply(db: DB, http: Http, data: dict, root: str | None = None) -> dict:
 
 
 # The most characters of an entry's name or address a problem names it by (as `_couldnt` has of an error's text), and
-# the most a whole problem has: room for the longest name and the longest of the refusals (an address's, 411)
+# the most a whole problem has: room for the longest name and the longest of the refusals (an address with two or three
+# faults; one with more is cut as any long problem is)
 _NAME_MOST = 200
 _PROBLEM_MOST = 700
 # and the most of a signature's reason a Trust's problem quotes (`_import_trust`): with the commit and the words
@@ -135,9 +137,10 @@ _REASON_MOST = 200
 def _said(problem: str) -> str:
     """A problem of the import as it is returned: one line (`one_line`) of `_PROBLEM_MOST` characters at most.
     The file is someone else's, and so is the repository a Trust of it names, and a problem quotes them: a
-    Source's url, a Trust's name and `path`, a file's name in the repository, what git said. Each place that
+    Source's url, a Trust's name, a file's name in the repository, what git said. Each place that
     writes a problem took care of what it quotes, or didn't: a Source's url was written as it came, a Trust's
-    `path` came back in "no <path> in the repository" with its line breaks and 10,000 characters, and
+    `path` (read then, and by nothing since #1057's review, P1-4) came back in "no <path> in the repository"
+    with its line breaks and 10,000 characters, and
     `importFrom` writes each problem to the App log, where the file's own text then started a line (CR1 #955).
     So it is done here, once, for every problem there is.
 
@@ -225,26 +228,24 @@ def _valid_filters(settings: dict, url: str, problems: list[str]) -> dict:
     return kept
 
 
-IMPORT_PATH_IS_ANOTHER_FILE = "its path must be the file its address names"
-
-
-def _import_trust(db: DB, http: Http, t: dict, root: str | None, server: sync.KeyServer | None = None) -> str:
+def _import_trust(db: DB, http: Http, t: dict, root: str | None, server: sync.KeyServer | None = None) -> str | None:
     """A Trust from an export keeps its Authorities: its tip is accepted when each of its files, its AppKata.md
     and each key file, passes with them as it would at a sync (R10.7, R11.2; `sync.follow`). The key server is
-    asked about each OpenPGP Authority that signed a change of it (R10.7.4)."""
+    asked about each OpenPGP Authority that signed a change of it (R10.7.4). Returns "" for a Trust that was
+    added, why it wasn't, or None for one that is there already, which is left as it is.
+
+    The Trust's address is the entry's as it was read (`locate`), and that one is what is looked for among the
+    Trusts, what names the clone's folder, and what is stored. An address is read without the white space at its
+    ends, and the entry's text was kept as written for those three: `https://…/reviews.git` with a line break
+    after it was a second Trust beside the same repository added by Add trust, with a clone of its own, shown and
+    exported with the line break (#1057's review, P1-5)."""
     try:
         loc = gitsig.locate(t["url"])     # the file may be someone else's: its URL is refused like a typed one (CR1 #228)
-    except gitsig.GitError as e:
-        return str(e)
-    # The file is the one the address names, where it names one (R7.6.1): the export's `path` is then only what an
-    # export of that Trust wrote beside it, the same file, and one that names another is refused before anything
-    # is fetched. It was read in the address's place, so `{"url": ".../reviews.git/docs/AppKata.md", "path":
-    # "AppKata.md"}`, from a file somebody else wrote (R11.2), added a Trust shown by that address whose apps and
-    # signatures were the root's AppKata.md (#1042's review, P1-108). For a repository's address the `path` says
-    # which of its files the Trust was, as before.
-    named = t.get("path") if isinstance(t.get("path"), str) else ""
-    if loc.path and named and named.lower() != loc.path.lower():
-        return IMPORT_PATH_IS_ANOTHER_FILE
+    except gitsig.AddressError as e:      # (each fault it has, in the problem's one line)
+        return "; ".join(e.said(wording.TRUST_ADDRESS).split("\n"))
+    url = loc.clone_url
+    if db.one("SELECT 1 FROM trusts WHERE url=?", (url,)):
+        return None
     # An Authority's fingerprint is stored as every other place writes it: an OpenPGP one in capitals, as gpg gives
     # it (`gitsig.same_key`). An export that wrote it in small letters is the same key (CR1 #876) and was stored as
     # written, the one row made from text someone else wrote: a sync's "Last signed" update, by gpg's fingerprint,
@@ -260,7 +261,7 @@ def _import_trust(db: DB, http: Http, t: dict, root: str | None, server: sync.Ke
     try:
         tip = gitsig.fetch(loc, os.path.join(dest, "repo"))
         repo = os.path.join(dest, "repo")
-        path = gitsig.find_file(repo, tip, loc.path or t.get("path"))
+        path = gitsig.find_file(repo, tip)       # looked for, as Add trust looks for it (R7.6.2): an entry names no file
         # The Authorities are the file's, and so are their keys: the tip is judged with them as a sync judges it,
         # the key files first, whose published copies bring each key up to date (R10.7.4). Over a limit nothing
         # of the folder is read, and the Trust isn't added.
@@ -287,13 +288,13 @@ def _import_trust(db: DB, http: Http, t: dict, root: str | None, server: sync.Ke
         # each Authority's last change among those the tip passed by, with its date
         last_signed = {gitsig.same_key(chk.signer.kind, chk.signer.fingerprint): (chk.commit, chk.date) for chk in adv.applied}
         tf = trustfile.parse(gitsig.show(repo, commit, path))
-        final = sync.trust_dir(t["url"], root)
-        shutil.rmtree(final, ignore_errors=True)
+        final = sync.trust_dir(url, root)
+        remove_tree(final)      # the clone a Trust of this address had: its objects are read-only (platform.remove_tree)
         os.makedirs(os.path.dirname(final), exist_ok=True)
         shutil.move(repo, final)
         with db.tx():
             tid = db.x("""INSERT INTO trusts(url, name, path, enabled, verified_commit, verified_at, synced_at, warnings, added_at)
-                          VALUES(?,?,?,?,?,?,?,?,?)""", (t["url"], t.get("name") or sync.trust_name(t["url"], ""), path,
+                          VALUES(?,?,?,?,?,?,?,?,?)""", (url, t.get("name") or sync.trust_name(url, ""), path,
                                                        int(t.get("enabled", True)), commit, now(), now(), json.dumps(tf.warnings),
                                                        now())).lastrowid
             db.x("UPDATE trusts SET score=? WHERE id=?", (max(1, min(5, int(t.get("score") or 3))), tid))
@@ -313,9 +314,9 @@ def _import_trust(db: DB, http: Http, t: dict, root: str | None, server: sync.Ke
     except gitsig.GitError as e:
         return str(e)
     finally:
-        shutil.rmtree(dest, ignore_errors=True)
+        remove_tree(dest)
         # The clone is in the Trusts folder before the rows are written, and belongs there only with them. Whatever
         # the writing raised (a score that is no number, a name that is no text) rolled the rows back and left
         # the clone, a folder no Trust has, for each such Trust of the file (#945's review, B6-2)
         if final and not added:
-            shutil.rmtree(final, ignore_errors=True)
+            remove_tree(final)

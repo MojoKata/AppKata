@@ -47,6 +47,14 @@ def test_every_python_file_an_area_holds_is_mutated_but_qml_and_the_plugin():
     assert found["src/appkata_core/windows.py"][0] == "windows"
     assert found["scripts/areas.py"][0] == "scripts"
     assert "scripts/mutate_plugin.py" not in found
+    # nor the message formatter (the owner's decision of Dec 30): a copy of agents' file, held to it byte for byte,
+    # whose tests and cases are agents', where a change that survives is settled. The table of AppKata's own
+    # messages beside it is mutated as any module, and so is every other file of the area.
+    assert mutate.NOT_MUTATED == ["scripts/mutate_plugin.py", "src/appkata_core/messages.py"]
+    assert "src/appkata_core/messages.py" not in found and found["src/appkata_core/wording.py"][0] == "store"
+    assert all(os.path.isfile(os.path.join(ROOT, m)) for m in mutate.NOT_MUTATED)           # (a name that left would leave nothing out)
+    with open(os.path.join(ROOT, "tests", "test_messages.py"), encoding="utf-8") as f:
+        assert "def test_the_formatter_is_agents_own_at_the_pin_byte_for_byte():" in f.read()      # what still holds the copy
     assert not [m for m in found if not m.endswith(".py")]
     held = {p for ps in mutate.areas.CODE.values() for p in ps if p.endswith(".py")}
     assert all(any(__import__("fnmatch").fnmatchcase(m, p) for p in held) for m in found)
@@ -78,12 +86,248 @@ def test_plan_takes_jobs_by_name_and_refuses_one_it_doesnt_have(capsys):
     assert mutate.main(["plan", "--modules", "src/appkata_core/nowhere.py"]) == 1
 
 
-def test_the_workflows_trial_is_a_module_the_plan_has():
+def test_the_workflows_defaults_are_the_plans():
     with open(os.path.join(ROOT, ".github", "workflows", "mutate.yml"), encoding="utf-8") as f:
         text = f.read()
-    trial = re.search(r"--modules (\S+?)'", text).group(1)
-    assert trial in mutate.modules()
     assert "default: \"14\"" in text and "default: \"1000\"" in text
+
+
+# --- the trial ------------------------------------------------------------------------------------
+#
+# A pull request's trial ran a real module (src/appkata_core/versions.py) against the whole suite, which mutmut's
+# first pass runs in one process: 9,238 tests in 22 minutes, for 50 lines, and it proved only that a run got to
+# its end. The owner's decision of Dec 30: a module made for the trial with its own test as the only tests, every
+# outcome planted a known number of times, and the trial failing on any other count, in the job and in the
+# gathered record. These hold the trial's parts as they stand; the trial itself runs mutmut, in the workflow.
+
+TRIAL_FILES = ("faux.py", "trial.py", "planted.json")
+
+
+def _workflow():
+    with open(os.path.join(ROOT, ".github", "workflows", "mutate.yml"), encoding="utf-8") as f:
+        return f.read()
+
+
+def test_a_pull_requests_trial_is_the_trials_own_job_and_never_a_module_of_an_area(capsys):
+    text = _workflow()
+    assert "TRIAL: ${{ github.event_name == 'pull_request' && '--trial' || '' }}" in text
+    assert not re.search(r"--modules\s+(src|scripts)/", text)                 # no real module is named for one
+    assert mutate.main(["plan", "--trial"]) == 0
+    jobs = json.loads(capsys.readouterr().out)
+    lines = mutate.code_lines(mutate.ROOT / mutate.TRIAL_MODULE)
+    assert jobs == [{"name": "trial-1", "area": "trial", "lines": lines, "size": f"{lines} lines",
+                     "modules": "tests/mutate_trial/faux.py"}]  # fmt: skip
+    # the trial is no area, and no plan of the areas holds its module: a hand-started run is as it was
+    assert mutate.TRIAL_AREA not in mutate.areas.AREAS and mutate.TRIAL_MODULE not in mutate.modules()
+    assert mutate.areas.area_of_code(mutate.TRIAL_MODULE) is None
+    held = [m for j in mutate.plan_jobs(mutate.modules(), ["*"], 1000) for m in j["modules"].split()]
+    assert not [m for m in held if m.startswith("tests/")]
+    assert mutate.main(["plan", "--modules", mutate.TRIAL_MODULE]) == 1          # nor does naming it put it in one
+    # what a trial depends on starts one: the workflow, the tools, the container, mutmut's pin, the trial's files
+    paths = re.search(r"  pull_request:\n    paths:\n((?:      - .*\n)+)", text).group(1)
+    assert [p.split("#")[0].strip()[2:] for p in paths.splitlines()] == [
+        ".github/workflows/mutate.yml", "scripts/mutate.py", "scripts/mutate_plugin.py", "scripts/test-mutate.sh",
+        "scripts/lib-tier1.sh", "packaging/versions.env", "tests/mutate_trial/**"]
+    there = [f for f in os.listdir(os.path.join(ROOT, "tests", "mutate_trial")) if f != "__pycache__"]
+    assert sorted(there) == sorted(TRIAL_FILES)
+    # and its last job gathers the artifact as a real run's is gathered, into a folder of its own, and checks the record
+    job = text[text.index("\n  trial:\n"):]
+    assert "needs: mutate" in job and "if: github.event_name == 'pull_request'" in job
+    assert 'python3 scripts/mutate.py gather "$RUN" --repo "$REPO" --records build/mutate/trial-record\n' in job
+    assert "python3 scripts/mutate.py trial build/mutate/trial-record\n" in job
+    assert "ref: ${{ github.event.pull_request.head.sha }}" in job           # the commit gather records the run as
+
+
+def _functions(path):
+    import ast
+
+    with open(path, encoding="utf-8") as f:
+        return [n.name for n in ast.parse(f.read()).body if isinstance(n, ast.FunctionDef)]
+
+
+def test_every_outcome_is_planted_in_the_trials_module_each_function_for_one():
+    want = mutate.planted()
+    assert list(want) == _functions(mutate.ROOT / mutate.TRIAL_MODULE)        # every function, in the module's order
+    assert all(len(c) == 1 and all(type(n) is int and n > 0 for n in c.values()) for c in want.values())
+    assert {k for c in want.values() for k in c} == {"killed", "survived", "no tests", "timeout", "not run"}
+    totals = mutate.totals(want)
+    assert list(totals) == list(mutate.COUNTED) and totals["other"] == 0
+    # changes whose test run can't start are planted, and any of them ends a run failed, which the trial's run must do
+    assert totals["not run"] >= 1 and not hasattr(mutate, "MANY_UNSTARTED")       # no number of them is let pass
+    # each function but the one no test reaches is called by the trial's own test, and by nothing else in the tests
+    with open(mutate.ROOT / mutate.TRIAL_TEST, encoding="utf-8") as f:
+        test = f.read()
+    assert {fn for fn in want if f"faux.{fn}(" in test} == {fn for fn, c in want.items() if "no tests" not in c}
+    assert '"tests.mutate_trial.faux"' in test                       # loaded by the name mutmut gives its changes' module
+
+
+def test_the_trials_own_test_passes_on_the_module_as_written_and_tier_1_doesnt_collect_it():
+    import fnmatch
+
+    # pytest collects test_*.py and *_test.py (its defaults: pyproject.toml names no other), so none of the trial's
+    # files: one of its ids isn't the same in every process, which tier 1's lists of ids couldn't hold
+    assert not [f for f in TRIAL_FILES if fnmatch.fnmatch(f, "test_*.py") or fnmatch.fnmatch(f, "*_test.py")]
+    with open(os.path.join(ROOT, "pyproject.toml"), encoding="utf-8") as f:
+        assert "python_files" not in f.read()
+    spec = importlib.util.spec_from_file_location("appkata_mutate_trial", mutate.ROOT / mutate.TRIAL_TEST)
+    trial = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(trial)
+    ran = []
+    for name, test in sorted(vars(trial).items()):
+        if name.startswith("test_"):
+            marks = [m for m in getattr(test, "pytestmark", []) if m.name == "parametrize"]
+            for args in ([(v,) for v in marks[0].args[1]] if marks else [()]):
+                test(*args)
+                ran.append(name)
+    assert len(ran) == 5
+    # the id that can't be found again is the collecting process's own
+    marks = trial.test_unstartable_has_an_id_of_the_process_that_collected_it.pytestmark
+    assert marks[0].args == ("collected_by", [os.getpid()])
+    assert trial.faux.__name__ == "tests.mutate_trial.faux" and trial.faux.caught.__module__ == "tests.mutate_trial.faux"
+
+
+def trial_metas(mutants, change=None):
+    """mutmut's .meta of the trial's module with every outcome as planted, but `change`'s
+    ({function: exit codes})."""
+    code = {"killed": 1, "survived": 0, "no tests": 33, "timeout": -24, "not run": 255}
+    by_fn = {fn: [code[k] for k, n in c.items() for _ in range(n)] for fn, c in mutate.planted().items()}
+    by_fn.update(change or {})
+    keys = {f"tests.mutate_trial.faux.x_{fn}__mutmut_{i}": c for fn, cs in by_fn.items() for i, c in enumerate(cs, 1)}
+    path = mutants / f"{mutate.TRIAL_MODULE}.meta"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"exit_code_by_key": keys, "estimated_durations_by_key": {}}))
+    return keys
+
+
+def a_trial(work, monkeypatch, change=None, also=None):
+    """`run` of the trial's module with a mutmut that ends well, leaving every outcome as planted
+    but `change`'s; what it was configured with, and how it ended."""
+    seen = {}
+    monkeypatch.setattr(mutate, "make_copy", lambda: None)
+    monkeypatch.setattr(mutate, "link_mutmut", lambda: None)
+    monkeypatch.setattr(mutate, "configure", lambda m, selected, debug, dropped: seen.update(mutate=m, selected=selected))
+    monkeypatch.setattr(mutate, "shown", lambda n, generate=False: dict.fromkeys(n, ""))
+    monkeypatch.setattr(mutate, "why_unstarted", lambda fn: f"pytest refuses the tests of {fn}")
+
+    def mutmut_ends_well(args):
+        (work / "mutmut.log").write_text("Running mutation testing\n")
+        trial_metas(work / "copy" / "mutants", change)
+        for rel, cs in (also or {}).items():
+            meta(work / "copy" / "mutants", rel, cs)
+        return 0, False
+
+    monkeypatch.setattr(mutate, "mutmut", mutmut_ends_well)
+    return seen, mutate.main(["run", mutate.TRIAL_MODULE])
+
+
+def test_a_trials_run_uses_its_own_test_alone_and_passes_only_with_every_outcome_as_planted(work, monkeypatch, capsys):
+    seen, ended = a_trial(work, monkeypatch)
+    out = capsys.readouterr().out
+    assert ended == 0 and "the trial passed: every outcome as planted, and the run ended 4, as planted" in out
+    # the only tests are the trial's own, so the first pass takes seconds; mutmut mutates under the trial's folder
+    assert seen == {"mutate": ["tests/mutate_trial/faux.py"], "selected": ["tests/mutate_trial/trial.py"]}
+    assert 'source_paths = ["src", "scripts", "tests/mutate_trial"]' in mutate.settings(seen["mutate"], seen["selected"], "")
+    assert 'source_paths = ["src", "scripts"]\n' in mutate.settings(["src/appkata_core/urls.py"], [], "")     # a real run's, as before
+    # the run itself stopped on the planted changes whose test run couldn't start, and said so (#1072)
+    assert "21 changes' test runs couldn't start (mutmut's exit 255)" in out
+    assert "pytest refuses the tests of tests.mutate_trial.faux.x_unstartable" in out
+    for row in ("caught       killed          3     3", "missed       survived        3     3",
+                "unreached    no tests        2     2", "looping      timeout         3     3",
+                "unstartable  not run        21    21", "in all       other           0     0"):
+        assert row in out, row
+    # any other count fails it, and names the function: a change no test caught
+    _, ended = a_trial(work, monkeypatch, {"caught": [1, 0, 1]})
+    out = capsys.readouterr().out
+    assert ended == 1 and "the trial failed" in out and "  caught: planted killed 3; got killed 2, survived 1" in out
+    # ...a function that is gone, or one more than planted
+    _, ended = a_trial(work, monkeypatch, {"looping": [], "extra": [1]})
+    out = capsys.readouterr().out
+    assert ended == 1 and "  looping: planted timeout 3; got nothing" in out and "  extra: planted nothing; got killed 1" in out
+    # ...a real module's outcomes beside the trial's
+    _, ended = a_trial(work, monkeypatch, also={"src/appkata_core/urls.py": [1]})
+    assert ended == 1 and "src/appkata_core/urls.py: a trial mutates its own module alone" in capsys.readouterr().out
+    # ...and fewer unstarted changes than planted: the run still ends failed on them, as any run does, but the count is off
+    (work / "copy" / "mutants" / "src/appkata_core/urls.py.meta").unlink()
+    _, ended = a_trial(work, monkeypatch, {"unstartable": [255] * 3})
+    out = capsys.readouterr().out
+    assert ended == 1 and "  unstartable: planted not run 21; got not run 3" in out and "the run ended" not in out
+    # ...and a run that ends well with none of them isn't as planted either
+    _, ended = a_trial(work, monkeypatch, {"unstartable": [1] * 21})
+    out = capsys.readouterr().out
+    assert ended == 1 and "the run ended 0; planted to end 4 (failed on the changes whose test run couldn't start)" in out
+
+
+def test_the_trial_fails_where_255_is_read_as_a_timeout(work, monkeypatch, capsys):
+    # #1072's fault put back: the planted changes whose test run can't start count as timeouts, so as caught.
+    # The trial's planted case is what proves the fix from end to end, in the workflow; here, that it would say so.
+    monkeypatch.setitem(mutate.OUTCOME, 255, "timeout")
+    _, ended = a_trial(work, monkeypatch)
+    out = capsys.readouterr().out
+    assert ended == 1 and "  unstartable: planted not run 21; got timeout 21" in out
+    assert "in all       timeout         3    24" in out and "in all       not run        21     0" in out
+
+
+def test_the_trials_module_runs_alone(work, capsys):
+    assert mutate.main(["run", mutate.TRIAL_MODULE, "src/appkata_core/urls.py"]) == 2
+    assert "runs alone, with its own test: no area's module runs in a trial" in capsys.readouterr().out
+    assert not (work / "mutmut.log").exists()
+
+
+def test_the_trials_record_is_gathered_into_a_folder_of_its_own_and_held_to_what_was_planted(tmp_path, monkeypatch, capsys):
+    with open(mutate.ROOT / mutate.TRIAL_MODULE, encoding="utf-8") as f:
+        text = f.read()
+    monkeypatch.setattr(mutate, "blob_at", lambda commit, rel, repo: f"blob-{rel}")
+    monkeypatch.setattr(mutate, "source", lambda blob: text)
+    d = tmp_path / "mutation-trial-1"
+    keys = trial_metas(d)
+    (d / "job.json").write_text(json.dumps({"name": "trial-1", "area": "trial", "modules": mutate.TRIAL_MODULE}))
+    survivors = [k for k, c in keys.items() if c == 0]
+    at = text.splitlines().index("def missed(a, b):")
+    doc, was = text.splitlines()[at + 1 : at + 3]                # as mutmut shows a change: the function's lines around it
+    assert was.startswith("    return a + b + 1  #")
+    (d / "survivors.txt").write_text("".join(
+        f"# {n}\n def missed(a, b):\n {doc}\n-{was}\n+{was.replace('a + b + 1', c, 1)}\n"
+        for n, c in zip(survivors, ["a - b + 1", "a + b - 1", "a + b + 2"])))
+    made = {"repo": "o/r", "runs": [7], "commit": "c", "mutmut": "3.8.1"}
+    # never among the areas' records: the module is in no area's baseline
+    assert mutate.write_baselines([d], made, "c", "o/r") == 1
+    assert "the trial's record isn't kept with the areas'" in capsys.readouterr().out
+    assert not mutate.baseline_path("trial").exists() and not mutate.survivors_path("trial").exists()
+    assert not [p.name for p in mutate.RECORDS.rglob("*trial*")]
+    records = tmp_path / "trial-record"
+    assert mutate.write_baselines([d], made, "c", "o/r", records) == 0
+    assert mutate.trial_record_faults(records, mutate.planted()) == []
+    assert mutate.main(["trial", str(records)]) == 0
+    assert ("the trial's record is as planted: killed 3, timeout 3, survived 3, no tests 2, not run 21, "
+            "each survivor with its line and change") in capsys.readouterr().out
+    got = json.loads((records / "baseline-trial.json").read_text())
+    assert (got["mutants"], got["timeout"], got["not run"]) == (32, 3, 21)
+    line = at + 3
+    assert [s["line"] for s in json.loads((records / "survivors" / "trial.json").read_text())] == [line] * 3
+    # a record that isn't as planted: a count, a survivor without its change, no record at all
+    path = records / "baseline-trial.json"
+    path.write_text(json.dumps({**got, "timeout": 24, "not run": 0}))
+    (records / "survivors" / "trial.json").write_text(json.dumps(
+        [{"name": "n", "file": mutate.TRIAL_MODULE, "function": "missed", "line": None, "removed": [], "added": []}]))
+    faults = mutate.trial_record_faults(records, mutate.planted())
+    assert len(faults) == 3 and "got mutants 32, killed 3, timeout 24, survived 3, no tests 2" in faults[0]
+    assert "the survivors by function: planted {'missed': 3}; got {'missed': 1}" in faults[1]
+    assert faults[2] == "survivors without their line or their change: n"
+    assert mutate.main(["trial", str(records)]) == 1 and "isn't as planted" in capsys.readouterr().out
+    assert mutate.trial_record_faults(tmp_path / "none", mutate.planted())[0].startswith("no record of the trial in ")
+
+
+def test_gather_and_record_write_where_records_names(tmp_path, monkeypatch):
+    d, _ = job(tmp_path, "trial-1", "trial", [mutate.TRIAL_MODULE], {mutate.TRIAL_MODULE: [1]})
+    got = []
+    monkeypatch.setattr(mutate, "write_baselines", lambda *a: got.append(a) or 0)
+    monkeypatch.setattr(mutate, "_git", lambda *a: "c0ffee")
+    assert mutate.main(["record", "--from", str(d), "--records", str(tmp_path / "r")]) == 0
+    monkeypatch.setattr(mutate, "downloaded", lambda run_id, repo: [d])
+    monkeypatch.setattr(mutate.subprocess, "run", lambda cmd, **kw: subprocess.CompletedProcess(cmd, 0, stdout="a\n"))
+    assert mutate.main(["gather", "7", "--repo", "o/r", "--records", str(tmp_path / "r")]) == 0
+    assert [a[4] for a in got] == [tmp_path / "r"] * 2 and got[1][2:4] == ("a", "o/r")
+    assert mutate.main(["record", "--from", str(d)]) == 0 and len(got[2]) == 4          # the areas' own, unless named
 
 
 # --- a run's copy and settings --------------------------------------------------------------------
@@ -124,7 +368,7 @@ def test_mutmuts_settings_replace_any_earlier_ones():
                            "[tool.pytest.ini_options]\nx = 1\n\n[tool.mutmut]\nold = 1\n")  # fmt: skip
     assert "old = 1" not in text and text.count("[tool.mutmut]") == 1
     assert 'only_mutate = ["src/appkata_core/windows.py"]' in text
-    assert 'do_not_mutate = ["scripts/mutate_plugin.py"]' in text
+    assert 'do_not_mutate = ["scripts/mutate_plugin.py", "src/appkata_core/messages.py"]' in text
     assert 'process_isolation = "forkserver"' in text
     assert "[tool.pytest.ini_options]\nx = 1" in text
 
@@ -145,14 +389,57 @@ def test_a_worker_past_its_share_is_a_runaway():
 
 
 def test_outcomes_are_counted_by_file_and_the_odd_ones_as_other(tmp_path):
-    # killed (1, 3, the watcher's stop), survived (0), no tests (33), timeout (36), not run, segfault (-11)
-    meta(tmp_path, "src/appkata_core/urls.py", [1, 3, mutate.OUT_OF_MEMORY, 0, 33, 36, None, -11])
+    # killed (1, 3, the watcher's stop), survived (0), no tests (33), timeout (36), not run (none, and a test run
+    # that couldn't start, 255), segfault (-11)
+    meta(tmp_path, "src/appkata_core/urls.py", [1, 3, mutate.OUT_OF_MEMORY, 0, 33, 36, None, -11, 255])
     meta(tmp_path, "scripts/areas.py", [0])
     by_file, by_fn, survivors = mutate.counted(mutate.codes(tmp_path))
     assert survivors == ["appkata_core.urls.x_f__mutmut_4", "scripts.areas.x_f__mutmut_1"]
-    assert mutate.counts(by_file) == {"mutants": 9, "killed": 3, "timeout": 1, "survived": 2, "no tests": 1,
-                                      "other": 1, "not run": 1}  # fmt: skip
+    assert mutate.counts(by_file) == {"mutants": 10, "killed": 3, "timeout": 1, "survived": 2, "no tests": 1,
+                                      "other": 1, "not run": 2}  # fmt: skip
     assert by_fn["appkata_core.urls.x_f"]["killed"] == 3
+
+
+# CR1 #1072 (CR1.12-56): mutmut's exit 255 was read as a timeout, and a timeout counts as caught. 255 is what a
+# change's worker exits with when its pytest run raised rather than ran (pytest's exit 4: a test id it can't find
+# again), so no test ran and nothing caught the change. How it slipped past: the table was copied from mutmut's
+# own, which calls 255 a timeout, and the only test of a timeout gave it 36; the baseline of 2026-11-21 then
+# counted 1,450 such changes as caught, 1,293 of them the sandbox's, each every change of its function. The class
+# is an exit code read as an outcome its run didn't have: so each code mutmut's table gives a timeout is held to
+# what makes it one, and a run that holds any such change ends failed rather than as a run that tried them all
+# (the owner's decision of Dec 30: one or more, where the first cut let fewer than 20 pass).
+def test_mutmuts_exit_255_is_a_test_run_that_couldnt_start_and_never_a_timeout():
+    assert mutate.UNSTARTED == 255 and mutate.outcome(255) == "not run"
+    # mutmut's own timeouts keep their codes: its own (36), and the signal that ends a change run too long
+    # (SIGXCPU, 24: as a shell reads it, as Python reads it, and 128 + 24)
+    assert {c for c, what in mutate.OUTCOME.items() if what == "timeout"} == {36, 24, -24, 152}
+    # not run is no outcome: it isn't caught, and it doesn't count as tried
+    assert not mutate.has_outcome(255) and not mutate.has_outcome(None)
+    assert all(mutate.has_outcome(c) for c in (0, 1, 3, 33, 36, -24, -11, mutate.OUT_OF_MEMORY))
+
+
+def test_each_change_whose_test_run_couldnt_start_is_named_by_function_the_most_first(tmp_path):
+    meta(tmp_path, "src/appkata_core/sandbox.py", [255] * 5, name="build_launcher")
+    meta(tmp_path, "src/appkata_core/applog.py", [255, 1, 0, 255, 36, None, 255, 255, 255], name="rotate")
+    meta(tmp_path, "src/appkata_core/db.py", [1, 255, 0], name="get")
+    meta(tmp_path, "src/appkata_core/urls.py", [1, 0, 36, None, -24])
+    lost = mutate.unstarted(mutate.codes(tmp_path))
+    assert lost == {"appkata_core.applog.x_rotate": ([1, 4, 7, 8, 9], 9), "appkata_core.sandbox.x_build_launcher": ([1, 2, 3, 4, 5], 5),
+                    "appkata_core.db.x_get": ([2], 3)}
+    assert list(lost) == ["appkata_core.applog.x_rotate", "appkata_core.sandbox.x_build_launcher", "appkata_core.db.x_get"]
+    said = mutate.unstarted_report(lost, "pytest says why")
+    assert "11 changes' test runs couldn't start (mutmut's exit 255)" in said and "none of them counts as caught" in said
+    # each change is named: every one of a function, or which by mutmut's numbers (x_rotate__mutmut_4)
+    assert "      5 of     5  appkata_core.sandbox.x_build_launcher: every change\n" in said
+    assert "      5 of     9  appkata_core.applog.x_rotate: changes 1, 4, 7-9\n" in said
+    assert "      1 of     3  appkata_core.db.x_get: change 2\n" in said
+    assert "pytest says why" in said and "--resume" in said
+    # every function is named, however many: none is left as "and N more"
+    many = {f"m.x_f{i}": ([1], 1) for i in range(40)}
+    assert all(f"  m.x_f{i}: every change" in mutate.unstarted_report(many, "") for i in range(40))
+    # one alone is said as one
+    one = mutate.unstarted_report({"m.x_f": ([3], 4)}, "")
+    assert "\n1 change's test run couldn't start (mutmut's exit 255): it is not run, and doesn't count as caught." in one
 
 
 def test_a_stopped_workers_exit_code_is_read_where_the_signal_doesnt_exist(monkeypatch):
@@ -175,6 +462,10 @@ def test_a_later_directorys_outcome_wins_and_an_outcome_beats_none(tmp_path):
     meta(b, "src/appkata_core/urls.py", [1, 0, None])
     codes = mutate.merged([a, b])["src/appkata_core/urls.py"]
     assert list(codes.values()) == [1, 0, 1]
+    # a test run that couldn't start is no outcome either (#1072): it replaces none, and an outcome replaces it
+    meta(a, "src/appkata_core/urls.py", [0, 255, 1, None])
+    meta(b, "src/appkata_core/urls.py", [255, 0, None, 255])
+    assert list(mutate.merged([a, b])["src/appkata_core/urls.py"].values()) == [0, 0, 1, 255]
 
 
 def test_a_diff_is_its_lines_without_headers():
@@ -255,6 +546,10 @@ def test_an_area_whose_job_ran_nothing_isnt_written(tmp_path, monkeypatch, capsy
     assert mutate.write_baselines([d1], {}, "c", "o/r", records) == 1
     assert not (records / "baseline-store.json").exists()
     assert "store-1" in capsys.readouterr().out
+    # nor one whose every test run couldn't start (#1072): it ran no test
+    d2, _ = job(tmp_path, "trust-1", "trust", ["src/appkata_core/review.py"], {"src/appkata_core/review.py": [255, None, 255]})
+    assert mutate.write_baselines([d2], {}, "c", "o/r", records) == 1
+    assert not (records / "baseline-trust.json").exists() and "trust-1" in capsys.readouterr().out
 
 
 def kept():
@@ -481,6 +776,15 @@ def test_a_run_goes_on_from_an_earlier_ones_outcomes(work, tmp_path):
     meta(earlier, "scripts/areas.py", [None])
     assert mutate.resume(earlier) == 2
     assert mutate.codes(work / "copy" / "mutants") == mutate.codes(earlier)
+    # a change whose test run couldn't start has no outcome to carry (#1072): mutmut runs it again, and the rest of
+    # what mutmut keeps of a file (each function's hash, by which it keeps an outcome) is carried as it was
+    names = meta(earlier, "src/appkata_core/urls.py", [1, 255, 0, 255])
+    path = earlier / "src/appkata_core/urls.py.meta"
+    path.write_text(json.dumps({**json.loads(path.read_text()), "hash_by_function_name": {"x_f": "h"}}))
+    assert mutate.resume(earlier) == 2
+    carried = json.loads((work / "copy" / "mutants" / "src/appkata_core/urls.py.meta").read_text())
+    assert carried["exit_code_by_key"] == dict(zip(names, [1, None, 0, None])) and carried["hash_by_function_name"] == {"x_f": "h"}
+    assert carried["estimated_durations_by_key"] == {}
 
 
 def test_a_test_failing_in_the_copy_is_named_with_its_traceback_and_kind():
@@ -541,6 +845,186 @@ def test_a_test_failing_on_the_checkout_too_stops_the_run_and_one_failing_in_the
                                                   "trace": "E   AttributeError: 'Constant' object has no attribute 'elts'"}}
 
 
+# #1057's trial on d815afc (run 52868008730): mutmut's first pass failed, pytest on the copy named three tests, which
+# were left out; the pass failed again ten minutes in, and pytest on the copy then passed every test, so the run
+# ended on "failed to collect stats" with no test named, 23 minutes of pytest later. How it slipped past: the run
+# took a failure of mutmut's pass to be one pytest's own run on the copy shows too, and every one had been. The
+# class is a failure only mutmut's own session has (or one that comes now and then), which only mutmut's log can
+# name, and only when told to keep its pytest runs. So the pass is run once more, told so, and what its log names
+# is left out as the others are, with its own kind.
+def first_passes(work, monkeypatch, logs, copy_fails=()):
+    """`run` over a made-up module whose mutmut leaves these logs in turn, a failed first pass where a log says
+    so; pytest on the copy fails `copy_fails`. How each mutmut was configured (its debug, the tests left out), and
+    how the run ended."""
+    configured, logs = [], iter(logs)
+    monkeypatch.setattr(mutate, "modules", lambda: {"src/appkata_core/urls.py": ("sources", 10)})
+    for name in ("make_copy", "link_mutmut"):
+        monkeypatch.setattr(mutate, name, lambda *a, **k: None)
+    monkeypatch.setattr(mutate, "configure", lambda m, selected, debug, dropped: configured.append((debug, sorted(dropped))))
+    monkeypatch.setattr(mutate, "tests", lambda: ["tests/test_a.py"])
+    monkeypatch.setattr(mutate, "summary", lambda _a: 0)
+    first_passes.asked_of_the_copy = asked = []
+    monkeypatch.setattr(mutate, "first_failure", lambda selected, dropped: asked.append(sorted(dropped)) or (
+        [t for t in copy_fails if t not in dropped], "pytest's summary"))
+    monkeypatch.setattr(mutate, "passes_as_written", lambda t: True)
+    monkeypatch.setattr(mutate, "traceback_of", lambda t: "E   assert 1 == 2")
+
+    def mutmut(args):
+        text = next(logs)
+        (work / "mutmut.log").write_text(text)
+        return (1 if mutate.FIRST_PASS_FAILED.search(text) else 0), False
+
+    monkeypatch.setattr(mutate, "mutmut", mutmut)
+    return configured, mutate.main(["run", "src/appkata_core/urls.py"])
+
+
+QUIET = "⠋ Running stats\r⠙ Running stats\nfailed to collect stats. runner returned 1\n"
+NAMED = ("⠋ Running stats\rtests/test_a.py::test_x PASSED [ 40%]\ntests/test_b.py::test_y[a bus that never answers] FAILED [ 41%]\n"
+         "failed to collect stats. runner returned 1\n")
+WENT_ON = "tests/test_a.py::test_x PASSED [  0%]\n    done\ntests/test_a.py::test_x FAILED [  0%]\n    done\nRunning mutation testing\n"
+
+
+def test_a_test_that_fails_only_in_mutmuts_own_first_pass_is_named_from_its_log_and_left_out(work, monkeypatch, capsys):
+    only_there = "tests/test_b.py::test_y[a bus that never answers]"
+    assert mutate.failed_in_first_pass(NAMED) == [only_there] and mutate.failed_in_first_pass(QUIET) == []
+    assert mutate.failed_in_first_pass(WENT_ON) == []          # (the pass mutmut makes every test fail in, of a run that went on)
+    # the pass fails, pytest on the copy fails nothing: once more with its pytest runs in its log, which names the test;
+    # it passes on the checkout, so it is left out, and the run goes on as it was asked to (no debug of its own)
+    configured, ended = first_passes(work, monkeypatch, [QUIET, NAMED, WENT_ON])
+    out = capsys.readouterr().out
+    assert ended == 0 and configured == [(False, []), (True, []), (False, [only_there])]
+    assert first_passes.asked_of_the_copy == [[]]              # pytest's own pass over the copy is made once: the pass that names isn't asked of it again
+    assert "no test fails in pytest's own run on the copy; mutmut's first pass once more, with its pytest runs in its log:" in out
+    assert f"failing in mutmut's own first pass, and not in pytest's on the copy: {only_there}" in out
+    kept = json.loads((work / mutate.DROPPED_FILE).read_text())
+    assert kept == {only_there: {"kind": "in mutmut's own pass only", "trace": mutate.IN_MUTMUTS_PASS_TRACE}}
+    assert mutate.unfit_entries(kept) == [f'    "{only_there}": "in mutmut\'s own pass only: <why, in a line>",']
+    # after the tests the copy itself fails were left out, as on d815afc: the same road
+    in_copy = "tests/test_core.py::test_reads_the_source"
+    configured, ended = first_passes(work, monkeypatch, [QUIET, QUIET, NAMED, WENT_ON], copy_fails=[in_copy])
+    assert ended == 0 and configured == [(False, []), (False, [in_copy]), (True, [in_copy]), (False, sorted([in_copy, only_there]))]
+    kinds = {t: why["kind"] for t, why in json.loads((work / mutate.DROPPED_FILE).read_text()).items()}
+    assert kinds == {in_copy: "unknown", only_there: "in mutmut's own pass only"}
+    capsys.readouterr()
+    # a failure that doesn't come again: the run goes on, and says that what failed wasn't named
+    configured, ended = first_passes(work, monkeypatch, [QUIET, WENT_ON])
+    out = capsys.readouterr().out
+    assert ended == 0 and configured == [(False, []), (True, [])] and "fails only now and then, and wasn't named" in out
+    # one its log doesn't name: the run ends failed, saying so, as it did with no word
+    configured, ended = first_passes(work, monkeypatch, [QUIET, QUIET])
+    out = capsys.readouterr().out
+    assert ended == 1 and configured == [(False, []), (True, [])] and "mutmut's log names no test that failed in its first pass" in out
+    # one that fails on the checkout too is a real failure, whoever named it
+    monkeypatch.setattr(mutate, "passes_as_written", lambda t: False)
+    logs = iter([QUIET, NAMED])
+    monkeypatch.setattr(mutate, "mutmut", lambda args: ((work / "mutmut.log").write_text(next(logs)), (1, False))[1])
+    assert mutate.main(["run", "src/appkata_core/urls.py"]) == 3 and "a real failure" in capsys.readouterr().out
+
+
+# The three tests that trial left out, as every run since they were written had to: each reads every module of
+# src/ for what its source says (what it imports, which patterns it gives `re`), and read it from the folder the
+# test file is in, which in a run is the copy. There the module being mutated is mutmut's file: it imports mutmut,
+# which AppKata doesn't, and holds every change at once, where a call of `re` with its pattern replaced is no longer
+# the code's own. So each failed in every run of any module, cost the run pytest's whole pass to find, and would have
+# stood in every baseline as a test left out. They read the code as written (tests/written.py), as the other
+# tests that read source do. Held on a stand-in for a copy: a root whose module is such a file.
+def test_the_tests_that_read_every_module_of_src_read_it_as_written_so_a_run_keeps_them(tmp_path, monkeypatch):
+    import test_core
+    import test_pinned_inputs
+    import written
+
+    copy = tmp_path / "copy"
+    (copy / "src" / "appkata_core").mkdir(parents=True)
+    (copy / "src" / "appkata_core" / "versions.py").write_text(
+        "from mutmut.mutation.trampoline import wrap_in_trampoline as _mutmut_mutated, MutantDict\nimport re\n\n\n"
+        "def x_key__mutmut_1(name):\n    return re.sub(None, '', name)\n")
+    monkeypatch.setenv("APPKATA_WRITTEN_ROOT", os.path.abspath(written.root()))       # as a run names the checkout
+    for module in (test_core, test_pinned_inputs):
+        monkeypatch.setattr(module, "ROOT", str(copy))
+    assert test_pinned_inputs._imported() == set(test_pinned_inputs.IMPORTED)         # no mutmut among them
+    test_pinned_inputs.test_appkatas_core_loads_on_the_standard_library_alone()
+    test_core.test_no_pattern_from_outside_runs_on_pythons_re()
+    # ...and the stand-in is one they would fail on: read from the copy, it imports mutmut and gives `re` what isn't its own
+    monkeypatch.setenv("APPKATA_WRITTEN_ROOT", str(copy))
+    assert test_pinned_inputs._imported() == {"mutmut"}
+    with pytest.raises(AssertionError, match="imported as the module loads"):
+        test_pinned_inputs.test_appkatas_core_loads_on_the_standard_library_alone()
+    with pytest.raises(AssertionError, match="a pattern that isn't the code's own"):
+        test_core.test_no_pattern_from_outside_runs_on_pythons_re()
+
+
+def a_run(work, monkeypatch, codes):
+    """`run` over a made-up module whose mutmut ends well, leaving these exit codes."""
+    monkeypatch.setattr(mutate, "modules", lambda: {"src/appkata_core/urls.py": ("sources", 10)})
+    for name in ("make_copy", "link_mutmut", "configure"):
+        monkeypatch.setattr(mutate, name, lambda *a, **k: None)
+    monkeypatch.setattr(mutate, "tests", lambda: ["tests/test_a.py"])
+    monkeypatch.setattr(mutate, "shown", lambda n, generate=False: dict.fromkeys(n, ""))
+
+    def mutmut_ends_well(args):
+        (work / "mutmut.log").write_text("Running mutation testing\n")
+        for fn, cs in codes.items():
+            meta(work / "copy" / "mutants", f"src/appkata_core/{fn}.py", cs, name=fn)
+        return 0, False
+
+    monkeypatch.setattr(mutate, "mutmut", mutmut_ends_well)
+    return mutate.main(["run", "src/appkata_core/urls.py"])
+
+
+def test_a_run_with_any_change_whose_test_run_couldnt_start_ends_failed_and_says_so(work, monkeypatch, capsys):
+    asked = []
+    monkeypatch.setattr(mutate, "why_unstarted", lambda fn: asked.append(fn) or "pytest refuses them: ERROR: not found")
+    many = 20
+    assert a_run(work, monkeypatch, {"urls": [255] * many, "http": [1, 0, 36, 255]}) == mutate.UNSTARTED_EXIT == 4
+    out = capsys.readouterr().out
+    assert f"{many + 1} changes' test runs couldn't start (mutmut's exit 255)" in out
+    assert f"{many:5} of {many:5}  appkata_core.urls.x_urls: every change" in out
+    assert "    1 of     4  appkata_core.http.x_http: change 4" in out
+    assert asked == ["appkata_core.urls.x_urls"] and "pytest refuses them: ERROR: not found" in out     # of the function with the most
+    assert out.index("survivors by function") < out.index("couldn't start")           # after the summary: the log's last lines
+    # they aren't in the summary's timeouts, nor caught: the table's columns are killed, timeout, ..., not run
+    assert re.search(rf"src/appkata_core/urls\.py\s+0\s+0\s+0\s+0\s+0\s+{many}\n", out)
+    # one alone is enough (the limit this test holds: one or more): the run went to its end, kept every outcome
+    # in its summary, then ends failed naming the change
+    assert a_run(work, monkeypatch, {"urls": [1, 1, 255], "http": [1, 0, 36]}) == 4
+    out = capsys.readouterr().out
+    assert "1 change's test run couldn't start (mutmut's exit 255)" in out and len(asked) == 2
+    assert "    1 of     3  appkata_core.urls.x_urls: change 3" in out
+    assert re.search(r"src/appkata_core/urls\.py\s+2\s+0\s+0\s+0\s+0\s+1\n", out)
+    assert re.search(r"src/appkata_core/http\.py\s+1\s+1\s+1\s+0\s+0\s+0\n", out)
+    # none: the run ends as it did, and says nothing of them; a change a stopped job left (no code) isn't one
+    assert a_run(work, monkeypatch, {"urls": [1, 0, 36, None], "http": [1, 0, 36]}) == 0
+    assert "couldn't start" not in capsys.readouterr().out and len(asked) == 2
+    # a run its watcher stopped is that, whatever it left
+    monkeypatch.setattr(mutate, "mutmut", lambda args: (-15, True))
+    assert mutate.main(["run", "src/appkata_core/urls.py"]) == 1
+
+
+def test_pytest_is_asked_why_a_functions_tests_cant_start_by_the_ids_the_first_pass_noted(work, monkeypatch):
+    fn = "appkata_core.urls.x_parse"
+    assert "aren't in mutmut's notes" in mutate.why_unstarted(fn)               # no first pass kept
+    ids = ["tests/test_core.py::test_b[4242]", "tests/test_core.py::test_a"]
+    (work / "copy" / "mutants" / "mutmut-stats.json").write_text(json.dumps({"tests_by_mangled_function_name": {fn: ids}}))
+    seen = {}
+
+    def pytest_says(code, text):
+        def run(cmd, cwd, env, **k):
+            seen.update(cmd=cmd, cwd=cwd, env=env, listed=(work / "unstarted-tests.txt").read_text())
+            return subprocess.CompletedProcess(cmd, code, stdout=text, stderr="")
+        monkeypatch.setattr(mutate.subprocess, "run", run)
+
+    pytest_says(4, "\nno tests collected in 0.01s\nERROR: not found: /w/tests/test_core.py::test_b[4242]\n(no match in any of [<Module test_core.py>])\n")
+    why = mutate.why_unstarted(fn)
+    assert "given the 2 tests of appkata_core.urls.x_parse" in why and "refuses them (its exit 4)" in why
+    assert "  ERROR: not found: /w/tests/test_core.py::test_b[4242]" in why and "isn't the same in every process" in why
+    # asked as a change's run asks: in the copy, with the plugin, no change in effect, the ids from a file
+    assert seen["cwd"] == work / "copy" / "mutants" and seen["env"]["MUTANT_UNDER_TEST"] == ""
+    assert seen["listed"] == "tests/test_core.py::test_a\ntests/test_core.py::test_b[4242]\n"
+    assert seen["cmd"][-1] == f"@{work / 'unstarted-tests.txt'}" and "scripts.mutate_plugin" in seen["cmd"] and "--collect-only" in seen["cmd"]
+    pytest_says(0, "2 tests collected\n")
+    assert "finds them when asked afresh (its exit 0)" in mutate.why_unstarted(fn)
+
+
 def test_passes_as_written_runs_the_test_on_the_checkout(monkeypatch):
     seen = {}
     monkeypatch.setattr(mutate.subprocess, "run", lambda cmd, cwd, env, **k: seen.update(cmd=cmd, cwd=cwd, env=env)
@@ -592,12 +1076,26 @@ def test_a_script_runs_under_the_name_mutmut_gives_it_whatever_it_is_imported_as
         sys.modules.pop("scripts.sandbox.probe", None)
 
 
-def test_a_tests_own_python_runs_mutmuts_first_pass_unchanged(tmp_path):
-    for value, want in (("stats", ""), ("appkata_core.urls.x_parse__mutmut_1", "appkata_core.urls.x_parse__mutmut_1")):
-        env = {**os.environ, "MUTANT_UNDER_TEST": value}
-        code = mutate.USERCUSTOMIZE + "print(repr(os.environ['MUTANT_UNDER_TEST']))"
-        r = subprocess.run([sys.executable, "-c", code], env=env, capture_output=True, text=True, check=True)
-        assert r.stdout.strip() == repr(want)
+# #1057's trial on d815afc, the test its second first pass failed on and didn't name:
+# tests/test_install_review.py::test_once_appkata_has_started_a_command_it_runs_to_its_end_is_given_the_users_environment,
+# which starts a Python and holds every name of its environment to this process's. The run's usercustomize set
+# MUTANT_UNDER_TEST back to "" in every Python a test starts during the first pass, so the started one had "" where
+# the test's process had "stats". How it slipped past, and the class: USERCUSTOMIZE's comment. A started Python
+# keeps the environment it was given, and is given settings of mutmut's that ask nothing of where it runs; the
+# trial's own test holds both with the real mutmut, and this holds what the file does, with a stand-in for it.
+def test_a_python_a_test_starts_in_the_first_pass_keeps_its_environment_and_is_given_settings_of_its_own(tmp_path):
+    (tmp_path / "mutmut").mkdir()
+    (tmp_path / "mutmut" / "__init__.py").write_text("")
+    (tmp_path / "mutmut" / "configuration.py").write_text("_config = None\n\n\ndef config():\n    return _config\n")
+    asks = ("import json, sys\nloaded = 'mutmut.configuration' in sys.modules\nimport mutmut.configuration as c\n"
+            "given = c.config()\nprint(json.dumps([os.environ['MUTANT_UNDER_TEST'], loaded, given and vars(given)]))\n")
+    for value, settings in (("stats", {"max_stack_depth": -1, "resolved_mutated_source_paths": [], "track_dependencies": False}),
+                            ("appkata_core.urls.x_parse__mutmut_1", None), ("fail", None), ("", None)):
+        env = {**os.environ, "MUTANT_UNDER_TEST": value, "PYTHONPATH": str(tmp_path)}
+        r = subprocess.run([sys.executable, "-c", mutate.USERCUSTOMIZE + asks], env=env, capture_output=True, text=True, check=True)
+        # the name as it was given, whatever it is; mutmut's settings only in the first pass, and mutmut not loaded otherwise
+        assert json.loads(r.stdout) == [value, value == "stats", settings], (value, r.stdout)
+    assert 'os.environ["MUTANT_UNDER_TEST"] =' not in mutate.USERCUSTOMIZE and "os.environ[" not in mutate.USERCUSTOMIZE.replace("os.environ.get", "")
 
 
 # --- stale ------------------------------------------------------------------------------------------

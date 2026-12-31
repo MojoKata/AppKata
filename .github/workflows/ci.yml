@@ -35,6 +35,7 @@ jobs:
     outputs:
       tree: ${{ steps.tested.outputs.tree }}
       tested: ${{ steps.tested.outputs.tested }}
+      tested_run: ${{ steps.tested.outputs.tested_run }}        # the run whose tree it matched, when tested
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
@@ -372,7 +373,9 @@ jobs:
   # the one check the master ruleset requires: it passes at once when `changes` found this tree
   # tested, and otherwise only when tier 1's parts, the coverage, the package channels' and the
   # launchers' runs and both builds did (ci-times reports beside it, and doesn't hold a merge). A
-  # pull request's run that passes keeps the tree it tested, as tested-tree, for the shortcut.
+  # pull request's run that passes keeps the tree it tested, as tested-tree, for the shortcut; a run
+  # that passed by the shortcut built nothing, and keeps beside the tree the run it matched (`run`),
+  # so a tool after what a full run built follows that, and never reads a log's words.
   ci:
     needs: [changes, tier1, coverage, channels, launcher, appimage, windows]
     if: always()
@@ -389,12 +392,16 @@ jobs:
       - if: github.event_name == 'pull_request'
         env:
           TREE: ${{ needs.changes.outputs.tree }}
-        run: mkdir -p "$RUNNER_TEMP/tested" && echo "$TREE" > "$RUNNER_TEMP/tested/tree"
+          TESTED: ${{ needs.changes.outputs.tested }}
+          TESTED_RUN: ${{ needs.changes.outputs.tested_run }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/tested" && echo "$TREE" > "$RUNNER_TEMP/tested/tree"
+          if [ "$TESTED" = true ]; then echo "$TESTED_RUN" > "$RUNNER_TEMP/tested/run"; fi
       - if: github.event_name == 'pull_request'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
           name: tested-tree
-          path: ${{ runner.temp }}/tested/tree
+          path: ${{ runner.temp }}/tested/
           if-no-files-found: error
           retention-days: 30
 

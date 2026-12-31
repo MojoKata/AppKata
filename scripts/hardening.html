@@ -120,7 +120,9 @@ changed in its areas at its pull request's merge. Click a step for its findings.
 <h2>By area</h2>
 <p>Each area of the coverage page, the same as the <code>area:</code> labels. A finding counts in the area
 its label names, else in its step's. Click an area for its findings. Mutation: the changes mutmut made
-to the area's code and how many no test caught, from its latest record; <span class="chip">baseline, changed since</span>
+to the area's code and how many no test caught, from its latest record; <span class="chip">not run</span>
+with how many of them have no outcome (their tests couldn't start, or a job stopped first), so nothing
+says whether a test catches them; <span class="chip">baseline, changed since</span>
 when a module has changed since that record or isn't in it, so the figures are out of date.</p>
 <div class="legend">
   <span><b>Coverage:</b></span>
@@ -182,7 +184,8 @@ function mutCell(area) {
   const moved = [...m.changed.map(x => `${x} (changed)`), ...m.new.map(x => `${x} (not in it)`)];
   const flag = moved.length ? ` <span class="chip" title="${esc(moved.join(', '))}">baseline, changed since</span>` : '';
   if (!m.record) return `<td class="l"><span class="na">no record</span>${flag}</td>`;
-  return `<td class="l"><span class="n">${m.survived} survived of ${m.mutants}</span>${flag}</td>`;
+  const unrun = m.notRun ? ` <span class="chip" title="changes with no outcome: no test was run against them">${m.notRun} not run</span>` : '';
+  return `<td class="l"><span class="n">${m.survived} survived of ${m.mutants}</span>${unrun}${flag}</td>`;
 }
 function flist(list, withStep) {
   if (!list.length) return '<p class="na">No findings.</p>';

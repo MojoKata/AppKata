@@ -12,6 +12,7 @@ import subprocess
 import sys
 from urllib.parse import quote
 
+from . import wording
 from .platform import OS, child_env
 
 log = logging.getLogger("appkata.desktop")
@@ -134,9 +135,28 @@ def open_folder(path: str) -> None:
     _open(path)
 
 
-# What no link's text holds: a space or any other blank, a control character, a `"`, the other characters a URL
-# never has as they are (`<`, `>`, `\`, `^`, `` ` ``, `{`, `|`, `}`), and a `%` that escapes nothing.
-_NOT_IN_A_LINK = re.compile(r'[\x00-\x20"<>\\^`{|}\x7f-\x9f]|\s|%(?![0-9A-Fa-f]{2})')
+# What no link's text holds, each a fault of its own: a control character, a space or any other blank, a `"`, the
+# other characters a URL never has as they are (`<`, `>`, `\`, `^`, `` ` ``, `{`, `|`, `}`), a `%` that escapes
+# nothing, and half of a character. And what every link has: a scheme, of two characters at least (`C:` begins a
+# file's path on Windows).
+_A_SCHEME = re.compile(r"[A-Za-z][A-Za-z0-9+.-]+:")
+_A_CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f]")
+_A_BLANK = re.compile(r"[^\S\x00-\x1f\x7f-\x9f]")              # (a blank that is no control character: U+0085 is both)
+_NOT_IN_A_URL = re.compile(r"[<>\\^`{|}]")
+_NO_ESCAPE = re.compile(r"%(?![0-9A-Fa-f]{2})")
+_HALF_A_CHARACTER = re.compile(r"[\ud800-\udfff]")
+# Each fault a link's text can have, by its code. A code is stable: the code, and every test, tells one fault from
+# another by it, and the words it is told in are made from it by the one table of codes to templates (`wording.TABLE`),
+# so the words can change with nothing else changing (the owner's rule for a message, "Messages an app shows").
+# Nothing here writes a fault's words.
+LINK_REQUIRED = "link-required"
+LINK_SCHEME = "link-no-scheme"
+LINK_SPACE = "link-space"
+LINK_CONTROL = "link-control-character"
+LINK_QUOTE = "link-quote"
+LINK_NOT_IN_A_URL = "link-not-in-a-url"
+LINK_ESCAPE = "link-escape"
+LINK_HALF_A_CHARACTER = "link-half-a-character"
 
 
 def open_link(url: str) -> bool:
@@ -152,8 +172,8 @@ def open_link(url: str) -> bool:
     `open` take the address as one argument."""
     address = link_address(url)
     if not address:
-        if url:
-            log.warning("a link was not opened: it is not a URL as it is written")       # (never the text: a third party's)
+        if url:                                 # (never the text, a third party's: the codes of what it is refused for)
+            log.warning("a link was not opened: it is not a URL as it is written (%s)", ", ".join(link_faults(url)))
         return False
     try:
         _open(address)
@@ -163,20 +183,38 @@ def open_link(url: str) -> bool:
     return True
 
 
+def link_faults(url: str) -> list[str]:
+    """The code of every fault that keeps a link's text from being a link (R1.3), in the order they are told, and
+    none for a text that is one. A link has a scheme and none of what no URL holds as it is; a text with nothing
+    in it has the one fault, that a link is required. Every fault is found, never only the first: a link that
+    is refused says each where it was clicked (`link_refusal`), so mending one never shows the next."""
+    if not url:
+        return [LINK_REQUIRED]
+    found = [] if _A_SCHEME.match(url) else [LINK_SCHEME]
+    for code, holds in ((LINK_SPACE, _A_BLANK.search(url)), (LINK_CONTROL, _A_CONTROL.search(url)), (LINK_QUOTE, '"' in url),
+                        (LINK_NOT_IN_A_URL, _NOT_IN_A_URL.search(url)), (LINK_ESCAPE, _NO_ESCAPE.search(url)),
+                        (LINK_HALF_A_CHARACTER, _HALF_A_CHARACTER.search(url))):
+        if holds:
+            found.append(code)
+    return found
+
+
+def link_refusal(faults: list[str]) -> str:
+    """What a link with these faults says where it was clicked (R1.3): each fault a line, after the label that
+    says what it is about ("Link address"), since no field stands beside it."""
+    return wording.faults(wording.LINK_ADDRESS, faults)
+
+
 def link_address(url: str) -> str:
-    """What the desktop is handed for a link's text, or "" for a text that is no link. A link has a scheme
-    (two characters at least: `C:` begins a file's path on Windows) and none of what no URL holds as it is
-    (_NOT_IN_A_LINK): such a text is refused, never mended, since a link is opened as its writer wrote it or
+    """What the desktop is handed for a link's text, or "" for a text that is no link, one with a fault
+    (link_faults): such a text is refused, never mended, since a link is opened as its writer wrote it or
     not at all. A character outside ASCII is handed on as the escapes of its UTF-8, in a host too (a browser
     reads them back, and makes the name's IDNA form itself): a program that reads its command line in
     Windows' own code page would be given the page's nearest character for one, a `"` for `＂`. So what
     this returns is visible ASCII with no `"`, whatever the text."""
-    if not re.match(r"[A-Za-z][A-Za-z0-9+.-]+:", url) or _NOT_IN_A_LINK.search(url):
+    if link_faults(url):
         return ""
-    try:
-        return re.sub(r"[^\x00-\x7f]+", lambda m: quote(m.group(0), safe=""), url)
-    except UnicodeEncodeError:              # half of a surrogate pair: no character
-        return ""
+    return re.sub(r"[^\x00-\x7f]+", lambda m: quote(m.group(0), safe=""), url)
 
 
 def _open(what: str) -> None:

@@ -2938,7 +2938,7 @@ def test_the_forges_git_is_given_the_users_environment_and_no_repository_of_its(
     monkeypatch.setattr(forges._sp, "run", run)
     assert forges._git_out(["ls-remote", "--symref", "https://example.org/o/r", "HEAD"]) == "ref: refs/heads/main\tHEAD\n"
     assert given == [(["git", "ls-remote", "--symref", "https://example.org/o/r", "HEAD"],
-                      {**users, "GIT_TERMINAL_PROMPT": "0", "GIT_ASKPASS": "", "SSH_ASKPASS": ""})]
+                      {**users, **platform.GIT_NEVER_ASKS})]          # a Sync's: it asks nothing (CR1 #1046; tests/test_trust.py holds the names)
 
 
 # ---- a whole Sync
@@ -4418,7 +4418,7 @@ def test_a_sync_reads_the_trusts_first_and_syncs_every_app_of_the_catalog_once(t
     db = catalog(tmp_path, monkeypatch, [gitlab.source, forgejo.source])
     own_reviews(tmp_path, db, github.source, forgejo.source)
     off = db.x("INSERT INTO trusts(url, name, path, enabled, added_at) VALUES(?,?,?,0,?)",
-               ("https://example.org/reviews", "Switched off", "AppKata.md", now())).lastrowid
+               ("https://example.org/reviews.git", "Switched off", "AppKata.md", now())).lastrowid
     db.x("INSERT INTO reviews(trust_id, url, app) VALUES(?,?,?)", (off, left_out, "Left out"))
     assert db.all("SELECT url FROM reviews WHERE trust_id!=?", (off,)) == []          # the file hasn't been read yet
     progress, items, seen = sync.Progress(), [], []
@@ -4508,7 +4508,7 @@ def test_cancel_stops_a_trusts_key_lookup_and_the_trust_keeps_what_the_last_sync
     key up (R10.8). Git stands in, and the Trust's repository is never read."""
     db = catalog(tmp_path, monkeypatch, [widget("forgejo").source])          # an app after it, which the Sync doesn't reach
     tid = db.x("INSERT INTO trusts(url, name, path, verified_commit, verified_at, synced_at, added_at) VALUES(?,?,?,?,?,?,?)",
-               ("https://git.example.org/o/reviews", "Reviews", "AppKata.md", "a" * 40, "before", "before", now())).lastrowid
+               ("https://git.example.org/o/reviews.git", "Reviews", "AppKata.md", "a" * 40, "before", "before", now())).lastrowid
     stopped = gitsig.Check("b" * 40, "nokey", gitsig.Signer("gpg", "C" * 40))
     monkeypatch.setattr(gitsig, "fetch", lambda loc, dest: "b" * 40)
     monkeypatch.setattr(gitsig, "judge", lambda *a: gitsig.Advance("a" * 40, [stopped], stopped, "unknown-signer"))

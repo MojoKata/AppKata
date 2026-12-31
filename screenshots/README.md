@@ -130,8 +130,12 @@ AppKata from a launcher entry. Differences from the mockups come from the real d
 
 ## Generating
 
-Mockups: `node src/render.js [filter]` writes `mocks/<theme>/*.png` at 2× and `src/svg/<theme>/*.svg`.
-It needs `@resvg/resvg-js` on `NODE_PATH`, and the Cantarell and DejaVu Sans Mono fonts.
+Mockups: `../scripts/render-mockups.sh [filter]` writes `mocks/<theme>/*.png` at 2× and
+`src/svg/<theme>/*.svg`, by `node src/render.js [filter]` in a container, so the same tools draw them
+whoever runs it: the pinned Ubuntu 24.04, its Cantarell and DejaVu Sans Mono fonts at the packages'
+versions `../packaging/versions.env` pins, and `@resvg/resvg-js` at the version and integrity it pins
+([`../docs/build.md`](../docs/build.md#pinned-inputs)). With another font or another resvg, the
+renderer's own measure of its text moves, and every image comes out different.
 
 ### Windows only
 

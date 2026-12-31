@@ -14,7 +14,8 @@ the release checklist, in [`RELEASE.md`](RELEASE.md); what users can check a dow
 | A pull request whose tree a passing run tested already ("The CI shortcut", below) | `changes`, then `ci`, which passes at once | the tree it tested (`tested-tree`, 30 days), as every pull request's passing run keeps |
 | A push to `master` | the same, then `pages` | the site, published at the repository's GitHub Pages ("The Pages site", below), with this push's tour |
 | A `v*` tag | the same, built without the caches (but the tour's demo data), and `version`; then, once the owner approves, `sign` and `release` | a **draft** release: the AppImage, its `.sha256` and `.asc`, `setup.exe` and its `.sha256`; the release's tour (`tour`), which the site keeps once the release is published |
-| By hand, [`mutate.yml`](../.github/workflows/mutate.yml) (and a trial on a pull request that changes it or its tools) | `plan`, then a `mutate` job per 1000 code lines or so, 14 at once: mutation testing ([`testing.md`](testing.md#mutation-testing)) | each job's outcomes, survivors and log (`mutation-<job>`, 90 days), which `scripts/mutate.py gather` turns into the areas' baselines |
+| By hand, [`mutate.yml`](../.github/workflows/mutate.yml) (and [the trial](testing.md#the-trial) on a pull request that changes it or its tools) | `plan`, then a `mutate` job per 1000 code lines or so, 14 at once: mutation testing ([`testing.md`](testing.md#mutation-testing)); in a trial, the one job of a module made for it, then `trial`, which gathers its record and holds it to what was planted | each job's outcomes, survivors and log (`mutation-<job>`, 90 days), which `scripts/mutate.py gather` turns into the areas' baselines |
+| A pull request that changes the pins, the trim list or its tools, or by hand: [`appimage-trace.yml`](../.github/workflows/appimage-trace.yml) | `trace`: both AppImages built and traced ("The trim's trace", below) | each run's output and the check of it (`appimage-trace`, 30 days) |
 
 All of it runs on GitHub's hosted `ubuntu-24.04` runners, free for a public repository. Each job runs
 the script it would run on a development machine, so a CI failure reproduces locally:
@@ -58,8 +59,11 @@ tree passed.
 
 - **Each pull request's run whose `ci` passes keeps the tree it tested**, `git rev-parse
   'HEAD^{tree}'` of its checkout (the pull request merged into `master`), as the `tested-tree`
-  artifact (one file, `tree`, 30 days). A run whose `ci` fails keeps none, so a run after a failure
-  runs everything.
+  artifact (a file, `tree`, 30 days). A run whose `ci` fails keeps none, so a run after a failure
+  runs everything. A run that passed by the shortcut built nothing: its artifact also holds `run`,
+  the id of the run whose tree it matched (`changes`' `tested_run`), so a tool after what a full run
+  built (its pages, its reports) follows `run`, through a chain of shortcuts if need be, and never
+  reads a log's words.
 - **`changes`, the run's first job**, looks for its own tree among the trees kept by the finished
   runs of `ci.yml` on the pull request's head commit and the head's parents, whatever each run's own
   conclusion: `agents/skills/pr-stack/same_tree.py` (standard library and `gh`), with `actions: read`
@@ -73,9 +77,12 @@ tree passed.
 - **Pushes to `master` and tags always run in full** (`changes` answers "not tested" for them): the
   site, its tour and a release are built from them.
 
-A skipped run keeps no coverage, tour or site of its own: the run it matched, which `changes` names in
-its log, has them. So `scripts/coverage_impact.py --pr N` finds no coverage on a head whose only run
-was skipped; it takes the matched run by its id instead (`coverage_impact.py BASE_RUN HEAD_RUN`). `tests/test_workflows.py` holds every job but those that run only on a push or a tag
+A skipped run keeps no coverage, tour or site of its own: the run it matched has them, and the
+skipped run's `tested-tree` artifact names that run (`run`, above), the one way to it.
+`scripts/coverage_impact.py --pr N` follows it: on a head whose run was skipped it reads the
+coverage of the run that tested the tree, through a chain of skipped runs, and says which run that
+is. Where the chain leads to no run that measured (an artifact past its 30 days, say) it stops,
+saying so. `tests/test_workflows.py` holds every job but those that run only on a push or a tag
 to the condition, and `ci` to needing `changes`, passing on it and keeping the tree.
 
 ## Tier 1's parts
@@ -137,8 +144,10 @@ The `coverage` job combines the parts' data and runs
   what [`scripts/coverage_impact.py`](../scripts/coverage_impact.py) `--pr N` prints: each area's
   lines and branches before (master's last run whose `coverage` job passed) and after (the pull
   request's, on its head), for the areas that moved half a point or more and the total always,
-  each figure after marked ⭐ from 95 %, 🟢 from 80 %, 🟡 from 60 % and 🔴 under it. Two runs can be
-  compared by id instead (`coverage_impact.py BASE_RUN HEAD_RUN`).
+  each figure after marked ⭐ from 95 %, 🟢 from 80 %, 🟡 from 60 % and 🔴 under it. A head whose
+  run passed by the CI shortcut measured nothing, and the run that tested its tree is read in its
+  place ("The CI shortcut", above). Two runs can be compared by id instead
+  (`coverage_impact.py BASE_RUN HEAD_RUN`).
 - **QML** isn't Python, and coverage.py can't read it: the `qml` area is listed with its file count
   and no figure, and has no floor. Its tests (`test_qml_slots.py`, `test_dialog_contract.py`, the
   layout and theme tests) drive the QML offscreen against a real Backend, which counts in
@@ -221,6 +230,17 @@ shows its times an hour behind UTC, since the Audit's day has no room for today'
 
 The Windows screenshots and the mockups stay committed; the Windows VM makes the Windows set
 ([`build.md`](build.md), "Windows"), never a GitHub runner.
+
+## The trim's trace
+
+`appimage-trace.yml` proves the AppImage's trim (`packaging/appimage-trim.txt`) on a runner, in the
+Mint 22.3 desktop image: the demo data as the tour makes it, then the AppImage built twice, trimmed
+and with nothing left out (`APPKATA_TRIM=0`), then `scripts/test-appimage.sh`'s `trace` and
+`untrimmed` steps ([`build.md`](build.md#linux)). A run fails when AppKata used a file the trim
+leaves out. A pull request that changes `packaging/versions.env`, the trim list, the AppImage's
+build or test scripts (with `scripts/lib-python.sh`, which the build reads), the trace's tools or
+the workflow runs it, and so does Run workflow on the Actions page. It isn't part of `ci`: a failure shows on the pull request's checks, and
+holds no merge by itself.
 
 ## The Pages site
 
@@ -410,7 +430,7 @@ script's failure isn't hidden by the `tee`.
 ## What the workflows don't do
 
 - **Signing Windows' installer** (Authenticode): [G#60](https://github.com/MojoKata/AppKata/issues/60), the code-signing certificate.
-- **A signed `SHA256SUMS` covering every file**: a release has each file's `.sha256` and the
+- **A signed `SHA256SUMS` covering every file**: [#1056](https://github.com/MojoKata/AppKata/issues/1056). A release has each file's `.sha256` and the
   AppImage's `.asc`, and no list of them all ([`gpg.md`](gpg.md)).
 - **macOS**: `build.md`'s hand-off to a Mac stays as it is; a `macos-latest` job could sign and
   notarize once Apple's certificate is in secrets.

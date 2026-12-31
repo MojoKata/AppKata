@@ -311,7 +311,12 @@ class Backend(QObject):
         self._import_syncs: list[sync.Progress] = []
         self._syncs_stopped = False
         self._changed_owed = False      # the catalog changed while a Quit waited, and the window wasn't told (reload)
+        # Add trust's previews that can still be added, by the address each was Checked for, and which opening of
+        # the dialog they belong to: each holds its Check's clone in the temp place until it is added or dropped
+        # (_keep_preview, _drop_previews)
         self._previews: dict[str, sync.Preview] = {}
+        self._previews_lock = threading.Lock()
+        self._previews_opening = 0
         # what the screens add where a launch here starts an app without Password service (R17.5.1):
         # the answer to the latest opening's ask of the bus, the openings' count, and the one answered
         self._provide_note, self._provide_opening, self._provide_answered = "", 0, 0
@@ -784,6 +789,7 @@ class Backend(QObject):
         with self._closing_lock:
             self._closing = True
         self._stop_syncs()
+        self._drop_previews()       # a preview nobody added: its Check's clone doesn't outlive AppKata in the temp place
         if self._setup_over:
             self._keep_exit_code()
         waits, began = self._installing_now(), time.monotonic()
@@ -2111,7 +2117,7 @@ class Backend(QObject):
                                           "waitingNote": self._sb_support().get("waitingNote", "")})
             return
         if a.get("self") and (not a.get("selfManaged") or a.get("trackOnly")):   # notify only (R2.11.4, R2.11.6)
-            desktop.open_link(url + "/releases")
+            self._open_link(url + "/releases")
             return
         if a["foreign"]:
             self._toast.emit("error", f"{a['name']} is installed another way (uninstall that copy first).")
@@ -2607,11 +2613,46 @@ class Backend(QObject):
                 for t in sorted(rows, key=catalog.trust_order)]          # Score, then name (R7.6.7)
 
     # ---------------------------------------------------------------- trusts
+    # A preview that can be added holds its Check's clone in the temp place (sync.Preview.temp_dir), and whoever
+    # holds a preview drops it (sync.drop_preview). Here that is `_previews`, so every way out of it is one of
+    # four: added (addTrustScored, where `add_trust` moves the clone to the Trust's folder), replaced by another
+    # Check of the same address (_keep_preview), the dialog closed (addTrustClosed), AppKata quit
+    # (finish_installs). A preview only ever left it when it was added, so a Check the user closed, and each one
+    # a second Check replaced, kept its clone for good (#1057's review, P2-1).
+
+    def _keep_preview(self, opening: int, address: str, p: sync.Preview) -> bool:
+        """Keep the preview of a Check for the Add trust that asked for it, in place of the one that dialog had
+        for the address, which is dropped. Not for a dialog that has closed since (`opening`), or an AppKata
+        that has quit: False, and the preview is dropped, since nothing would add it."""
+        with self._previews_lock:
+            kept = opening == self._previews_opening
+            old = self._previews.pop(address, None) if kept else p
+            if kept:
+                self._previews[address] = p
+        sync.drop_preview(old)
+        return kept
+
+    def _drop_previews(self) -> None:
+        """Drop every preview held, and those of the Checks still running when they end (_keep_preview)."""
+        with self._previews_lock:
+            self._previews_opening += 1
+            held = list(self._previews.values())
+            self._previews.clear()
+        for p in held:
+            sync.drop_preview(p)
+
+    @Slot()
+    def addTrustClosed(self) -> None:
+        """Add trust has closed (AddTrustDialog.qml, however it closed): what it Checked and didn't add is dropped."""
+        self._drop_previews()
+
     @Slot(str)
     def previewTrust(self, text: str) -> None:
+        opening = self._previews_opening
         def work():
             p = sync.preview_trust(self.http, text.strip())
-            self._previews[text.strip()] = p
+            if not self._keep_preview(opening, text.strip(), p):
+                return                  # its dialog is closed: nothing shows it, and nothing could add it
             self.trustPreview.emit({"url": text.strip(), "error": p.error, "name": p.name, "path": p.path,
                                     "commit": p.commit[:7], "apps": p.apps, "warnings": p.warnings,
                                     "signers": [{**s, "shortFp": short_fp(s["fingerprint"]),
@@ -2620,10 +2661,12 @@ class Backend(QObject):
 
     @Slot(str, int)
     def addTrustScored(self, text: str, score: int) -> None:
-        p = self._previews.pop(text.strip(), None)
+        with self._previews_lock:
+            p = self._previews.pop(text.strip(), None)
         if not p or p.error:
             return
         if self.db.one("SELECT 1 FROM trusts WHERE url=?", (p.url,)):
+            sync.drop_preview(p)
             self._toast.emit("error", "That Trust is already added.")
             return
         tid = sync.add_trust(self.db, p)
@@ -2654,16 +2697,22 @@ class Backend(QObject):
     @Slot(int, bool)
     def removeTrust(self, tid: int, keep_as_sources: bool = False) -> None:
         """Remove a Trust. With keep_as_sources, its installed apps that have no other origin become
-        Sources first, so they keep getting updates (R7.5)."""
+        Sources first, so they keep getting updates (R7.5). Its clone in the data folder goes with it
+        (sync.remove_clone), and what of it can't be removed is said, as an uninstall says it."""
         info = self.trustRemoval(tid)
+        cloned = bool(self.db.one("SELECT 1 FROM trusts WHERE id=? AND own=0", (tid,)))    # the user's own file has none
         if keep_as_sources:
             for a in info["alone"]:
                 self.db.x("INSERT OR IGNORE INTO sources(url, input_url, added_at) VALUES(?,?,?)", (a["url"], a["url"], now()))
                 self._audit("you", "source", "added", a["name"], a["url"], {"kept from": info["name"]})
         self.db.x("DELETE FROM trusts WHERE id=?", (tid,))
+        left = sync.remove_clone(info["url"]) if cloned else ""
         if info["name"]:
             self._audit("you", "trust", "removed", info["name"], info["url"],
                         {"kept as sources": [a["name"] for a in info["alone"]]} if keep_as_sources and info["alone"] else None)
+        if left:
+            log.warning("trust %s: removed, and its clone couldn't be removed whole: %s", info["url"], left)
+            self._toast.emit("info", f"{info['name'] or 'Trust'} removed.{self._left_note([left])}")
         self.reload()
 
     @Slot(int, str, bool)
@@ -2857,14 +2906,34 @@ class Backend(QObject):
         if not self._start_held(f"the saving of the review of {name}", f"{name} (Saving its review…)", work):
             self.reviewSaved.emit({"saved": False, "error": self._refused_says("Review not saved", "save")})
 
+    _AMEND = ("the signing of the review's commit", "Your review (Signing its commit…)")       # as _start_held names it
+
     @Slot()
     def amendSigned(self) -> None:
-        res = review.amend_signed(self._prefs.get("reviewPath"))
-        if res.committed:
-            self._audit("you", "review", "re-signed the last commit", os.path.basename(self._prefs.get("reviewPath") or ""), "",
-                        {"commit": res.committed[:7], "signed": res.signed})
-        self.reviewSaved.emit({"saved": True, "committed": res.committed[:7], "signed": res.signed, "pushed": False,
-                               "error": res.error, "amended": True})
+        """Sign the last commit of the user's reviews again ("Amend with signing", R8.5), as a review's save makes
+        its commit: on a thread of its own, held for a quit (R1.7.3), its answer the dialog's `reviewSaved`.
+
+        Its git ran here, on the window's thread. It is one the user waits for (R1.3), which may ask for a
+        passphrase and has ten minutes to end since P1-8: a question left unanswered, or its window behind
+        AppKata's, held the whole window for that long, where the save beside it never held it (#1057's review,
+        P2-5). Whatever goes wrong is the answer's error: the thread has nobody else to pass one on to, and the
+        dialog waits for an answer."""
+        path = self._prefs.get("reviewPath")
+        out = {"saved": True, "committed": "", "signed": False, "pushed": False, "error": "", "amended": True}
+
+        def work():
+            try:
+                res = review.amend_signed(path)
+                if res.committed:
+                    self._audit("you", "review", "re-signed the last commit", os.path.basename(path or ""), "",
+                                {"commit": res.committed[:7], "signed": res.signed})
+                out.update(committed=res.committed[:7], signed=res.signed, error=res.error)
+            except Exception as e:       # noqa: BLE001 — see above
+                log.exception("the signing of the review's commit couldn't be finished")
+                out["error"] = f"Signing failed: {' '.join(str(e).split()) or type(e).__name__}"
+            self.reviewSaved.emit(out)
+        if not self._start_held(*self._AMEND, work):
+            self.reviewSaved.emit({**out, "error": self._refused_says("Commit not signed", "sign")})
 
     # ---------------------------------------------------------------- settings (R11)
     def portable(self) -> install.Portable:
@@ -3935,6 +4004,18 @@ class Backend(QObject):
         """Open a link in the user's program for it: every link the window opens (an app's page, a README's
         and the notes' links, a Source's page, a guide). The program is started as any AppKata starts, with
         the user's environment (desktop.open_link), which Qt's own `Qt.openUrlExternally` doesn't do (CR1 #1015)."""
+        self._open_link(url)
+
+    def _open_link(self, url: str) -> None:
+        """The one function by which the backend opens a link, the window's (openLink) and its own. A text that
+        is no link as it is written is refused (R1.3), and says so where it was clicked: it opened nothing
+        without a word, and a click that does nothing reads as a window that doesn't work (the walk thru of
+        Dec 29, decision 12). Each fault is a line, with the label that says what it is about, since a link
+        has no field to stand under."""
+        faults = desktop.link_faults(url)
+        if faults:
+            self._toast.emit("error", desktop.link_refusal(faults))
+            return
         desktop.open_link(url)
 
     @Slot(bool)

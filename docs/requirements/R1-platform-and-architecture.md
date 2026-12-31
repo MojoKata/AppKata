@@ -43,7 +43,35 @@ manager, PowerShell) is such a program too, and is given the user's environment 
 command's own settings over it. A git AppKata runs is given none of the names by which an
 environment tells git which repository it is in (`GIT_DIR`, `GIT_WORK_TREE`, `GIT_INDEX_FILE`
 and their like): it reads the repository AppKata names. Configuration the environment gives git
-(`GIT_CONFIG_COUNT` and its keys and values) is the user's, and is passed on. AppKata's own setup is such a program too: an
+(`GIT_CONFIG_COUNT` and its keys and values) is the user's, and is passed on. No git AppKata runs
+asks anything on a terminal, where the user of a window sees no question: git's question there
+is off in every run (`GIT_TERMINAL_PROMPT=0`), and every git is started with no terminal (a
+session of its own; on Windows no program AppKata starts has a console), so what ssh asks there
+by itself (a key's passphrase, a password, whether to trust a host it hasn't seen) finds none.
+And a git reads only what AppKata gives it, never AppKata's own input, which is that terminal
+where AppKata was started from a shell: the program that signs a commit with an ssh key would
+read the key's passphrase there. Nor is gpg named a terminal (a git is given no `GPG_TTY`): the
+passphrase of a key that signs a commit is asked by the passphrase program of the user's
+gpg-agent, a window on a desktop, and a program that asks on a terminal (pinentry-curses,
+pinentry-tty) has none to ask on, so the signing fails with gpg's own reason. A
+git AppKata runs for work it starts itself (a Sync, a background check) asks its user nothing at
+all: the password programs git and ssh start, and the sign-in window of Git Credential Manager,
+the credential helper Git for Windows turns on, are off too (empty `GIT_ASKPASS` and
+`SSH_ASKPASS`, `GCM_INTERACTIVE=never`), so ssh's question is asked of nobody and fails, and a
+credential that is stored still works. Only in an action the user starts and waits for (Add
+trust's **Check**, R7.6.2; a review's save and its push, R8.5) are those three as the user has
+them, so only a window may ask there: Git Credential Manager's sign-in window, or the password
+program the user has set, which ssh turns to where it has no terminal. There AppKata tells ssh
+to use that program whatever the session (`SSH_ASKPASS_REQUIRE=force`): left to itself OpenSSH
+starts it only where the session has a display it reads (`DISPLAY` is set; OpenSSH 9.9 takes
+`WAYLAND_DISPLAY` alone too, and 9.6, Ubuntu 24.04's, doesn't), so a Wayland session without
+`DISPLAY` had no question. A user who has set `SSH_ASKPASS_REQUIRE` has said how ssh is to ask,
+and that stays as they have it. Where there is no program to start, ssh's question
+fails. An ssh agent that holds
+the key works in every run, as a stored credential does. A git the user waits for has ten
+minutes to end, time for a sign-in, where one that asks nothing has two, and one that isn't done
+by then says how long it waited. AppKata's
+own setup is such a program too: an
 AppKata it starts is given `--data-dir`'s folder as that argument (R2.11.5).
 An AppKata that AppKata starts itself (**Restart AppKata** to a new version, and the installed
 copy's first start) begins from the user's environment as well, and is given `--data-dir`'s folder
@@ -53,7 +81,13 @@ The program a link opens in is handed the link's address and nothing else. A lin
 it is written or not at all: a text with a space, a `"`, a control character, anything else no
 URL holds as it is, or no scheme opens nothing, and a character outside ASCII is handed on as
 the escapes of its UTF-8. A blank outside ASCII (a no-break space, a line separator, an
-ideographic space) is refused as a space is, never escaped.
+ideographic space) is refused as a space is, never escaped. A link that is refused says why
+where it was clicked, in a message (R5.5) with each fault it has on a line of its own, never
+only the first, each starting "Link address": "must start with a scheme (as https: or mailto:)",
+"must have no space", "must have no control character", "must have no '"'", "must have no "<",
+">", "\", "^", "`", "{", "|" or "}"", "must have two hex digits after each "%"" and "must have
+whole characters only"; a link with nothing in it says "Link address is required" and nothing
+else.
 
 R1.4. Git operations use the system `git`, which must be 2.34 or newer for SSH signature
 verification. If `git` is missing, AppKata explains how to install it.
@@ -112,7 +146,8 @@ runs when a quit begins is stopped where it is, as Cancel stops one (R9.2.1), no
 waits, and Keep AppKata open starts none again: **Sync** does. An uninstall that runs an uninstaller or a package manager
 (R15.8.2, R16.4.3), the install of the Visual C++ run-time (R15.18.3), the sandbox's one-time
 setup or repair (R17.10), an import while it writes what it brings (R11.2; the sync after it is
-stopped like any other) and the saving of a review, with its commit and its push (R8.5), can't be
+stopped like any other) and the saving of a review, with its commit and its push, or the signing of
+its commit by **Amend with signing** (R8.5), can't be
 stopped either: while one runs, Quit, Restart AppKata and
 Install ask the same question, which lists it under "Finished first", it runs to its end the same
 way, and no other is started in the meantime. Nor can AppKata's own Windows setup once Restart

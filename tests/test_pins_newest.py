@@ -85,15 +85,71 @@ def test_every_package_installed_by_a_variable_is_in_the_inventory():
             assert name in have, f"{os.path.relpath(path, ROOT)}: {name}==${var} has no value pins-newest.py's FILES give"
 
 
+def test_every_npm_package_the_mockups_image_takes_is_in_the_inventory_at_its_version(monkeypatch):
+    # CR1 #1024: resvg, which draws the mockups, was pinned nowhere. Its two packages are one version (RESVG_JS),
+    # each with its integrity, and the cooldown's check reads the registry's day for that version.
+    env = open(os.path.join(ROOT, "packaging", "versions.env"), encoding="utf-8").read()
+    version = re.search(r"^RESVG_JS=(\S+)$", env, re.M).group(1)
+    assert pn.final(version) and _pins("npm") == {("@resvg/resvg-js", version), ("@resvg/resvg-js-linux-x64-gnu", version)}
+    for var in ("RESVG_JS_INTEGRITY", "RESVG_JS_LINUX_X64_GNU_INTEGRITY"):
+        assert re.search(rf"^{var}=sha512-[A-Za-z0-9+/]{{86}}==$", env, re.M), var
+    # every name the script fetches at that version is one of them
+    script = open(os.path.join(ROOT, "scripts", "render-mockups.sh"), encoding="utf-8").read()
+    fetched = re.findall(r"pinned (resvg-js[\w-]*) '\$(\w+)'", script)
+    assert [f"@resvg/{name}" for name, _ in fetched] == pn.NPM_VARS["RESVG_JS"] and "@resvg/\\$1/-/\\$1-$RESVG_JS.tgz" in script
+    assert [var for _, var in fetched] == ["RESVG_JS_INTEGRITY", "RESVG_JS_LINUX_X64_GNU_INTEGRITY"]
+    # the registry's record: each version's day, with the two entries that are no version left out
+    asked = []
+    record = {"versions": {"2.6.2": {}, "2.7.0": {}, "2.8.0-alpha.1": {}},
+              "time": {"created": "2021-01-01T00:00:00.000Z", "modified": "2026-11-07T00:00:00.000Z", "2.6.2": "2024-03-26T13:43:37.598Z",
+                       "2.7.0": "2026-11-01T00:00:00.000Z", "2.8.0-alpha.1": "2026-11-07T00:00:00.000Z", "2.5.0": "2023-01-01T00:00:00.000Z"}}
+    monkeypatch.setattr(pn, "_get", lambda url, *a, **k: (asked.append(url), record)[1])
+    rel = pn.npm_releases("@resvg/resvg-js")
+    assert asked == ["https://registry.npmjs.org/@resvg%2Fresvg-js"] and sorted(v for v, _ in rel) == ["2.6.2", "2.7.0", "2.8.0-alpha.1"]
+    r = pn.check({"kind": "npm", "name": "@resvg/resvg-js", "pinned": "2.6.2", "where": "f"}, T, 14)
+    assert (r["age"], r["young"]) == ((T - pn._time("2024-03-26T13:43:37.598Z")).days, False)
+    assert r["eligible"].startswith("2.6.2 ") and r["latest"].startswith("2.7.0 ")         # 2.7.0 is a week old; an alpha is no release
+    young = pn.check({"kind": "npm", "name": "@resvg/resvg-js", "pinned": "2.7.0", "where": "f"}, T, 14)
+    assert young["young"] and young["age"] == 7
+
+
+def test_the_fonts_the_mockups_are_drawn_with_are_installed_at_their_pinned_versions():
+    # #1057's review, P1-9 (the owner's question, built by its recommendation). #1024's fault was a font and a resvg
+    # pinned nowhere; resvg got its pin and the two fonts were still "the image's own": whatever version Ubuntu's
+    # archive has on the day the image is built, since the digest pins the base image and `apt-get update` then reads
+    # today's archive. A later update of either font would have changed every mockup from the same recipe, with no
+    # commit. The class is #1024's own, "what draws an image named by something that moves", so each package that
+    # draws is asked for at a version packaging/versions.env names, and apt fails the build where the archive has
+    # another (it installs the version asked for or nothing).
+    env = open(os.path.join(ROOT, "packaging", "versions.env"), encoding="utf-8").read()
+    script = open(os.path.join(ROOT, "scripts", "render-mockups.sh"), encoding="utf-8").read()
+    # the fonts the renderer names, and the one that comes with DejaVu Sans Mono and draws what Cantarell lacks
+    fonts = {"fonts-cantarell": "FONTS_CANTARELL", "fonts-dejavu-core": "FONTS_DEJAVU", "fonts-dejavu-mono": "FONTS_DEJAVU"}
+    render = open(os.path.join(ROOT, "screenshots", "src", "render.js"), encoding="utf-8").read()
+    assert "const SANS = 'Cantarell', MONO = 'DejaVu Sans Mono';" in render and "loadSystemFonts: true" in render
+    named = next(line for line in script.splitlines() if line.startswith("_fonts="))
+    assert dict(re.findall(r"(fonts-[\w-]+)=\$(\w+)", named)) == fonts and named.count("fonts-") == len(fonts), named
+    for var in set(fonts.values()):
+        assert re.search(rf"^{var}=\d[\w.+~:]*-\d[\w.+~]*$", env, re.M), var           # a Debian version whole, its revision too
+    # apt is asked for each at its version, and for no font besides
+    install = next(line for line in script.splitlines() if "apt-get install" in line)
+    assert " $_fonts " in install and "fonts-" not in install, install
+    # ...and the build stops where the image holds a font package that isn't one of them at its version: what is
+    # installed (`ii`), of every package named fonts-*, is that list and nothing more
+    held = next(line for line in script.splitlines() if "dpkg-query" in line)
+    assert held.startswith('RUN test \\"\\$(dpkg-query -W -f ') and "'fonts-*'" in held and held.endswith("= '$_fonts '"), held
+    assert script.index(install) < script.index(held) < script.index("pinned resvg-js")
+
+
 def test_every_image_url_and_action_pin_is_in_the_inventory():
-    env = open(os.path.join(ROOT, "packaging", "versions.env")).read()
+    env = open(os.path.join(ROOT, "packaging", "versions.env"), encoding="utf-8").read()
     images = {i.split("@")[0] for i in re.findall(r"^\w+_IMAGE=(\S+)", env, re.M)}
     assert images and images == {n for n, _ in _pins("docker")}
     assert len(re.findall(r"^\w+_URL=https://github\.com/", env, re.M)) == len(_pins("release"))
     assert {n for n, _ in _pins("python")} == {"python-build-standalone"}
     uses = set()
     for path in glob.glob(os.path.join(ROOT, ".github", "workflows", "*.yml")):
-        uses |= set(re.findall(r"uses:\s*([\w.-]+/[\w.-]+)@", open(path).read()))
+        uses |= set(re.findall(r"uses:\s*([\w.-]+/[\w.-]+)@", open(path, encoding="utf-8").read()))
     assert uses and uses == {n for n, _ in _pins("action")}, "a workflow's action without '# vX.Y.Z' after its SHA"
 
 

@@ -136,7 +136,7 @@ Rectangle {
                         }
                     }
                     Text { visible: !!root.d.problem_detail && root.d.problem !== "unknown-signer"; width: parent.width; wrapMode: Text.WordWrap
-                           text: root.d.problem_detail || ""; color: Theme.warn; font.pixelSize: 12 }
+                           textFormat: Text.PlainText; text: root.d.problem_detail || ""; color: Theme.warn; font.pixelSize: 12 }     // (a message is text, whatever is in it)
                     Repeater {     // pending new signers (R7.6.6)
                         model: (root.d.authorities || []).filter(a => a.pending)
                         Rectangle {

@@ -177,3 +177,81 @@ def test_gh_is_run_and_its_output_returned(monkeypatch):
 
     monkeypatch.setattr(ci.subprocess, "run", lambda cmd, **kw: seen.append(cmd) or Done())
     assert ci.gh(["run", "list"]) == "out" and seen == [["gh", "run", "list"]]
+
+
+# #1057's review, P1-10 (the owner's question, built by its recommendation). A pull request's run that finds its tree
+# already tested passes by the CI shortcut and measures nothing; since agents#48 its `tested-tree` artifact names the
+# run whose tree it matched (`run`), and docs/github-workflows.md said a tool after a full run's reports follows it.
+# `--pr N` followed nothing: on such a head it found no run whose coverage job passed and stopped, and the matched
+# run's id was read off `changes`' log by hand. How it slipped past: the artifact's `run` and the sentence about it
+# came in one commit, and the one tool the sentence is about was not among its files. The class is "a contract
+# written for tools, with no tool held to it", so the tool every pull request's Coverage section runs is held to it
+# here: the matched run through a chain of shortcuts, and each way a chain can lead nowhere.
+class Shortcut(Gh):
+    """`gh` where runs passed by the CI shortcut: `skipped` are the runs whose coverage job never ran, and
+    `kept` is what each run's tested-tree artifact holds ({run: {file: text}}; a run that isn't there kept none)."""
+
+    def __init__(self, skipped, kept, **kw):
+        super().__init__(**kw)
+        self.skipped, self.kept = set(skipped), kept
+
+    def __call__(self, args):
+        if args[:2] == ["run", "download"]:
+            self.calls.append(args)
+            assert args[3:6] == ["--repo", ci.REPO, "--name"] and args[6] == "tested-tree" and args[7] == "--dir"
+            if int(args[2]) not in self.kept:
+                raise ci.subprocess.CalledProcessError(1, ["gh", *args], stderr="no valid artifacts found to download")
+            for name, text in self.kept[int(args[2])].items():
+                with open(os.path.join(args[8], name), "w") as f:
+                    f.write(text)
+            return ""
+        if args[:2] == ["run", "view"] and "--json" in args and int(args[2]) in self.skipped:
+            self.calls.append(args)
+            jobs = [{"name": "changes", "conclusion": "success", "databaseId": 80},
+                    {"name": "coverage", "conclusion": "skipped", "databaseId": 100 + int(args[2])},
+                    {"name": "ci", "conclusion": "success", "databaseId": 81}]
+            return json.dumps({"jobs": jobs})
+        return super().__call__(args)
+
+
+def test_for_a_pr_whose_head_passed_by_the_shortcut_it_reads_the_run_that_tested_the_tree(capsys):
+    # the head's run 2 matched run 9, which measured
+    fake = Shortcut({2}, {2: {"tree": "t" * 40 + "\n", "run": "9\n"}, 9: {"tree": "t" * 40 + "\n"}})
+    assert ci.main(["--pr", "44"], gh=fake) == 0
+    out = capsys.readouterr().out
+    assert out.startswith("Before: master at aaaaaaaa (run 1). After: this branch at bbbbbbbb "
+                          "(run 9, which tested the tree that run 2 passed on by the CI shortcut).\n\n| Area")
+    assert "| sandbox | 97.2% / 93.2% | ⭐ 99.2% / ⭐ 97.0% |" in out
+    assert ["run", "view", "--job", "109", "--repo", ci.REPO, "--log"] in fake.calls
+    # only the artifact says which run: one download, of the shortcut run's, by its name; master's runs are never
+    # asked (a push to master always runs in full)
+    downloads = [c for c in fake.calls if c[:2] == ["run", "download"]]
+    assert [c[:7] for c in downloads] == [["run", "download", "2", "--repo", ci.REPO, "--name", "tested-tree"]]
+    # through a chain of shortcuts: 2 matched 8, which matched 9
+    chain = Shortcut({2, 8}, {2: {"tree": "t", "run": "8\n"}, 8: {"tree": "t", "run": "9"}})
+    assert ci.runs_for_pr(chain, 44)[1] == {"id": "9", "sha": "b" * 40, "for": "2"}
+    # a run that measured is itself, and nothing is downloaded for it
+    plain = Shortcut(set(), {})
+    assert ci.runs_for_pr(plain, 44)[1] == {"id": "2", "sha": "b" * 40} and not [c for c in plain.calls if c[1] == "download"]
+    assert ci.main(["--pr", "44"], gh=plain) == 0
+    assert capsys.readouterr().out.startswith("Before: master at aaaaaaaa (run 1). After: this branch at bbbbbbbb (run 2).\n\n")
+
+
+@pytest.mark.parametrize("skipped, kept", [
+    ({2}, {}),                                                              # no artifact: a failed run, or one past its 30 days
+    ({2}, {2: {"tree": "t"}}),                                              # a full run whose coverage job didn't pass
+    ({2}, {2: {"tree": "t", "run": "\n"}}),                                 # a name that is no run's
+    ({2}, {2: {"tree": "t", "run": "9; rm -rf x"}}),
+    ({2}, {2: {"tree": "t", "run": "2"}}),                                  # itself
+    ({2, 8}, {2: {"tree": "t", "run": "8"}, 8: {"tree": "t", "run": "2"}}),  # a ring
+    ({2, 8}, {2: {"tree": "t", "run": "8"}}),                               # a chain that ends at a run with nothing kept
+    (set(range(2, 40)), {n: {"tree": "t", "run": str(n + 1)} for n in range(2, 40)}),      # one with no end in sight
+], ids=["no artifact", "no run named", "an empty name", "no number", "itself", "a ring", "a dead end", "too long"])
+def test_a_shortcut_run_that_leads_to_no_measured_run_stops_it_saying_why(skipped, kept):
+    fake = Shortcut(skipped, kept)
+    with pytest.raises(SystemExit, match="no ci.yml run for --commit b{40} whose coverage job passed, itself or the run it matched"):
+        ci.main(["--pr", "44"], gh=fake)
+    assert len([c for c in fake.calls if c[:2] == ["run", "download"]]) <= ci.FOLLOWED
+    # master's last green run is looked for as it was: by its own coverage job, with nothing followed
+    base = Shortcut({7}, {7: {"tree": "t", "run": "9"}}, master_runs=[{"databaseId": 7, "headSha": "c" * 40}, {"databaseId": 1, "headSha": "a" * 40}])
+    assert ci.runs_for_pr(base, 44)[0] == {"id": "1", "sha": "a" * 40} and not [c for c in base.calls if c[1] == "download"]

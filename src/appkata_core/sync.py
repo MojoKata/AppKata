@@ -14,11 +14,11 @@ from dataclasses import dataclass, field
 
 import logging
 
-from . import audit, channels, forges, gitsig, metadata, trustfile, urls
+from . import audit, channels, forges, gitsig, metadata, trustfile, urls, wording
 from .db import DB, now
 from .http import Cancelled, Http, NotFound, RateLimited, SourceError, Unreachable, gave_no_answer
 from .install import one_line
-from .platform import data_dir
+from .platform import data_dir, remove_tree
 
 MAX_IMAGE = 8 << 20
 log = logging.getLogger("appkata.sync")
@@ -195,22 +195,16 @@ class Preview:
     warnings: list[str] = field(default_factory=list)
     error: str = ""
     repo_dir: str = ""
+    temp_dir: str = ""                                   # the folder its Check made, which holds `repo_dir`: the preview's own (drop_preview)
+    faults: list[str] = field(default_factory=list)        # the code of each fault of an address that is refused (gitsig.address_faults)
 
 
 def trust_name(url: str, content: str) -> str:
     """What a Trust is called until the user names it: its repository's owner and name, or its file's title (R7.6.3).
 
-    The repository is the one the address was read to (gitsig.locate): an address of a file names it by a
-    `name.git` part or a forge's words, and the name was read from the whole address as a Source's is
-    (urls.parse), which knows neither, so `https://example.org/jo/reviews.git/docs/AppKata.md` was
-    "docs / AppKata.md" where the same Trust by its repository's address is "jo / reviews" (#1042's review,
-    P1-103)."""
-    repository = url
-    try:
-        repository = gitsig.locate(url).clone_url
-        repository = repository[:-4] if repository[-4:].lower() == ".git" else repository      # (in capitals too, which urls.parse leaves)
-    except gitsig.GitError:
-        pass
+    The repository is the address without the `.git` it ends in (R7.6.1), in capitals too, which a Source's
+    reading of an address (urls.parse) leaves."""
+    repository = url[:-4] if url[-4:].lower() == ".git" else url
     try:
         r = urls.parse(repository)
         if r.kind == "forge":
@@ -333,16 +327,50 @@ def preview_trust(http: Http, url: str, root: str | None = None) -> Preview:
         return Preview(url, "", "", "", "", error=f"This Trust couldn't be read: {one_line(str(e)) or type(e).__name__}.")
 
 
+def drop_preview(p: Preview | None) -> None:
+    """Remove the folder a preview's Check made in the temp place, with the clone in it: for a preview that isn't
+    added (another Check takes its place, Add trust closes, AppKata quits), and for the one `add_trust` has taken
+    the clone out of. Nothing for a preview that has none: one with an `error`, or one dropped already."""
+    if p is not None and p.temp_dir:
+        remove_tree(p.temp_dir)         # a clone's objects are read-only (platform.remove_tree)
+        p.temp_dir = p.repo_dir = ""
+
+
 def _preview_trust(http: Http, url: str) -> Preview:
+    """The Check, in a folder of its own in the temp place. That folder is kept for a preview that can be added,
+    as its `temp_dir`, and for no other: a refusal, an error and anything raised (a Cancelled too) remove it
+    here, with the clone it holds.
+
+    Nothing removed it. Each Check that wasn't added left its clone in the temp place, on Windows a folder that
+    nothing empties, and each one that was added left the empty folder; and the Check's clone is whole since it
+    is the one git that may ask (R1.3), so a refused Trust left the repository's history there (#1057's review,
+    P2-1). The class is "a folder made in the temp place with no owner": this one's owner is the preview, and
+    whoever holds a preview drops it (`drop_preview`)."""
     try:
         loc = gitsig.locate(url)
-    except gitsig.GitError as e:         # no address a Trust can have (R7.6.1; CR1 #228): said as the dialog's message
-        return Preview(url, "", "", "", "", error=str(e)[:1].upper() + str(e)[1:] + ".")
+    except gitsig.AddressError as e:     # no address a Trust can have (R7.6.1; CR1 #228): each fault a line under the
+        return Preview(url, "", "", "", "", error=e.said(wording.ADDRESS), faults=e.faults)         # dialog's field, whose label is beside it
     dest = tempfile.mkdtemp(prefix="appkata-trust-")
+    p = None
     try:
-        tip = gitsig.fetch(loc, os.path.join(dest, "repo"))
+        p = _check_trust(http, url, loc, dest)
+        return p
+    finally:
+        if p is None or p.error:
+            remove_tree(dest)
+            if p is not None:
+                p.repo_dir = ""
+        else:
+            p.temp_dir = dest
+
+
+def _check_trust(http: Http, url: str, loc: gitsig.Location, dest: str) -> Preview:
+    """What the Trust at `loc` would be added with, read from a clone made in `dest` (`_preview_trust`, whose
+    folder that is)."""
+    try:
+        tip = gitsig.fetch(loc, os.path.join(dest, "repo"), user_waits=True)      # Add trust's Check: the user started it and waits (R1.3)
         repo = os.path.join(dest, "repo")
-        path = gitsig.find_file(repo, tip, loc.path)
+        path = gitsig.find_file(repo, tip)
         # Each file the Trust is made of, its AppKata.md and each key file, with its owner: the commit that last
         # changed it (R10.7, R10.7.3). A folder over a limit is read not at all, and no Trust is added with it.
         owned = gitsig.Owned(repo, tip, path)
@@ -547,9 +575,9 @@ def _preview_trust(http: Http, url: str) -> Preview:
         p.signers = list(signers.values())
         return p
     except gitsig.KeysOverLimit as e:        # the folder as the tip has it (R10.7.1)
-        return Preview(url, "", loc.path, "", "", error=f"{e}.")
+        return Preview(url, "", "", "", "", error=f"{e}.")
     except gitsig.GitError as e:
-        return Preview(url, "", loc.path, "", "", error=str(e))
+        return Preview(url, "", "", "", "", error=str(e))
 
 
 def gitsig_short(fp: str) -> str:
@@ -559,9 +587,12 @@ def gitsig_short(fp: str) -> str:
 def add_trust(db: DB, p: Preview, root: str | None = None) -> int:
     """Create the Trust and its first Authorities (R7.6.2, R10.7.1)."""
     dest = trust_dir(p.url, root)
-    shutil.rmtree(dest, ignore_errors=True)
+    remove_tree(dest)           # the clone a Trust of this address had: its objects are read-only (platform.remove_tree)
     os.makedirs(os.path.dirname(dest), exist_ok=True)
-    shutil.move(p.repo_dir, dest)
+    try:
+        shutil.move(p.repo_dir, dest)
+    finally:
+        drop_preview(p)         # the Check's folder, which the move emptied: the preview is used up, added or not
     start = p.start or p.commit
     content = gitsig.show(dest, start, p.path)
     tf = trustfile.parse(content)
@@ -575,6 +606,18 @@ def add_trust(db: DB, p: Preview, root: str | None = None) -> int:
                  (tid, s["kind"], s["fingerprint"], s["key"], s["name"], s["email"], s["commit"], s["date"], s["commit"], s["date"]))
         _store_reviews(db, tid, tf)
     return tid
+
+
+def remove_clone(url: str, root: str | None = None) -> str:
+    """Remove the clone of the Trust at `url` from the data folder, for a Trust that is removed (R7.5), with what
+    a clone of it that was cut short left beside it (`gitsig.fetch`); the folder, when it couldn't be removed
+    whole, for whoever removes the Trust to name. Only a Trust added at the same address again removed it, in
+    `add_trust`: every other removed Trust's clone stayed in the data folder for good, and one that Add trust's
+    Check made is the repository's whole history (#1057's review, P2-4)."""
+    dest = trust_dir(url, root)
+    remove_tree(dest + ".tmp")
+    remove_tree(dest)           # its objects are read-only (platform.remove_tree)
+    return dest if os.path.lexists(dest) else ""
 
 
 def _store_reviews(db: DB, tid: int, tf: trustfile.TrustFile) -> None:
