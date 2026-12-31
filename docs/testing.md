@@ -85,7 +85,9 @@ checkout's tests left there failed another's run.
   can't be written), never in the place a run was started with: `scripts/test-tier1.sh` starts
   its run with `TMPDIR` naming `temp/tests`, which is none of the system's. Each such test's
   folder, `/tmp/appkata/<8 characters>`, is removed with all it holds when the test ends, and once
-  more when the run does. What a test made read-only in it goes too: the removal changes a mode only
+  more when the run does. A run fails when one is still there at its end, and names each with its
+  test: Windows removes no file a process still has open, so a test that leaves its database
+  open left its folder behind there, and nothing said so. What a test made read-only in it goes too: the removal changes a mode only
   of what is inside the folder, never of the folder or the place it is in, and never through a
   link. A test that asks for one more folder asks `another_tmp_path`, which is as
   short there.

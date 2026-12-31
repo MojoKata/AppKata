@@ -142,8 +142,9 @@ def pytest_sessionfinish(session, exitstatus):
     for base in _short_bases:                # (what a test's thread or program made again after its folder went)
         if os.path.lexists(base):
             _remove(base)
+    _short_left[:] = [f"{base}  ({_short_bases[base]})" for base in _short_bases if os.path.lexists(base)]
     _temp_left[:] = sorted(checks_left() - _temp_before)
-    if _modules or _home_changed or _temp_left or _temp_outside or _gpg_long:
+    if _modules or _home_changed or _temp_left or _temp_outside or _gpg_long or _short_left:
         session.exitstatus = pytest.ExitCode.TESTS_FAILED
     if out := os.environ.get("APPKATA_DURATIONS"):
         os.makedirs(os.path.dirname(os.path.abspath(out)), exist_ok=True)
@@ -172,6 +173,11 @@ def pytest_terminal_summary(terminalreporter):
         terminalreporter.section(f"{len(_gpg_long)} failed: gpg homes too long for their sockets, which this system keeps in the home"
                                  " (its user has no runtime folder, /run/user/<uid>)", red=True)
         for line in _gpg_long[:40]:
+            terminalreporter.line(line)
+    if _short_left:
+        terminalreporter.section(f"{len(_short_left)} failed: tests' short folders that couldn't be removed from {SHORT_PARENT}"
+                                 " (a file in one is still open, or a program a test started is still there)", red=True)
+        for line in _short_left[:40]:
             terminalreporter.line(line)
     if _temp_left:
         terminalreporter.section(f"{len(_temp_left)} failed: folders of Add trust's Check left in the run's temp place during"
@@ -465,7 +471,14 @@ SHORT_PATHS = ("test_sandbox", "test_platform_matrix", "test_booted", "test_chan
 
 
 
-_short_bases = []    # each SHORT_PATHS test's folder of this run, removed as its test ends and once more as the run does
+_short_bases = {}    # each SHORT_PATHS test's folder of this run and its test, removed as its test ends and once more as the run does
+# The folders of them that are still there when the run ends, each with its test, which fail the run
+# (pytest_sessionfinish). #1057's Windows VM run on d815afc found nine in the account's temp place, each a test's
+# `t\appkata.db`: Windows removes no file a process has open, the tests' fixture never closed its database, and
+# the removal says nothing of what it can't remove. How it slipped past: Linux removes an open file, so no run
+# there left one, and a removal that swallows its failure has nothing to show where it fails. The class is a
+# cleanup that can fail silently: what it leaves is the run's failure now, by name.
+_short_left = []
 
 
 def has_short_paths(module_name):
@@ -474,7 +487,8 @@ def has_short_paths(module_name):
 
 def _remove(folder):
     """Remove a test's folder with all that is in it: what a test made read-only too. What still can't go stays
-    (a mount a test left), and the next run's check of the system's place is none of this one's.
+    (a mount a test left; on Windows, a file a process still has open), and the run's end names it and fails
+    (_short_left).
 
     A mode is changed only of what is inside `folder`, and never through a link. It was changed of whatever
     couldn't be removed and of the folder that held it, so when that was `folder` itself (gone already, a link, a
@@ -508,7 +522,7 @@ def short_base(request):
     with outside_on_purpose():
         base = pathlib.Path(os.path.realpath(tempfile.mkdtemp(prefix="", dir=short_parent())))
     _places.append(str(base))
-    _short_bases.append(str(base))
+    _short_bases[str(base)] = request.node.nodeid
     try:
         yield base
     finally:

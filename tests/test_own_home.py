@@ -448,6 +448,52 @@ def test_a_sandbox_tests_folder_is_a_short_one_of_the_systems_that_goes_when_the
                 assert conftest.has_short_paths(os.path.basename(path)[:-3]), path
 
 
+# #1057's Windows VM run on d815afc: nine of a run's short folders were still in the account's temp place after it,
+# each a test's `t\\appkata.db`. Windows removes no file a process has open, the fixture that made the database never
+# closed it (tests/test_channels.py's, which closes it now), and the removal swallowed what it couldn't remove. How
+# it slipped past, and the class: conftest._short_left's comment. Held by a run inside a run whose test leaves a file
+# that can't be removed, as an open one can't be on Windows: the run fails and names the folder with its test.
+INNER_LEFT = '''import os
+
+
+def test_leaves_a_file_that_cant_be_removed(tmp_path):
+    (tmp_path / "appkata.db").write_text("x")
+    real = os.unlink
+
+    def unlink(path, *args, **kwargs):                  # as Windows answers for a file a process has open
+        if os.path.basename(os.fspath(path)) == "appkata.db":
+            raise PermissionError(13, "The process cannot access the file because it is being used by another process", os.fspath(path))
+        return real(path, *args, **kwargs)
+    os.unlink = unlink                                  # (for the rest of the run, as the open file is)
+    with open(os.environ["WHERE"], "w") as f:
+        f.write(str(tmp_path.parent))
+
+
+def test_leaves_nothing(tmp_path):
+    (tmp_path / "appkata.db").write_text("x")
+    with open(os.environ["WHERE"], "w") as f:
+        f.write(str(tmp_path.parent))
+'''
+
+
+@pytest.mark.skipif(os.name == "nt", reason="the stand-in for a file Windows won't remove is of how POSIX removes a folder")
+def test_a_run_fails_naming_the_short_folders_it_couldnt_remove(tmp_path, monkeypatch):
+    checkout, where = tmp_path / "checkout", tmp_path / "where"
+    monkeypatch.setenv("WHERE", str(where))
+    heading = f" failed: tests' short folders that couldn't be removed from {conftest.SHORT_PARENT}"
+    rc, out, _ = _run(tmp_path, "test_leaves_nothing", inner=INNER_LEFT, checkout=checkout, name="test_sandbox_inner.py")
+    assert rc == 0 and "1 passed" in out and heading not in out and not os.path.lexists(where.read_text()), out
+    rc, out, _ = _run(tmp_path, "test_leaves_a_file_that_cant_be_removed", inner=INNER_LEFT, checkout=checkout, name="test_sandbox_inner.py")
+    base = where.read_text()
+    try:
+        assert rc == 1 and "1 passed" in out, out               # no test fails: the run does
+        assert "1" + heading in out and f"{base}  (test_sandbox_inner.py::test_leaves_a_file_that_cant_be_removed)" in out, out
+        assert os.path.dirname(base) == conftest.SHORT_PARENT and os.path.exists(os.path.join(base, "t", "appkata.db"))
+    finally:
+        conftest._remove(base)                                  # (this run's own to remove, by its path)
+    assert not os.path.lexists(base)
+
+
 # The owner's decision of Dec 30 (the walk thru's item 1): what a run keeps in the system's own temp place was an
 # entry of that place for each thing, `/tmp/ak-<8 characters>` for a test's folder and `/tmp/akr-<8 characters>`
 # for the run's link, so no list of the folders a session may work in could name the tests' share of `/tmp`. Both
