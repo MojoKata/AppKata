@@ -33,8 +33,9 @@ With no sweep label on any issue the page has no sweeps, and shows the rest. Onl
 title, labels, state and severity reach the page: no body text does.
 
 Each area's mutation testing comes from its latest record in docs/hardening/mutation/
-(scripts/mutate.py, docs/testing.md "Mutation testing"): its changes and survivors, and the
-modules changed since that record or in none, which mark it "baseline, changed since"."""
+(scripts/mutate.py, docs/testing.md "Mutation testing"): its changes and survivors, how many of
+its changes have no outcome ("not run"), and the modules changed since that record or in none, which
+mark it "baseline, changed since"."""
 
 import importlib.util
 import json
@@ -303,15 +304,15 @@ def _mutate():
 
 
 def mutation(root=ROOT, records=None):
-    """Each area's mutation testing: its latest record's name and counts, the modules changed since
-    it (`changed`) and those it doesn't hold (`new`). An area with modules and no record has its
-    record None."""
+    """Each area's mutation testing: its latest record's name and counts (`notRun`: the changes with
+    no outcome, which no test was run against), the modules changed since it (`changed`) and those it
+    doesn't hold (`new`). An area with modules and no record has its record None."""
     m = _mutate()
     records = Path(records) if records else Path(root) / "docs" / "hardening" / "mutation"
     out = {}
     for area, (name, r) in m.latest_records(records).items():
         out[area] = {"record": name, **{k: r.get(k, 0) for k in ("mutants", "killed", "timeout", "survived")},
-                     "noTests": r.get("no tests", 0), "changed": [], "new": []}
+                     "noTests": r.get("no tests", 0), "notRun": r.get("not run", 0), "changed": [], "new": []}
     for f in m.stale_modules(Path(root), records):
         entry = out.setdefault(f["area"], {"record": None, "changed": [], "new": []})
         entry["changed" if f["state"] == "changed since" else "new"].append(f["module"])

@@ -10,21 +10,21 @@
   },
   "mutants": 4694,
   "killed": 2880,
-  "timeout": 19,
+  "timeout": 18,
   "survived": 1438,
   "no tests": 351,
   "other": 6,
-  "not run": 0,
+  "not run": 1,
   "files": {
     "src/appkata_core/gitsig.py": {
       "content": "e62990dfeb7838521b5d2edca73d9f19882d4e91",
       "mutants": 1187,
       "killed": 636,
-      "timeout": 2,
+      "timeout": 1,
       "survived": 534,
       "no tests": 15,
       "other": 0,
-      "not run": 0
+      "not run": 1
     },
     "src/appkata_core/nostr.py": {
       "content": "ed28ba9feb54d97fae6742c951a3d269a427e234",

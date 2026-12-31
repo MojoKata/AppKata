@@ -39,7 +39,9 @@ def test_the_formatter_is_agents_own_at_the_pin_byte_for_byte():
 
 
 # What agents' own test gives the cases (agents/messages/test_messages.py, whose "about" in cases.json says what
-# each makes): its three types, and a number JSON can't write.
+# each makes): its three types, and a number JSON can't write. A case that is refused gives the refusal's words
+# (agents#52; it was `true`): what the message starts with, after the code and ": " a table puts first, with a "
+# read as a '.
 _TYPES = {"money": lambda value, style: f"${value}" if style is None else f"{value} USD" if style == "code" else f"{value} ({style})",
           "date": lambda value, style: f"{value[5:7]}/{value[8:10]}/{value[:4]}",
           "bad": lambda value, style: 5}
@@ -50,7 +52,7 @@ def _cases():
     numbers = []
     for row in data["numbers"]:
         case = {"template": "{n, number, %s}" % row["style"] if "style" in row else "{n, number}", "values": {"n": row["number"]}}
-        numbers.append({**case, "error": True} if row.get("error")
+        numbers.append({**case, "error": row["error"]} if "error" in row
                        else {**case, "text": row["text"], "parts": [{"value": "n", "text": row["text"], "type": "number"}]})
     return data["cases"] + numbers
 
@@ -59,13 +61,17 @@ def test_the_copy_makes_every_case_agents_holds_its_formatter_to_on_the_python_a
     # The copy is the same bytes, and agents' CI runs them on its Python: the Python a release carries is AppKata's
     # (packaging/versions.env), and the cases are run here on whichever this run has.
     cases = _cases()
-    assert len(cases) > 150 and sum(1 for c in cases if c.get("error")) > 30
+    assert len(cases) > 300 and sum(1 for c in cases if "error" in c) > 100
     for case in cases:
         given = {"tags": case.get("tags", ()), "types": {name: _TYPES[name] for name in case.get("types", ())}}
         values = {name: float(v["special"]) if isinstance(v, dict) and list(v) == ["special"] else v for name, v in case["values"].items()}
-        if case.get("error"):
-            with pytest.raises(messages.MessageError):
-                messages.Messages({"case": case["template"]}, **given).format("case", values)
+        if "error" in case:
+            assert isinstance(case["error"], str) and case["error"], case["template"]
+            for make in (lambda: messages.Messages({"case": case["template"]}, **given).format("case", values),
+                         lambda: messages.Messages({"case": case["template"]}, **given).format_parts("case", values)):
+                with pytest.raises(messages.MessageError) as refused:
+                    make()
+                assert str(refused.value).replace('"', "'").startswith("case: " + case["error"]), (case["template"], str(refused.value))
         else:
             table = messages.Messages({"case": case["template"]}, **given)
             assert table.format("case", values) == case["text"], case["template"]

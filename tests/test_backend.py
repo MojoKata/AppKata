@@ -2478,7 +2478,8 @@ def test_a_quit_that_waited_for_appkatas_setup_leaves_what_the_setup_was_stopped
 # they didn't ask for, so both sides are asked: what the quitting AppKata leaves, and what each kind of start does
 # with it, the setup's own run as a process.
 # A user the system has no name for: no entry in the password database, and no name in the environment (a
-# container run as a bare uid, as CI's is). The start is made in a process whose `pwd` answers as it does there.
+# container run as a bare uid, as CI's was until scripts/lib-tier1.sh gave tier 1's user an entry). The start is
+# made in a process whose `pwd` answers as it does there.
 _NO_NAME = ("import pwd, runpy, sys\n"
             "def none(uid): raise KeyError(f'getpwuid(): uid not found: {uid}')\n"
             "pwd.getpwuid = none\n"
@@ -3190,6 +3191,35 @@ def test_a_setups_reason_that_finds_no_appkata_running_opens_no_window_and_is_ke
             "before that start arrives), that start opens no window: it keeps the reason in AppKata's record, in place of what was "
             "kept there for the setup's exit code, and the next start says it once the same way."
             ) in " ".join(req[req.index("R2.11.5. "):req.index("R2.11.6. ")].split())
+
+
+# #1057's review, P4-4: Qt names the socket in the temp place, which was the checkout's `temp/tests` by its own
+# path, and in a checkout of 75 bytes or more every test here that listens failed with "QLocalServer::listen: Name
+# error". The run's place has a short name now (conftest.short_name), and this holds Qt's own answer in it: where
+# it names AppKata's socket, that the name fits, and where its limit is (conftest.SOCKET_MAX).
+@pytest.mark.skipif(os.name == "nt", reason="a local server's name is no path on Windows")
+def test_the_socket_one_appkata_finds_another_by_has_a_name_qt_takes_in_the_runs_temp_place(be, tmp_path, monkeypatch):
+    import conftest
+    from PySide6.QtNetwork import QLocalServer
+    from appkata import single
+    monkeypatch.setenv("APPKATA_DATA", str(tmp_path))
+    server, name = QLocalServer(), single.server_name()
+    assert re.fullmatch(r"appkata-[0-9a-f]{12}", name) and server.listen(name), server.errorString()
+    at = server.fullServerName()
+    server.close()
+    assert at == os.path.join(conftest.RUN_TEMP_NAME, name) and len(os.fsencode(at)) <= conftest.SOCKET_MAX, at
+    # Qt's limit, in a folder of the test's own: a path of SOCKET_MAX bytes listens, and one byte more doesn't
+    with conftest.outside_on_purpose():
+        import tempfile
+        folder = tempfile.mkdtemp(prefix="", dir=conftest.short_parent())
+    try:
+        for size, listens in ((conftest.SOCKET_MAX, True), (conftest.SOCKET_MAX + 1, False)):
+            server, path = QLocalServer(), os.path.join(folder, "s" * (size - len(os.fsencode(folder)) - 1))
+            assert len(os.fsencode(path)) == size and server.listen(path) is listens, (size, server.errorString())
+            server.close()
+    finally:
+        import shutil
+        shutil.rmtree(folder, ignore_errors=True)
 
 
 # #845's review, U07-2. How it slipped past: #889's test above runs the setup's start with no AppKata at all, and
@@ -4240,7 +4270,7 @@ def test_tier_1_tells_its_container_the_pyside6_it_installed(tmp_path, named):
         os.makedirs(tmp_path / os.path.dirname(rel), exist_ok=True)
         shutil.copy(os.path.join(here, rel), tmp_path / rel)
     (tmp_path / "scripts" / "lib-tier1.sh").write_text(
-        'tier1_setup() { . "$1/packaging/versions.env"; PYT="$1/py"; IMG=img; SITE="$1/site"; }\n')
+        'tier1_setup() { . "$1/packaging/versions.env"; PYT="$1/py"; IMG=img; SITE="$1/site"; }\ntier1_user() { PASSWD="$1/passwd"; GROUP="$1/group"; }\n')
     stubs = {"coworker/bin/deps": "exit 0\n",
              # docker: what the container would be given as PYSIDE, by `-e NAME=value` or by `-e NAME` from its own
              "bin/docker": 'while [ $# -gt 0 ]; do\n  if [ "$1" = -e ]; then\n'
@@ -6502,6 +6532,13 @@ def test_r5_5_2_cites_the_shared_rules_for_a_message_and_keeps_only_what_is_appk
     assert 'follows the rules of "Messages an app shows" in the shared [`agents/CLAUDE.md`](../../agents/CLAUDE.md), which are not repeated here' in r
     for copied in ("its reader is in it", "<thing> <state>", "what works", "what is wrong", "Update again", "must be"):
         assert copied not in r, copied
+    # The requirement said every message follows those rules, and only two kinds of message are made from codes so
+    # far: the rest is a gap, cited where the claim is made, so the requirement says no more than is built (the
+    # owner's decision of Dec 30). When the gap closes, the sentence goes, and this line with it.
+    assert ("Only the faults of a Trust's address (R7.6.1) and of a link (R1.3) are made from codes; every other message is a gap, "
+            "[G#1071](https://github.com/MojoKata/AppKata/issues/1071).") in r
+    from appkata_core import wording
+    assert {code.split("-")[0] for code in wording.TABLE} == {"address", "link", "label"}       # (what the table holds is what the sentence names)
     # what the section leaves to the app: contractions, the owner's answer of Dec 29, and where the name stays
     assert 'AppKata\'s text uses contractions ("can\'t", "isn\'t", "doesn\'t").' in r
     assert "One exception is AppKata's own. The rule stops at the window:" in r and "(**Restart AppKata**, **Keep AppKata open**" in r

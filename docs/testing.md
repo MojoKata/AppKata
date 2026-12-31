@@ -20,6 +20,17 @@ container runs aren't made by hand before a push: the development machine has no
 test runs (the owner, 2026-12-22), and CI's run stands for them. The rest of tiers 2 and 3 needs
 KVM, a desktop or the shared Windows VM, and runs on the development machine.
 
+Tier 1's container runs as the user who started it, so what it writes in the checkout is that
+user's, and its image has no such user. So a run gives the container's user what a login gives
+every user AppKata has (`scripts/lib-tier1.sh`, for `scripts/test-tier1.sh` and
+`scripts/test-mutate.sh`): a runtime folder (`/run/user/<uid>`, where gpg keeps a home's sockets,
+below), and an entry in the user database, the same wherever tier 1 runs (the name `tier1`, and
+the home the run is given). Without the entry OpenSSH doesn't start ("No user exists for uid
+1001", on CI's runner), and no test could run the real `ssh` or `ssh-keygen` there. Its group
+has an entry in the group database too, by the same name: the container runs as the gid that
+started it, which the image may have no group for either, and every user AppKata has is in a
+group that has a name.
+
 ### What each run may skip
 
 Every pytest run a tier makes names its list of the tests it may skip, and why:
@@ -31,6 +42,83 @@ summary line counts both. The lists: `tier1` (CI's too), `launcher-mint22.3` and
 A skip that comes and goes with the machine (a VM that can't resolve names, a tool missing from an
 image) is a fault of the run, not an entry for the list: the DNS test waits a minute for the
 resolver before it skips.
+
+### Where a run's temp content goes
+
+A test run keeps its temp content under its checkout, in `temp/tests`, which git ignores
+(`tests/conftest.py`; the owner's decision of 2026-12-30). It was the system's temp place: one
+machine's `/tmp/pytest-of-<user>` held 4.1 GB, outside every project's disk budget, and what one
+checkout's tests left there failed another's run.
+
+- `tests/conftest.py` sets `TMPDIR` to `<checkout>/temp/tests` as the suite loads, before pytest
+  makes anything, so every pytest run has it, however it was started; on Windows `TEMP` and `TMP`
+  too, which programs read there. `scripts/test-tier1.sh` sets it as well, and mounts the folder
+  into its container, which sees the rest of the checkout read-only.
+- The variable names the place by a short name, not by the checkout's path: a link to it in the
+  system's own temp place, `/tmp/appkata/run-<8 characters>`, the run's alone and removed when the
+  run's process ends (`conftest.short_name`; a run that was killed leaves its link, which holds
+  nothing). Programs name sockets in the temp place, and a socket's path is 106 bytes at most
+  as Qt, gpg and its agent take it, one less than Linux does: Qt names a local server's
+  `<TMPDIR>/<name>`, AppKata's own is `appkata-<12 hex>`, and by the checkout's path it failed
+  to listen ("QLocalServer::listen: Name error") once that path was 75 bytes, which a worktree's
+  soon is. By the link the path is 25 bytes and the name, whatever the checkout's, and what is
+  made there is in the checkout all the same. On Windows the variables name the place itself:
+  a local server's name is no path there.
+- pytest's own folders land there (`pytest-of-<user>/pytest-<n>`, each test's `tmp_path` in one).
+  pytest keeps its last three runs and removes older ones as a run starts (`pyproject.toml`).
+- Python's `tempfile` lands there: each test has a folder of its own for it, `<tmp_path>.temp`
+  beside its `tmp_path`, which goes when pytest clears that run.
+- A program a test starts is given the variable, so its temp files are in `temp/tests` itself.
+  It isn't given the test's own folder, whose path is pytest's and as long as the checkout's:
+  the sockets Qt and others name in the temp place need the short name.
+- A run fails when `tempfile` made anything outside the place, and names each file with its test
+  (Python's audit events `tempfile.mkstemp` and `tempfile.mkdtemp`). A test that needs a folder
+  elsewhere (a folder of `/tmp` itself, a path short enough for a socket) says so where it makes
+  it, inside `conftest.outside_on_purpose()`.
+- The sandbox's tests keep a short folder of the system's temp place instead
+  (`conftest.SHORT_PATHS`: `tests/test_sandbox*.py` and the other files the launcher tiers run).
+  A Unix socket's path is 107 bytes at most on Linux, those tests lay a session's sockets out under
+  `tmp_path` (the bus filter's is `run/appkata/bus-<16 hex>.<pid>`), and under a checkout's
+  `temp/tests` the path is past the limit, in tier 1's container too; the sandbox also reads
+  `/tmp` as one of the system's places, which some of those tests ask it about. So the folder is
+  in the system's own place by its path (`conftest.SHORT_TEMP`: `/tmp`, or `/var/tmp` where that
+  can't be written), never in the place a run was started with: `scripts/test-tier1.sh` starts
+  its run with `TMPDIR` naming `temp/tests`, which is none of the system's. Each such test's
+  folder, `/tmp/appkata/<8 characters>`, is removed with all it holds when the test ends, and once
+  more when the run does. A run fails when one is still there at its end, and names each with its
+  test: Windows removes no file a process still has open, so a test that leaves its database
+  open left its folder behind there, and nothing said so. What a test made read-only in it goes too: the removal changes a mode only
+  of what is inside the folder, never of the folder or the place it is in, and never through a
+  link. A test that asks for one more folder asks `another_tmp_path`, which is as
+  short there.
+- What a run keeps in the system's own temp place is under one folder with a fixed name,
+  `/tmp/appkata` (`conftest.SHORT_PARENT`): the run's link and the sandbox tests' folders, and
+  nothing else. So that share of `/tmp` can be named where a list of folders is asked for, as in
+  `.claude/settings.local.json`'s `additionalDirectories`, and a leftover is looked at or removed
+  by its path there (`ls /tmp/appkata`, `rm -rf /tmp/appkata/<its name>`). The folder is made
+  where it is missing, as open as `/tmp` itself (any user's runs make theirs in it), and never
+  removed: other runs' entries are in it.
+- A gpg home's sockets are not in the run's place where the system has a runtime folder for its
+  user (`/run/user/<uid>`, which a desktop's login gives): gpg keeps them there, however long
+  the home's path is. Where there is none gpg keeps them in the home, and it takes no socket's
+  name of 107 bytes or more: a home of 87 bytes or more can start no agent, and in one of 95 or
+  more AppKata's own runs fail too, which start none. The tests' homes are in the run's place,
+  and AppKata's are where `tempfile` says, so their paths are as long as the checkout's. Tier
+  1's container, whose user has no login, is given that folder
+  (`scripts/lib-tier1.sh`, for `scripts/test-tier1.sh` and `scripts/test-mutate.sh`). On a system
+  without one, a home too long fails where a test hands it to a program, naming the home and
+  what the system lacks (`conftest.gpg_home_too_long`), and the run's end lists each.
+- A run fails when the place gained a folder of Add trust's Check (`appkata-trust-*`) while it
+  ran, which a program a test started left there, or another run in the same checkout.
+- The Windows tier runs the same tests in the VM's copy of the sources, so its place is that
+  copy's `temp\tests` (`%USERPROFILE%\appkata-test\src\temp\tests`), removed with the copy at
+  the next run. The copy is under the VM account's own profile for that: some tests ask that no
+  other account can rename or replace a folder above theirs, and every folder under
+  `C:\Users\Public`, where the copy was, lets each signed-in user do so.
+- Where a run can't write its checkout it keeps the system's temp place, and says so before its
+  count ("temp place: ..."): the sandbox tiers' containers (`scripts/test-sandbox.sh launcher`) see
+  the checkout read-only, run as a user of their own, and are removed with all they wrote when
+  the run ends.
 
 ### Spelling
 
@@ -61,7 +149,9 @@ link (R1.3), and the labels they are told after.
 - The formatter, [`src/appkata_core/messages.py`](../src/appkata_core/messages.py), is a copy of
   `agents/messages/messages.py`, since a build carries no submodule. It is never edited here: a
   change goes to agents, and after the pin moves the file is copied again
-  (`cp agents/messages/messages.py src/appkata_core/messages.py`).
+  (`cp agents/messages/messages.py src/appkata_core/messages.py`). Mutation testing leaves it out
+  (`NOT_MUTATED` in `scripts/mutate.py`): agents' own tests and `cases.json` hold it, and a
+  change of it that survives is settled there.
 - `tests/test_messages.py` holds the copy to the pinned file byte for byte and runs agents' own
   cases (`agents/messages/cases.json`) through it; holds every code a module names to its
   template, and the table to nothing else; and fails on a text of the table that is written in any
@@ -183,7 +273,12 @@ pytest over the copy itself and runs each test that fails there once more on the
 1 does. A test that fails on the checkout too is a real failure, and stops the run. The others are
 left out of the run, and mutmut starts again; the run's export and the area's baseline name each
 (`dropped`) with its short traceback and the kind of failure it looks like: reads the mutated source,
-git or links in the copy, leaks into processes tests start, or unknown. `summary` and `gather`
+git or links in the copy, leaks into processes tests start, or unknown. Where pytest's own run
+on the copy fails none, the test failed only in mutmut's pass: in its session alone, or only now
+and then. mutmut names it only where its pytest runs are in its log, so the run starts mutmut once
+more with them there (as `--debug` does): the test its log names is left out as the others are,
+its kind "in mutmut's own pass only", and a pass that doesn't fail again lets the run go on,
+saying that what failed wasn't named. `summary` and `gather`
 print, for each one `UNFIT` doesn't name, the line to add there. A committed baseline has none left
 (`tests/test_mutate.py`): each is settled first, by adding it to `UNFIT` with its real reason or by
 changing the test so it doesn't depend on the copy, never by weakening what it checks. A test that
@@ -191,8 +286,9 @@ reads a module's source rather than running it reads it as written (`tests/writt
 from the checkout, since the copy's file holds every change at once.
 Two things make the copy behave as the checkout for the rest (`scripts/mutate_plugin.py`): a script
 runs under the module name mutmut gives its changes (`scripts.areas`), whatever name a test imports
-it by, so its changes run at all; and a process a test starts runs the code unchanged during the
-first pass, where it couldn't count its calls.
+it by, so its changes run at all; and a Python a test starts runs the code as written during the
+first pass, where it couldn't count its calls, with the environment it was given, every name of
+it (a test that holds a program it starts to its own environment reads them all).
 
 ### A run by hand
 
@@ -207,6 +303,20 @@ again, `--debug` puts each of mutmut's pytest runs in its log (a run that fails 
 pass names the test there), and `--resume DIR` goes on from an earlier run's `export` folder. Each
 survivor's change is written to `survivors.txt` in the work folder.
 
+A change whose test run couldn't start is **not run**, never a timeout. mutmut's worker exits 255
+when its pytest run raised rather than ran, as when pytest refuses its arguments: a test id it
+can't find again, one that isn't the same in every process (it holds a process id, a temporary
+path, a time, an object's address). mutmut's own table calls that a timeout, and a timeout counts
+as caught; but no test ran, so nothing caught the change. mutmut's timeouts have their own exit
+codes (36, and the signal that ends a change run too long as 24, -24 or 152). One such change may
+be the change's own doing, where it breaks pytest's start; a test that can't be started hides every
+change of every function it reaches. Either way the change has no outcome, so a run that ends with
+any of them, one or more, ends failed (exit 4). It goes to its end first and keeps every outcome;
+then, after its summary, it names each such change by its function and mutmut's number for it
+(every change of a function, or which of them), and what pytest says when it is given the tests of
+the first function by the ids the first pass noted. Once the cause is fixed, `--resume` runs those
+changes again: they have no outcome to carry.
+
 ### The baseline
 
 The `mutate` workflow ([`.github/workflows/mutate.yml`](../.github/workflows/mutate.yml)) runs every
@@ -217,12 +327,13 @@ area at once on GitHub's runners, started by hand (Actions, `mutate`, Run workfl
   named by area (`store-1`, `scripts-3`), the same for the same tree, so `jobs` runs chosen ones again.
 - **Each job** is a `run` of its modules with 4 workers, stopped at 5½ hours so what finished is
   kept (mutmut saves each outcome as it comes), and `export`, kept as its `mutation-<job>` artifact
-  for 90 days. At most `parallel` (14) run at once, leaving room for pull requests' checks.
+  for 90 days. At most `parallel` (14) run at once, leaving room for pull requests' checks. A job
+  whose run ends failed, as on changes whose test runs couldn't start, fails with its artifact kept.
 - **`resume`**, an earlier run's id: each job takes its artifact from that run and runs only the
   changes it left without an outcome (`run --resume`; mutmut keeps an outcome while its function's
   code is the same), so a job out of time goes on where it stopped. Its artifact holds every
   outcome, the earlier ones too.
-- A pull request that changes the workflow or these tools runs a trial on one small module.
+- A pull request that changes the workflow or these tools runs the trial, below, and no area's module.
 
 A run of every area is 20 jobs and takes about 4 hours. Most jobs take 3 to 30 minutes; the ones
 whose code the most tests reach take longest, `store-1` (`db.py` and the rest of the store, about
@@ -242,6 +353,61 @@ run's own (checked file by file) in place of the run's: a run started from a bra
 start it, with a `push` trigger in its copy of the workflow (GitHub starts a `workflow_dispatch`
 only from a workflow on the default branch).
 
+### The trial
+
+The trial proves the tools work from end to end, without a module of AppKata's: the plan makes
+its job, mutmut runs in tier 1's container on the release's Python, installed as a real run
+installs it, and the outcomes are counted, kept as an artifact and gathered. It runs on a pull
+request that changes the workflow, the tools (`scripts/mutate.py`, `scripts/mutate_plugin.py`,
+`scripts/test-mutate.sh`), the container (`scripts/lib-tier1.sh`), mutmut's pin
+(`packaging/versions.env`) or the trial's own files.
+
+What it mutates is a module made for it, [`tests/mutate_trial/faux.py`](../tests/mutate_trial/faux.py),
+and its only tests are that module's own, [`tests/mutate_trial/trial.py`](../tests/mutate_trial/trial.py),
+so mutmut's first pass takes seconds, where all of tier 1's tests take over 20 minutes in its one
+process, and the whole run about half a minute, half of it the wait for `looping`'s changes to
+time out. Each function of the module is planted for one outcome, and
+[`tests/mutate_trial/planted.json`](../tests/mutate_trial/planted.json) holds how many of its
+changes end in it:
+
+| Function | Outcome | How |
+| --- | --- | --- |
+| `caught` | killed | its test holds the value |
+| `missed` | survived | its test runs it and checks nothing a change moves |
+| `unreached` | no tests | no test calls it |
+| `looping` | timeout | each change loops until mutmut's limit ends it, about 15 seconds |
+| `unstartable` | not run | its one test has an id that holds its process, which pytest can't find again in the process of a change's run, so no run starts (mutmut's exit 255) |
+
+One more test of the trial's starts a Python of its own, away from the run's copy, and holds it to
+this process's environment and to the module's code as written: what a run's first pass owes
+every Python a test starts. It reaches no function in the test's own process, so it is in no
+change's run.
+
+The trial fails unless every function's outcomes are exactly those, in two places:
+
+- **In the job**: `run`, given the trial's module, checks the counts itself and prints them,
+  planted and got. Any change that is not run ends a run failed, so the run must also have ended
+  failed on the planted ones and named `unstartable`.
+- **In the gathered record**: the workflow's `trial` job gathers the job's artifact as a
+  hand-started run's is gathered (`gather`), into a folder of its own (`--records`), and
+  `scripts/mutate.py trial DIR` holds the record's counts and its survivors, each with its line and
+  change, to the same file.
+
+The counts are of the changes mutmut makes, so they move only with the module or with mutmut's
+pin: a trial that fails after a pin moved says which function's changes did, and `planted.json`
+follows once the new changes are read.
+
+The trial's module is in no area: `plan` leaves it out unless asked (`--trial`, the one job
+`trial-1`), a run of it takes no other module, and its record is never written among the areas'
+in `docs/hardening/mutation/`. Its test is not one of tier 1's: pytest collects it only when it is
+named, since its one id isn't the same in every process. `tests/test_mutate.py` runs the test on
+the module as written, and holds the planted table to the module. By hand:
+
+    sh scripts/test-mutate.sh run tests/mutate_trial/faux.py --workers 4
+    sh scripts/test-mutate.sh export /work/export --name trial-1 --area trial --modules tests/mutate_trial/faux.py
+    python3 scripts/mutate.py record --from build/mutate/export --records build/mutate/trial-record
+    python3 scripts/mutate.py trial build/mutate/trial-record
+
 ### Reading a baseline
 
 Each area has two files in `docs/hardening/mutation/`. `baseline-<area>.json` holds:
@@ -249,7 +415,8 @@ Each area has two files in `docs/hardening/mutation/`. `baseline-<area>.json` ho
 - **`made`**: the repository, the workflow runs and the commit it was made from, and mutmut's version.
 - **The counts**: `mutants` (the changes), `killed`, `timeout` (a change that made the tests run past
   mutmut's limit, counted as caught), `survived`, `no tests` (no test reached its function), `other`
-  (mutmut's "suspicious", a crash) and `not run` (a job stopped first).
+  (mutmut's "suspicious", a crash) and `not run` (a job stopped first, or the change's test run
+  couldn't start).
 - **`files`**: the same counts by file, and each file's `content`, its git blob at that commit:
   a file whose blob differs from the checkout's has changed since, and its counts are out of date.
 - **`dropped`**: the tests left out of the area's runs, each with its traceback and kind; none, once settled.
@@ -260,6 +427,9 @@ change (`check` takes it), its file, function and line, and the lines it `remove
 `scripts/mutate.py stale` names each module whose content (its git blob) isn't what its area's
 latest record mutated, and each module an area holds that no record covers; the hardening page
 marks those areas "baseline, changed since". Their counts are out of date until the area runs again.
+The page shows each area's survivors of its changes, and beside them how many changes are `not run`
+where there are any: those have no outcome, so nothing says whether a test catches them, until the
+area runs again.
 
 The baseline records the survivors; it doesn't settle them. Each area settles its own (the shared
 `mutation` skill, [`agents/skills/mutation/SKILL.md`](../agents/skills/mutation/SKILL.md)): a test

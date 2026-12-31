@@ -27,7 +27,22 @@ def data(name: str) -> str:
 
 @pytest.fixture
 def db(tmp_path):
-    return DB(str(tmp_path / "appkata.db"))
+    # closed when the test ends: Windows removes no file a process has open, and a test's folder with its
+    # database in it was left in the temp place there (#1057's Windows VM run on d815afc: nine of them)
+    d = DB(str(tmp_path / "appkata.db"))
+    yield d
+    d.c.close()
+
+
+def test_the_database_a_test_is_given_is_closed_when_the_test_ends(tmp_path):
+    import sqlite3
+    made = db.__wrapped__(tmp_path)                   # the fixture's own function, run as pytest runs it
+    given = next(made)
+    assert tuple(given.c.execute("SELECT 1").fetchone()) == (1,) and (tmp_path / "appkata.db").exists()
+    with pytest.raises(StopIteration):
+        next(made)
+    with pytest.raises(sqlite3.ProgrammingError, match="closed"):
+        given.c.execute("SELECT 1")
 
 
 # ---------------------------------------------------------------- AppStream (R16.2.2)

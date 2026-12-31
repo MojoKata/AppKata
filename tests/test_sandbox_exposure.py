@@ -34,6 +34,7 @@ import tempfile
 import pytest
 
 from appkata_core import sandbox as sb
+import conftest
 import reqdocs
 from test_requirements_trace import _finding_exists
 from test_sandbox_run import Env, _bwrap_ok, _listen
@@ -120,7 +121,8 @@ class Session:
         self.env, self.closers = env, []
         # a runtime folder as short as a real one (/run/user/<uid>): pytest's own paths are long enough
         # to push the proxy's socket past the 108-byte limit (review 3, R3-12)
-        rt = tempfile.mkdtemp(prefix="akx-", dir="/tmp")
+        with conftest.outside_on_purpose():
+            rt = tempfile.mkdtemp(prefix="akx-", dir="/tmp")
         env.rt = type(env.rt)(rt)
         env.env["XDG_RUNTIME_DIR"] = rt
         monkeypatch.setenv("XDG_RUNTIME_DIR", rt)

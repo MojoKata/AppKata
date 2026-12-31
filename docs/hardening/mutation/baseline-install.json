@@ -10,11 +10,11 @@
   },
   "mutants": 7513,
   "killed": 3343,
-  "timeout": 17,
+  "timeout": 5,
   "survived": 2560,
   "no tests": 1593,
   "other": 0,
-  "not run": 0,
+  "not run": 12,
   "files": {
     "src/appkata_core/appkind.py": {
       "content": "451183b78208778a0d9b4bb28017fdd3b92673cc",
@@ -60,21 +60,21 @@
       "content": "525ce8f335348de8855c344bbb129b1e14115f22",
       "mutants": 684,
       "killed": 150,
-      "timeout": 7,
+      "timeout": 0,
       "survived": 251,
       "no tests": 276,
       "other": 0,
-      "not run": 0
+      "not run": 7
     },
     "src/appkata_core/install.py": {
       "content": "d5acbd863c365557f390f986207586b096d05803",
       "mutants": 3896,
       "killed": 1615,
-      "timeout": 6,
+      "timeout": 5,
       "survived": 1315,
       "no tests": 960,
       "other": 0,
-      "not run": 0
+      "not run": 1
     },
     "src/appkata_core/selfinstall.py": {
       "content": "efd22c4c4a6c937c2c786ba8cababfc603ab4d6b",
@@ -90,11 +90,11 @@
       "content": "cb5c8b5387bdc4ab014692d156d250f9ced72c35",
       "mutants": 522,
       "killed": 323,
-      "timeout": 4,
+      "timeout": 0,
       "survived": 195,
       "no tests": 0,
       "other": 0,
-      "not run": 0
+      "not run": 4
     }
   },
   "dropped": {}

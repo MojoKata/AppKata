@@ -5002,28 +5002,46 @@ def whole(path, text, mode=0o644):
     os.replace(part, path)
 
 
-def given_to_ssh(url, folder):
-    """What git starts ssh with for the address `url`, None when it starts none: `git ls-remote` with a stand-in for
-    ssh that writes down what it was started with and connects to nothing. git reads the text itself (connect.c),
-    before anything of the platform's is asked. The stand-in is a shell script where there is a shell, as it is
-    started once an address and a Python one cost a tenth of a second each (#881's review, D5-2), and each call
-    writes to a file of its own, so calls can run side by side."""
+_one_writer = threading.Lock()
+
+
+def ssh_stand_in(folder):
+    """The command of a stand-in for ssh in `folder`, which writes down what it was started with (in the file
+    `SEEN` names) and connects to nothing; the stand-in is made if the folder has none. A shell script where
+    there is a shell, as it is started once an address and a Python one cost a tenth of a second each (#881's
+    review, D5-2).
+
+    It is written once, by one caller, whatever calls start together. Each call of given_to_ssh wrote it where it
+    found none, and the test that asks git four addresses at a time had four threads find none and write it, each
+    over the others'. On Windows a file can't be replaced while a program has it open, and git had started the
+    first one's Python on it by then: "PermissionError: [WinError 5] Access is denied: 'ssh.py.3972' -> 'ssh.py'",
+    now and then (#1057's Windows VM run on d815afc). How it slipped past: POSIX replaces a file a program has
+    open, so the race showed nowhere else, and on Windows only when the threads met. The class is a file every
+    caller makes for itself where they share it."""
     import sys
-    import uuid
-    seen = folder / f"seen-{uuid.uuid4().hex}"
-    if os.name == "nt":
-        stand_in = folder / "ssh.py"
-        if not stand_in.exists():
-            # (written as UTF-8, and read so below: in Windows' own code page a user or a host of another script
-            # couldn't be written at all, the file stayed empty, and the tests of such addresses failed there on
-            # an answer of no words: #1042's Windows VM run, item 5; CR1 #1058)
-            whole(stand_in, "import os, sys\nopen(os.environ['SEEN'], 'w', encoding='utf-8').write('\\0'.join(sys.argv[1:]))\nsys.exit(1)\n")
-        command = f'"{sys.executable}" "{stand_in}"'.replace("\\", "/")
-    else:
+    with _one_writer:
+        if os.name == "nt":
+            stand_in = folder / "ssh.py"
+            if not stand_in.exists():
+                # (written as UTF-8, and read so below: in Windows' own code page a user or a host of another script
+                # couldn't be written at all, the file stayed empty, and the tests of such addresses failed there on
+                # an answer of no words: #1042's Windows VM run, item 5; CR1 #1058)
+                whole(stand_in, "import os, sys\nopen(os.environ['SEEN'], 'w', encoding='utf-8').write('\\0'.join(sys.argv[1:]))\nsys.exit(1)\n")
+            return f'"{sys.executable}" "{stand_in}"'.replace("\\", "/")
         stand_in = folder / "ssh.sh"
         if not stand_in.exists():
             whole(stand_in, '#!/bin/sh\nfor a in "$@"; do printf \'%s\\0\' "$a"; done > "$SEEN"\nexit 1\n', 0o755)
-        command = f'"{stand_in}"'
+        return f'"{stand_in}"'
+
+
+def given_to_ssh(url, folder):
+    """What git starts ssh with for the address `url`, None when it starts none: `git ls-remote` with a stand-in for
+    ssh that writes down what it was started with and connects to nothing (ssh_stand_in). git reads the text itself
+    (connect.c), before anything of the platform's is asked. Each call writes to a file of its own, so calls can
+    run side by side."""
+    import uuid
+    seen = folder / f"seen-{uuid.uuid4().hex}"
+    command = ssh_stand_in(folder)
     env = {**os.environ, "GIT_SSH_COMMAND": command, "GIT_SSH_VARIANT": "ssh", "GIT_TERMINAL_PROMPT": "0", "SEEN": str(seen)}
     subprocess.run(["git", "ls-remote", "--", url], env=env, capture_output=True, timeout=60)
     if not seen.exists():
@@ -5031,6 +5049,30 @@ def given_to_ssh(url, folder):
     text = seen.read_text(encoding="utf-8")
     seen.unlink()
     return text.rstrip("\0").split("\0") if os.name != "nt" else text.split("\0")
+
+
+def test_the_stand_in_for_ssh_is_written_once_whatever_calls_start_together(tmp_path, monkeypatch):
+    import sys
+    from concurrent.futures import ThreadPoolExecutor
+    wrote, real, together = [], whole, threading.Barrier(4)
+
+    def watched(path, text, mode=0o644):
+        wrote.append(path.name)
+        # Every caller that got as far as writing waits here for the others. Where each writes for itself all four
+        # arrive, and go on to write over one another. Where one writes, it waits alone: a wait for what must
+        # not come, which is the one place a test waits out a length of time.
+        with contextlib.suppress(threading.BrokenBarrierError):
+            together.wait(1)
+        real(path, text, mode)
+    monkeypatch.setattr(sys.modules[__name__], "whole", watched)
+    with ThreadPoolExecutor(4) as pool:
+        commands = list(pool.map(lambda _: ssh_stand_in(tmp_path), range(4)))
+    name = "ssh.py" if os.name == "nt" else "ssh.sh"
+    assert wrote == [name] and len(set(commands)) == 1 and str(tmp_path / name).replace("\\", "/") in commands[0]
+    assert sorted(os.listdir(tmp_path)) == [name]                 # and no part of another's left beside it
+    # a call after it finds the one that is there, and git is started with it
+    assert given_to_ssh("git@example.org:jo/reviews.git", tmp_path)[-2:] == ["git@example.org", "git-upload-pack 'jo/reviews.git'"]
+    assert wrote == [name]
 
 
 @pytest.mark.parametrize("url", list(IPV6_SHORT) + ["git@example.org:jo/reviews.git", "git@c:jo/reviews.git"])
@@ -5107,8 +5149,10 @@ def test_git_starts_ssh_for_the_user_host_and_port_an_address_is_read_as(tmp_pat
             continue
         port = after[1:] if form.startswith("ssh") and after[1:].isdigit() else ""
         taken.append((url, (user[:-1], host.strip("[]"), port)))         # as its reader has it: what it starts with
-    # git is asked about each, four at a time (D5-2: one at a time, under CI's coverage, took 104 s)
+    # git is asked about each, four at a time (D5-2: one at a time, under CI's coverage, took 104 s); the stand-in
+    # for ssh that the four share is made first, before any of them starts
     from concurrent.futures import ThreadPoolExecutor
+    ssh_stand_in(tmp_path)
     with ThreadPoolExecutor(4) as pool:
         asked = list(pool.map(lambda url: given_to_ssh(url, tmp_path), [url for url, _ in taken]))
     for (url, read), args in zip(taken, asked):
@@ -5557,7 +5601,7 @@ HOSTS_NO_TRUST_CAN_HAVE = ["straße.example", "ὀδός.example", "نامه\u20
 def test_an_https_host_of_another_script_is_taken_when_it_is_one_name_and_git_connects_to_that_name():
     assert all(not host.isascii() for host in [*HOSTS_OF_OTHER_SCRIPTS, *HOSTS_NO_TRUST_CAN_HAVE])
     for host in HOSTS_OF_OTHER_SCRIPTS:
-        for form in ("https://{}/jo/reviews.git", "https://git@{}:8443/r.git", "https://{}/.git"):
+        for form in ("https://{}/jo/reviews.git", "https://git@{}:8443/r.git", "https://{}/a.git"):
             assert gitsig.locate(form.format(host)).clone_url == form.format(host), host
         assert gitsig.https_target(f"https://git@{host}:8443/x") == ("git", host, "8443")             # as written
     from concurrent.futures import ThreadPoolExecutor
@@ -6151,14 +6195,31 @@ def test_an_address_whose_scheme_isnt_in_small_letters_is_refused_as_git_has_no_
 # #1042's review P1-102, P1-103, P1-108, P1-152). An address is now the repository's root and nothing else: it ends
 # in `.git`, whatever its form, and the Trust's file is looked for (R7.6.2). The rows are each form that is taken,
 # and each way an address was a file's or isn't a root, with the faults it is told.
+#
+# The owner's decision of Dec 30 (the walk thru's item 6, B): a name stands before `.git`, in the last part of the
+# path. `https://host/.git`, `git@host:.git` and `ssh://host/.git` were among the roots here because they end in
+# `.git`, which is all the rule asked; they are a work tree's own folder as a server shows it, or a slip. They are
+# told the root's fault, whose words now name the name. A name is any character, one too, a dot too, and a folder
+# before the last part may be `.git`.
 ROOTS = ["https://example.org/jo/reviews.git", "https://127.0.0.1:8443/jo/reviews.git", "https://example.org/jo/Reviews.GIT", "https://example.org/jo/reviews.Git",
          "https://example.org/reviews.git", "https://git@example.org:8443/a/b/c/reviews.git", "https://example.org/jo/notes.md.git", "https://example.org/jo/reviews.git/mirror.git",
-         "https://example.org/jo/.git", "https://example.org/.git", "https://münchen.example/jo/reviews.git", "https://example.org/jo/blob/main/x.git",
+         "https://example.org/jo/r.git", "https://example.org/r.GIT", "https://münchen.example/jo/reviews.git", "https://example.org/jo/blob/main/x.git",
          "ssh://git@example.org/jo/reviews.git", "ssh://git@example.org:2222/jo/reviews.GIT", "git@example.org:jo/reviews.git",
          "jo.b-c@example.org:jo/reviews.git", "deploy@reviews:jo/reviews.git", "git@c:jo/reviews.git", "git@1:reviews.git",
-         "git@_:reviews.git", "ssh://git@[::1]/jo/reviews.git", "ssh://[2001:db8::1]:2222/jo/reviews.git", "ssh://example.org/.git",
-         "ssh://deploy@reviews/~jo/a@b/x[1].git", "git@example.org:a@b/x.git", "ssh://example.org/my%20reviews.git", "git@example.org:.git"]
+         "git@_:reviews.git", "ssh://git@[::1]/jo/reviews.git", "ssh://[2001:db8::1]:2222/jo/reviews.git", "ssh://example.org/r.git",
+         "ssh://deploy@reviews/~jo/a@b/x[1].git", "git@example.org:a@b/x.git", "ssh://example.org/my%20reviews.git", "git@example.org:r.git",
+         "https://example.org/jo/..git", "https://example.org/.git/reviews.git", "git@example.org:.git/r.git", "ssh://example.org/jo/.git.git"]
 NO_ROOT = {
+    "no-name-before-the-ending": ("https://example.org/.git", ["A_ROOT"]),
+    "no-name-before-it-in-a-folder": ("https://example.org/jo/.git", ["A_ROOT"]),
+    "no-name-before-it-in-capitals": ("https://example.org/jo/.GIT", ["A_ROOT"]),
+    "no-name-before-it-after-a-git-part": ("https://example.org/jo/reviews.git/.git", ["A_ROOT"]),
+    "an-ssh-url-with-no-name-before-it": ("ssh://example.org/.git", ["A_ROOT"]),
+    "an-ssh-url-with-no-name-before-it-in-a-folder": ("ssh://git@example.org:2222/x/.git", ["A_ROOT"]),
+    "a-short-form-with-no-name-before-it": ("git@example.org:.git", ["A_ROOT"]),
+    "a-short-form-with-no-name-before-it-in-a-folder": ("git@example.org:jo/.git", ["A_ROOT"]),
+    "the-ending-alone": (".git", ["A_FORM", "A_ROOT"]),
+    "no-form-and-no-name-before-it": ("example.org/jo/.git", ["A_FORM", "A_ROOT"]),
     "no-ending": ("https://example.org/jo/reviews", ["A_ROOT"]),
     "a-slash-after-it": ("https://example.org/jo/reviews.git/", ["A_ROOT"]),
     "something-after-it": ("https://example.org/jo/reviews.gitx", ["A_ROOT"]),
@@ -6194,13 +6255,19 @@ def test_the_addresses_a_trust_may_have():
     # then any host: one character too, which no git reads as a drive after "user@"), that ends in `.git`
     for url in [*ROOTS, *IPV6_SHORT]:
         assert gitsig.locate(url) == gitsig.Location(url) == gitsig.locate(f"  {url}\n"), url
-        assert gitsig.address_faults(url) == [] and url[-4:].lower() == ".git"
+        assert gitsig.address_faults(url) == [] and url[-4:].lower() == ".git" and re.split(r"[/:]", url)[-1].lower() != ".git"
     # an address names its repository and nothing else: no file of it, and no branch
     assert [f.name for f in __import__("dataclasses").fields(gitsig.Location)] == ["clone_url"]
     said = " ".join(reqdocs.item("R7.6.1").split())
-    assert ("A Trust (R2.1) is added by the URL of its git repository's root, the address git clones it by, which ends in `.git`, in any "
-            "case, with nothing after it (no `/` either). It names no file and no branch: the Trust's file is looked for in the "
-            "repository (R7.6.2), on its default branch.") in said
+    assert ("A Trust (R2.1) is added by the URL of its git repository's root, the address git clones it by, which ends in a name and "
+            "`.git`, in any case, with nothing after it (no `/` either). The name is what stands before `.git` in the last part of the "
+            "path, so an address whose last part is `.git` alone is refused (`https://host/.git`, `git@host:.git`, `ssh://host/x/.git`). "
+            "It names no file and no branch: the Trust's file is looked for in the repository (R7.6.2), on its default branch.") in said
+    # the three the requirement names, and the words they are told, which name the name
+    for url in ("https://host/.git", "git@host:.git", "ssh://host/x/.git"):
+        assert gitsig.address_faults(url) == [gitsig.A_ROOT], url
+    assert address_words()[gitsig.A_ROOT] == "must be a git repository root URL (ending in a name and .git)"
+    assert f'"{address_words()[gitsig.A_ROOT]}", for an address that doesn\'t end in `.git` and for one with no name before it' in said
     assert "or point to a specific `AppKata.md` file" not in said and "blob" not in said and "`name.git`" not in said
 
 
@@ -6214,9 +6281,11 @@ def test_an_address_that_is_no_repositorys_root_is_refused_before_git_and_told_t
     assert p.faults == said and p.error == under_the_field(said)
     out = transfer.apply(DB(str(tmp_path / "appkata.db")), Http(), {"trusts": [{"url": url, "name": "One"}]}, str(tmp_path))
     assert out == {**out, "trusts": 0, "problems": ["One: " + in_an_import(said)]}
-    # ...and with the ending it is one, where that is all it lacked
+    # ...and with a name and the ending it is one, where that is all it lacked: the ending, where its last part is a
+    # name already, and both after a "/" of its own, where its last part is none or is `.git` alone
     if said == [gitsig.A_ROOT]:
-        assert gitsig.locate(url + ".git").clone_url == url + ".git"
+        whole = url + ".git" if re.split(r"[/:]", url)[-1].lower() not in ("", ".git") else url.rstrip("/") + "/reviews.git"
+        assert gitsig.locate(whole).clone_url == whole
 
 
 def test_a_trust_reads_its_repositorys_default_branch(env):
@@ -8162,7 +8231,7 @@ def test_a_git_appkata_runs_reads_the_repository_appkata_names_whatever_the_envi
     # Windows' names have no case
     monkeypatch.setattr(platform, "OS", "windows")
     assert platform.git_env(env={"Git_Dir": "x", "git_work_tree": "y", "Path": "p", "Git_Config_Count": "0", "GIT_DIRS": "kept"}, user_waits=True) == \
-        {"Path": "p", "Git_Config_Count": "0", "GIT_DIRS": "kept"}
+        {"Path": "p", "Git_Config_Count": "0", "GIT_DIRS": "kept", "GIT_TERMINAL_PROMPT": "0", "SSH_ASKPASS_REQUIRE": "force"}
     monkeypatch.undo()
     # git's own list of the names (what it takes out for a hook's git in another repository): each is in the rule's,
     # or is configuration, which is the user's as ~/.gitconfig is (the demo's build fetches its Trusts by it)
@@ -8201,16 +8270,36 @@ def test_a_git_appkata_runs_reads_the_repository_appkata_names_whatever_the_envi
 # as one the user started and waits for, which two actions are (Add trust's Check, a review's save and push). It is
 # held four ways: the function, real runs of a Sync, an import and Add trust's Check, a review's save, and a
 # reading of every mark in src.
+#
+# The owner's decision of Dec 30 (the walk thru's item 3, B): only a window may ask. A marked run had all four names
+# as the user has them, git's question on a terminal among them, and AppKata is a window: a question on the terminal
+# it was started from is one its user doesn't see, and the run can only wait on it. So `GIT_TERMINAL_PROMPT=0` is
+# every run's (platform.GIT_ASKS_NO_TERMINAL), and a marked run keeps the user's other three: Git Credential
+# Manager's window and the password program. The terminal itself is taken away in the next test but one.
 def test_a_git_appkata_runs_asks_nothing_unless_the_user_started_it_and_waits(env, monkeypatch, tmp_path):
     import ast
     from appkata_core import platform, review, transfer
-    never = platform.GIT_NEVER_ASKS
+    never, no_terminal = platform.GIT_NEVER_ASKS, platform.GIT_ASKS_NO_TERMINAL
     assert never == {"GIT_TERMINAL_PROMPT": "0", "GIT_ASKPASS": "", "SSH_ASKPASS": "", "GCM_INTERACTIVE": "never"}
+    assert no_terminal == {"GIT_TERMINAL_PROMPT": "0"}
     users = {"PATH": "/usr/bin", "HOME": "/home/u", "GIT_ASKPASS": "/usr/bin/ksshaskpass", "SSH_ASKPASS": "/usr/bin/ksshaskpass", "GCM_INTERACTIVE": "always"}
-    # in a run nobody marked, over the user's own; where the user waits, as the user has them, and none where they have none
+    # in a run nobody marked, all four over the user's own; where the user waits, the terminal's one over the user's
+    # own (a "1" of theirs too) and the other three as the user has them, or none where they have none
     assert platform.git_env(env=users) == {**users, **never} == platform.git_env(env=users, user_waits=False)
-    assert platform.git_env(env=users, user_waits=True) == users
-    assert platform.git_env({"LC_ALL": "C"}, env={"PATH": "p"}, user_waits=True) == {"PATH": "p", "LC_ALL": "C"}
+    # ...and ssh told to use the password program whatever the session (the walk thru's item 15), unless the user
+    # has said how ssh is to ask; a run nobody waits for is told nothing of it
+    waits = {"GIT_TERMINAL_PROMPT": "0", "SSH_ASKPASS_REQUIRE": "force"}
+    assert platform.SSH_ASKS_WHATEVER_THE_SESSION == {"SSH_ASKPASS_REQUIRE": "force"}
+    assert platform.git_env(env=users, user_waits=True) == {**users, **waits}
+    assert platform.git_env(env={**users, "GIT_TERMINAL_PROMPT": "1"}, user_waits=True) == {**users, **waits}
+    assert platform.git_env({"LC_ALL": "C"}, env={"PATH": "p"}, user_waits=True) == {"PATH": "p", "LC_ALL": "C", **waits}
+    for theirs in ("never", "prefer", "force", ""):
+        assert platform.git_env(env={**users, "SSH_ASKPASS_REQUIRE": theirs}, user_waits=True)["SSH_ASKPASS_REQUIRE"] == theirs
+        assert platform.git_env(env={**users, "SSH_ASKPASS_REQUIRE": theirs})["SSH_ASKPASS_REQUIRE"] == theirs
+    assert "SSH_ASKPASS_REQUIRE" not in platform.git_env(env=users) and "SSH_ASKPASS_REQUIRE" not in never
+    with monkeypatch.context() as on_windows:                            # (a name is the same in any case there)
+        on_windows.setattr(platform, "OS", "windows")
+        assert platform.git_env(env={"Ssh_Askpass_Require": "never"}, user_waits=True) == {"Ssh_Askpass_Require": "never", "GIT_TERMINAL_PROMPT": "0"}
     assert platform.git_env({"GIT_TERMINAL_PROMPT": "1"}, env=users)["GIT_TERMINAL_PROMPT"] == "1"          # (a run's own setting is the run's)
 
     def asks(given):
@@ -8234,7 +8323,7 @@ def test_a_git_appkata_runs_asks_nothing_unless_the_user_started_it_and_waits(en
     assert not p.error, p.error
     may_ask = [(cmd, given) for cmd, given in ran if asks(given) != never]
     assert len(ran) > 3 and [cmd[1] for cmd, _ in may_ask] == ["clone"], [cmd[:4] for cmd, _ in may_ask]
-    assert asks(may_ask[0][1]) == {"GIT_TERMINAL_PROMPT": None, "GIT_ASKPASS": None, "SSH_ASKPASS": None, "GCM_INTERACTIVE": "always"}
+    assert asks(may_ask[0][1]) == {"GIT_TERMINAL_PROMPT": "0", "GIT_ASKPASS": None, "SSH_ASKPASS": None, "GCM_INTERACTIVE": "always"}
     # a Sync: each fetch of the Trust (its clone is the Check's, kept), and every reading of it
     del ran[:]
     tid = sync.add_trust(db, p, root)
@@ -8280,7 +8369,7 @@ def test_a_git_appkata_runs_asks_nothing_unless_the_user_started_it_and_waits(en
     monkeypatch.setattr(subprocess, "run", lambda cmd, **kw: (given.append(kw["env"]), real(cmd, **kw))[1])
     gitsig.git(None, "--version")
     gitsig.git(None, "--version", user_waits=True)
-    assert asks(given[0]) == never and asks(given[1]) == {"GIT_TERMINAL_PROMPT": None, "GIT_ASKPASS": None, "SSH_ASKPASS": None, "GCM_INTERACTIVE": "always"}
+    assert asks(given[0]) == never and asks(given[1]) == {"GIT_TERMINAL_PROMPT": "0", "GIT_ASKPASS": None, "SSH_ASKPASS": None, "GCM_INTERACTIVE": "always"}
     monkeypatch.setattr(subprocess, "run", real)
     # every mark in src, read as it is written: a run is marked where it is called, by these and no other, and nothing
     # else sets what asks
@@ -8298,14 +8387,18 @@ def test_a_git_appkata_runs_asks_nothing_unless_the_user_started_it_and_waits(en
             sets += [f"{name}:{n}" for n, line in enumerate(text.splitlines(), 1) if re.search(r"GIT_TERMINAL_PROMPT|GIT_ASKPASS|SSH_ASKPASS|GCM_INTERACTIVE", line)
                      and not line.lstrip().startswith("#") and "`" not in line]
     assert marks == {"sync.py:_check_trust": ["True"], "review.py:save": ["True", "True"], "review.py:amend_signed": ["True"]}, marks
-    assert len(sets) == 1 and sets[0].startswith("platform.py:"), sets
+    assert len(sets) == 3 and all(line.startswith("platform.py:") for line in sets), sets          # (the one name of every run, the four, and what ssh is told)
     said = " ".join(reqdocs.item("R1.3").split())
-    assert ("A git AppKata runs for work it starts itself (a Sync, a background check) asks its user nothing: git's question on a terminal, "
-            "the password programs git and ssh start, and the sign-in window of Git Credential Manager, the credential helper Git for "
-            "Windows turns on, are all off (`GIT_TERMINAL_PROMPT=0`, empty `GIT_ASKPASS` and `SSH_ASKPASS`, `GCM_INTERACTIVE=never`), and a "
+    assert ("No git AppKata runs asks anything on a terminal, where the user of a window sees no question: git's question there is off in "
+            "every run (`GIT_TERMINAL_PROMPT=0`)") in said
+    assert ("A git AppKata runs for work it starts itself (a Sync, a background check) asks its user nothing at all: the password programs "
+            "git and ssh start, and the sign-in window of Git Credential Manager, the credential helper Git for Windows turns on, are off "
+            "too (empty `GIT_ASKPASS` and `SSH_ASKPASS`, `GCM_INTERACTIVE=never`), so ssh's question is asked of nobody and fails, and a "
             "credential that is stored still works.") in said
-    assert ("Only in an action the user starts and waits for (Add trust's **Check**, R7.6.2; a review's save and its push, R8.5) are they as "
-            "the user has them, with the terminal AppKata was started from, so a sign-in window may open there.") in said
+    assert ("Only in an action the user starts and waits for (Add trust's **Check**, R7.6.2; a review's save and its push, R8.5) are those "
+            "three as the user has them, so only a window may ask there: Git Credential Manager's sign-in window, or the password program "
+            "the user has set, which ssh turns to where it has no terminal.") in said       # (and in which sessions: the test of P4-2, below)
+    assert "Where there is no program to start, ssh's question fails. An ssh agent that holds the key works in every run, as a stored credential does." in said
 
 
 # #1057's review, P1-2 and P1-3 (regressions of #1046's fix). Add trust's Check may ask for a sign-in, and only its
@@ -8404,63 +8497,180 @@ def test_add_trusts_check_takes_all_it_reads_in_the_one_git_that_may_ask(filteri
 # nobody waits for is started with no terminal (a session of its own), where ssh finds none and its question fails,
 # and that is held by a real run under a real terminal, by what every run is started with, and by a reading of
 # every start of git in src.
+#
+# The owner's decisions of Dec 30 (the walk thru's items 3 and 14, both B): only a window may ask, so every git is
+# started so, the ones the user waits for too. Those kept the terminal "as R1.3 leaves it": git's own question for
+# a user name, and ssh's for a passphrase or a new host, were printed on the terminal an AppKata was started from,
+# while its user looked at Add trust's busy **Check** for ten minutes. Now no git has a terminal and git's question
+# there is off in each, and where the user waits what may ask is a window: the password program the user has set,
+# which git and ssh turn to, and Git Credential Manager's. Held by real runs of both kinds under a real terminal,
+# with and without a password program of the user's: what ssh finds, what git's own question is answered by, and
+# that the terminal shows nothing.
+#
+# #1057's review, P4-5: a session of its own takes `/dev/tty` away, not the input a git inherits, which is the
+# terminal too where AppKata was started from a shell. git hands it to the program that signs a commit with an ssh
+# key, and ssh-keygen read the key's passphrase from it, its prompt in the output AppKata keeps: a review's signed
+# commit asked nowhere, never started the user's password program, and waited its ten minutes. How it slipped
+# past: the runs below read what ssh could open, and a fetch's ssh has git's own pipe for its input; no run signed.
+# The class is the one above, a terminal a git still reaches, by the one thing a new session leaves it. So every
+# git reads what AppKata gives it or nothing, held by a signing run's program writing down what its input is.
+#
+# #1057's review, P4-1: and gpg is told of the terminal by name. A shell's startup sets `GPG_TTY` (GnuPG's manual
+# says to), a git that signs with an OpenPGP key starts gpg, gpg names that terminal to the user's agent, and the
+# agent's passphrase program opens it by its name, session or no session: a terminal pinentry asked there for the
+# passphrase of a review's signed commit. How it slipped past: the same as above, no run signed, and the name is
+# gpg's, on no list of git's. Held by a commit signed with a real gpg under the terminal, whose agent's passphrase
+# program is a stand-in that writes down what the agent tells it: it is asked, and named no terminal.
 NO_TERMINAL_IS_POSIX = pytest.mark.skipif(os.name == "nt", reason="a terminal a program opens by itself is POSIX's (/dev/tty); on Windows no program "
                                                                   "AppKata starts has a console (platform.start_programs_as_the_users)")
-# a Python with a terminal of its own, as an AppKata started from a shell has the shell's: it runs one git as gitsig
-# runs it, whose ssh is a stand-in that writes down whether it could open the terminal. (Started apart from pytest:
-# a process with threads doesn't fork a terminal's child.)
+# a Python with a terminal of its own, as an AppKata started from a shell has the shell's: it runs three gits as
+# gitsig runs them. One reaches an ssh address, and its ssh is a stand-in that writes down whether it could open the
+# terminal; another is git's own question for an https address's user name and password (`git credential fill`,
+# with no helper to answer it), and what it was answered is written down; the third signs a commit with an ssh key,
+# and its signing program is a stand-in that writes down what its input is. Whatever shows on the terminal is kept,
+# and a question there is answered, so that a git that asks one ends and its answer is seen. (Started apart from
+# pytest: a process with threads doesn't fork a terminal's child.)
 UNDER_A_TERMINAL = """
 import os, pty, sys
-src, mark, stand_in, seen = sys.argv[1:5]
+src, mark, stand_in, seen, said, shown, repo, signer, reads, gnupg, key = sys.argv[1:12]
 pid, terminal = pty.fork()
 if pid == 0:
     try:
+        os.environ["GPG_TTY"] = os.ttyname(0)        # as a shell's startup sets it, for gpg
         sys.path.insert(0, src)
         from appkata_core import gitsig
-        gitsig.git(None, "ls-remote", "--", "ssh://git@example.org/jo/reviews.git", check=False, user_waits=mark == "the user waits",
+        waits = mark == "the user waits"
+        gitsig.git(None, "ls-remote", "--", "ssh://git@example.org/jo/reviews.git", check=False, user_waits=waits,
                    env={"GIT_SSH_COMMAND": '"%s"' % stand_in, "GIT_SSH_VARIANT": "ssh", "SEEN": seen})
+        answer = gitsig.git(None, "credential", "fill", input=b"protocol=https\\nhost=example.org\\n\\n", check=False, user_waits=waits,
+                            env={"GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull})
+        with open(said, "w", encoding="utf-8") as f:
+            f.write(answer)
+        gitsig.git(repo, "-c", "gpg.format=ssh", "-c", "gpg.ssh.program=" + signer, "-c", "user.signingkey=" + signer, "commit", "--allow-empty",
+                   "-S", "-m", "signed", check=False, user_waits=waits, env={"READS": reads, **{"GIT_%s_%s" % (who, what): value
+                   for who in ("AUTHOR", "COMMITTER") for what, value in (("NAME", "Jo"), ("EMAIL", "jo@desk.coop"))}})
+        if key:
+            gitsig.git(repo, "-c", "user.signingkey=" + key, "commit", "--allow-empty", "-S", "-m", "signed with gpg", user_waits=waits,
+                       env={"GNUPGHOME": gnupg, **{"GIT_%s_%s" % (who, what): value
+                       for who in ("AUTHOR", "COMMITTER") for what, value in (("NAME", "Jo"), ("EMAIL", "jo@desk.coop"))}})
     finally:
         os._exit(0)
+on_it = b""
 while True:
     try:
-        if not os.read(terminal, 4096):
-            break
+        more = os.read(terminal, 4096)
     except OSError:
         break
+    if not more:
+        break
+    on_it += more
+    if b": " in more:
+        os.write(terminal, b"typed\\n")
 os.waitpid(pid, 0)
+with open(shown, "wb") as f:
+    f.write(on_it)
 """
 
 
 @NO_TERMINAL_IS_POSIX
-def test_a_git_nobody_waits_for_has_no_terminal_for_ssh_to_ask_on(tmp_path, monkeypatch):
+def test_no_git_has_a_terminal_to_ask_on_and_where_the_user_waits_only_a_window_may_ask(tmp_path, monkeypatch, gnupg):
     import ast
     import sys
     from appkata_core import forges, platform
     stand_in = tmp_path / "ssh.sh"
-    stand_in.write_text('#!/bin/sh\nif (exec 3<>/dev/tty) 2>/dev/null; then echo "a terminal" > "$SEEN"; else echo "no terminal" > "$SEEN"; fi\nexit 1\n')
+    stand_in.write_text('#!/bin/sh\nif (exec 3<>/dev/tty) 2>/dev/null; then found="a terminal"; else found="no terminal"; fi\n'
+                        'echo "$found, GIT_TERMINAL_PROMPT=${GIT_TERMINAL_PROMPT-unset}, SSH_ASKPASS=${SSH_ASKPASS-unset}" > "$SEEN"\nexit 1\n')
     stand_in.chmod(0o755)
+    # the user's password program, a stand-in for its window: it writes down each thing it is asked, and answers
+    window = tmp_path / "askpass.sh"
+    window.write_text('#!/bin/sh\nprintf \'%s\\n\' "$1" >> "$ASKED"\necho answered\n')
+    window.chmod(0o755)
+    # the program that signs with an ssh key (ssh-keygen's place): it writes down what it would read a passphrase from
+    signer = tmp_path / "signs.sh"
+    signer.write_text('#!/bin/sh\nif [ -t 0 ]; then found="a terminal"; else found="no terminal"; fi\n'
+                      'echo "$found: $(readlink /proc/$$/fd/0)" > "$READS"\nexit 1\n')
+    signer.chmod(0o755)
+    signed = str(tmp_path / "signed")
+    subprocess.run(["git", "init", "-q", "-b", "main", signed], check=True)
+    # an OpenPGP key with a passphrase, in a home whose agent asks for it through a stand-in for the user's
+    # passphrase program: it writes down what the agent tells it, the terminal's name among it, and answers
+    key, told = "", tmp_path / "pinentry.log"                 # (the home is the test's `gnupg`, whose agent is stopped when it ends)
+    if shutil.which("gpg") and shutil.which("gpg-connect-agent"):
+        pinentry = tmp_path / "pinentry.sh"
+        pinentry.write_text('#!/bin/sh\necho "OK ready"\nwhile IFS= read -r line; do\n  printf \'%s\\n\' "$line" >> "' + str(told) + '"\n'
+                            '  case $line in\n    GETPIN*) echo "D the passphrase"; echo OK ;;\n    "GETINFO pid") echo "D $$"; echo OK ;;\n'
+                            '    BYE*) echo OK; exit 0 ;;\n    *) echo OK ;;\n  esac\ndone\n')
+        pinentry.chmod(0o755)
+        os.makedirs(gnupg, mode=0o700)
+        with open(os.path.join(gnupg, "gpg-agent.conf"), "w", encoding="utf-8") as f:
+            f.write(f"pinentry-program {pinentry}\n")
+        gpgs = {**{name: value for name, value in os.environ.items() if name != "GPG_TTY"}, "GNUPGHOME": gnupg}
+        subprocess.run(["gpg", "--batch", "--quiet", "--pinentry-mode", "loopback", "--passphrase", "the passphrase", "--quick-gen-key",
+                        "Jo <jo@desk.coop>", "ed25519", "sign", "never"], env=gpgs, check=True, capture_output=True)
+        key = next(line.split(":")[9] for line in subprocess.run(["gpg", "--batch", "--with-colons", "--list-keys"], env=gpgs, capture_output=True,
+                                                                 text=True, check=True).stdout.splitlines() if line.startswith("fpr:"))
     src = os.path.dirname(os.path.dirname(inspect.getsourcefile(gitsig)))
 
-    def ssh_finds(mark):
-        seen = tmp_path / f"seen {mark}"
-        ran = subprocess.run([sys.executable, "-B", "-c", UNDER_A_TERMINAL, src, mark, str(stand_in), str(seen)], capture_output=True, text=True, timeout=120)
-        assert ran.returncode == 0 and seen.exists(), ran.stderr
-        return seen.read_text(encoding="utf-8").strip()
-    # where the user waits, ssh has AppKata's terminal to ask on, as R1.3 leaves it; in every other run it has none
-    assert ssh_finds("the user waits") == "a terminal"
-    assert ssh_finds("nobody waits") == "no terminal"                   # it was "a terminal": ssh asked there, and git waited
-    # the rule, as each start is given it: a session of its own unless the user waits, and nothing on Windows, where
-    # the program has no console to begin with
-    assert platform.git_session() == {"start_new_session": True} == platform.git_session(user_waits=False)
-    assert platform.git_session(user_waits=True) == {}
+    def run_of(mark, password_program):
+        """The gits of UNDER_A_TERMINAL, marked so, for a user who has that password program or none: what ssh
+        found, what git's own question was answered, what the password program was asked, what the terminal showed,
+        what the signing program had to read, and what gpg's agent told its passphrase program."""
+        at = tmp_path / f"{mark}, {'a' if password_program else 'no'} password program"
+        at.mkdir()
+        if key:                                  # the agent forgets the passphrase, so each run's commit asks for it
+            subprocess.run(["gpg-connect-agent", "reloadagent", "/bye"], env=gpgs, check=True, capture_output=True)
+            told.write_text("")
+        users = {name: value for name, value in os.environ.items() if name not in platform.GIT_NEVER_ASKS}
+        users.update({"ASKED": str(at / "asked")}, **({"SSH_ASKPASS": str(window)} if password_program else {}))
+        ran = subprocess.run([sys.executable, "-B", "-c", UNDER_A_TERMINAL, src, mark, str(stand_in), *(str(at / name) for name in ("seen", "said", "shown")),
+                              signed, str(signer), str(at / "reads"), gnupg, key], capture_output=True, text=True, timeout=120, env=users)
+        assert ran.returncode == 0 and all((at / name).exists() for name in ("seen", "said", "shown", "reads")), (ran.stderr, os.listdir(at))
+        asked = (at / "asked").read_text(encoding="utf-8").splitlines() if (at / "asked").exists() else []
+        if key:                                  # the commit is signed: its passphrase was asked for, and of a program named no terminal
+            agents = told.read_text(encoding="utf-8").splitlines()
+            assert "GETPIN" in agents and gitsig.git(signed, "log", "-1", "--format=%s %G?", env={"GNUPGHOME": gnupg}).strip() == "signed with gpg G", agents
+            assert [line for line in agents if "tty" in line and not line.startswith(("OPTION ttytype=", "GETINFO ttyinfo"))] == [], agents
+        return ((at / "seen").read_text(encoding="utf-8").strip(), (at / "said").read_text(encoding="utf-8").split(), [q.split()[0] for q in asked],
+                (at / "shown").read_bytes(), (at / "reads").read_text(encoding="utf-8").strip())
+    # Where the user waits and has a password program, it is what is asked: by ssh, which is handed it and finds no
+    # terminal, and by git, whose two questions it answers. (ssh was "a terminal" there: it asked on it.) And the
+    # program that signs has nothing to read a passphrase from. (It had the terminal: "a terminal: /dev/pts/<n>".)
+    nothing = "no terminal: /dev/null"
+    assert run_of("the user waits", True) == (f"no terminal, GIT_TERMINAL_PROMPT=0, SSH_ASKPASS={window}",
+                                              ["protocol=https", "host=example.org", "username=answered", "password=answered"], ["Username", "Password"], b"",
+                                              nothing)
+    # ...and with none, nothing is: git's question isn't put on the terminal, where it was answered by what was typed
+    # there ("username=typed"), and ssh has neither a terminal nor a program
+    assert run_of("the user waits", False) == ("no terminal, GIT_TERMINAL_PROMPT=0, SSH_ASKPASS=unset", [], [], b"", nothing)
+    # In every other run nothing asks, whatever the user has: the program is none, and so is the terminal
+    for password_program in (True, False):
+        assert run_of("nobody waits", password_program) == ("no terminal, GIT_TERMINAL_PROMPT=0, SSH_ASKPASS=", [], [], b"", nothing)
+    # no git is given the name that tells gpg of a terminal, whoever waits, whatever else the user's environment
+    # holds; on Windows a name is the same in any case
+    for waits in (False, True):
+        given = platform.git_env(env={"GPG_TTY": "/dev/pts/3", "TERM": "xterm", "DISPLAY": ":0", "GNUPGHOME": "/home/jo/keys"}, user_waits=waits)
+        assert "GPG_TTY" not in given and (given["TERM"], given["DISPLAY"], given["GNUPGHOME"]) == ("xterm", ":0", "/home/jo/keys")
+    assert platform.GPGS_TERMINAL == {"GPG_TTY"} and platform.git_env(env={"Gpg_Tty": "x"}) == {**platform.GIT_NEVER_ASKS, "Gpg_Tty": "x"}
     monkeypatch.setattr(platform, "OS", "windows")
-    assert platform.git_session() == {} == platform.git_session(user_waits=True)
+    assert platform.git_env(env={"Gpg_Tty": "x", "Path": "p"}) == {**platform.GIT_NEVER_ASKS, "Path": "p"}
     monkeypatch.undo()
-    # every run: the one git that is marked keeps the terminal, each other has none, whichever function starts it
+    # the rule, as each start is given it: a session of its own whoever waits, with what AppKata gives it to read or
+    # nothing (the one thing a start may say, and no mark of who waits); on Windows only that, where the program has
+    # no console to begin with
+    nothing_to_read = {"stdin": subprocess.DEVNULL}
+    assert platform.git_session() == {"start_new_session": True, **nothing_to_read} == platform.git_session(None)
+    assert platform.git_session(b"") == {"start_new_session": True, "input": b""} and platform.git_session(b"read") == {"start_new_session": True, "input": b"read"}
+    assert list(inspect.signature(platform.git_session).parameters) == ["input"]
+    monkeypatch.setattr(platform, "OS", "windows")
+    assert platform.git_session() == nothing_to_read and platform.git_session(b"read") == {"input": b"read"}
+    monkeypatch.undo()
+    # every run: each git has a session of its own, the one that is marked too, which alone may ask (a window),
+    # whichever function starts it, and reads what it is given or nothing, never what AppKata itself would
     started, real = [], subprocess.run
 
     def run(cmd, *args, **kw):
         if cmd[0] == "git":
+            assert (kw.get("stdin") == subprocess.DEVNULL) != ("input" in kw) and kw.get("input", b"") is not None, (cmd, kw)
             started.append((cmd, kw.get("start_new_session", False), {name: kw["env"].get(name) for name in platform.GIT_NEVER_ASKS} == platform.GIT_NEVER_ASKS))
         return real(cmd, *args, **kw)
     repo = str(tmp_path / "repo")
@@ -8470,14 +8680,17 @@ def test_a_git_nobody_waits_for_has_no_terminal_for_ssh_to_ask_on(tmp_path, monk
     monkeypatch.setattr(subprocess, "run", run)
     gitsig.git(repo, "status", "--short")
     gitsig.git(repo, "status", "--short", user_waits=True)
+    import hashlib
+    assert gitsig.git(repo, "hash-object", "--stdin", input=b"read\n").strip() == hashlib.sha1(b"blob 5\0read\n").hexdigest()       # what it is given, it reads
     assert gitsig.is_ancestor(repo, first, first) and gitsig.check_commit(repo, first).status == "good" and gitsig.signatures(repo, [first])
     assert forges._git_out(["-C", repo, "rev-parse", "HEAD"]).strip() == first
     how = [(alone, asks_nothing) for _, alone, asks_nothing in started]
-    assert len(how) >= 6 and how[1] == (False, False) and set(how[:1] + how[2:]) == {(True, True)}, started
-    assert {cmd[3] for cmd, _, _ in started} == {"status", "merge-base", "cat-file", "log", "rev-parse"}
+    assert len(how) >= 6 and how[1] == (True, False) and set(how[:1] + how[2:]) == {(True, True)}, started
+    assert {cmd[3] for cmd, _, _ in started} == {"status", "hash-object", "merge-base", "cat-file", "log", "rev-parse"}
     monkeypatch.setattr(subprocess, "run", real)
     # and every start of git in src: a list that begins "git" is in a function that calls git_session once for each,
-    # as it calls git_env (the test of #1042's P1-255, above), and a mark is handed to both or to neither
+    # as it calls git_env (the test of #1042's P1-255, above), and no start is given the session by a mark: all a
+    # start says is what its git reads, and so no start gives a git its input any other way
     starts = {}
     for folder, _, files in os.walk(written.path("src")):
         for name in (n for n in files if n.endswith(".py")):
@@ -8493,11 +8706,72 @@ def test_a_git_nobody_waits_for_has_no_terminal_for_ssh_to_ask_on(tmp_path, monk
             "forges.py:_git_out"} == set(starts), sorted(starts)
     for where, (lists, calls) in starts.items():
         assert len(calls["git_session"]) == lists == len(calls["git_env"]), (where, calls)
-        assert ["user_waits=user_waits" in call for call in calls["git_session"]] == ["user_waits=user_waits" in call for call in calls["git_env"]], (where, calls)
+        if where == "gitsig.py:git":
+            assert calls["git_session"] == ["git_session(input)"], calls
+        elif where == "gitsig.py:signatures":                    # the commits it asks about
+            assert len(calls["git_session"]) == 1 and calls["git_session"][0].startswith("git_session(''.join(") and "=" not in calls["git_session"][0], calls
+        else:
+            assert calls["git_session"] == ["git_session()"] * lists, (where, calls)
+    for folder, _, files in os.walk(written.path("src")):
+        for name in (n for n in files if n.endswith(".py")):
+            with open(os.path.join(folder, name), encoding="utf-8") as f:
+                for call in (n for n in ast.walk(ast.parse(f.read())) if isinstance(n, ast.Call)):
+                    if any(isinstance(arg, ast.keyword) and arg.arg is None and ast.unparse(arg.value).startswith("git_session(") for arg in call.keywords):
+                        assert not [arg.arg for arg in call.keywords if arg.arg in ("input", "stdin")], (name, ast.unparse(call))
     said = " ".join(reqdocs.item("R1.3").split())
-    assert ("Such a git is also started with no terminal (a session of its own; on Windows no program AppKata starts has a console), so what "
-            "ssh asks there by itself (a key's passphrase, a password, whether to trust a host it hasn't seen) is asked of nobody and "
-            "fails.") in said
+    assert ("every git is started with no terminal (a session of its own; on Windows no program AppKata starts has a console), so what ssh "
+            "asks there by itself (a key's passphrase, a password, whether to trust a host it hasn't seen) finds none.") in said
+    assert ("And a git reads only what AppKata gives it, never AppKata's own input, which is that terminal where AppKata was started from "
+            "a shell: the program that signs a commit with an ssh key would read the key's passphrase there.") in said
+    assert ("Nor is gpg named a terminal (a git is given no `GPG_TTY`): the passphrase of a key that signs a commit is asked by the passphrase "
+            "program of the user's gpg-agent, a window on a desktop, and a program that asks on a terminal (pinentry-curses, pinentry-tty) has "
+            "none to ask on, so the signing fails with gpg's own reason.") in said
+
+
+# #1057's review, P4-2: R1.3 said ssh turns to the user's password program where it has no terminal, with no
+# condition, and OpenSSH starts that program only where the session has a display it reads, or the user's
+# `SSH_ASKPASS_REQUIRE` says to. How it slipped past: the test above stands in for ssh, which can't hold OpenSSH's
+# own rule. The class is a requirement that says what another program does, from memory: so this asks the real
+# one, started as every git's ssh is (platform.git_session), for a key's passphrase no agent holds.
+#
+# The owner's decision of Dec 30 (the walk thru's item 15): R1.3 then stated OpenSSH's condition, which left a
+# Wayland session without `DISPLAY` no question on Ubuntu 24.04's OpenSSH 9.6, where a window could have asked. A
+# run the user waits for now tells ssh to use the program whatever the session (`SSH_ASKPASS_REQUIRE=force`), and
+# the same real ssh-keygen holds it: asked in every session as AppKata's run has it, and by OpenSSH's own rule
+# again once that one name is taken back out, which is the fault put back.
+@NO_TERMINAL_IS_POSIX
+def test_a_run_the_user_waits_for_has_ssh_turn_to_the_password_program_whatever_the_session(tmp_path):
+    from appkata_core import platform
+    assert shutil.which("ssh-keygen"), "OpenSSH's ssh-keygen, which git signs and checks ssh signatures with"
+    key, window, at = tmp_path / "key", tmp_path / "askpass.sh", tmp_path / "asked"
+    subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "the passphrase", "-f", str(key)], check=True, capture_output=True)
+    window.write_text('#!/bin/sh\nprintf \'%s\\n\' "$1" >> "$ASKED"\necho "the passphrase"\n')
+    window.chmod(0o755)
+    users = {name: value for name, value in os.environ.items() if name not in ("DISPLAY", "WAYLAND_DISPLAY", "SSH_ASKPASS_REQUIRE", "SSH_AUTH_SOCK")}
+
+    def asked(left_to_itself=False, **session):
+        """Whether ssh-keygen, which asks for a passphrase as ssh does, read the key, and whether it asked the program:
+        in a run the user waits for, as AppKata gives it its environment, or with ssh left to its own rule."""
+        at.unlink(missing_ok=True)
+        given = platform.git_env({"SSH_ASKPASS": str(window), "ASKED": str(at)}, env={**users, **session}, user_waits=True)
+        if left_to_itself:
+            assert given.pop("SSH_ASKPASS_REQUIRE") == "force"
+        ran = subprocess.run(["ssh-keygen", "-y", "-f", str(key)], capture_output=True, text=True, timeout=60, env=given, **platform.git_session())
+        return ran.returncode == 0, at.exists()
+    # as AppKata runs it: the program is asked whatever the session, a Wayland one without DISPLAY and one with no display too
+    assert asked() == asked(DISPLAY=":0") == asked(WAYLAND_DISPLAY="wayland-0") == (True, True)
+    # the user's own word stays: against the program, or for it only where there is a display
+    assert asked(DISPLAY=":0", SSH_ASKPASS_REQUIRE="never") == (False, False) and asked(SSH_ASKPASS_REQUIRE="prefer") == (False, False)
+    assert asked(SSH_ASKPASS_REQUIRE="force") == asked(DISPLAY=":0", SSH_ASKPASS_REQUIRE="prefer") == (True, True)
+    # OpenSSH's own rule, which R1.3 states and the run no longer leaves ssh to: no display, no program, and the question fails
+    assert asked(left_to_itself=True) == (False, False) and asked(left_to_itself=True, DISPLAY=":0") == (True, True)
+    assert asked(left_to_itself=True, WAYLAND_DISPLAY="wayland-0") in ((True, True), (False, False))     # by the OpenSSH: 9.9 takes it, 9.6 doesn't
+    said = " ".join(reqdocs.item("R1.3").split())
+    assert ("the password program the user has set, which ssh turns to where it has no terminal. There AppKata tells ssh to use that program "
+            "whatever the session (`SSH_ASKPASS_REQUIRE=force`): left to itself OpenSSH starts it only where the session has a display it "
+            "reads (`DISPLAY` is set; OpenSSH 9.9 takes `WAYLAND_DISPLAY` alone too, and 9.6, Ubuntu 24.04's, doesn't), so a Wayland session "
+            "without `DISPLAY` had no question. A user who has set `SSH_ASKPASS_REQUIRE` has said how ssh is to ask, and that stays as they "
+            "have it. Where there is no program to start, ssh's question fails.") in said
 
 
 # #1057's review, P1-5 (latent; found by both discovery runs). An address is read with the white space at its ends
@@ -8568,7 +8842,7 @@ def test_a_git_the_user_waits_for_has_time_for_a_sign_in_and_says_how_long_it_wa
     def run(cmd, *args, **kw):
         if watched[0] and cmd[0] == "git":
             what = next((a for a in cmd if a in ("clone", "fetch", "commit", "push")), cmd[-1])
-            (itself if cmd[1:] == ["--exec-path"] else given).append((what, kw["timeout"], "GIT_TERMINAL_PROMPT" not in kw["env"]))
+            (itself if cmd[1:] == ["--exec-path"] else given).append((what, kw["timeout"], "GCM_INTERACTIVE" not in kw["env"]))
         return real(cmd, *args, **kw)
     for name in platform.GIT_NEVER_ASKS:                 # (the user's own are none, so a run that may ask is one without them)
         monkeypatch.delenv(name, raising=False)

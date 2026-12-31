@@ -192,6 +192,103 @@ def test_the_texts_are_of_the_versions_the_builds_pin():
     assert head.startswith(f"RE2 {day[:4]}-{day[4:6]}-{day[6:]}, ") and f"google-re2 {p['GOOGLE_RE2']} " in head, head
 
 
+# The owner's decision of Dec 30 (the walk thru's item 44, B). src/appkata_core/messages.py is a copy of a file of
+# another repository, EpiphanySoft/agents, and nothing of AppKata's said so where its other sources are named: the
+# copy was in AppKata's public source with no word of whose it is or on what terms, and agents had no license
+# file. agents has one since agents#52 (MIT), and AppKata names the copy here with it. The license named is held
+# to the LICENSE of the agents this checkout pins, so an entry can't name what the pin doesn't give.
+def test_the_copied_formatter_is_named_with_where_it_is_from_and_the_license_the_pinned_agents_gives():
+    with open(os.path.join(tpn.LICENSES, "SOURCES"), encoding="utf-8") as f:
+        text = f.read()
+    assert text.endswith(tpn.COPIED) and text.count("MESSAGES_PY=") == 1         # (refresh writes the same lines again)
+    assert tpn.sources()["MESSAGES_PY"] == "EpiphanySoft/agents messages/messages.py, at the agents/ pin, MIT"
+    said = " ".join(line.lstrip("# ") for line in tpn.COPIED.splitlines())
+    assert "src/appkata_core/messages.py is messages/messages.py of https://github.com/EpiphanySoft/agents" in said
+    assert "under the MIT license in that repository's LICENSE file (copyright EpiphanySoft)" in said
+    # the file it names is there, on both sides (tests/test_messages.py holds the two to each other)
+    agents = os.path.join(ROOT, "agents")
+    assert os.path.isfile(os.path.join(ROOT, "src", "appkata_core", "messages.py")) and os.path.isfile(os.path.join(agents, "messages", "messages.py"))
+    # ...and the license is the pinned agents' own: its one license file, MIT's text, with the holder the entry names
+    assert [name for name in os.listdir(agents) if name.upper().startswith(("LICENSE", "COPYING"))] == ["LICENSE"]
+    with open(os.path.join(agents, "LICENSE"), encoding="utf-8") as f:
+        terms = f.read()
+    assert terms.startswith("MIT License\n\nCopyright (c) ") and "Copyright (c) 2026 EpiphanySoft\n" in terms
+    assert "Permission is hereby granted, free of charge, to any person obtaining a copy" in terms
+    with open(os.path.join(agents, "README.md"), encoding="utf-8") as f:
+        assert "MIT, in `LICENSE` (copyright EpiphanySoft): the terms a project cites for a file it copies from here, such as `messages/messages.py`." in f.read()
+
+
+# The same decision's other half (Dec 30). SOURCES named the copy, and the notices both builds carry had no section
+# for it: MIT asks that its copyright line and its text go with every copy, and each build is one.
+# How it was missed: check takes every library of a build to a part, and code copied into AppKata's own source is no
+# library. It comes into a build as AppKata's code, and nothing in the build shows that it is another's.
+# The class: others' code inside AppKata's own files, which only its entry in SOURCES tells of. So each entry there
+# has a part of its own that both builds give and no library is, and the part's text is held to its source's.
+COPY_TITLE = "messages.py, from EpiphanySoft/agents"
+
+
+def _sections(text):
+    return dict(re.findall(rf"^{tpn.RULE}\n([^\n]+)\n{tpn.RULE}\n\n(.*?)(?=^{tpn.RULE}\n|\Z)", text, re.M | re.S))
+
+
+def _agents_license():
+    with open(os.path.join(ROOT, "agents", "LICENSE"), "rb") as f:
+        return f.read()
+
+
+def test_the_kept_text_of_the_copied_formatters_license_is_the_pinned_agents_own_byte_for_byte():
+    # a build takes nothing from agents/, so write reads the text kept in packaging/licenses/: a pin that moves to
+    # another LICENSE (a year, a holder, other terms) fails here until the kept text is that one
+    with open(os.path.join(tpn.LICENSES, "messages.txt"), "rb") as f:
+        kept = f.read()
+    assert kept == _agents_license(), ("packaging/licenses/messages.txt is agents/LICENSE as it is at the pin: copy it "
+                                       "again (scripts/third_party_notices.py refresh does)")
+    # every entry SOURCES names as copied has its part: one both builds give, which has no library pattern
+    copied = [line.split("=", 1)[0] for line in tpn.COPIED.splitlines() if not line.startswith("#")]
+    in_own_code = [key for key, plats, _, _, patterns in tpn.PARTS if plats == {"linux", "windows"} and not patterns]
+    assert copied == ["MESSAGES_PY"] and in_own_code == ["messages"]
+    assert [part[2:4] for part in tpn.PARTS if part[0] == "messages"] == [(COPY_TITLE, "MIT")]
+
+
+def test_both_builds_notices_give_the_copied_formatter_with_mits_text_as_the_pinned_agents_has_it(made):
+    platform, tree = made
+    text = _notices(platform, tree)
+    # in the list at the top, with its license in short...
+    assert re.search(rf"^  {re.escape(COPY_TITLE)} +MIT$", text, re.M)
+    # ...and in a section of its own: whose it is and where it is from, then the pinned LICENSE whole, its
+    # copyright line and its terms as they are written there (not a word joined, wrapped or left out)
+    body = _sections(text)[COPY_TITLE]
+    terms = _agents_license().decode("utf-8")
+    assert terms.startswith("MIT License\n\nCopyright (c) 2026 EpiphanySoft\n\nPermission is hereby granted, free of charge")
+    assert body.strip().endswith("\n\n" + terms.strip())
+    said = " ".join(body[:body.index("MIT License")].split())
+    assert "messages/messages.py of https://github.com/EpiphanySoft/agents" in said and "by EpiphanySoft" in said
+    assert "AppKata's own code holds a copy of it, unchanged (src/appkata_core/messages.py in AppKata's source)" in said
+    assert "Source code: https://github.com/EpiphanySoft/agents (messages/messages.py)" in said
+    assert text.count(terms.strip()) == 1
+
+
+def test_the_check_asks_for_the_copied_formatters_section_and_takes_no_file_of_the_build_to_it(made):
+    platform, tree = made
+    # AppKata's own files, the copy among them, as the AppImage has them (the Windows build has them inside
+    # appkata.exe, PyInstaller's): none is a library, and no library of either build is the copy's
+    own = tree / "usr" / "lib" / "appkata" / "appkata_core"
+    (own / "__pycache__").mkdir(parents=True)
+    with open(os.path.join(ROOT, "src", "appkata_core", "messages.py"), "rb") as f:
+        (own / "messages.py").write_bytes(f.read())
+    (own / "__pycache__" / "messages.cpython-314.pyc").write_bytes(b"\0" * 64)
+    assert tpn.problems(platform, str(tree)) == []
+    for rel in list(tpn.binaries(str(tree))) + ["usr/lib/appkata/appkata_core/messages.py"]:
+        assert "messages" not in tpn.parts_of(rel, platform), rel
+    # a build whose notices lack the section is stopped, though every library in it has its part
+    notices = tree / tpn.PLACE[platform] / "THIRD-PARTY-NOTICES.txt"
+    text = notices.read_text(encoding="utf-8")
+    start = text.index(f"{tpn.RULE}\n{COPY_TITLE}\n{tpn.RULE}\n")
+    after = text.find(f"{tpn.RULE}\n", start + 2 * len(tpn.RULE) + len(COPY_TITLE) + 3)
+    notices.write_text(text[:start] + (text[after:] if after >= 0 else ""), encoding="utf-8")
+    assert tpn.problems(platform, str(tree)) == [f"the notices have no section \"{COPY_TITLE}\", or an empty one"]
+
+
 def test_both_builds_write_and_check_them():
     for script, platform in (("build-appimage.sh", "linux"), ("build-windows.sh", "windows")):
         text = open(os.path.join(ROOT, "scripts", script)).read()

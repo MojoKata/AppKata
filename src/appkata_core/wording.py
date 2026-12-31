@@ -57,7 +57,7 @@ TABLE = {
     "address-short-path-scheme": '{label} must have no "://" after its host',
     "address-brackets-after-host": '{label} must have no "@[" after its host',
     # ...and what holds of an address whatever its form, and is told of one whose start is no form's too
-    "address-must-end-in-git": "{label} must be a git repository root URL (ending in .git)",
+    "address-must-end-in-git": "{label} must be a git repository root URL (ending in a name and .git)",
     "address-space": "{label} must have no space",
     "address-control-character": "{label} must have no control character (as %00 to %1F or %7F too)",
     "address-query": '{label} must have no "?"',

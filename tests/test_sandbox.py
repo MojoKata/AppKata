@@ -989,7 +989,9 @@ SYSTEM_RUNS = ["a folder of /tmp", "/var/tmp", "/dev/shm", "/dev", "/proc", "/sy
 @pytest.mark.parametrize("where", SYSTEM_RUNS)
 def test_a_tool_run_in_a_system_place_is_not_given_it_and_says_why(tmp_path, monkeypatch, where):
     import tempfile
-    made = tempfile.mkdtemp(prefix="appkata-cr1-5-6-", dir="/tmp") if where == "a folder of /tmp" else None
+    import conftest
+    with conftest.outside_on_purpose():                 # (a folder of /tmp itself is the place the tool is run in)
+        made = tempfile.mkdtemp(prefix="appkata-cr1-5-6-", dir="/tmp") if where == "a folder of /tmp" else None
     run_in = os.path.realpath(made or where)
     monkeypatch.setenv("XDG_RUNTIME_DIR", str(tmp_path / "run"))              # AppKata's own, as the tool's: /run is not above it
     try:
@@ -1011,14 +1013,14 @@ def test_a_tool_run_in_a_system_place_is_not_given_it_and_says_why(tmp_path, mon
     assert "can't see" not in r.stderr, r.stderr
 
 
-def test_a_tool_run_where_a_disk_is_mounted_or_in_its_users_folders_is_still_given_the_folder(tmp_path, monkeypatch, tmp_path_factory):
+def test_a_tool_run_where_a_disk_is_mounted_or_in_its_users_folders_is_still_given_the_folder(tmp_path, monkeypatch, another_tmp_path):
     # ...and what the grant check leaves alone the tool's rule does too: the mount roots (a stick or a
     # disk under /media, /mnt or /run/media, R17.3.1), and a folder of the home, wherever the home is.
     project = tmp_path / "home" / "tmp" / "project"                           # named like a system place, and the user's own
     project.mkdir(parents=True)
     for n, run_in in enumerate([str(project)] + [d for d in ("/mnt", "/media", "/run/media") if os.path.isdir(d)]):
         run_in = os.path.realpath(run_in)
-        proxy, app, r, rt = _launched(tmp_path if n == 0 else tmp_path_factory.mktemp("again"), monkeypatch, None, template="cli-tool", cwd=run_in)
+        proxy, app, r, rt = _launched(tmp_path if n == 0 else another_tmp_path("again"), monkeypatch, None, template="cli-tool", cwd=run_in)
         assert r.returncode == 0 and _binds(app)[run_in] == ("--bind", run_in), (run_in, app, r.stderr)
         assert app[app.index("--chdir") + 1] == run_in and "runs sandboxed and" not in r.stderr, (run_in, r.stderr)
 
@@ -1350,7 +1352,7 @@ def _granted(grant, path, links):
 
 @pytest.mark.parametrize("form", BUS_FORMS)
 @pytest.mark.parametrize("grant", GRANT_FORMS)
-def test_a_folder_granted_where_the_session_bus_was_not_yet_hides_its_socket(tmp_path, tmp_path_factory, monkeypatch, grant, form):
+def test_a_folder_granted_where_the_session_bus_was_not_yet_hides_its_socket(tmp_path, another_tmp_path, monkeypatch, grant, form):
     # A grant is judged when the launcher is written, by AppKata's own session's bus; a session
     # started another way can put its bus inside that folder later. The run covers the file, however
     # the session's address names it (P2-1, above), and however the grant shows it (P5-B1).
@@ -1376,7 +1378,7 @@ def test_a_folder_granted_where_the_session_bus_was_not_yet_hides_its_socket(tmp
     if shown:
         assert at("--ro-bind", "/dev/null", shown) > at("--bind-try", folder, folder)     # after the folder's own bind
     # where this session's bus is elsewhere, nothing is covered
-    _, app, r, _ = _launched(tmp_path_factory.mktemp("again"), monkeypatch, None, gs=gs, home=home)
+    _, app, r, _ = _launched(another_tmp_path("again"), monkeypatch, None, gs=gs, home=home)
     assert at("--bind-try", folder, folder) is not None and "/dev/null" not in app and r.returncode == 0, (app, r.stderr)
 
 
@@ -1511,7 +1513,7 @@ LED = ("{app} runs sandboxed and isn't given {folder} this time: it led to {was}
        "dialog, save, and give it again, and the folder is judged anew.")
 
 
-def test_a_launcher_written_again_keeps_where_each_folder_led_and_only_a_folder_granted_again_is_judged_anew(fake_home, tmp_path, tmp_path_factory,
+def test_a_launcher_written_again_keeps_where_each_folder_led_and_only_a_folder_granted_again_is_judged_anew(fake_home, tmp_path, another_tmp_path,
                                                                                                              monkeypatch, server):   # noqa: F811
     import json as _json
     from appkata_core import install
@@ -1571,7 +1573,7 @@ def test_a_launcher_written_again_keeps_where_each_folder_led_and_only_a_folder_
     assert lp.read_text() == first and stored()["sandboxLeads"] == led
 
     # So the launch drops both, and says so, at every launch until the folder is judged anew
-    _, bw, r, _ = _launched(tmp_path_factory.mktemp("launch"), monkeypatch, None, gs=gs, cwd=home / "src" / "other", home=home, leads=stored()["sandboxLeads"])
+    _, bw, r, _ = _launched(another_tmp_path("launch"), monkeypatch, None, gs=gs, cwd=home / "src" / "other", home=home, leads=stored()["sandboxLeads"])
     assert r.returncode == 0, r.stderr
     binds = _binds(bw)
     assert binds[str(home / "Music")] == ("--ro-bind-try", str(home / "Music")) and str(home / "src" / "other") in binds, binds
