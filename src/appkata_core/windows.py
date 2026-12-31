@@ -1095,7 +1095,7 @@ try {
         if ((-not $top) -or (-not $top.Parent)) { throw 'no folder for everyone' }
         if (-not [IO.Path]::GetFullPath($starts).StartsWith($app.FullName.TrimEnd('\') + '\', [StringComparison]::OrdinalIgnoreCase)) { throw 'not the apps' }
         $sid = [Security.Principal.SecurityIdentifier]
-        # ...and the app's folder is the asking account's own: owned as what that account's AppKata makes is (asker_owner)
+        # ...and the app's folder is the asking account's own: owned as what that account's own programs make is (asker_owner)
         if ((-not '@OWNER@') -or (-not $app.Exists) -or ($app.GetAccessControl([Security.AccessControl.AccessControlSections]'Owner').GetOwner($sid).Value -ne '@OWNER@')) { throw 'not the apps' }
         if ((-not $top.Exists) -or (([int]$top.Attributes -band 0x400) -ne 0)) { throw 'no folder for everyone' }
         $sec = $top.GetAccessControl([Security.AccessControl.AccessControlSections]'Access, Owner')
