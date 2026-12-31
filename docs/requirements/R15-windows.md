@@ -192,7 +192,7 @@ R15.5. **Shortcuts and the stable name** (R4.3.1.1, R4.3.1.2).
   what the script reads of the folder: Administrators or Windows own it, it has permissions of
   its own, and Users may make folders in it (R15.4.3, item 1). So no other program's shortcut
   is replaced or deleted with administrator rights, whatever the record names as the app's
-  shortcut or its folder. Nor is another account's app's: the script also leaves a shortcut when the app's folder isn't owned as what the asking account's AppKata makes is (by that account, or by Administrators for an AppKata run with administrator rights), so an app another account installed for everyone is never taken for this account's. The program's path and the app's folder are each held to a disk
+  shortcut or its folder. Nor is another account's app's: the script also leaves a shortcut when the app's folder isn't the asking account's own, which is one that gives that account full control by an entry of its own, as AppKata sets on an app's folder when it makes it, and that the account or Administrators owns. So an app another account installed for everyone is never taken for this account's, whichever of them ran AppKata with administrator rights. The account is read from AppKata's own token; where Windows doesn't say it, AppKata asks for no administrator rights and the shortcut stays, with the app installed as it was. The program's path and the app's folder are each held to a disk
   fixed in this computer by the script too (R15.4.3, item 3): it makes no shortcut to a program
   anywhere else, and leaves one whose app's folder is anywhere else. Declining the prompt at
   install cancels the install, and what it had placed is removed. Declining a prompt at an

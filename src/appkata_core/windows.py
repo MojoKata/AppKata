@@ -1095,8 +1095,18 @@ try {
         if ((-not $top) -or (-not $top.Parent)) { throw 'no folder for everyone' }
         if (-not [IO.Path]::GetFullPath($starts).StartsWith($app.FullName.TrimEnd('\') + '\', [StringComparison]::OrdinalIgnoreCase)) { throw 'not the apps' }
         $sid = [Security.Principal.SecurityIdentifier]
-        # ...and the app's folder is the asking account's own: owned as what that account's own programs make is (asker_owner)
-        if ((-not '@OWNER@') -or (-not $app.Exists) -or ($app.GetAccessControl([Security.AccessControl.AccessControlSections]'Owner').GetOwner($sid).Value -ne '@OWNER@')) { throw 'not the apps' }
+        if (-not '@ASKER@') { throw 'not the apps' }
+        if ($app.Exists) {
+            # ...and the app's folder is the asking account's own, and no link: asked before its security is read (all_users_script)
+            if (([int]$app.Attributes -band 0x400) -ne 0) { throw 'not the apps' }
+            $mine = $app.GetAccessControl([Security.AccessControl.AccessControlSections]'Access, Owner')
+            if (@('@ASKER@', '@ADMINS@') -notcontains $mine.GetOwner($sid).Value) { throw 'not the apps' }
+            $own = $false
+            foreach ($r in $mine.GetAccessRules($true, $false, $sid)) {
+                if (($r.IdentityReference.Value -eq '@ASKER@') -and ([int]$r.AccessControlType -eq 0) -and (([int]$r.FileSystemRights -band 0x1F01FF) -eq 0x1F01FF)) { $own = $true }
+            }
+            if (-not $own) { throw 'not the apps' }
+        }
         if ((-not $top.Exists) -or (([int]$top.Attributes -band 0x400) -ne 0)) { throw 'no folder for everyone' }
         $sec = $top.GetAccessControl([Security.AccessControl.AccessControlSections]'Access, Owner')
         if (@('@ADMINS@', '@SYSTEM@', '@INSTALLER@') -notcontains $sec.GetOwner($sid).Value) { throw 'no folder for everyone' }
@@ -1124,7 +1134,7 @@ exit $code
 """
 
 
-def all_users_script(name: str, target: str = "", description: str = "", folder: str = "") -> str:
+def all_users_script(name: str, target: str = "", description: str = "", folder: str = "", asker: str | None = None) -> str:
     """The script that runs with administrator rights for the all-users Start menu: it makes the
     shortcut named `name` (with its `.lnk`) there, to the program `target`, or with no `target`
     deletes the shortcut of that name. It is told no folder to do that in. `folder` is the app's
@@ -1132,34 +1142,68 @@ def all_users_script(name: str, target: str = "", description: str = "", folder:
     when it starts a program in that folder, and the folder is in a folder for everyone's apps.
     Exits with 0 when done, and with NOT_OURS when it left a shortcut that isn't the app's.
 
-    The folder is also held to the account that asks: it is owned as what this AppKata makes is
-    (asker_owner). Both the shortcut's name and the folder come from an install's record, which
-    any program of the user's can write, and every app for everyone that any account installed
-    passed the tests above for its own folder: a record edited to name another account's app had
-    that app's shortcut deleted, in every account's Start menu, with administrator rights (CR1,
-    #810, what was left of #784). The owner is this process's own word, in the script's text, and
-    nothing the record says."""
+    The folder is also held to the account that asks (`asker`, asker_sid() unless given). Both
+    the shortcut's name and the folder come from an install's record, which any program of the
+    user's can write, and every app for everyone that any account installed passed the tests
+    above for its own folder: a record edited to name another account's app had that app's
+    shortcut deleted, in every account's Start menu, with administrator rights (CR1, #810, what
+    was left of #784). The account is read from this process's own token, in the script's text,
+    and is nothing the record says.
+
+    The folder is the asking account's when it gives that account full control by an entry of its
+    own, which AppKata sets on an app's folder as it makes it (protect) and which only that
+    folder's owner or an administrator can set, and when that account or Administrators owns it.
+    The first test was the folder's owner alone, compared with the owner Windows gives what the
+    asking process makes: the account for a normal AppKata, Administrators for one run with
+    administrator rights. So an app installed from one and uninstalled from the other had its
+    shortcut left in every account's Start menu after the prompt (PR #1085's review, P1-15), and
+    two accounts that both ran AppKata with administrator rights owned each other's apps alike
+    (P1-14). The entry names the account whichever way its AppKata was started.
+
+    The folder is asked whether it is a link before its security is read, which Windows reads
+    where a link leads: the app's own `run` junction passed the tests before that line (P1-9). A
+    folder that isn't there is not asked: a shortcut into it starts nothing, and is the app's by
+    the tests above, as it was before #810. With no account to name (asker_sid() couldn't read
+    it), the script leaves any shortcut that is at the name, and AppKata doesn't ask it to
+    (make_shortcut, remove_shortcut; P1-11)."""
     values = {"NAME": _b64(name), "TARGET": _b64(target), "DESC": _b64(description), "IN": _b64(os.path.abspath(folder) if folder else ""),
-              "OWNER": asker_owner(),
+              "ASKER": _a_sid(asker_sid() if asker is None else asker),
               "NOT_OURS": str(NOT_OURS), "ADMINS": ADMINS, "SYSTEM": SYSTEM, "INSTALLER": TRUSTED_INSTALLER, "USERS": USERS, "FIXED": _FIXED,
               "SHELL_FOLDERS": SHELL_FOLDERS, "PROFILE_LIST": PROFILE_LIST}
     return re.sub(r"@([A-Z_]+)@", lambda m: values[m.group(1)], _ALL_USERS)
 
 
-def asker_owner() -> str:
-    """The SID that owns what this AppKata makes, as Windows writes one, or "" when it can't be read:
-    the account's own, or Administrators' for an AppKata that runs with administrator rights (the
-    owner Windows gives what such a process makes). An app's folder is made by the AppKata of the
-    account that installs it, so its owner says whose app it is, which nothing in an install's
-    record does (all_users_script; CR1, #810). Only a SID's own characters are ever handed on."""
+def _a_sid(text: str) -> str:
+    """`text` when it is a SID as Windows writes one, else "": nothing but a SID's own characters goes
+    into a script's text."""
+    return text if re.fullmatch(r"S-1-[0-9]+(-[0-9]+)+", text or "") else ""
+
+
+def asker_sid() -> str:
+    """The SID of the account this AppKata runs as, as Windows writes one, or "" when it can't be
+    read: the same with or without administrator rights. An app's folder is made by the AppKata
+    of the account that installs it, which gives that account full control of it by name
+    (protect), so the folder says whose app it is, which nothing in an install's record does
+    (all_users_script; CR1, #810).
+
+    Read from this process's own token and from nothing else (token_user). It was the answer of
+    a `powershell.exe` started by its bare name with the user's environment: another process's
+    word, which that environment can shape, for the one thing the step with administrator rights
+    trusts (PR #1085's review, P1-10)."""
     if not IS_WINDOWS:
         return ""
     try:
-        said = powershell("[Security.Principal.WindowsIdentity]::GetCurrent().Owner.Value").strip()
-    except (OSError, subprocess.SubprocessError) as e:
-        log.warning("couldn't read which account owns what AppKata makes: %s", e)
+        return _a_sid(token_user())
+    except OSError as e:
+        log.warning("couldn't read which account AppKata runs as: %s", e)
         return ""
-    return said if re.fullmatch(r"S-1-[0-9]+(-[0-9]+)+", said) else ""
+
+
+# What AppKata says when it can't name the asking account to the step with administrator rights: that step could
+# only leave a shortcut that is at the name, so it isn't asked, and no UAC prompt is shown for it. It was: an
+# uninstall then went on after the prompt, removed the app and left its shortcut in every account's Start menu
+# (PR #1085's review, P1-11).
+NO_ASKER = "Windows didn't say which account is asking, so the shortcut was left as it is"
 
 
 def all_users_name(lnk: str) -> str:
@@ -1187,7 +1231,10 @@ def make_shortcut(lnk: str, target: str, elevate: bool = False, description: str
         name = all_users_name(lnk)
         if not name:
             raise ValueError(f"not a shortcut in the all-users Start menu: {lnk!r}")
-        code = run_script_elevated(all_users_script(name, target, description[:250], folder))
+        asker = asker_sid()
+        if not asker and os.path.exists(lnk):       # one is at the name, which the script could only leave (NO_ASKER)
+            raise OSError(NO_ASKER)
+        code = run_script_elevated(all_users_script(name, target, description[:250], folder, asker))
         if code == 1223:        # declined: no failure to report, the action is cancelled (R15.2; CR1, #347)
             raise Declined()
         if code == NOT_OURS:
@@ -1213,6 +1260,8 @@ def remove_shortcut(lnk: str, elevate: bool = False, folder: str = "") -> int:
     in the log (shortcut_is_for; CR1, #320). The script with administrator rights is told that
     folder and asks the same itself, and of the folder too, which comes from the same record:
     what it leaves (NOT_OURS) is left, with a line in the log, and nothing more is to remove.
+    An OSError, with nothing asked of Windows, when the asking account can't be named to that
+    script (NO_ASKER): the uninstall stops with the app installed as it was (R15.5).
 
     Returns 0 when nothing is left to remove, and otherwise the exit code of the step with
     administrator rights: 1223 when the user declined its prompt, another when the script
@@ -1231,7 +1280,10 @@ def remove_shortcut(lnk: str, elevate: bool = False, folder: str = "") -> int:
     if not elevate:
         os.remove(lnk)
         return 0
-    code = run_script_elevated(all_users_script(name, folder=folder))
+    asker = asker_sid()
+    if not asker:
+        raise OSError(NO_ASKER)
+    code = run_script_elevated(all_users_script(name, folder=folder, asker=asker))
     if code == NOT_OURS:
         log.warning("%s wasn't removed: by what the step with administrator rights found, it starts no program of an app for everyone in %s",
                     lnk, folder or "any folder")
@@ -2061,6 +2113,38 @@ def lets_make_folders(folder: str) -> bool:
 
 
 SE_GROUP_USE_FOR_DENY_ONLY = 0x10           # a group of a token's that only takes rights away: a denial that names it counts, a grant doesn't
+
+
+def token_user() -> str:
+    """The SID of the account this process runs as, read from its own token (TokenUser) with
+    Windows' own calls and no other program. An OSError when Windows doesn't say."""
+    import ctypes
+    from ctypes import wintypes
+    advapi32, kernel32 = ctypes.WinDLL("advapi32", use_last_error=True), ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.GetCurrentProcess.restype = wintypes.HANDLE
+    kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+    kernel32.LocalFree.argtypes = [ctypes.c_void_p]
+    advapi32.OpenProcessToken.argtypes = [wintypes.HANDLE, wintypes.DWORD, ctypes.POINTER(wintypes.HANDLE)]
+    advapi32.GetTokenInformation.argtypes = [wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD, ctypes.POINTER(wintypes.DWORD)]
+    advapi32.ConvertSidToStringSidW.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p)]
+    token = wintypes.HANDLE()
+    if not advapi32.OpenProcessToken(kernel32.GetCurrentProcess(), 0x0008, ctypes.byref(token)):      # TOKEN_QUERY
+        raise ctypes.WinError(ctypes.get_last_error())
+    try:
+        size = wintypes.DWORD(0)
+        advapi32.GetTokenInformation(token, 1, None, 0, ctypes.byref(size))                         # TokenUser: how much it takes
+        held = ctypes.create_string_buffer(max(size.value, ctypes.sizeof(ctypes.c_void_p)))
+        if not advapi32.GetTokenInformation(token, 1, held, len(held), ctypes.byref(size)):
+            raise ctypes.WinError(ctypes.get_last_error())
+        text = ctypes.c_void_p()                    # TOKEN_USER starts with the pointer to the account's SID
+        if not advapi32.ConvertSidToStringSidW(ctypes.c_void_p.from_buffer(held).value, ctypes.byref(text)):
+            raise ctypes.WinError(ctypes.get_last_error())
+        try:
+            return ctypes.wstring_at(text.value)
+        finally:
+            kernel32.LocalFree(text)
+    finally:
+        kernel32.CloseHandle(token)
 
 
 def deny_only_sids() -> list[str]:
