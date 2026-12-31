@@ -12,10 +12,11 @@ Settings, an import and an export.
 import json
 import logging
 import os
+import sqlite3
 
 import pytest
 
-from appkata_core import applog, desktop, settings, sync, transfer
+from appkata_core import applog, audit, desktop, settings, sync, transfer
 from test_app_log_level import _wait, app_log            # noqa: F401
 from test_dialog_contract import qapp                   # noqa: F401
 from test_sandbox_backend import be                    # noqa: F401
@@ -257,6 +258,96 @@ def test_an_import_applies_each_setting_it_takes_as_a_change_in_settings_does(qa
     assert _import(be, tmp_path, monkeypatch, {"startInTray": False}, "off.json", says=2) == [
         ("error", "Couldn't change start at login: read-only file system"), ("info", "Imported 0 sources and 0 trusts.")]
     assert be.prefs["startInTray"] is False is prefs.load()["startInTray"] and taken == [["theme"], ["startInTray"]]
+
+
+def _a_database_that_refuses_the_copies(be, monkeypatch):
+    """The database takes no copy of a setting (pre-releases, the minimum age), as one another process holds
+    does, and everything else as before: the list to empty for it to take them again."""
+    put, refuses = be.db.put, [True]
+
+    def refusing(key, value):
+        if refuses and key in ("prereleases", "min_age_default"):
+            raise sqlite3.OperationalError("database is locked")
+        put(key, value)
+    monkeypatch.setattr(be.db, "put", refusing)
+    return refuses
+
+
+NOT_APPLIED = [("error", "Minimum age not applied: database is locked (set it again in Settings)"),
+               ("error", "Include pre-releases not applied: database is locked (set it again in Settings)")]
+
+
+def _copies_not_written(app_log):
+    """The App log's lines for a copy that wasn't written: (the line's own words, whether its traceback is under it)."""
+    return [(words.split("\n")[0], "sqlite3.OperationalError: database is locked" in words)
+            for level, logger, words in app_log() if level == "ERROR" and logger == "appkata.gui"]
+
+
+def test_a_copy_the_database_refuses_leaves_settings_change_stored_saved_and_shown(qapp, be, app_log, monkeypatch):
+    """P2-3, from Settings. `_take_prefs` wrote the database's copy before it saved the settings and told the
+    window, so a database error left the change in memory, unsaved and not shown, and raised out of the slot. How
+    it slipped past: no test made a write of `_take_prefs` fail but the autostart entry's, the one that had a
+    catch. The class is "a step of applying a setting that fails and takes the steps after it along"."""
+    from appkata import prefs
+    toasts, changed, taken = [], [], []
+    be.toast.connect(lambda kind, text: toasts.append((kind, text)))
+    be.prefsChanged.connect(lambda: changed.append(dict(be.prefs)))
+    be._prefsTaken.connect(lambda names: taken.append(list(names)))
+    refuses = _a_database_that_refuses_the_copies(be, monkeypatch)
+    be.setPref("minAgeDefault", 14)
+    be.setPref("prereleases", True)
+    # each is stored, saved and shown: the window was told once for each, with the value in the settings by then
+    assert be.prefs["minAgeDefault"] == 14 == prefs.load()["minAgeDefault"] and be.prefs["prereleases"] is True is prefs.load()["prereleases"]
+    assert taken == [["minAgeDefault"], ["prereleases"]]
+    assert [(now["minAgeDefault"], now["prereleases"]) for now in changed] == [(14, False), (14, True)]
+    # what failed is said, in the window and in the App log, and the database has the copies it had
+    assert _wait(lambda: len(toasts) >= 2), f"waited for the two toasts of the copies not written: {toasts}"
+    assert toasts == NOT_APPLIED
+    assert _copies_not_written(app_log) == [("setting min_age_default stored, its copy in the database not written", True),
+                                            ("setting prereleases stored, its copy in the database not written", True)]
+    assert be.db.get("min_age_default", 0) == 0 and not be.db.get("prereleases", False)
+    # set again once the database takes it, as the toast says: the copy is written
+    refuses.clear()
+    be.setPref("minAgeDefault", 14)
+    be.setPref("prereleases", True)
+    assert be.db.get("min_age_default") == 14 and be.db.get("prereleases") is True and toasts == NOT_APPLIED
+
+
+def test_a_copy_the_database_refuses_leaves_an_imports_other_settings_applied_and_the_import_ends_with_its_toast(qapp, be, app_log, tmp_path, monkeypatch):
+    """P2-3, from an import: the first copy refused ended the import's thread, with the settings after it not
+    stored, none saved, the window not told, and no toast, refresh or sync."""
+    from appkata import prefs
+    autostart, taken = [], []
+    monkeypatch.setattr(desktop, "set_autostart", lambda on: autostart.append(on))
+    be._prefsTaken.connect(lambda names: taken.append(list(names)))
+    _a_database_that_refuses_the_copies(be, monkeypatch)
+    theirs = {"minAgeDefault": 14, "prereleases": True, "startInTray": True, "syncHours": 1, "sort": "name"}
+    assert _import(be, tmp_path, monkeypatch, theirs, says=3) == NOT_APPLIED + [("info", "Imported 0 sources and 0 trusts.")]
+    for name, value in theirs.items():
+        assert be.prefs[name] == value == prefs.load()[name], name
+    # the steps after the ones that failed were made, and the window's thread has them all
+    assert autostart == [True] and taken == [sorted(theirs)]
+    assert _wait(lambda: be._timer.interval() == 3600 * 1000), "waited for the timer at the interval the import brought"
+    assert [words for words, traced in _copies_not_written(app_log) if traced] == [
+        "setting min_age_default stored, its copy in the database not written", "setting prereleases stored, its copy in the database not written"]
+    assert be.db.get("min_age_default", 0) == 0 and not be.db.get("prereleases", False)
+
+
+def test_an_import_that_a_database_error_ends_says_so_and_holds_no_quit(qapp, be, app_log, tmp_path, monkeypatch):
+    """P2-3's other half: the import's thread caught a file's errors only (OSError, ValueError), so a database
+    error anywhere else in it (here the Audit's entry) ended the thread with nothing said."""
+    from appkata import prefs
+    record = audit.record
+    monkeypatch.setattr(audit, "record", lambda *a, **k: (_ for _ in ()).throw(sqlite3.OperationalError("disk I/O error")))
+    assert _import(be, tmp_path, monkeypatch, {"theme": "dark"}) == [("error", "Import failed: OperationalError: disk I/O error (see the app log)")]
+    said = [words for level, logger, words in app_log() if level == "ERROR" and logger == "appkata.gui"]
+    assert len(said) == 1 and said[0].startswith("import failed\nTraceback") and "sqlite3.OperationalError: disk I/O error" in said[0], said
+    # what it took before the error is stored, and the work is no longer one a quit waits for
+    assert be.prefs["theme"] == "dark" == prefs.load()["theme"]
+    assert _wait(lambda: not be._work), f"waited for the import to be no work a quit waits for: {be._work}"
+    # ...and the next import is made
+    monkeypatch.setattr(audit, "record", record)
+    assert _import(be, tmp_path, monkeypatch, {"theme": "light"}, "next.json") == [("info", "Imported 0 sources and 0 trusts.")]
 
 
 def test_an_export_holds_the_portable_settings_and_an_import_takes_none_that_is_this_computers_own(qapp, be, app_log, tmp_path, monkeypatch):

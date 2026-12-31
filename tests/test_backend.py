@@ -6288,6 +6288,7 @@ _TOASTS = [
     ("_say_setup_end", 'Restart to finish update'),
     ("setupStopped", '{|Update not installed: setup ended without installing. Restart to try again}'),
     ("_take_prefs", "Couldn't change start at login: {}"),
+    ("_put_copy", '{} not applied: {} (set it again in Settings)'),
     ("setToken", 'Token not kept ({}): {} ({})'),
     ("syncNow", 'Sync failed: {}'),
     ("installWith", "That sandbox choice can't be applied: {}."),
@@ -6330,6 +6331,7 @@ _TOASTS = [
     ("exportTo", 'Export failed: {}'),
     ("importFrom", '{}{; {} problems (see the app log)|.}'),
     ("importFrom", 'Import failed: {}'),
+    ("importFrom", 'Import failed: {}: {} (see the app log)'),
     ("importFrom", 'Import failed: {}'),
     ("showAppLog", 'App log not opened: {}'),
 ]

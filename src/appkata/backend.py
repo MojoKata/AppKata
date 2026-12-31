@@ -7,6 +7,7 @@ import hashlib
 import json
 import os
 import re
+import sqlite3
 import sys
 import threading
 import time
@@ -1585,27 +1586,48 @@ class Backend(QObject):
         On any thread, for an import's worker: what is stored and what is written (the settings file, the
         database's copies, the autostart entry, the App log's lines) is done here, so it is finished before a
         quit that waits for the import (R1.7.3). What needs the window's thread follows on it (`_prefs_taken`):
-        at once for a change in Settings, which is on it, and queued from a worker."""
+        at once for a change in Settings, which is on it, and queued from a worker.
+
+        In this order: every value stored and the settings file saved, then what each one is applied by, then the
+        window's thread told, whatever became of the step before. The database's copies were written first, key by
+        key, with the save and the signal after the last: a database error (a full disk, a database another
+        process holds) left the change in memory, unsaved and not shown, with every later key of the call not
+        stored at all (#1079's review, pass 2, P2-3). So a copy that can't be written is a line of the App log
+        and a toast that names its setting, as the autostart entry's is, and the rest goes on. The window's
+        thread is told last because its reload reads those copies, and from Settings it runs at once."""
         for key, value in values.items():
             if key == "appLogLevel":        # at once, for the AppKata that runs, with a line that says so (R14.6); a start
                 value = applog.set_level(value, said=True)      # sets what is stored itself (app.main)
             self._prefs[key] = value
-            if key == "prereleases":
-                self.db.put("prereleases", bool(value))
-            if key == "minAgeDefault":
-                self.db.put("min_age_default", int(value or 0))
-            if key == "startInTray":
-                try:
-                    desktop.set_autostart(bool(value))
-                except OSError as e:
-                    self._toast.emit("error", f"Couldn't change start at login: {e}")
             if key in ("installDir", "installDirEveryone", "installFor", "appMenu", "stableName", "commandLinks", "commandDir", "relays", "startInTray",
                        "prereleases", "minAgeDefault", "syncHours", "notifications"):
                 log.info("setting %s = %r", key, value)
-            if key == "reviewPath" and value:
-                self._audit("you", "setting", "chose the review file", str(value))
         prefs_mod.save(self._prefs)
-        self._prefsTaken.emit(sorted(values))
+        try:
+            for key, value in values.items():
+                if key == "prereleases":
+                    self._put_copy("Include pre-releases", "prereleases", bool(value))
+                if key == "minAgeDefault":
+                    self._put_copy("Minimum age", "min_age_default", int(value or 0))
+                if key == "startInTray":
+                    try:
+                        desktop.set_autostart(bool(value))
+                    except OSError as e:
+                        self._toast.emit("error", f"Couldn't change start at login: {e}")
+                if key == "reviewPath" and value:
+                    self._audit("you", "setting", "chose the review file", str(value))
+        finally:
+            self._prefsTaken.emit(sorted(values))
+
+    def _put_copy(self, label: str, key: str, value) -> None:
+        """Write the database's copy of a setting, which the catalog reads (`_take_prefs`); `label` is the
+        setting's name in Settings. One that can't be written is said, and nothing is raised: the setting is
+        stored, and the catalog goes by the copy it had until the setting is set again."""
+        try:
+            self.db.put(key, value)
+        except sqlite3.Error as e:
+            log.error("setting %s stored, its copy in the database not written", key, exc_info=e)
+            self._toast.emit("error", f"{label} not applied: {install.one_line(str(e))[:200]} (set it again in Settings)")
 
     def _prefs_taken(self, keys: list) -> None:
         """Settings were stored (`_take_prefs`): what the window's thread does of it. The window reads them again,
@@ -4095,6 +4117,15 @@ class Backend(QObject):
                 self._toast.emit("error" if res["problems"] else "info", msg + (f"; {len(res['problems'])} problems (see the app log)" if res["problems"] else "."))
             except (OSError, ValueError) as e:
                 self._toast.emit("error", f"Import failed: {e}")
+                self._refresh.emit()
+                return
+            except Exception as e:      # noqa: BLE001
+                # Anything else, a database error among them (the Audit's entry, a table of the import's): the
+                # import ends as one that failed, with its traceback in the App log, as an entry of the file that
+                # raises is a problem of the import (transfer._couldnt). It ended the thread with nothing said, no
+                # refresh and no sync (#1079's review, pass 2, P2-3).
+                log.error("import failed", exc_info=e)
+                self._toast.emit("error", f"Import failed: {type(e).__name__}: {install.one_line(str(e))[:200]} (see the app log)")
                 self._refresh.emit()
                 return
             self._refresh.emit()
