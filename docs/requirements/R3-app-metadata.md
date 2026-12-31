@@ -66,7 +66,8 @@ R3.2. **Icon.** AppKata uses the first one it finds:
 3. Fastlane metadata (`fastlane/metadata/**/images/icon.png`).
 4. An icon file at the repo root or in `assets/`, `icons/`, `data/` (`icon.svg`, `icon.png`,
    `logo.*`).
-5. The owner's avatar.
+5. The owner's avatar: on a GitLab the project's own avatar, and its namespace's (its group's
+   or its user's) where it has none.
 6. A generated tile: the app's initial on a gradient chosen from a hash of its Source URL.
 
 R3.2.1. **The metainfo.** The AppStream metainfo is a `*.metainfo.xml` or `*.appdata.xml` file
@@ -81,7 +82,9 @@ R3.3. **Hero image.** AppKata uses the first one it finds:
 1. The manifest.
 2. The first AppStream screenshot, or the one marked as the default.
 3. Fastlane `featureGraphic.png`.
-4. The forge's social-preview image.
+4. An image file of the repository named `screenshot*`, `screenshots*`, `preview*`, `banner*`,
+   `hero*` or `social-preview*` (`.png`, `.jpg`, `.jpeg` or `.webp`). Of items 3 and 4 together,
+   the first two files are tried.
 5. An image of the README that is no badge. Markdown images (`![…](…)`) come before HTML ones
    (`<img>`), wherever each stands; those named like a logo, an icon, an avatar, a sponsor's or a
    diagram are left out; those named like a screenshot (`screen`, `shot`, `preview`, `demo`,

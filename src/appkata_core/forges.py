@@ -407,8 +407,17 @@ class GitLab(Forge):
         full = d.get("path_with_namespace", "")
         if full and full.lower() != self.repo.path.lower():
             raise Renamed(d.get("web_url") or f"https://{self.repo.host}/{full}")
+        # The owner's avatar (R3.2): the project's own, and where it has none its namespace's, its
+        # group's or its user's, which a GitLab gives as a path on itself or as a whole address.
+        # A project with no avatar had no owner's avatar at all (CR1 #281).
+        namespace = d.get("namespace")
+        avatar = d.get("avatar_url") or (namespace.get("avatar_url") if isinstance(namespace, dict) else "") or ""
+        if not isinstance(avatar, str):
+            avatar = ""
+        elif avatar.startswith("/") and not avatar.startswith("//"):
+            avatar = f"https://{self.repo.host}{avatar}"
         return RepoInfo(name=d.get("name", self.repo.name), description=d.get("description") or "",
-                        default_branch=d.get("default_branch") or "main", avatar_url=d.get("avatar_url") or "",
+                        default_branch=d.get("default_branch") or "main", avatar_url=avatar,
                         html_url=d.get("web_url", ""), archived=bool(d.get("archived")), topics=d.get("topics") or [])
 
     def releases(self, limit: int = 30) -> list[Release]:

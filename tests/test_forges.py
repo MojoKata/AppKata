@@ -4499,6 +4499,51 @@ def test_a_readme_image_github_hosts_is_the_hero_though_its_address_has_no_exten
     assert hosted in asked and rows(db)[w.source]["hero"] == "" and rows(db)[w.source]["error_code"] is None
 
 
+# CR1 #281: R3.2's last address is "the owner's avatar", and for a GitLab the code took the project's own
+# avatar alone: a project with none had no owner's avatar either, and its icon was the generated tile. How it
+# slipped past: the Widget project every Sync test serves has an avatar of its own. The class is a fallback
+# whose first choice every test supplies. So the project is served without one, each way a GitLab says so.
+@pytest.mark.parametrize("project", [None, ""], ids=["null", "empty"])
+@pytest.mark.parametrize("namespace, asked_at", [
+    ("https://git.example.org/uploads/-/system/group/avatar/3/acme.png", "https://git.example.org/uploads/-/system/group/avatar/3/acme.png"),
+    ("/uploads/-/system/group/avatar/3/acme.png", "https://git.example.org/uploads/-/system/group/avatar/3/acme.png"),      # as a GitLab gives a group's
+    ("https://secure.gravatar.com/avatar/abc?s=80&d=identicon", "https://secure.gravatar.com/avatar/abc?s=80&d=identicon"),   # a user's
+], ids=["whole", "a-path", "a-users"])
+def test_a_gitlab_project_with_no_avatar_takes_its_namespaces(tmp_path, monkeypatch, project, namespace, asked_at):
+    import reqdocs
+    w = widget("gitlab", paths=["src/main.c"], avatar_url=project, namespace={"id": 3, "path": "acme", "kind": "group", "avatar_url": namespace})
+    assert forges.GitLab(names(Http(opener=opener(longest_first(w.routes)))), urls.parse(w.source)).info().avatar_url == asked_at
+    db, asked = sync_of(tmp_path, monkeypatch, w, {**w.routes, asked_at: picture(asked_at)})
+    app = rows(db)[w.source]
+    assert app["error_code"] is None and kept(tmp_path, app, "icon") == picture(asked_at) and asked.count(asked_at) == 1
+    assert "on a GitLab the project's own avatar, and its namespace's (its group's or its user's) where it has none" in " ".join(reqdocs.item("R3.2").split())
+
+
+def test_a_gitlab_projects_own_avatar_comes_before_its_namespaces_and_neither_is_no_avatar():
+    def avatar(**info):
+        w = widget("gitlab", **info)
+        return forges.GitLab(names(Http(opener=opener(longest_first(w.routes)))), urls.parse(w.source)).info().avatar_url
+    theirs = {"avatar_url": "https://git.example.org/uploads/group.png"}
+    assert avatar(namespace=theirs) == WIDGETS["gitlab"]["avatar"]
+    for nothing in ({}, {"namespace": None}, {"namespace": {}}, {"namespace": {"avatar_url": None}}, {"namespace": "acme"}, {"namespace": {"avatar_url": 5}}):
+        assert avatar(avatar_url=None, **nothing) == "", nothing
+
+
+def test_r3_3_names_the_repository_files_a_sync_reads_for_the_hero_and_no_social_preview():
+    """CR1 #281, the owner's decision of 2026-11-24: the social preview is not built, and leaves R3.3; item 4 is the files the code reads."""
+    import reqdocs
+    said = " ".join(reqdocs.item("R3.3").split())
+    assert "social-preview image" not in said and "opengraph" not in said.lower()
+    assert ("4. An image file of the repository named `screenshot*`, `screenshots*`, `preview*`, `banner*`, `hero*` or `social-preview*` "
+            "(`.png`, `.jpg`, `.jpeg` or `.webp`)") in said
+    paths = ["docs/screenshot-main.png", "art/Preview.JPG", "banner.webp", "media/hero_dark.jpeg", "social-preview.png", "shots/screenshots.png",
+             "fastlane/metadata/android/en-US/images/featureGraphic.png", "docs/window.png", "art/screenshot.svg", "art/hero.gif",
+             "tests/data/screenshot.png", "app/src/main/res/drawable/banner.png", "docs/my-screenshot.png"]
+    assert metadata.hero_candidates(paths) == ["fastlane/metadata/android/en-US/images/featureGraphic.png", "docs/screenshot-main.png", "art/Preview.JPG",
+                                               "banner.webp", "media/hero_dark.jpeg", "social-preview.png", "shots/screenshots.png"]
+    assert "Of items 3 and 4 together, the first two files are tried" in said
+
+
 # ---- the project's own manifest (R2.7; CR1 #271: nothing read it. tests/test_core.py has what the file may say and where it is used)
 WIDGET_MANIFEST = r"""name = "Widget Studio"
 icon = "data/widget.png"
