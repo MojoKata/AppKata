@@ -17,6 +17,7 @@ import subprocess
 import sys
 import tarfile
 import threading
+import time
 import urllib.request
 import urllib.response
 
@@ -570,6 +571,64 @@ def _agents_of(home: str) -> list[str]:
         if os.path.basename(words[0]) in ("gpg-agent", "scdaemon") and home in words:
             found.append(" ".join(words).strip())
     return found
+
+
+# CR1, #892. test_review_commit_and_push_rules left its gpg-agent (and that agent's scdaemon) running after pytest
+# ended, and so did the demo data's build, for its homes, and tests/test_trust.py's test of the same rules: one pair
+# a run, still there hours later. Each was stopped where it was found (#1031, the trust tests' fixture,
+# scripts/demo_data.py), and nothing asked the class: a process a test started that outlives it. So every test of
+# this file, and of tests/test_trust.py, which takes this fixture, is held to it: an agent for a home under the
+# run's own temp place that wasn't there before the test is gone when the test ends. Only this run's place is
+# looked at, so another run on the machine, and the user's own agent, are never counted.
+def _agents_under(place: str) -> set[str]:
+    """The gpg-agent and scdaemon processes whose home is under `place`, by their command lines (Linux)."""
+    found = set()
+    top = os.path.realpath(place).rstrip(os.sep) + os.sep
+    for pid in (p for p in os.listdir("/proc") if p.isdigit()) if os.path.isdir("/proc") else []:
+        try:
+            with open(f"/proc/{pid}/cmdline", "rb") as f:
+                words = f.read().decode("utf-8", "replace").split("\0")
+        except OSError:
+            continue
+        if os.path.basename(words[0]) in ("gpg-agent", "scdaemon") and any(os.path.realpath(w).startswith(top) for w in words[1:] if w.startswith(os.sep)):
+            found.add(f"{pid}: " + " ".join(words).strip())
+    return found
+
+
+def _left_after(place: str, before: set[str], seconds: float = 30) -> set[str]:
+    """The agents under `place` that weren't in `before` and are still running once they have had `seconds` to
+    end: gpgconf's kill returns before the agent has gone."""
+    until = time.monotonic() + seconds
+    while (left := _agents_under(place) - before) and time.monotonic() < until:
+        time.sleep(0.05)
+    return left
+
+
+@pytest.fixture(autouse=True)
+def no_gpg_agent_outlives_its_test(tmp_path_factory):
+    place = str(tmp_path_factory.getbasetemp())
+    before = _agents_under(place)
+    yield
+    left = _left_after(place, before)
+    assert not left, "a gpg-agent this test started is still running (stop it with `gpgconf --kill all` for its home):\n" + "\n".join(sorted(left))
+
+
+@pytest.mark.skipif(os.name == "nt" or not shutil.which("gpg-connect-agent") or not shutil.which("gpgconf"), reason="needs gpg, and Linux's list of processes")
+def test_an_agent_a_test_started_and_didnt_stop_is_seen_and_one_it_stopped_isnt(tmp_path, tmp_path_factory):
+    place = str(tmp_path_factory.getbasetemp())
+    before = _agents_under(place)
+    home = tmp_path / "gnupg"
+    home.mkdir(mode=0o700)
+    env = {**os.environ, "GNUPGHOME": str(home)}
+    try:
+        assert subprocess.run(["gpg-connect-agent", "/bye"], env=env, capture_output=True, timeout=60).returncode == 0     # starts the home's agent
+        started = _agents_under(place) - before
+        assert len(started) == 1 and str(home) in next(iter(started)) and _agents_of(str(home))
+        assert _left_after(place, before, seconds=0.3) == started       # what the fixture would fail this test with, had it left it
+        assert _agents_under(str(tmp_path / "elsewhere")) == set()       # ...and another place's check doesn't count it
+    finally:
+        subprocess.run(["gpgconf", "--kill", "all"], env=env, capture_output=True, timeout=60)
+    assert _left_after(place, before) == set() and _agents_of(str(home)) == []
 
 
 def test_review_commit_and_push_rules(tmp_path):

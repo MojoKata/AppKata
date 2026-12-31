@@ -16,6 +16,7 @@ import pytest
 import devtools
 import reqdocs
 import written
+from test_install_review import no_gpg_agent_outlives_its_test  # noqa: F401  (every test here is held to it: CR1, #892)
 from appkata_core import gitsig, sshsig, sync, wording
 from appkata_core.db import DB
 from appkata_core.http import Http, NotFound, RateLimited, SourceError, Unreachable

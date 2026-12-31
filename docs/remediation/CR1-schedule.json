@@ -1367,7 +1367,8 @@
     "docs/requirements/R14-app-log.md",
     "src/appkata/qml/ConfirmDialog.qml",
     "src/appkata_core/catalog.py",
-    "src/appkata/qml/InstallDialog.qml"
+    "src/appkata/qml/InstallDialog.qml",
+    "scripts/demo_data.py"
    ],
    "oversize": "Its last finding, #947 (the command-link tests' PATH entry on the VM), is in the same tests as its own command-link findings; a unit of one would change the same file."
   },
