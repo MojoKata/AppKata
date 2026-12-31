@@ -6287,7 +6287,8 @@ _TOASTS = [
     ("_say_setup_end", "Update not installed: Windows' prompt declined. Restart to try again"),
     ("_say_setup_end", 'Restart to finish update'),
     ("setupStopped", '{|Update not installed: setup ended without installing. Restart to try again}'),
-    ("setPref", "Couldn't change start at login: {}"),
+    ("_take_prefs", "Couldn't change start at login: {}"),
+    ("_put_copy", '{} not applied: {} (set it again in Settings)'),
     ("setToken", 'Token not kept ({}): {} ({})'),
     ("syncNow", 'Sync failed: {}'),
     ("installWith", "That sandbox choice can't be applied: {}."),
@@ -6330,6 +6331,7 @@ _TOASTS = [
     ("exportTo", 'Export failed: {}'),
     ("importFrom", '{}{; {} problems (see the app log)|.}'),
     ("importFrom", 'Import failed: {}'),
+    ("importFrom", 'Import failed: {}: {} (see the app log)'),
     ("importFrom", 'Import failed: {}'),
     ("showAppLog", 'App log not opened: {}'),
 ]
@@ -6532,13 +6534,14 @@ def test_r5_5_2_cites_the_shared_rules_for_a_message_and_keeps_only_what_is_appk
     assert 'follows the rules of "Messages an app shows" in the shared [`agents/CLAUDE.md`](../../agents/CLAUDE.md), which are not repeated here' in r
     for copied in ("its reader is in it", "<thing> <state>", "what works", "what is wrong", "Update again", "must be"):
         assert copied not in r, copied
-    # The requirement said every message follows those rules, and only two kinds of message are made from codes so
+    # The requirement said every message follows those rules, and only three kinds of message are made from codes so
     # far: the rest is a gap, cited where the claim is made, so the requirement says no more than is built (the
     # owner's decision of Dec 30). When the gap closes, the sentence goes, and this line with it.
-    assert ("Only the faults of a Trust's address (R7.6.1) and of a link (R1.3) are made from codes; every other message is a gap, "
+    assert ("Only the faults of a Trust's address (R7.6.1) and of a link (R1.3), and the App log's line for its level (R14.6.3), "
+            "are made from codes; every other message is a gap, "
             "[G#1071](https://github.com/MojoKata/AppKata/issues/1071).") in r
     from appkata_core import wording
-    assert {code.split("-")[0] for code in wording.TABLE} == {"address", "link", "label"}       # (what the table holds is what the sentence names)
+    assert {code.split("-")[0] for code in wording.TABLE} == {"address", "link", "label", "app"}       # (what the table holds is what the sentence names)
     # what the section leaves to the app: contractions, the owner's answer of Dec 29, and where the name stays
     assert 'AppKata\'s text uses contractions ("can\'t", "isn\'t", "doesn\'t").' in r
     assert "One exception is AppKata's own. The rule stops at the window:" in r and "(**Restart AppKata**, **Keep AppKata open**" in r

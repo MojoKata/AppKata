@@ -704,6 +704,9 @@ def main(argv: list[str] | None = None) -> int:
               QtMsgType.QtCriticalMsg: logging.ERROR, QtMsgType.QtFatalMsg: logging.CRITICAL}
 
     def qt_messages(mode, context, message):        # Qt and QML warnings go to the App log (R14.2), the platform plugin's too
+        # Each at its own level, and the App log's level (R14.6, applog.set_level) decides what is kept: Qt's debug
+        # lines only at Debug (`QSG_INFO=1`'s, a QML `console.log`), asked of the logger at each message, so a change
+        # in Settings holds from the next one. They go to the App log alone, never to stderr.
         qtlog.log(levels.get(mode, logging.INFO), "%s", message)
         if mode != QtMsgType.QtDebugMsg:
             print(message, file=sys.stderr)
@@ -733,7 +736,15 @@ def main(argv: list[str] | None = None) -> int:
         ended = one_at_a_time(a, link)
         if ended is not None:
             return ended
-    applog.started()        # the one AppKata from here on: a start that handed over, or ended, has said nothing of starting (R14.2)
+    # The one AppKata from here on, and only now is the level Settings stores set, before this start's own first line
+    # (R14.6.2). A start that hands over reads no setting: it writes at Info, the few lines it has. Every start read
+    # the settings file before it asked who is there, and on Windows a file that is open for reading can't be
+    # replaced, which is how the running AppKata saves a setting: a link opened, or the Start menu's entry clicked
+    # again, at that moment lost the save (#1079's review, P1-1). The file alone is read, which needs no database
+    # and no Backend, whose own read says what the file has wrong.
+    from . import prefs
+    applog.set_level(prefs.load(say=False).get("appLogLevel"))
+    applog.started()        # a start that handed over, or ended, has said nothing of starting (R14.2)
     # Qt's messages come to Python only from here on, once every hand-over of this start is over, and the handler
     # stays for the process's life: it is installed once and never taken out. A hand-over is made with none in
     # Python (single.hand_over has why, CR1 #932), and it was installed before them and taken out around each

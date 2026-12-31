@@ -7,6 +7,7 @@ import hashlib
 import json
 import os
 import re
+import sqlite3
 import sys
 import threading
 import time
@@ -17,6 +18,7 @@ from PySide6.QtCore import Property, QObject, QTimer, Signal, Slot
 import logging
 
 from appkata_core import applog, audit, catalog, desktop, explore, foreign, install, review, sandbox, selfinstall, sync, transfer, trustfile, urls
+from appkata_core import settings as settings_table
 from appkata_core import versions as vcmp
 from appkata_core.catalog import authority_view, short_fp
 from appkata_core.db import DB, now
@@ -252,6 +254,7 @@ class Backend(QObject):
     _msvcrtNeeded = Signal("QVariant")
     auditChanged = Signal()
     _refresh = Signal()
+    _prefsTaken = Signal(object)                 # settings were stored, here or on a worker's thread: their names (_prefs_taken)
     _synced = Signal(object)                     # a sync's worker is done: what was to follow the sync (a callable, or None)
     _toast = Signal(str, str)
     _quitStopped = Signal(str)                   # a worker's: its install ended as one a Quit stopped (_say_stopped)
@@ -322,6 +325,7 @@ class Backend(QObject):
         self._provide_note, self._provide_opening, self._provide_answered = "", 0, 0
         self._passwordServiceAnswered.connect(self._password_service_answered)
         self._refresh.connect(self.reload)
+        self._prefsTaken.connect(self._prefs_taken)
         self._synced.connect(self._after_sync)
         self._toast.connect(self._say)
         self._quitStopped.connect(self._say_stopped)
@@ -1561,28 +1565,101 @@ class Backend(QObject):
 
     @Slot(str, "QVariant")
     def setPref(self, key: str, value) -> None:
-        self._prefs[key] = _plain(value)
+        """A change in Settings, or by a choice made elsewhere in the window: stored and applied at once (R11.1).
+        The value is held to what the setting takes (`settings.checked`), as a start's read of the settings file
+        and an import are; one refused changes nothing, and the App log says which. No control gives one: a
+        control whose text may be none its setting takes asks first (`isRelay`)."""
+        value, fault = settings_table.checked(key, _plain(value))
+        if fault:
+            log.warning("setting %s not changed: it %s", key, fault)
+            return
+        self._take_prefs({key: value})
+
+    @Slot(str, result=bool)
+    def isRelay(self, typed: str) -> bool:
+        """Whether what is typed into Settings' relay field is an address the setting takes, the white space
+        around it aside: what enables its "+" (`settings.relay_of`, the one rule; R11.1.7)."""
+        return bool(settings_table.relay_of(typed))
+
+    @Slot(str, result=bool)
+    def addRelay(self, typed: str) -> bool:
+        """Settings' "+" for a relay: the address typed joins the list, stored and applied as any change in
+        Settings is. Says whether it did, so the "+" empties its field only then, as a token's does (`setToken`):
+        the field was emptied after every click, also one whose text the table refused (#1079's review, pass 2,
+        P2-1)."""
+        address = settings_table.relay_of(typed)
+        relays, fault = settings_table.checked("relays", list(self._prefs.get("relays") or []) + [address])
+        if not address or fault:
+            return False
+        self._take_prefs({"relays": relays})
+        return True
+
+    def _take_prefs(self, values: dict) -> None:
+        """Store settings and apply them: the one road a value takes into the settings, for a change in Settings
+        (`setPref`) and for an import (`importFrom`), with values that passed the table's check.
+
+        An import wrote the settings it brought into the settings file and did nothing else, so the minimum age
+        and pre-releases it brought were shown in Settings and not used (the catalog reads the database's copy,
+        which only `setPref` wrote), Start in the tray was on with no autostart entry, and the timer kept the
+        interval it had until the next start (#1079's review, P1-4).
+
+        On any thread, for an import's worker: what is stored and what is written (the settings file, the
+        database's copies, the autostart entry, the App log's lines) is done here, so it is finished before a
+        quit that waits for the import (R1.7.3). What needs the window's thread follows on it (`_prefs_taken`):
+        at once for a change in Settings, which is on it, and queued from a worker.
+
+        In this order: every value stored and the settings file saved, then what each one is applied by, then the
+        window's thread told, whatever became of the step before. The database's copies were written first, key by
+        key, with the save and the signal after the last: a database error (a full disk, a database another
+        process holds) left the change in memory, unsaved and not shown, with every later key of the call not
+        stored at all (#1079's review, pass 2, P2-3). So a copy that can't be written is a line of the App log
+        and a toast that names its setting, as the autostart entry's is, and the rest goes on. The window's
+        thread is told last because its reload reads those copies, and from Settings it runs at once."""
+        for key, value in values.items():
+            if key == "appLogLevel":        # at once, for the AppKata that runs, with a line that says so (R14.6); a start
+                value = applog.set_level(value, said=True)      # sets what is stored itself (app.main)
+            self._prefs[key] = value
+            if key in ("installDir", "installDirEveryone", "installFor", "appMenu", "stableName", "commandLinks", "commandDir", "relays", "startInTray",
+                       "prereleases", "minAgeDefault", "syncHours", "notifications"):
+                log.info("setting %s = %r", key, value)
         prefs_mod.save(self._prefs)
+        try:
+            for key, value in values.items():
+                if key == "prereleases":
+                    self._put_copy("Include pre-releases", "prereleases", bool(value))
+                if key == "minAgeDefault":
+                    self._put_copy("Minimum age", "min_age_default", int(value or 0))
+                if key == "startInTray":
+                    try:
+                        desktop.set_autostart(bool(value))
+                    except OSError as e:
+                        self._toast.emit("error", f"Couldn't change start at login: {e}")
+                if key == "reviewPath" and value:
+                    self._audit("you", "setting", "chose the review file", str(value))
+        finally:
+            self._prefsTaken.emit(sorted(values))
+
+    def _put_copy(self, label: str, key: str, value) -> None:
+        """Write the database's copy of a setting, which the catalog reads (`_take_prefs`); `label` is the
+        setting's name in Settings. One that can't be written is said, and nothing is raised: the setting is
+        stored, and the catalog goes by the copy it had until the setting is set again."""
+        try:
+            self.db.put(key, value)
+        except sqlite3.Error as e:
+            log.error("setting %s stored, its copy in the database not written", key, exc_info=e)
+            self._toast.emit("error", f"{label} not applied: {install.one_line(str(e))[:200]} (set it again in Settings)")
+
+    def _prefs_taken(self, keys: list) -> None:
+        """Settings were stored (`_take_prefs`): what the window's thread does of it. The window reads them again,
+        the catalog is sorted or read again where one of them decides it, and the timer runs at its interval."""
         self.prefsChanged.emit()
-        if key == "sort":
+        if "sort" in keys:
             self.changed.emit()
-        if key == "syncHours":
+        if "syncHours" in keys:
             self._arm_timer()
-        if key == "prereleases":
-            self.db.put("prereleases", bool(value)); self.reload()
-        if key == "minAgeDefault":
-            self.db.put("min_age_default", int(value or 0)); self.reload()
-        if key == "startInTray":
-            try:
-                desktop.set_autostart(bool(value))
-            except OSError as e:
-                self._toast.emit("error", f"Couldn't change start at login: {e}")
-        if key in ("installDir", "installDirEveryone", "installFor", "appMenu", "stableName", "commandLinks", "commandDir", "relays", "startInTray",
-                   "prereleases", "minAgeDefault", "syncHours", "notifications"):
-            log.info("setting %s = %r", key, value)
-        if key == "reviewPath" and value:
-            self._audit("you", "setting", "chose the review file", str(value))
+        if "reviewPath" in keys and self._prefs.get("reviewPath"):
             self._ensure_own_trust()
+        if {"prereleases", "minAgeDefault"} & set(keys) or ("reviewPath" in keys and self._prefs.get("reviewPath")):
             self.reload()
 
     @Slot(str, str, result=bool)
@@ -4044,19 +4121,31 @@ class Backend(QObject):
             try:
                 data = transfer.read(path)
                 res = transfer.apply(self.db, self.http, data)
-                for k, v in (data.get("settings") or {}).items():
-                    if k in prefs_mod.DEFAULTS and k not in ("reviewPath",):
-                        self._prefs[k] = v
-                prefs_mod.save(self._prefs)
+                # The portable settings the file brings, each held to what its setting takes; one refused is a
+                # problem of the import. Each that differs from this computer's is stored and applied as a change
+                # in Settings is (_take_prefs); this computer's own stay as they are (R11.2).
+                brought, refused = transfer.settings_of(data)
+                res["problems"] = res["problems"] + refused
+                differ = {k: v for k, v in brought.items() if self._prefs.get(k) != v}
+                if differ:
+                    self._take_prefs(differ)
                 self._audit("you", "setting", "imported settings from", path, "",
                             {"sources": res["sources"], "trusts": res["trusts"], "skipped": res["skipped"], "problems": len(res["problems"])})
                 for p in res["problems"]:
                     log.warning("import: %s", p)
                 msg = f"Imported {res['sources']} sources and {res['trusts']} trusts" + (f"; {res['skipped']} already here" if res["skipped"] else "")
                 self._toast.emit("error" if res["problems"] else "info", msg + (f"; {len(res['problems'])} problems (see the app log)" if res["problems"] else "."))
-                self.prefsChanged.emit()
             except (OSError, ValueError) as e:
                 self._toast.emit("error", f"Import failed: {e}")
+                self._refresh.emit()
+                return
+            except Exception as e:      # noqa: BLE001
+                # Anything else, a database error among them (the Audit's entry, a table of the import's): the
+                # import ends as one that failed, with its traceback in the App log, as an entry of the file that
+                # raises is a problem of the import (transfer._couldnt). It ended the thread with nothing said, no
+                # refresh and no sync (#1079's review, pass 2, P2-3).
+                log.error("import failed", exc_info=e)
+                self._toast.emit("error", f"Import failed: {type(e).__name__}: {install.one_line(str(e))[:200]} (see the app log)")
                 self._refresh.emit()
                 return
             self._refresh.emit()

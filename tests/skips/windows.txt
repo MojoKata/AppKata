@@ -1,5 +1,6 @@
 # scripts/test-windows-vm.sh --tests, on Windows (a file::* line takes every test of the file): the tests it may skip, and why.
 # A skip not listed here fails the run, and so does a listed test that ran (tests/conftest.py).
+tests/test_app_log_level.py::*  # could not import 'PySide6': No module named 'PySide6'
 tests/test_appkind.py::test_a_real_system_program_is_read  # no /usr/bin/true
 tests/test_audit_log_explore.py::test_autostart_and_links  # Linux desktop files; Windows: tests/test_windows.py
 tests/test_audit_log_explore.py::test_the_data_and_log_folders_and_the_database_are_the_users_alone  # POSIX file modes; on Windows %LOCALAPPDATA% is the user's own
@@ -155,6 +156,7 @@ tests/test_sandbox_two_apps.py::*  # could not import 'PySide6': No module named
 tests/test_sandbox_ui_surfaces.py::*  # could not import 'PySide6': No module named 'PySide6'
 tests/test_sandbox_user_shaped.py::*  # needs xdg-dbus-proxy and dbus-daemon; the sandbox and its launchers are Linux-only (R17.1)
 tests/test_selfinstall.py::*  # AppImages are Linux only
+tests/test_settings.py::*  # could not import 'PySide6': No module named 'PySide6'
 tests/test_theme_shown.py::*  # could not import 'PySide6': No module named 'PySide6'
 tests/test_tier_args.py::test_launcher_vm_hands_pytest_each_argument_whole  # runs the scripts' POSIX shell steps
 tests/test_time_shown.py::*  # could not import 'PySide6': No module named 'PySide6'

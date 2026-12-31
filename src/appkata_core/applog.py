@@ -1,5 +1,6 @@
 """The App log (R14): background activity, errors and command output, in two text
-files of at most 2 MB each: AppKata.log (current) and AppKata-prev.log (previous)."""
+files of at most 2 MB each: AppKata.log (current) and AppKata-prev.log (previous). How much it
+keeps is a setting, Info or Debug (R14.6)."""
 
 from __future__ import annotations
 
@@ -14,6 +15,7 @@ import time
 
 from .db import private_dir, private_file
 from .platform import OS, child_env
+from .wording import say
 
 LIMIT = 2 * 1024 * 1024
 KEPT = 2000             # the lines kept while another program has the file, the newest (TwoFileHandler)
@@ -272,7 +274,52 @@ LINE = "%(asctime)s [%(process)d] %(levelname)-7s %(name)s: %(message)s"
 _handler: TwoFileHandler | None = None
 
 
-def setup(level: int = logging.INFO) -> TwoFileHandler:
+# The App log's level (R14.6): how much it keeps, by the name Settings stores (the `appLogLevel` setting). Info is
+# what the log kept before there was a choice. Debug also keeps the debug lines, AppKata's own and Qt's: Qt's come
+# through the one handler for its messages (app.py's qt_messages), which writes each to the "appkata.qt" logger at
+# its own level, so the root logger's level is the one place that decides, for both.
+INFO, DEBUG = "info", "debug"
+LEVELS = {INFO: logging.INFO, DEBUG: logging.DEBUG}
+LEVEL_SAID = "app-log-level"        # the line that says the level, by its code (wording.TABLE)
+
+
+def level_of(stored: object) -> str:
+    """The level a stored setting names: Debug where it says so, and Info for anything else (nothing stored, or a
+    settings file written by hand)."""
+    return DEBUG if stored == DEBUG else INFO
+
+
+def level() -> str:
+    """The level this process's App log keeps now."""
+    return DEBUG if logging.getLogger().getEffectiveLevel() <= logging.DEBUG else INFO
+
+
+def set_level(stored: object, said: bool = False) -> str:
+    """Have the App log keep what the level a setting names keeps, from this call on, and return that level.
+
+    The one place the level is set, for a start (app.main, with what is stored, once the start is the one AppKata
+    and before its first line as that) and for a change in Settings (Backend.setPref, at once). It was Info for every process, fixed as the log was set up,
+    and Qt's debug lines were written nowhere once Qt's messages came to the App log: an installed build could show
+    none of what `QSG_INFO=1` says of how its window is drawn.
+
+    A change in Settings is `said`: a line with the level chosen, at Info, which both levels keep, so whoever reads
+    the log later knows from where its debug lines are whole and where they stop. A start says nothing here:
+    `started` says it, in the line after the one that says AppKata started."""
+    name = level_of(stored)
+    changed = name != level()
+    logging.getLogger().setLevel(LEVELS[name])
+    if said and changed:
+        say_level()
+    return name
+
+
+def say_level() -> None:
+    logging.getLogger("appkata").info("%s", say(LEVEL_SAID, level=level()))
+
+
+def setup() -> TwoFileHandler:
+    """The App log's handler, made once and added to the root logger, at Info: a start sets the stored level next
+    (`set_level`)."""
     global _handler
     if _handler:
         return _handler
@@ -280,7 +327,7 @@ def setup(level: int = logging.INFO) -> TwoFileHandler:
     _handler.setFormatter(logging.Formatter(LINE, "%Y-%m-%d %H:%M:%S"))
     root = logging.getLogger()
     root.addHandler(_handler)
-    root.setLevel(level)
+    root.setLevel(LEVELS[INFO])
     return _handler
 
 
@@ -289,8 +336,12 @@ def started() -> None:
     tour, which asks nobody. It was written as the log was set up, before the start asked who is there: a start
     that only handed over to the running AppKata left "AppKata started (pid N)" beside that AppKata's line of the
     hand-over, so the log read as if a second AppKata had started, once for every hand-over (CR1 #1029; 20 of
-    20 on the Windows VM)."""
+    20 on the Windows VM).
+
+    A start at Debug says so in the line after it (R14.6): at Info, the default, the log reads as it always did."""
     logging.getLogger("appkata").info("AppKata started (pid %d, %s)", os.getpid(), sys.platform)
+    if level() == DEBUG:
+        say_level()
 
 
 def run(cmd: list[str], **kw) -> subprocess.CompletedProcess:

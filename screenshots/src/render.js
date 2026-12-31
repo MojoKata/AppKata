@@ -1995,12 +1995,13 @@ const SETTINGS = [
   ['note', 'A token raises a forge’s rate limit (GitHub allows 60 requests an hour without one). Tokens are only sent to their own host and are never exported.'],
   ['token', 'github.com', '••••x7Qe'],
   ['addtoken'],
-  ['section', 'NOSTR RELAYS'],
+  ['section', 'NOSTR RELAYS', 'relays'],
   ['relay', 'wss://relay.ngit.dev'], ['relay', 'wss://nos.lol'], ['relay', 'wss://relay.damus.io'],
   ['addrelay'],
   ['section', 'DATA', 'data'],
   ['info', 'Database', 'Sources, Trusts, the Audit and the cache.', '~/.local/share/appkata/appkata.db', ['Open folder']],
   ['info', 'App log', 'AppKata.log and AppKata-prev.log, 2 MB each.', '~/.local/state/appkata', ['Show', 'Open folder']],
+  ['select', 'App log level', 'Debug also keeps debug lines, Qt’s among them, and fills the two files sooner.', 'Info'],
   ['info', 'Import and export', 'Sources, Trusts with their Authorities, and settings, as JSON. Import also takes a list of URLs.', '', ['Import…', 'Export…']],
 ];
 // Windows (R11.1.4, R15.4, R15.6): who apps are for, two install folders, Start menu, .cmd links
@@ -2119,7 +2120,7 @@ function settingsDialog(T, from = '', rows = SETTINGS) {
   }
   s += `<g clip-path="url(#${c})">${body}</g>`;
   // the scroll bar shows where in the list this is
-  const pos = from === 'portable' ? 0.42 : from === 'sandbox' ? 0.5 : from === 'accounts' ? 0.6 : from === 'data' ? 0.78 : 0;
+  const pos = from === 'portable' ? 0.42 : from === 'sandbox' ? 0.5 : from === 'accounts' ? 0.6 : from === 'relays' ? 0.7 : from === 'data' ? 0.78 : 0;
   s += rect(dx + dw - 22, top + 8 + pos * (bottom - top - 160), 5, 140, 2.5, T.borderStrong);
   s += button(dx + dw - 30, dy + dh - 58, 'Close', T, { anchor: 'end', primary: true }).s;
   return s;
@@ -2677,7 +2678,7 @@ const SCREENS = [
   ['S17-explore-flathub', T => exploreFlathubDialog(T), ['dark']],
   ['X03-settings', T => settingsDialog(T), ['dark', 'light']],
   ['X04-settings-portable', T => settingsDialog(T, 'portable'), ['dark', 'light']],
-  ['X05-settings-data', T => settingsDialog(T, 'accounts'), ['dark']],
+  ['X05-settings-data', T => settingsDialog(T, 'relays'), ['dark']],
   ['X06-about', T => aboutDialog(T), ['dark', 'light']],
   ['X14-install-appkata', T => selfInstallScene(T), ['dark', 'light']],
   ['X07-confirm-remove-token', T => confirmDialog(T, settingsDialog(T, 'accounts'), { title: 'Remove the token for github.com?', action: 'Remove token',

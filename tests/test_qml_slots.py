@@ -48,8 +48,10 @@ def test_install_with_from_qml(qml, be, monkeypatch):
 
 
 def test_set_pref_from_qml(qml, be):
-    qml("backend.setPref('sort', 'name'); backend.setPref('columns', {a: 1, b: [1, 2]})")
-    assert be._prefs["sort"] == "name" and be._prefs["columns"] == {"a": 1, "b": [1, 2]}
+    # a list reaches the slot as a QJSValue, and is stored as a plain one; what is no setting is stored nowhere
+    qml("backend.setPref('sort', 'name'); backend.setPref('relays', ['wss://nos.lol', 'ws://127.0.0.1:7000']); backend.setPref('columns', {a: 1, b: [1, 2]})")
+    assert be._prefs["sort"] == "name" and be._prefs["relays"] == ["wss://nos.lol", "ws://127.0.0.1:7000"] and type(be._prefs["relays"]) is list
+    assert "columns" not in be._prefs
 
 
 def test_source_settings_from_qml(qml, be, monkeypatch):
