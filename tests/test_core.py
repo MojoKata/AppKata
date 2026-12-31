@@ -2397,3 +2397,165 @@ def test_a_start_whose_log_cant_be_written_starts_all_the_same_and_says_why_once
         assert app.say_log_not_written(unwritable, tour, lambda kind, text: said.append((kind, text)), later) is False
     assert len(said) == 1 and len(timers) == 1
     assert '"App log not written: Permission denied (…\\AppKata\\Logs)"' in " ".join(reqdocs.item("R14.4").split())
+
+
+# ---------------------------------------------------------------- the project's own manifest (R2.7)
+# CR1 #271: R2.7, and the "manifest" items of R3.2, R3.3, R4.2 and R4.5, named a file nothing read.
+# How it slipped past: each list was written with the manifest as its first item and built from its
+# second, and a list's tests held the items the code had. The class is a step a requirement's list
+# names and the code's list starts after. These hold each place the manifest is a step of: what the
+# file may say (here), the file choice, what an .exe is, an installer's arguments, and the match
+# of an install made outside AppKata. tests/test_forges.py has what a Sync reads of it.
+MANIFEST = r'''
+name = "Widget Studio"
+icon = "./data/widget.svg"
+hero = "docs/window.png"
+ids = ["org.acme.Widget", "widget-studio"]
+
+[assets]
+linux-x86_64 = 'widget-.*\.tar\.gz$'
+linux = 'widget-.*\.deb$'
+windows = 'widget-.*-setup\.exe$'
+
+[install]
+type = "installer"
+silent = ["/S", "/D=C:\\My Tools\\Widget"]
+'''
+DECLARED = {"name": "Widget Studio", "icon": "data/widget.svg", "hero": "docs/window.png", "ids": ["org.acme.Widget", "widget-studio"],
+            "assets": {"linux-x86_64": r"widget-.*\.tar\.gz$", "linux": r"widget-.*\.deb$", "windows": r"widget-.*-setup\.exe$"},
+            "install": {"type": "installer", "silent": ["/S", "/D=C:\\My Tools\\Widget"]}}
+
+
+def test_what_a_manifest_declares():
+    import reqdocs
+    from appkata_core import manifest
+    assert manifest.parse(MANIFEST) == DECLARED
+    # every key the requirement gives is one that is read, and the other way round
+    said = " ".join(reqdocs.item("R2.7.1").split())
+    for key in ("`name`", "`icon`", "`hero`", "`ids`", "`[assets]`", "`[install]`", "`type`", "`silent`", '"portable"', '"installer"',
+                "`linux`", "`windows`", "`macos`", "`x86_64`", "`arm64`"):
+        assert key in said, key
+    assert manifest.FILE == ".appkata.toml" and "`.appkata.toml`" in " ".join(reqdocs.item("R2.7").split())
+    # a file that isn't TOML, or is no manifest's size, declares nothing
+    for text in ("name = ", "name = \"a\"\nname = \"b\"", "\ufffd\ufffd", "<html>Sign in</html>", "# " + "x" * manifest.MAX_BYTES, None, b"name = 'a'"):
+        assert manifest.parse(text) == {}, text
+    assert manifest.parse("") == {} and manifest.parse("other = 1\n[more]\nkeys = true") == {}
+    # a value of another type or form is left out alone, and the rest still counts
+    kept = {"name": "Widget"}
+    for line in ("icon = 5", "icon = 'https://cdn.example/icon.png'", "icon = '//cdn.example/icon.png'", "icon = '../other/icon.png'",
+                 "icon = 'data/../../icon.png'", "icon = 'C:\\\\icon.png'", "icon = 'data\\\\icon.png'", "icon = '/etc/passwd'", "icon = ''",
+                 "hero = ['a.png']", 'hero = "a\\nb.png"', f"hero = '{'a' * (manifest.PATH_LENGTH + 1)}'",
+                 "ids = 'org.acme.Widget'", "ids = [1, 2]", "ids = ['']", "assets = 'x'", "install = 'installer'",
+                 "[assets]\nplan9 = 'x'", "[assets]\nlinux-sparc = 'x'", "[assets]\nlinux = 5", f"[assets]\nlinux = '{'a' * (manifest.PATTERN_LENGTH + 1)}'",
+                 "[install]\ntype = 'msi'", "[install]\ntype = 5", "[install]\nsilent = '/S'", "[install]\nsilent = []",
+                 "[install]\nsilent = ['/S', 5]", '[install]\nsilent = ["/S", "a\\nb"]', "[install]\nsilent = ['/S', '']",
+                 "[install]\nsilent = [" + ", ".join(["'/x'"] * (manifest.ARGUMENTS + 1)) + "]"):
+        assert manifest.parse("name = 'Widget'\n" + line) == kept, line
+    assert manifest.parse("name = 5\nicon = 'a.png'") == {"icon": "a.png"}
+    assert manifest.parse(f"name = '{'a' * (manifest.NAME_LENGTH + 1)}'\nids = ['a', 5, 'b']") == {"ids": ["a", "b"]}
+    assert manifest.parse("[install]\ntype = 'portable'\nsilent = 5") == {"install": {"type": "portable"}}
+    assert len(manifest.parse("ids = [" + ", ".join(["'a'"] * 20) + "]")["ids"]) == manifest.IDS
+
+
+def test_the_manifests_pattern_is_the_file_choices_second_step():
+    """R4.2: the Source's filter, or a Trust's where it leaves a file; else the manifest's pattern,
+    where it leaves a file; else AppKata's own choice. Only your own filter leaves an app with none."""
+    import reqdocs
+    from appkata_core import catalog, manifest
+    A = lambda *names: [Asset(n, "https://x/" + n) for n in names]
+    rel = A("widget-1.0-x86_64.AppImage", "widget-1.0-linux-x86_64.tar.gz", "widget_1.0_amd64.deb", "widget-1.0-setup.exe")
+
+    def chosen(ss=None, rec=None, declared=DECLARED, os_name="linux", cpu="x86_64", family="debian"):
+        eff = catalog.effective_source(ss or {}, rec or {}, {k: "foss-picks" for k in rec or {}}, os_name, cpu, False, declared)
+        got = catalog.choose_with(eff, rel, os_name, cpu, family)
+        assert [c.asset.name for c in catalog.candidates_with(eff, rel, os_name, cpu, family)][:1] == ([got.asset.name] if got.asset else [])
+        return got.asset.name if got.asset else None
+    assert chosen(declared={}) == "widget-1.0-x86_64.AppImage"                      # AppKata's own choice
+    assert chosen() == "widget-1.0-linux-x86_64.tar.gz"                             # the manifest's, for this OS and architecture
+    assert chosen(cpu="arm64", declared={"assets": {"linux": r"\.deb$", "linux-x86_64": "AppImage"}}) is None      # ...no file here is arm64's
+    assert chosen(declared={"assets": {"linux": r"\.deb$"}}) == "widget_1.0_amd64.deb"         # ...else for the OS
+    assert chosen(os_name="windows", family="") == "widget-1.0-setup.exe"
+    assert chosen(declared={"assets": {"windows": "setup"}}) == "widget-1.0-x86_64.AppImage"      # another OS's pattern is none of this one's
+    # your own filter comes first, and is the only one that can leave no file
+    assert chosen(ss={"asset_filter": r"\.deb$"}) == "widget_1.0_amd64.deb"
+    assert chosen(ss={"asset_filter": "no-such-file"}) is None
+    # a Trust's comes before the manifest's, unless it matches no file here
+    assert chosen(rec={"assetFilter": r"\.deb$"}) == "widget_1.0_amd64.deb"
+    assert chosen(rec={"assetFilter": "no-such-file"}) == "widget-1.0-linux-x86_64.tar.gz"
+    # a manifest's pattern that matches no file, matches none this computer installs, or can't be read, is passed over
+    for pattern in ("no-such-file", r"setup\.exe$", "(", "a" * 300):
+        assert chosen(declared={"assets": {"linux": pattern}}) == "widget-1.0-x86_64.AppImage", pattern
+        assert chosen(rec={"assetFilter": "no-such-file"}, declared={"assets": {"linux": pattern}}) == "widget-1.0-x86_64.AppImage", pattern
+    said = " ".join(reqdocs.item("R4.2").split())
+    assert "2. Otherwise the pattern the project's manifest gives for this OS and architecture (R2.7.1), unless it matches no file here." in said
+    assert "Only your own filter can leave an app with no file" in said
+    assert manifest.asset_pattern({}, "linux", "x86_64") == ""
+
+
+def test_a_manifest_says_what_an_exe_is_and_how_its_installer_runs_silently(tmp_path, monkeypatch):
+    """R4.2.1, R15.7.2: the install dialog's saved answer, then the manifest, then what AppKata finds."""
+    import json
+    import types
+    from appkata_core import catalog, install, manifest
+    from appkata_core import windows as w
+    from appkata_core.db import DB
+    portable, installer, none = {"install": {"type": "portable"}}, {"install": {"type": "installer"}}, {}
+    for probed in ("inno", "nsis", "electron", "squirrel", "wix", "installshield", "installer"):
+        assert (manifest.exe_kind(none, probed), manifest.exe_kind(installer, probed), manifest.exe_kind(portable, probed)) == (probed, probed, "portable")
+    for probed in ("portable", "unknown", ""):
+        assert (manifest.exe_kind(none, probed), manifest.exe_kind(installer, probed), manifest.exe_kind(portable, probed)) == (probed, "installer", "portable")
+    # the arguments: each is one argument of the installer's own command line, in place of the kind's own
+    silent = manifest.silent(DECLARED)
+    assert silent == ["/S", "/D=C:\\My Tools\\Widget"] and manifest.silent({}) == [] and manifest.silent(portable) == []
+    assert w.installer_command("exe", "installer", "s.exe", "me", declared=silent) == ("s.exe", '/S "/D=C:\\My Tools\\Widget"', False)
+    assert w.installer_command("exe", "unknown", "s.exe", "everyone", declared=["/quiet"]) == ("s.exe", "/quiet", False)
+    assert w.installer_command("exe", "inno", "s.exe", "everyone", declared=["/SILENT"]) == ("s.exe", "/SILENT /ALLUSERS", True)
+    assert w.installer_command("exe", "inno", "s.exe", "me", declared=['a"b', "c d", "e&f|g", "%PATH%"])[1] == r'a\"b "c d" e&f|g %PATH% /CURRENTUSER'
+    assert w.installer_command("exe", "inno", "s.exe", "me", declared=[]) == w.installer_command("exe", "inno", "s.exe", "me")
+    # an .msi runs through msiexec, which is Windows' and takes none of them
+    assert w.installer_command("msi", "", "x.msi", "everyone", declared=["/a", "TRANSFORMS=x.mst"]) == w.installer_command("msi", "", "x.msi", "everyone")
+    # ...and they are the ones the install runs the installer with
+    ran = []
+    monkeypatch.setattr(w, "uninstall_entries", lambda: {})
+    monkeypatch.setattr(w, "run_held", lambda file, sha256, prog, args="": ran.append((prog, args)) or 0)
+    for app in ({"name": "Widget", "repo": "acme/widget", "manifest": DECLARED}, {"name": "Widget", "repo": "acme/widget"}):
+        install._run_installer(app, str(tmp_path / "widget-setup.exe"), "0" * 64, "exe", "installer", types.SimpleNamespace(scope="me"), {}, str(tmp_path))
+    assert ran == [(str(tmp_path / "widget-setup.exe"), '/S "/D=C:\\My Tools\\Widget"'), (str(tmp_path / "widget-setup.exe"), "")]
+    # the catalog: an .exe is what the manifest says, unless the install dialog's saved answer says otherwise (R2.7's last line)
+    db = DB(str(tmp_path / "a.db"))
+    url = "https://github.com/acme/widget"
+    rel = [{"version": "1.0", "date": "2026-01-01", "assets": [{"name": "Widget-1.0.exe", "url": "https://x/Widget-1.0.exe", "size": 1, "digest": ""}]}]
+    db.x("INSERT INTO sources(url, settings, added_at) VALUES(?,?,?)", (url, "{}", "2026-01-01"))
+    db.x("INSERT INTO apps(url, name, releases) VALUES(?,?,?)", (url, "Widget", json.dumps(rel)))
+
+    def built():
+        (app,) = catalog.build(db, "windows", "x86_64")
+        return app["asset"]["exeKind"], app["asset"]["category"], app["manifest"]
+    assert built() == ("unknown", "unknown", {})
+    db.x("INSERT INTO app_meta(url, manifest) VALUES(?,?)", (url, json.dumps(DECLARED)))
+    assert built() == ("installer", "system", DECLARED)
+    db.x("UPDATE app_meta SET manifest=? WHERE url=?", (json.dumps(portable), url))
+    assert built() == ("portable", "portable", portable)
+    db.x("INSERT INTO app_settings(url, install) VALUES(?,?)", (url, json.dumps({"kind": "exe", "exeKind": "nsis", "file": "Widget-1.0.exe"})))
+    assert built()[:2] == ("nsis", "system")
+    db.x("UPDATE app_meta SET manifest='not json' WHERE url=?", (url,))        # what can't be read back declares nothing
+    assert built()[2] == {} and catalog.manifest_for(db, url) == {} and catalog.manifest_for(db, "https://github.com/no/such") == {}
+
+
+def test_an_install_made_outside_is_matched_by_the_manifests_ids(tmp_path, monkeypatch):
+    """R4.5: "The match uses the manifest's IDs": before the app's name and its repository's."""
+    import json
+    from appkata_core import foreign
+    from appkata_core.db import DB
+    monkeypatch.setattr(foreign, "inventory", lambda: {"orgacmewidget": ("Flatpak org.acme.Widget", "2.0"), "gadget": ("dpkg (gadget 1.0)", "1.0"),
+                                                       "studio": ("Snap studio", "3.0")})
+    monkeypatch.setattr(foreign, "adoptable", lambda db, urls: {})
+    db = DB(str(tmp_path / "a.db"))
+    for name in ("studio", "gadget", "other"):
+        db.x("INSERT INTO apps(url, name, repo, releases) VALUES(?,?,?,?)", (f"https://example.org/acme/{name}", name.title(), f"acme/{name}", "[]"))
+    db.x("INSERT INTO app_meta(url, manifest) VALUES(?,?)", ("https://example.org/acme/studio", json.dumps({"ids": ["no.such.App", "org.acme.Widget"]})))
+    db.x("INSERT INTO app_meta(url, manifest) VALUES(?,?)", ("https://example.org/acme/other", json.dumps({"ids": ["io"]})))
+    foreign.scan(db)
+    found = {r["url"].rsplit("/", 1)[-1]: (r["location"], r["version"]) for r in db.all("SELECT * FROM foreign_installs")}
+    # by its ID, though its name matches another install; by its name, with no manifest; and no ID under three letters is one
+    assert found == {"studio": ("Flatpak org.acme.Widget", "2.0"), "gadget": ("dpkg (gadget 1.0)", "1.0")}

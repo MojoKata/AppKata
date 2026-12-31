@@ -821,6 +821,19 @@ def test_source_settings_refuse_a_filter_that_isnt_valid_re2_and_save_stays_off(
     assert "enabledButton: !root.preview.bad" in save           # Save follows the preview's `bad`
 
 
+def test_an_empty_download_filter_previews_the_manifests_choice_as_the_install_takes_it(be):
+    """R2.6.7, R4.2 (CR1 #271): with no filter typed, the preview is the file the catalog and the
+    install choose, which the project's manifest (R2.7) names before AppKata's own choice does."""
+    tarball = "demo-1.0-linux-x86_64.tar.gz"
+    source(be, release("1.0", APPIMAGE, tarball))
+    assert be.previewAssetFilter(URL, "") == {"file": APPIMAGE, "note": "", "kind": "appimage"}
+    be.db.x("INSERT INTO app_meta(url, manifest) VALUES(?,?)", (URL, json.dumps({"assets": {"linux": r"\.tar\.gz$"}})))
+    be.reload()
+    assert be.previewAssetFilter(URL, "") == {"file": tarball, "note": "", "kind": "tarball"}
+    assert next(a for a in be._apps if a["url"] == URL)["asset"]["name"] == tarball
+    assert be.previewAssetFilter(URL, "AppImage") == {"file": APPIMAGE, "note": "", "kind": "appimage"}       # what is typed comes first
+
+
 # ---------------------------------------------------------------- no filter that isn't valid is kept, and one that is stops nothing (R2.6.4, R2.6.7; CR1, #479)
 # How it slipped past: a filter that isn't valid was only ever shown to the preview, of a Source that
 # has release files. No test saved one, typed one for a Source with no release yet, or built the

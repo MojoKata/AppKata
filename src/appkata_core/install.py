@@ -28,7 +28,7 @@ from functools import partial
 import logging
 import threading
 
-from . import applog, appkind, flatpak, pkgbackend, sandbox
+from . import applog, appkind, flatpak, manifest, pkgbackend, sandbox
 from .pkgbackend import NeedsConfirmation, PackageError, Refused
 from .assets import checksums_for, shown, tools_missing
 from .db import DB, now
@@ -1874,7 +1874,8 @@ def _run_installer(app: dict, file: str, sha256: str, kind: str, exe_kind: str, 
     if decides:
         scope = "everyone"
     msi_log = os.path.join(tmpdir, "msi.log") if kind == "msi" else ""
-    prog, args, elevate = windows.installer_command(kind, exe_kind, file, scope, msi_log)
+    # the project's manifest may give its installer's silent arguments (R2.7), ahead of the ones AppKata knows
+    prog, args, elevate = windows.installer_command(kind, exe_kind, file, scope, msi_log, manifest.silent(app.get("manifest") or {}))
     before = windows.uninstall_entries()
     try:
         if elevate:

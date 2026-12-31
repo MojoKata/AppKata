@@ -174,7 +174,43 @@ repository root. It may declare:
 - The install type, and silent-install arguments.
 
 When present, its values take priority over heuristics. Source settings (R2.6) take priority
-over the manifest.
+over the manifest, and so does the answer the install dialog keeps for the app (R4.9.3).
+
+R2.7.1. **What the file says.** The manifest is a TOML file. Each key is optional:
+
+| Key | Value | Used for |
+|---|---|---|
+| `name` | Text, at most 100 characters | The app's name |
+| `icon`, `hero` | A file of the repository, by its path from the root (`data/widget.svg`) | Item 1 of R3.2 and of R3.3 |
+| `ids` | A list of at most 8 names an install of the app is known by on a computer: its AppStream or Flatpak ID, its package's name, its name in Windows' list of installed apps | Finding a foreign install (R4.5) |
+| `[assets]` | For a platform, a pattern in a download filter's syntax (R2.6.4) that a release's file name matches. A platform is an OS (`linux`, `windows`, `macos`), or an OS and an architecture (`linux-x86_64`, `windows-arm64`: `x86_64` or `arm64`), which comes first | Step 2 of choosing a file (R4.2) |
+| `[install]` `type` | `"portable"` or `"installer"`: what the project's Windows `.exe` is | In place of the probe (R4.2.1) |
+| `[install]` `silent` | A list of at most 16 arguments that make the project's `.exe` installer run silently | In place of the arguments AppKata knows for the installer's kind, and for an installer it doesn't recognize (R15.7.2) |
+
+```toml
+name = "Widget"
+icon = "data/widget.svg"
+hero = "docs/window.png"
+ids = ["org.acme.Widget", "widget"]
+
+[assets]
+linux-x86_64 = 'widget-.*-x86_64\.AppImage$'
+windows = 'widget-.*-setup\.exe$'
+
+[install]
+type = "installer"
+silent = ["/S"]
+```
+
+The file is the project's own text, as its metainfo is, and is read at each Sync. A file that
+isn't TOML, or is longer than 64 KB, is no manifest. A value of another type or form than the
+table gives is left out alone, and the rest of the file still counts: text with a line break or
+a control character in it, an image that is an address, that leaves the repository (`..`) or
+that the repository doesn't have, a platform that is none of these. An image is a path and never
+an address, so a manifest sends no request anywhere but the Source's own repository. A manifest's
+`"installer"` keeps the kind of an installer AppKata recognizes, which gives the scopes it can be
+asked for (R15.7.2). Each silent argument is one argument of the installer's own command line:
+none of them is read by a shell, and an `.msi`, which Windows' own msiexec installs, takes none.
 
 R2.9. **Origins.** Every app records where it comes from.
 

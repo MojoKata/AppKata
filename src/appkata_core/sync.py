@@ -14,7 +14,7 @@ from dataclasses import dataclass, field
 
 import logging
 
-from . import audit, channels, forges, gitsig, metadata, trustfile, urls, wording
+from . import audit, channels, forges, gitsig, manifest, metadata, trustfile, urls, wording
 from .db import DB, now
 from .http import Cancelled, Http, NotFound, RateLimited, SourceError, Unreachable, gave_no_answer
 from .install import one_line
@@ -116,8 +116,19 @@ def sync_app(db: DB, http: Http, url: str, root: str | None = None) -> None:
                     break
             except SourceError:
                 pass
+        # The project's own manifest (R2.7), from the tree's root: what it declares comes before
+        # what is worked out below. One that can't be fetched or read is no manifest. Its images
+        # are files of the repository, and only ones the tree lists.
+        declared: dict = {}
+        if manifest.FILE in paths:
+            try:
+                declared = manifest.parse(f.raw(manifest.FILE, info.default_branch).decode("utf-8", "replace"))
+            except SourceError:
+                pass
+        declared = {k: v for k, v in declared.items() if k not in ("icon", "hero") or v in paths}
+        own = {k: f.raw_url(declared[k], info.default_branch) for k in ("icon", "hero") if k in declared}
         # icon (R3.2): manifest → metainfo → fastlane / icon files → owner avatar
-        icon_urls = ([meta_info["icon"]] if meta_info.get("icon") else []) + \
+        icon_urls = ([own["icon"]] if "icon" in own else []) + ([meta_info["icon"]] if meta_info.get("icon") else []) + \
             [f.raw_url(p, info.default_branch) for p in metadata.icon_candidates(paths, info.name)[:4]] + \
             ([info.avatar_url] if info.avatar_url else [])
         for iu in icon_urls:
@@ -126,8 +137,8 @@ def sync_app(db: DB, http: Http, url: str, root: str | None = None) -> None:
                 break
             except SourceError:
                 continue
-        # hero (R3.3): metainfo screenshot → fastlane feature graphic → README image
-        hero_urls = ([meta_info["screenshot"]] if meta_info.get("screenshot") else []) + \
+        # hero (R3.3): manifest → metainfo screenshot → fastlane feature graphic → README image
+        hero_urls = ([own["hero"]] if "hero" in own else []) + ([meta_info["screenshot"]] if meta_info.get("screenshot") else []) + \
             [f.raw_url(p, info.default_branch) for p in metadata.hero_candidates(paths)[:2]] + \
             [metadata.resolve(u, raw_base, os.path.dirname(readme_path)) for u in metadata.readme_images(readme)[:3]]
         for hu in hero_urls:
@@ -143,7 +154,7 @@ def sync_app(db: DB, http: Http, url: str, root: str | None = None) -> None:
         # written as one: in the lists, and in the app-menu entry (CR1.3-7).
         summary = one_line(metadata.summary(readme, meta_info.get("summary") or info.description))
         meta_name = one_line(meta_info.get("name") or "")
-        name = meta_name if meta_name and "@@" not in meta_name else one_line(info.name)
+        name = one_line(declared.get("name") or "") or (meta_name if meta_name and "@@" not in meta_name else one_line(info.name))
         with db.tx():
             db.x("""INSERT OR REPLACE INTO apps(url, name, description, summary, readme, raw_base, icon, hero, forge,
                     host, repo, releases, archived, fetched_at, error, error_code, error_extra)
@@ -155,7 +166,13 @@ def sync_app(db: DB, http: Http, url: str, root: str | None = None) -> None:
             if src and not src.get("forge"):
                 db.x("UPDATE sources SET forge=? WHERE url=?", (kind, url))
             if meta_info.get("id"):          # links a Flatpak or package by its AppStream ID (R16.1.3)
-                db.x("INSERT OR REPLACE INTO app_meta(url, appstream_id) VALUES(?,?)", (url, meta_info["id"]))
+                db.x("""INSERT INTO app_meta(url, appstream_id) VALUES(?,?)
+                        ON CONFLICT(url) DO UPDATE SET appstream_id=excluded.appstream_id""", (url, meta_info["id"]))
+            # what the manifest declares for the file choice, the install and a foreign install's
+            # match (R4.2, R4.2.1, R4.5), as this Sync read it: one that is gone declares nothing
+            kept = json.dumps(declared, sort_keys=True) if declared else ""
+            if kept or db.one("SELECT 1 FROM app_meta WHERE url=?", (url,)):
+                db.x("INSERT INTO app_meta(url, manifest) VALUES(?,?) ON CONFLICT(url) DO UPDATE SET manifest=excluded.manifest", (url, kept))
     except SourceError as e:
         log.warning("%s: %s (%s)", url, e, e.code)
         _failed(db, url, repo, str(e), e.code, dict(e.extra))

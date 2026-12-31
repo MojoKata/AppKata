@@ -11,7 +11,7 @@ from datetime import datetime, timezone
 
 from .platform import data_dir
 
-SCHEMA_VERSION = 7
+SCHEMA_VERSION = 8
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT);
 CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT);
@@ -43,7 +43,7 @@ CREATE TABLE IF NOT EXISTS app_settings(url TEXT PRIMARY KEY, pinned TEXT, min_a
 CREATE TABLE IF NOT EXISTS foreign_installs(url TEXT PRIMARY KEY, location TEXT, version TEXT, checked_at TEXT,
     adopt TEXT DEFAULT '');
 -- package channels (R16): Trusts' channel lines, the project's AppStream ID, link checks
-CREATE TABLE IF NOT EXISTS app_meta(url TEXT PRIMARY KEY, appstream_id TEXT DEFAULT '');
+CREATE TABLE IF NOT EXISTS app_meta(url TEXT PRIMARY KEY, appstream_id TEXT DEFAULT '', manifest TEXT DEFAULT '');
 CREATE TABLE IF NOT EXISTS channel_checks(
     url TEXT, kind TEXT, value TEXT, state TEXT DEFAULT 'unchecked', detail TEXT DEFAULT '', verified INTEGER,
     etag TEXT DEFAULT '', commit_seen TEXT DEFAULT '', version_seen TEXT DEFAULT '', tag TEXT DEFAULT '',
@@ -149,6 +149,10 @@ class DB:
                     self.c.execute("ALTER TABLE foreign_installs ADD COLUMN adopt TEXT DEFAULT ''")
             if v < 7:      # Trusts' channel lines are read from their reviews' settings now (R16.1.3)
                 self.c.execute("DROP TABLE IF EXISTS trust_channels")
+            if v < 8:      # what a project's own manifest declares (R2.7)
+                cols = [r[1] for r in self.c.execute("PRAGMA table_info(app_meta)")]
+                if "manifest" not in cols:
+                    self.c.execute("ALTER TABLE app_meta ADD COLUMN manifest TEXT DEFAULT ''")
             if v < SCHEMA_VERSION:
                 self.c.execute("INSERT OR REPLACE INTO meta VALUES('schema', ?)", (str(SCHEMA_VERSION),))
 

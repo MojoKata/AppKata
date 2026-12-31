@@ -1890,8 +1890,9 @@ class Backend(QObject):
         # with the Source's download filter, as the catalog and the install choose (R4.2; CR1 #788)
         for ch in catalog.candidates_with(a.get("sourceSettings") or {}, assets, OS, arch(), linux_family()):
             ek = ""
-            if ch.kind == "exe":        # look inside the file for an installer's markers (R4.2.1)
-                ek = exe_type(ch.asset.name, install.head_bytes(ch.asset.url), [x.name for x in assets])
+            if ch.kind == "exe":        # look inside the file for an installer's markers (R4.2.1); the project's manifest says first (R2.7)
+                from appkata_core import manifest
+                ek = manifest.exe_kind(a.get("manifest") or {}, exe_type(ch.asset.name, install.head_bytes(ch.asset.url), [x.name for x in assets]))
             cat = category(ch.kind, ek)
             from appkata_core.windows import scopes
             offered = scopes(ch.kind, ek) if OS == "windows" else []
@@ -2299,8 +2300,10 @@ class Backend(QObject):
                     raise install.InstallError(f"no download for this computer in {target}")
                 ek = exe_kind_saved(saved, ch.asset.name)
                 if ch.kind == "exe" and not ek:
+                    from appkata_core import manifest
                     from appkata_core.assets import exe_type
-                    ek = exe_type(ch.asset.name, install.head_bytes(ch.asset.url), [x.name for x in assets])
+                    # the install dialog's answer, then the project's manifest, then what the file shows (R4.2.1, R2.7)
+                    ek = manifest.exe_kind(a.get("manifest") or {}, exe_type(ch.asset.name, install.head_bytes(ch.asset.url), [x.name for x in assets]))
                 port = self._app_options(url, choice)
                 sbx = self._sandbox_for_install(url, kind=ch.kind)    # the grant set to bake in (R17.4, R17.11)
                 refused = self._command_refused(url)      # before: a refusal is said when it is news (R4.3.1.3)
@@ -2706,11 +2709,15 @@ class Backend(QObject):
         if not assets:
             return {"file": "", "note": "No release files to try it on yet."}
         rec, rec_by = catalog.recommended_for(self.db, url, OS)
-        if not rx and rec.get("assetFilter"):           # empty: a Trust's recommended filter applies (R10.3.1)
-            ch = catalog.choose_with({"assetFilter": rec["assetFilter"], "by": {"assetFilter": rec_by.get("assetFilter", "")}},
-                                     assets, OS, arch(), linux_family())
+        if not rx:
+            # empty: a Trust's recommended filter applies (R10.3.1), then the pattern of the project's
+            # manifest (R2.7), then AppKata's own choice, as the catalog and the install choose (R4.2)
+            from appkata_core import manifest
+            eff = {"assetFilter": rec.get("assetFilter", ""), "by": {"assetFilter": rec_by.get("assetFilter", "")},
+                   "manifestFilter": manifest.asset_pattern(catalog.manifest_for(self.db, url), OS, arch())}
+            ch = catalog.choose_with(eff, assets, OS, arch(), linux_family())
             return {"file": ch.asset.name if ch.asset else "", "note": "" if ch.asset else ch.reason, "kind": ch.kind,
-                    "recommended": rec["assetFilter"], "by": rec_by.get("assetFilter", "")}
+                    **({"recommended": rec["assetFilter"], "by": rec_by.get("assetFilter", "")} if rec.get("assetFilter") else {})}
         ch = choose(assets, OS, arch(), linux_family(), rx or "")
         return {"file": ch.asset.name if ch.asset else "", "note": "" if ch.asset else ch.reason, "kind": ch.kind}
 

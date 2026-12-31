@@ -176,13 +176,21 @@ def scopes(kind: str, exe_kind: str = "") -> list[str]:
     return []
 
 
-def installer_command(kind: str, exe_kind: str, file: str, scope: str, log_file: str = "") -> tuple[str, str, bool]:
+def installer_command(kind: str, exe_kind: str, file: str, scope: str, log_file: str = "",
+                      declared: list[str] | None = None) -> tuple[str, str, bool]:
     """(program, arguments, elevate) to run an installer silently for a scope (R15.7.2).
-    An installer AppKata doesn't recognize runs interactively and decides for itself."""
+    An installer AppKata doesn't recognize runs interactively and decides for itself.
+
+    `declared` is the silent-install arguments of the project's manifest (R2.7): they stand in
+    place of the ones AppKata knows for the installer's kind, and make a silent run of an
+    installer it doesn't recognize. Each is one argument of the installer's own command line,
+    quoted as Windows' programs read one (list2cmdline), so none of them ends one argument and
+    starts another, and nothing reads them as a shell would. They are the installer's own: an
+    `.msi` runs through msiexec, Windows' program and not the project's, and takes none."""
     if kind == "msi":
         args = f'/i "{file}" ' + msi_arguments(scope, log_file)
         return "msiexec.exe", args, scope == "everyone"
-    silent = SILENT.get(exe_kind, "")
+    silent = subprocess.list2cmdline(declared) if declared else SILENT.get(exe_kind, "")
     if not silent:
         return file, "", False
     me, everyone = SCOPE_ARGS.get(exe_kind, ("", ""))

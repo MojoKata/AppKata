@@ -16,9 +16,12 @@ SHA-256.
 
 R4.2. **Choosing an asset.** For the current OS and architecture:
 
-1. The Source's download filter (R2.6.4), if set. If not, the filter a Trust recommends for the
-   app (R10.3.1), unless it matches no file here.
-2. Otherwise the manifest (R2.7).
+1. The Source's download filter (R2.6.4), if set. A filter of your own that matches no file
+   chooses none: the app has no download for this computer (R2.10, `NoMatchingAsset`), and neither
+   of the next two steps is tried. If none is set, the filter a Trust recommends for the app
+   (R10.3.1), unless it matches no file here.
+2. Otherwise the pattern the project's manifest gives for this OS and architecture (R2.7.1),
+   unless it matches no file here.
 3. Otherwise the asset file names are matched to the platform's formats in order of
    preference, then to the architecture. A name with `x86_64`, `x86-64`, `amd64`, `x64`, `win64` or
    `64bit` is this computer's. A file named for another architecture is passed over, unless its
@@ -32,7 +35,12 @@ R4.2. **Choosing an asset.** For the current OS and architecture:
    app's own name (`arm-tool-1.0.AppImage`). A file
    named for this computer's architecture comes before one marked `universal`, `all-arch` or
    `noarch`, which comes before one that names none.
-   A filter is applied only if it narrows the list without emptying it.
+   Each of this step's own narrowings, by format and by architecture, is applied only if it
+   narrows the list without emptying it.
+
+Only your own filter can leave an app with no file. A Trust's filter, or a manifest's pattern,
+that matches no file here, or none this computer can install, is passed over, and so is a
+manifest's pattern that isn't a valid filter: the next step chooses.
 
 A release's side files are never the download, with a filter or without one: a checksum, a
 signature or a list, by its extension (`.sha256`, `.asc`, `.sig`, `.txt`, `.json`, `.yml`,
@@ -83,7 +91,7 @@ R4.2.1. **Portable, per-user package or system package.** AppKata decides from t
 | AppImage, `.tar.*` with a program inside, Windows `.zip` with a `.exe` inside | Portable (R4.3.1) |
 | Flatpak bundle | Per-user package (R4.3.2): installed for you only, with no admin password |
 | `.deb`, `.rpm`, `.msi`, `.msix` | System package (R4.3.3) |
-| Windows `.exe` | Probed: AppKata reads the file's first megabyte (a ranged download) for Inno Setup, NSIS, WiX and InstallShield markers, which also give the silent-install arguments (R4.3.3). Otherwise its name decides (`portable`, `standalone` → portable; `setup`, `installer` → installer). If neither does, it's **unknown** and the install dialog asks (R4.9). |
+| Windows `.exe` | What the project's manifest says it is (R2.7.1). With none, probed: AppKata reads the file's first megabyte (a ranged download) for Inno Setup, NSIS, WiX and InstallShield markers, which also give the silent-install arguments (R4.3.3). Otherwise its name decides (`portable`, `standalone` → portable; `setup`, `installer` → installer). If neither does, it's **unknown** and the install dialog asks (R4.9). |
 
 R4.3. **Install types.**
 

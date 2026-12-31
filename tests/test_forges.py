@@ -4333,6 +4333,81 @@ def test_a_metainfo_whose_name_is_a_placeholder_leaves_the_forges_name(tmp_path,
     assert rows(db)[w.source]["name"] == "widget" and rows(db)[w.source]["summary"] == SUMMARY
 
 
+# ---- the project's own manifest (R2.7; CR1 #271: nothing read it. tests/test_core.py has what the file may say and where it is used)
+WIDGET_MANIFEST = r"""name = "Widget Studio"
+icon = "data/widget.png"
+hero = "media/window.png"
+ids = ["org.acme.widget"]
+
+[assets]
+linux = 'widget-.*\.tar\.gz$'
+"""
+MANIFEST_PATHS = WIDGET_PATHS + [".appkata.toml"]
+
+
+def with_manifest(forge, text=WIDGET_MANIFEST):
+    w = widget(forge, paths=MANIFEST_PATHS)
+    w.manifest = w.raw + ".appkata.toml"
+    w.routes[w.manifest] = text if isinstance(text, (bytes, BaseException)) else text.encode()
+    return w
+
+
+def declared(db, source):
+    row = db.one("SELECT manifest FROM app_meta WHERE url=?", (source,))
+    return json.loads(row["manifest"] or "{}") if row else None
+
+
+@pytest.mark.parametrize("forge", sorted(WIDGETS))
+def test_a_manifests_name_icon_and_hero_come_before_the_metainfos_and_the_heuristics(tmp_path, monkeypatch, forge):
+    """R2.7, and item 1 of R3.2 and of R3.3: what the project's `.appkata.toml` declares is taken first."""
+    w = with_manifest(forge)
+    icon, hero = w.raw + "data/widget.png", w.raw + "media/window.png"
+    db, asked = sync_of(tmp_path, monkeypatch, w)
+    app = rows(db)[w.source]
+    assert (app["error_code"], app["name"], app["summary"]) == (None, "Widget Studio", SUMMARY)
+    assert kept(tmp_path, app, "icon") == picture(icon) and kept(tmp_path, app, "hero") == picture(hero)
+    assert asked.count(w.manifest) == 1 and [url for url in asked if url in w.icons + w.heroes] == [icon, hero]       # and no other image is asked for
+    assert declared(db, w.source) == {"name": "Widget Studio", "icon": "data/widget.png", "hero": "media/window.png", "ids": ["org.acme.widget"],
+                                      "assets": {"linux": r"widget-.*\.tar\.gz$"}}
+    assert db.one("SELECT appstream_id FROM app_meta WHERE url=?", (w.source,))["appstream_id"] == "org.acme.widget"
+    # its images that don't answer are passed over for the next in the list: the metainfo's
+    db, asked = sync_of(tmp_path, monkeypatch, w, {**w.routes, icon: _status(404), hero: _status(404)}, db=db)
+    app = rows(db)[w.source]
+    assert kept(tmp_path, app, "icon") == picture(w.icons[0]) and kept(tmp_path, app, "hero") == picture(w.heroes[0])
+    assert [url for url in asked if url in w.icons][:2] == [icon, w.icons[0]] and [url for url in asked if url in w.heroes][:2] == [hero, w.heroes[0]]
+    # a manifest that is gone declares nothing from the next Sync on, and the AppStream ID stays
+    gone = widget(forge)
+    db, asked = sync_of(tmp_path, monkeypatch, gone, db=db)
+    assert rows(db)[w.source]["name"] == "Widget Pro" and declared(db, w.source) == {} and w.manifest not in asked
+    assert db.one("SELECT appstream_id FROM app_meta WHERE url=?", (w.source,))["appstream_id"] == "org.acme.widget"
+
+
+@pytest.mark.parametrize("text", [
+    b'name = "Widget Studio', b"\xff\xfe\x00", b"<html>Sign in to continue</html>", _status(404), _status(500),
+    urllib.error.URLError(OSError(111, "Connection refused")), b"x" * (2 << 20),
+    'name = 5\nicon = "https://cdn.example/other.png"\nhero = "../../other/hero.png"',
+    'icon = "data/no-such-file.png"\nhero = "/etc/passwd"',
+], ids=["cut-short", "not-text", "a-page", "404", "500", "refused", "too-long", "an-address-and-a-climb", "not-in-the-repository"])
+def test_a_manifest_that_cannot_be_read_is_ignored_and_the_heuristics_kept(tmp_path, monkeypatch, text):
+    w = with_manifest("forgejo", text)
+    db, asked = sync_of(tmp_path, monkeypatch, w)
+    app = rows(db)[w.source]
+    assert (app["error_code"], app["name"]) == (None, "Widget Pro")
+    assert kept(tmp_path, app, "icon") == picture(w.icons[0]) and kept(tmp_path, app, "hero") == picture(w.heroes[0])
+    assert [url for url in asked if not any(url.startswith(known) for known in w.routes)] == []      # nothing it named was asked for
+    assert not declared(db, w.source)
+
+
+def test_a_project_with_a_manifest_and_nothing_else_is_stored_as_it_declares(tmp_path, monkeypatch):
+    w = widget("gitlab", paths=["src/main.c", ".appkata.toml", "art/tile.png"])
+    w.routes[w.raw + ".appkata.toml"] = b'name = "Widget\\tStudio"\nicon = "art/tile.png"\nhero = "art/tile.png"'
+    db, asked = sync_of(tmp_path, monkeypatch, w)
+    app = rows(db)[w.source]
+    assert (app["error_code"], app["name"], app["summary"]) == (None, "widget", DESCRIPTION)       # a name with a tab in it is none
+    assert kept(tmp_path, app, "icon") == picture(w.raw + "art/tile.png") == kept(tmp_path, app, "hero")
+    assert declared(db, w.source) == {"icon": "art/tile.png", "hero": "art/tile.png"}
+
+
 @pytest.mark.parametrize("forge", sorted(WIDGETS))
 def test_a_project_that_moved_has_where_to_on_its_row(tmp_path, monkeypatch, forge):
     w = widget(forge, full_name="acme/gadget", path_with_namespace="acme/gadget",
