@@ -1428,7 +1428,8 @@
     "tests/test_docs_facts.py",
     "tests/test_forges.py",
     "tests/test_messages.py",
-    "tests/test_qml_slots.py"
+    "tests/test_qml_slots.py",
+    "tests/test_windows.py"
    ]
   },
   {
