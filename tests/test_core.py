@@ -2079,6 +2079,13 @@ def test_a_readme_image_needs_no_image_extension_and_a_badge_is_none_with_or_wit
           f"![the window]({hosted})\n\n<img src=\"https://private-user-images.githubusercontent.com/1/2-3.png?jwt=abc\">\n"
           f"![video](docs/demo.mp4) ![doc](manual.pdf) ![page](docs/index.html) ![plain](docs/window)\n")
     assert metadata.readme_images(md) == [hosted, "docs/window", "https://private-user-images.githubusercontent.com/1/2-3.png?jwt=abc"]
+    # PR #1096's review, P1-6: the charts and counters READMEs embed by an address with no extension answer an SVG,
+    # and were the hero of a project with no screenshot once such an address could be one
+    drawn = ("# W\n\n![logo](art/logo.png)\n\nWidget does things.\n\n![Star History](https://api.star-history.com/svg?repos=acme/w&type=Date)\n"
+             "![views](https://komarev.com/ghpvc/?username=acme) ![](https://starchart.cc/acme/w.svg) ![](https://repobeats.axiom.co/api/embed/abc.svg)\n"
+             "![](https://profile-counter.glitch.me/acme/count.svg) ![](https://example.org/acme/w/stats/downloads-chart) ![](docs/visit-counter)\n")
+    assert metadata.readme_images(drawn) == []
+    assert metadata.readme_images(drawn, hero=False) == ["art/logo.png", "https://example.org/acme/w/stats/downloads-chart", "docs/visit-counter"]
     # R3.3 item 5, as the owner decided it (2026-11-24): the order the code has
     md = ("<img src='pics/zeta.png'> ![a](art/alpha.png) ![logo](art/logo.png) ![i](assets/app-icon.svg) ![d](docs/architecture-diagram.png)\n"
           "![s](docs/screenshot-main.png) ![b](docs/beta.jpg) <img src=\"docs/preview.webp\"> ![vector](docs/screenshot.svg) ![g](docs/dependency-graph.png)")
@@ -2086,8 +2093,9 @@ def test_a_readme_image_needs_no_image_extension_and_a_badge_is_none_with_or_wit
     assert metadata.readme_images(md, hero=False)[:4] == ["art/alpha.png", "art/logo.png", "assets/app-icon.svg", "docs/architecture-diagram.png"]
     said = " ".join(reqdocs.item("R3.3").split())
     for words in ("2. The first AppStream screenshot, or the one marked as the default.",
-                  "5. An image of the README that is no badge. Markdown images (`![…](…)`) come before HTML ones (`<img>`)",
-                  "named like a logo, an icon, an avatar, a sponsor's or a diagram are left out", "named like a screenshot", "come first",
+                  "Markdown images (`![…](…)`) come before HTML ones (`<img>`)",
+                  "named like a logo, an icon, an avatar, a sponsor's, a diagram, a chart or a counter are left out", "named like a screenshot",
+                  "come first", "that is no badge, nor a chart or a counter a service draws",
                   "the first three are tried", "needs no image extension"):
         assert words in said, words
 

@@ -7,13 +7,17 @@ import xml.etree.ElementTree as ET
 from urllib.parse import quote, urlsplit, urlunsplit
 
 # A badge by its address, which often has no extension, so nothing else tells one from a picture:
-# the services that draw them, and the words they are named by.
+# the services that draw them, and the words they are named by. The charts and counters a README
+# embeds the same way are badges too (a star history, a contributors' chart, a count of visits):
+# once an address needed no image extension, one of them was the hero of a project whose README
+# has no screenshot (PR #1096's review, P1-6).
 BADGE = re.compile(r"shields\.io|badge|travis-ci|circleci|codecov|coveralls|/workflows/|actions/workflow|"
                    r"poser\.pugx\.org|pepy\.tech|(^|//)hits\.|visitor|goreportcard|pkg\.go\.dev|api\.reuse\.software|sonarcloud\.io/api|"
                    r"appveyor\.com/api|scrutinizer-ci|bestpractices\.|github-readme-stats|contrib\.rocks|/button(s)?[./]|deploy\.svg|"
                    r"liberapay\.com/assets|ko-fi|buymeacoffee|opencollective\.com/.+/(backers|sponsors)|"
                    r"repology|flathub.*badge|get-it-on|download-on|weblate|translate\.|hosted\.weblate|"
-                   r"img\.shields|snapcraft\.io/static|f-droid\.org/badge|github\.com/.+/raw/.+/badges?/", re.I)
+                   r"img\.shields|snapcraft\.io/static|f-droid\.org/badge|github\.com/.+/raw/.+/badges?/|"
+                   r"star-history|starchart\.cc|repobeats|komarev|ghpvc|profile-counter", re.I)
 IMG_MD = re.compile(r"!\[[^\]]*\]\(\s*<?([^)\s>]+)>?(?:\s+\"[^\"]*\")?\s*\)")
 IMG_HTML = re.compile(r"<img\b[^>]*?\bsrc\s*=\s*[\"']([^\"']+)[\"']", re.I)
 RASTER = re.compile(r"\.(png|jpe?g|webp|gif|svg)(\?.*)?$", re.I)
@@ -93,7 +97,7 @@ def readme_images(markdown: str, hero: bool = True) -> list[str]:
     out = [u for u in urls if not BADGE.search(u) and _may_be_an_image(u)]
     if hero:      # a logo, sponsor badge or diagram isn't a hero image; screenshots are
         out = [u for u in out if not re.search(r"(logo|icon|avatar|favicon)[^/]*$|sponsor|backer|diagram|hierarch|architecture|"
-                                               r"flowchart|graph", u.split("?")[0], re.I)]
+                                               r"chart|graph|counter", u.split("?")[0], re.I)]
         out.sort(key=lambda u: (not re.search(r"screen|shot|preview|demo|showcase|ui[-_.]|app[-_.]", u, re.I),
                                 u.lower().split("?")[0].endswith(".svg")))
     return out

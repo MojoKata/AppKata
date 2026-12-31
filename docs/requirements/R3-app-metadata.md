@@ -85,9 +85,10 @@ R3.3. **Hero image.** AppKata uses the first one it finds:
 4. An image file of the repository named `screenshot*`, `screenshots*`, `preview*`, `banner*`,
    `hero*` or `social-preview*` (`.png`, `.jpg`, `.jpeg` or `.webp`). Of items 3 and 4 together,
    the first two files are tried.
-5. An image of the README that is no badge. Markdown images (`![…](…)`) come before HTML ones
-   (`<img>`), wherever each stands; those named like a logo, an icon, an avatar, a sponsor's or a
-   diagram are left out; those named like a screenshot (`screen`, `shot`, `preview`, `demo`,
+5. An image of the README that is no badge, nor a chart or a counter a service draws (a star
+   history, a count of visits). Markdown images (`![…](…)`) come before HTML ones
+   (`<img>`), wherever each stands; those named like a logo, an icon, an avatar, a sponsor's, a
+   diagram, a chart or a counter are left out; those named like a screenshot (`screen`, `shot`, `preview`, `demo`,
    `showcase`) come first, a picture before a vector drawing; and the first three are tried. An
    address needs no image extension (the images GitHub hosts for a README have none): what it
    answers is an image by its bytes.
