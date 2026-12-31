@@ -12,9 +12,15 @@ from appkata_core.forges import Asset
 from test_install_review import APP, env, server  # noqa: F401  (fixtures)
 
 
+_WINREG = __import__("winreg") if os.name == "nt" else None     # Windows' own, whatever a test puts in sys.modules in its place
+
+
 def _the_users_real_path():
-    """The tester's own user PATH on Windows (`HKCU\\Environment`), or None where it has none."""
-    import winreg
+    """The tester's own user PATH on Windows (`HKCU\\Environment`), or None where it has none. Read through
+    Windows' own `winreg`, kept from before any test: a test that gives sys.modules a stand-in registry is
+    still under this check when it ends, and the check read the stand-in, which has no PATH (the Windows VM's
+    run of Dec 31: 8 errors at teardown, of the two tests that have such a stand-in)."""
+    winreg = _WINREG
     try:
         with winreg.OpenKey(winreg.HKEY_CURRENT_USER, "Environment") as k:
             return winreg.QueryValueEx(k, "Path")[0]
@@ -1246,7 +1252,7 @@ def test_registering_with_windows():
         assert w.clear_stale_autostart() and w.autostart_get() == ""
         w.autostart_set(f'"{sys.executable}" --tray')
         assert not w.clear_stale_autostart() and w.autostart_get() == f'"{sys.executable}" --tray'
-        assert desktop.register_scheme(True) and desktop.scheme_registered() and w.scheme_get().endswith('" -- "%1"')          # (CR1, #376)
+        assert desktop.register_scheme(True) and desktop.scheme_registered() and w.scheme_get().endswith(' -- "%1"')           # (CR1, #376; run by Python here, the program before it is `pythonw.exe -m appkata`)
         desktop.register_scheme(False)
         assert not desktop.scheme_registered()
     finally:
@@ -1290,7 +1296,7 @@ def windows_road(winenv, monkeypatch):
             error, road["refuse"] = road["refuse"], None
             raise error
         os.makedirs(os.path.dirname(lnk), exist_ok=True)
-        with open(lnk, "w") as f:
+        with open(lnk, "w", encoding="utf-8") as f:     # as _programs_read reads it (a path under "Женя", on Windows: cp1252 has no such letter)
             f.write(target)
         road["made"].append(lnk)
 
