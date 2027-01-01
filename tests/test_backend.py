@@ -10093,6 +10093,10 @@ def test_the_run_times_restart_state_ends_when_windows_has_restarted_and_the_dll
     import reqdocs
     r = " ".join(reqdocs.item("R15.18.3").split())
     assert "until the DLL reads another version or Windows has restarted; the DLL is then read as after any install of it." in r
+    # the rule's limits are the requirement's too (P3-25, Q3-3): a clock moved past the slack reads as a restart
+    assert windows.started_since(1_800_000_000, 1_800_000_000 + 3600) and windows.started_since(1_800_000_000, 1_800_000_000 - 3600)
+    assert ("a change of the clock by more than two minutes counts as a restart, so the state can end before the restart that is owed, "
+            "and a restart less than two minutes after the start before it isn't told from none.") in r and windows.BOOT_SLACK == 120
     assert "The restart state is the account's that ran the install" in r
 
 

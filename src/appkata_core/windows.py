@@ -2962,7 +2962,14 @@ def boot_time() -> int:
     It is the same for every reading between two starts of Windows but for what the clock was set by since,
     so two readings are compared with room (started_since). A shutdown with fast startup keeps counting, as a
     sleep does: only a restart starts the count again, which is also what replaces a DLL in use. 0 where
-    there is no Windows."""
+    there is no Windows.
+
+    The rule's limits, which are kept and stated (the owner's question Q3-3, A; R15.18.3 says them): the reading
+    moves with the clock, so a change of the clock by more than BOOT_SLACK between two readings counts as a
+    restart. The restart state then ends early, and the read it owes says the install "didn't replace the DLL
+    Windows loads" with the offer kept, before the restart still owed (#1107's review, P3-25: the case this rule
+    doesn't cover; the clock's drift over a long uptime is the same case). And a restart less than BOOT_SLACK
+    after the start before it isn't seen. Each ends in an install offered again, never in one withheld for good."""
     if not IS_WINDOWS:
         return 0
     import ctypes
