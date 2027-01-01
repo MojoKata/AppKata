@@ -90,6 +90,9 @@ def _part(paths: list[str]) -> Files:
     return out
 
 
+# git's name for a tree with no files, in a SHA-1 and in a SHA-256 repository
+_EMPTY_TREES = frozenset({"4b825dc642cb6eb9a060e54bf8d69288fbee4904",
+                          "6ef19b41225c5369f1c104d45d8d85efa9b057b53b14b4b9b939dd74decc5321"})
 README_NAMES = ("README.md", "readme.md", "Readme.md", "README.markdown", "README.rst", "README.txt", "README")
 TREE_PAGES = 10         # of a list that comes in pages (GitLab's of 100 entries, Gitea's and Forgejo's of up to 1,000)
 
@@ -376,7 +379,12 @@ class GitHub(Forge):
         The clone is asked by its own folder (`--git-dir`), never by a search from it: where the temporary folder
         is inside a git work tree (a home kept as a dotfiles repository, with its temporary files under it), a
         clone that failed left an empty folder, git answered for the repository around it, and the list was again
-        one of no files (pass 3: what still held of P2-9)."""
+        one of no files (pass 3: what still held of P2-9).
+
+        And a list that comes back empty is one of no files only where the clone's commit has none: its tree is
+        git's empty tree, which the clone is asked. `ls-tree`'s own failure after a good clone (its time limit on
+        a very large tree, a pack file another program holds, a full disk) is "" too, and was a whole list of no
+        files, with the same loss (pass 4, P4-19)."""
         import os
         import tempfile
         project = self._page()
@@ -389,7 +397,10 @@ class GitHub(Forge):
             its = ["--git-dir", os.path.join(d, ".git")]
             if not _git_out([*its, "rev-parse", "--verify", "HEAD"]).strip():
                 raise Unreachable("git couldn't list the repository's files")
-            return _git_out([*its, "ls-tree", "-r", "--name-only", "HEAD"]).splitlines()
+            listed = _git_out([*its, "ls-tree", "-r", "--name-only", "HEAD"])
+            if not listed and _git_out([*its, "rev-parse", "--verify", "HEAD^{tree}"]).strip() not in _EMPTY_TREES:
+                raise Unreachable("git couldn't list the repository's files")
+            return listed.splitlines()
         finally:
             remove_tree(d)      # a clone's objects are read-only: the plain removal left each one behind on Windows
 

@@ -2940,6 +2940,41 @@ def test_a_clone_that_failed_is_no_list_of_files_where_the_temporary_folder_is_i
     assert f.tree("main") == ["README.md"]
 
 
+# Pass 4 of #1096's review, P4-19. How it slipped past: P2-9's tests failed the clone, and once the clone was proven
+# made, the list it gives was taken whole; the one git run after it fails as every git run here does, with "". The
+# class is P1-3's, "no answer" read as "an answer of nothing". The harness: a real clone, with the listing alone
+# failing, and a real commit that has no files, which is the one list of none.
+def test_a_listing_that_fails_after_a_good_clone_is_no_list_of_no_files(monkeypatch, tmp_path):
+    import subprocess
+    made = tmp_path / "project"
+    subprocess.run(["git", "init", "-q", "-b", "main", str(made)], check=True)
+    commit = ["-c", "user.name=You", "-c", "user.email=you@example.com", "-c", "commit.gpgsign=false", "commit", "-q"]
+    (made / "README.md").write_text("# R\n")
+    for args in (["add", "README.md"], [*commit, "-m", "R"]):
+        subprocess.run(["git", "-C", str(made), *args], check=True)
+    real = forges._git_out
+    http = Http(opener=opener({"https://api.github.com/": 403}))
+    http.limited["api.github.com"] = time.time() + 60
+    f = forges.forge_for(http, urls.parse("https://github.com/o/r"), "github")
+    asked = []
+
+    def git_out(args, listing=True):
+        asked.append(next(a for a in args if not a.startswith("-") and not os.path.isabs(a)))
+        if args[0] == "clone":
+            return real(["clone", "--quiet", str(made), args[-1]])
+        return "" if "ls-tree" in args and not listing else real(args)
+    monkeypatch.setattr(forges, "_git_out", lambda args: git_out(args, listing=False))      # the listing fails, whyever
+    with pytest.raises(Unreachable):
+        f.tree("main")
+    assert asked == ["clone", "rev-parse", "ls-tree", "rev-parse"]
+    monkeypatch.setattr(forges, "_git_out", git_out)
+    assert f.tree("main") == ["README.md"]
+    # a commit with no files is a list of none, which only its empty tree says
+    subprocess.run(["git", "-C", str(made), "rm", "-q", "README.md"], check=True)
+    subprocess.run(["git", "-C", str(made), *commit, "-m", "Nothing"], check=True)
+    assert f.tree("main") == [] and real(["-C", str(made), "rev-parse", "HEAD^{tree}"]).strip() in forges._EMPTY_TREES
+
+
 def test_with_no_git_on_the_path_there_is_no_answer_from_it(monkeypatch, tmp_path):
     monkeypatch.setenv("PATH", str(tmp_path))                # the real subprocess call, and nothing to find
     assert forges._git_out(["--version"]) == ""
