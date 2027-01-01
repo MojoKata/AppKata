@@ -873,6 +873,44 @@ def test_a_saves_commit_reads_the_review_file_and_no_other_file_of_the_repositor
     assert [n for n in os.listdir(repo / ".git") if n.startswith("appkata-index-")] == []         # its own index is gone
 
 
+# Pass 5 of #1096's review, P5-25. How it slipped past: every review file a test made was named `AppKata.md`, whose
+# name is the same as a pattern and as a path. The class: a value handed to a program that reads it as a pattern.
+# The harness: a review file whose name is a pattern of another tracked file's, both changed, through each of the
+# step's git runs that names the file (the add, the staged entry, the commit, the last commit of the file).
+@pytest.mark.parametrize("name", ["Reviews[1].md", "Reviews*.md", ":(top)Reviews1.md"])
+def test_the_commit_step_names_the_review_file_to_git_as_the_one_file_it_is(tmp_path, name):
+    if os.name == "nt" and not name.startswith("Reviews["):
+        pytest.skip("no file of this name on Windows")
+    from appkata_core import sync
+    repo = tmp_path / "reviews"
+    repo.mkdir()
+
+    def git(*args):
+        return subprocess.run(["git", "--literal-pathspecs", "-C", str(repo), *args], check=True, capture_output=True, text=True).stdout
+    subprocess.run(["git", "init", "-q", "-b", "main", str(repo)], check=True)
+    for k, v in (("user.name", "You"), ("user.email", "you@example.com"), ("commit.gpgsign", "false")):
+        git("config", k, v)
+    path, sibling = repo / name, repo / "Reviews1.md"
+    old, new = "https://github.com/example/demo", "https://github.com/example/demo-studio"
+    assert review.save(str(path), "Demo", old, ["foss"], 4, None, "Good.").saved
+    sibling.write_text("the sibling's own text\n", encoding="utf-8")
+    git("add", ".")
+    git("commit", "-q", "-m", "Files")
+    first = git("rev-parse", "HEAD").strip()
+    sibling.write_text("the sibling's own text, changed\n", encoding="utf-8")
+    res = review.save(str(path), "Demo", old, ["foss"], 5, None, "Better.", commit=True)
+    assert res.committed == git("rev-parse", "HEAD").strip() != first and not res.error, res
+    assert git("show", "--name-only", "--format=", "HEAD").strip() == name           # the review file alone
+    assert "Better." in git("show", f"HEAD:{name}") and git("show", "HEAD:Reviews1.md") == "the sibling's own text\n"
+    assert git("status", "--porcelain").strip() == "M Reviews1.md"                  # the sibling changed, and not staged
+    # the last commit of the file is the review's, whatever was committed of the sibling since
+    git("commit", "-q", "-m", "The sibling", "--", "Reviews1.md")
+    assert review.last_commit_of(str(path))[0] == res.committed
+    assert sync.move_own_review(str(path), old, new).apps == ["Demo"]
+    moved = sync.commit_moved_review(str(path), ["Demo"])
+    assert moved.committed == git("rev-parse", "HEAD").strip() and git("show", "--name-only", "--format=", "HEAD").strip() == name
+
+
 # Pass 4 of #1096's review, question 5 (A). How it slipped past: every signed commit a test made was signed with
 # OpenPGP, whose signature git names even where it can't check it; an SSH signature with no allowed-signers file
 # set is "N" to git, the very letter of a commit with none. The class: another program's verdict taken for a fact

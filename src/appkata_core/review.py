@@ -46,6 +46,25 @@ _FILE = threading.RLock()       # a read, change and write of the file is one st
 _GIT = threading.RLock()        # one commit step or amend on the file's repository at a time (:func:`_one_at_a_time`)
 
 
+# The review file is named to git as the one file it is, never as a pattern (`GIT_LITERAL_PATHSPECS`, git(1)): a
+# path after `--` is a pathspec, in which `[1]`, `*` and `?` match other files and `:(...)` is git's own syntax.
+# With the review file `Reviews[1].md` beside a tracked `Reviews1.md`, both changed, "Review <App>" held the
+# text of `Reviews1.md` under the review file's name, and the review was in no commit: the step read the staged
+# entry by the pattern and took the first it was given (pass 5 of #1096's review, P5-25).
+_THE_FILE = {"GIT_LITERAL_PATHSPECS": "1"}
+
+
+def _staged(top: str, rel: str) -> tuple[str, str]:
+    """(mode, blob) of the review file as it is staged: of the one entry of that path, and a GitError where the
+    index has none or more (an unmerged file has three)."""
+    name = rel.replace(os.sep, "/")
+    entries = [e.split("\t", 1) for e in gitsig.git(top, "ls-files", "--stage", "-z", "--", rel, env=_THE_FILE).split("\0") if e]
+    found = [e[0].split() for e in entries if len(e) == 2 and e[1] == name]
+    if len(found) != 1 or len(found[0]) != 3 or found[0][2] != "0":
+        raise gitsig.GitError(f"{name} isn't staged as one file")
+    return found[0][0], found[0][1]
+
+
 def _one_at_a_time(step):
     """A git step on the review file's repository, which waits for the one that runs (`_GIT`)."""
     @functools.wraps(step)
@@ -258,8 +277,8 @@ def _stage(path: str) -> tuple[SaveResult, str, str]:
             res.why, res.cause = "in-progress", f"{doing} is in progress in {st.top}"
             res.error = wording.say(NOT_COMMITTED_IN_PROGRESS, what=doing, repository=st.top)
             return res, st.top, rel
-        gitsig.git(st.top, "add", "--", rel)
-        if not gitsig.git(st.top, "diff", "--cached", "--name-only", "--", rel).strip():
+        gitsig.git(st.top, "add", "--", rel, env=_THE_FILE)
+        if not gitsig.git(st.top, "diff", "--cached", "--name-only", "--", rel, env=_THE_FILE).strip():
             res.why = "nothing"                            # nothing changed
     except gitsig.GitError as e:
         res.error, res.why, res.cause = f"Commit failed: {e}", "commit", str(e)
@@ -303,7 +322,7 @@ def _commit(staged: tuple[SaveResult, str, str], message: str, push: bool = Fals
             res.why, res.cause = "in-progress", f"{doing} is in progress in {top}"
             res.error = wording.say(NOT_COMMITTED_IN_PROGRESS, what=doing, repository=top)
             return res
-        mode, blob = gitsig.git(top, "ls-files", "--stage", "--", rel).split()[:2]
+        mode, blob = _staged(top, rel)
         # The own index is made from the repository's, beside it (`--index-output` needs the same disk), so each
         # file's stat data comes along and `git commit`, which refreshes the index it commits from, reads no file
         # again. It was made of the last commit alone, with no stat data: every save's commit then read and
@@ -361,7 +380,7 @@ def last_commit_of(path: str) -> tuple[str, bool]:
         if not st.in_repo:
             return "", False
         rel = os.path.relpath(os.path.realpath(path), os.path.realpath(st.top))
-        found = gitsig.git(st.top, "log", "-1", "--format=%H", "--", rel, check=False).strip()
+        found = gitsig.git(st.top, "log", "-1", "--format=%H", "--", rel, check=False, env=_THE_FILE).strip()
         return (found, _signed(st.top, found)) if found else ("", False)
     except gitsig.GitError:
         return "", False
