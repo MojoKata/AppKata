@@ -71,6 +71,7 @@ Dialog {
     dialogWidth: 680
     function openWith(p, changing) {
         show(p, changing)
+        ownFirst = !!p.valuesOwn
         open()
         // as it opens: the Trust whose recommendations these are suggests a sandbox that isn't the strictest of
         // the user's Trusts, and that wasn't answered yet (R4.9.2). Cancel there closes this dialog too
@@ -112,7 +113,7 @@ Dialog {
     function picked_(p, put, answered) {
         const card = { tpl: sandboxTpl, touched: sandboxTouched, saved: savedSbx, put: sandboxPut, answered: sandboxAnswered }
         show(p, change)
-        picked = true
+        picked = !p.valuesOwn           // ("You" again: no pick, and what the app's options kept before stays kept)
         sandboxTpl = card.tpl; sandboxTouched = card.touched; savedSbx = card.saved; sandboxPut = card.put; sandboxAnswered = card.answered
         if (put) putOnCard(put)
         if (answered) sandboxAnswered = answered
@@ -142,6 +143,7 @@ Dialog {
         onCancelled: { const opening = root.asking && root.asking.opening; root.asking = null; if (opening) root.close() }
     }
     property bool picked: false         // a Trust was picked here: the answer says which
+    property bool ownFirst: false       // the dialog opened on the app's own values ("You"), which a pick can come back to
     // the Trust the app's options keep: the one picked here, else the one they kept before (none: the default order)
     readonly property var keptPick: picked ? plan.reviewer : plan.reviewerKept
     function home(path) { return backend.locations.windows ? (path || "") : (path || "").replace(backend.locations.home, "~") }
@@ -156,8 +158,10 @@ Dialog {
                anchors.verticalCenter: parent.verticalCenter }
         Select {
             objectName: "reviewerSelect"; visible: parent.found.length > 0; anchors.verticalCenter: parent.verticalCenter
-            label: (parent.found.find(r => r.id === root.plan.reviewer) || { label: "" }).label
-            options: parent.found.map(r => [String(r.id), r.label])
+            // "You" where the values are the app's own saved options (Install options…, before any pick): the Trusts
+            // stay in the list to switch to, and "You" to come back to
+            label: root.plan.valuesOwn ? "You" : (parent.found.find(r => r.id === root.plan.reviewer) || { label: "" }).label
+            options: (root.plan.valuesOwn || root.ownFirst ? [["", "You"]] : []).concat(parent.found.map(r => [String(r.id), r.label]))
             onPicked: k => root.pick(k)
         }
         Text { objectName: "noReviews"; visible: parent.found.length === 0; color: Theme.faint; font.pixelSize: 13

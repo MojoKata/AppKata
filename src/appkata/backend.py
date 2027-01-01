@@ -1882,7 +1882,10 @@ class Backend(QObject):
     @Slot(str, str, "QVariant", result="QVariant")
     def planPicked(self, url: str, version: str, trust):
         """The plan again with another Trust picked in the dialog's "Settings recommended by" (R4.9.2): every
-        recommended value is that Trust's, the file cards too, whatever the app's saved options or the dialog had."""
+        recommended value is that Trust's, the file cards too, whatever the app's saved options or the dialog had.
+        trust "": the picker's "You", which is the plan with no pick made, the app's own saved options again."""
+        if trust == "":
+            return self._plan(url, version) if self._app(url) else {}
         try:
             trust = int(trust)
         except (TypeError, ValueError):
@@ -1993,8 +1996,12 @@ class Backend(QObject):
         found = catalog.reviewers_of(self.db, url, OS, version)
         one = catalog.reviewer(found, catalog.saved_pick(self.db, url))
         # "Settings recommended by" (R4.9.2): the Trusts with a review, and the one whose recommendations these are
-        out["reviewers"] = [{"id": r["id"], "label": "your review" if r["own"] else r["name"]} for r in found]
+        out["reviewers"] = [{"id": r["id"], "label": "Your review" if r["own"] else r["name"]} for r in found]
         out["reviewer"] = one["id"] if one else None
+        # ...and whether the dialog's values are the app's own saved options, which stand before any Trust's
+        # (R4.3.1.6): Install options… of an app that was installed or answered for, until a Trust is picked here.
+        # The line then says "You", not a Trust whose values these aren't (#1107's review, question Q2-6)
+        out["valuesOwn"] = catalog.live_pick(url) is None and any(k in saved for k in ("appMenu", "stableName", "commandLink"))
         kept = self._install_settings(url).get(catalog.OPTIONS_FROM)
         out["reviewerKept"] = kept if any(r["id"] == kept for r in found) else None      # (a removed Trust's pick is dropped)
         source = catalog.source_at(self.db, url, version, OS, arch())

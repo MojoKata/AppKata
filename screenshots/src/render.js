@@ -2270,7 +2270,7 @@ function installDialogWindows(T, o = {}) {
   s += text(x0 + 54, dy + 55, first ? 'Install KeePassXC 2.7.10' : 'Install options for KeePassXC', { size: 20, weight: 700, fill: T.text });
   s += iconBtn(x0 + iw - 12, dy + 48, 'x', T);
   let y = dy + 86;
-  s += recommendedByLine(T, x0, y, o.recommended || {});
+  s += recommendedByLine(T, x0, y, o.recommended || {});      // ("You" in Install options…: the app's own saved options, R4.9.2)
   y += 40;
   s += para(x0, y + 14, iw, 'This release can be installed two ways on Windows x86_64. Choose one; updates keep to it.', T, { size: 14, lh: 20, fill: T.text }).s;
   y += 50;
@@ -2702,7 +2702,7 @@ const SCREENS = [
     note: '1 app hidden by a trusted reviewer is shown because it matches your search.' }), ['dark', 'light']],
   ['C05-catalog-tags', T => catalogView(T, { tagsHover: 'keepassxc' }), ['dark', 'light']],
   ['C06-install-options', T => installDialog(T), ['dark', 'light']],
-  ['C12-install-recommended-by', T => installDialog(T, { recommended: { by: 'your review', open: ['your review', 'mara-dev / foss-picks'] } }), ['dark', 'light']],
+  ['C12-install-recommended-by', T => installDialog(T, { recommended: { by: 'Your review', open: ['Your review', 'mara-dev / foss-picks'] } }), ['dark', 'light']],
   ['C13-install-no-reviews', T => installDialog(T, { recommended: { none: true } }), ['dark', 'light']],
   ['C14-sandbox-replace', T => sandboxQuestion(T, { recommended: { by: 'desk-collective / apps' },
     text: 'Replace the sandbox settings? desk-collective / apps suggests Standard, without notifications, with ~/Pictures (read-write)',
@@ -2800,7 +2800,7 @@ const SCREENS = [
   // Windows only (R15)
   ['W01-close-app', onWindows(T => confirmDialog(T, appsView(T), { app: 'keepassxc', title: 'Close KeePassXC to continue', action: 'Try again', ic: 'sync', danger: false,
     body: 'KeePassXC is running (KeePassXC.exe). Windows can’t replace or remove a running program’s files. Close it, then try again.' })), ['dark', 'light']],
-  ['W02-install-options', onWindows(T => installDialogWindows(T)), ['dark', 'light']],
+  ['W02-install-options', onWindows(T => installDialogWindows(T, { recommended: { by: 'You' } })), ['dark', 'light']],
   ['W06-install-for-warning', onWindows(withData({ INSTALLED: { keepassxc: null }, STATE: { keepassxc: null } }, T => installDialogWindows(T, { scopeWarning: 'mara-dev / foss-picks says this installer doesn’t install only for you' }))), ['dark', 'light']],
   ['W03-msvcrt', onWindows(T => confirmDialog(T, appsView(T, { detail: 'flameshot' }), { app: 'flameshot', title: 'Install the Visual C++ run-time?',
     action: 'Install run-time', ic: 'download', danger: false,

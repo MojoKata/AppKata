@@ -8913,10 +8913,11 @@ def test_the_install_dialogs_values_are_one_trusts_recommendations_the_picked_on
         return p["appMenu"], p["commandLink"], p["stableName"], [c["name"] for c in plan["candidates"]]
     assert values(plan) == (False, True, True, [archive, setup])                 # Zed's: Amy's command link and filter are not added
     assert be._recommended(URL, "1.0") == {"settings": {"appMenu": False}, "by": "Zed"}
-    # the user's own review is first, "your review", and the default
+    # the user's own review is first, "Your review", and the default
     mine = reviews_over_versions(be, "Mine", "## Demo::Settings\n\n- Stable name link: no\n- App menu: yes\n", score=1, own=1)
     plan = be._plan(URL, "1.0")
-    assert plan["reviewers"][0] == {"id": mine, "label": "your review"} and [r["id"] for r in plan["reviewers"][1:]] == [zed, amy, bob]
+    assert plan["reviewers"][0] == {"id": mine, "label": "Your review"} and [r["id"] for r in plan["reviewers"][1:]] == [zed, amy, bob]
+    assert plan["valuesOwn"] is False
     assert plan["reviewer"] == mine and values(plan) == (True, True, False, [archive, setup])
     # a pick in the dialog: every value is that Trust's, the file cards too, and nothing is kept until it is answered
     picked = be.planPicked(URL, "1.0", str(amy))
@@ -8929,6 +8930,10 @@ def test_the_install_dialogs_values_are_one_trusts_recommendations_the_picked_on
     be.reload()
     assert values(be._plan(URL, "1.0"))[:3] == (False, True, False)              # the app's own, with no pick made
     assert values(be.planPicked(URL, "1.0", str(amy)))[:3] == (True, False, True)
+    # ...and while the values are the app's own, the plan says so: the line reads "You", not a Trust whose values
+    # these aren't (Q2-6). A Trust picked: that Trust's; "You" picked again: the plan with no pick
+    assert be._plan(URL, "1.0")["valuesOwn"] is True and be.planPicked(URL, "1.0", str(amy))["valuesOwn"] is False
+    assert be.planPicked(URL, "1.0", "") == be._plan(URL, "1.0") and be.planFor(URL)["valuesOwn"] is True
     be.db.x("DELETE FROM app_settings WHERE url=?", (URL,))
     be.reload()
     # the answer keeps the pick with the app's options: the next plan, the catalog's row and an install read Amy's
@@ -8981,7 +8986,9 @@ def test_the_install_dialogs_values_are_one_trusts_recommendations_the_picked_on
             "name.") in rule
     rule = " ".join(reqdocs.item("R4.9.2").split())
     assert ("The first line, \"Settings recommended by\" with a picker, lists every Trust with a review that applies to this "
-            "version (R10.3.5), the user's own first, as \"your review\", then by Score, then name.") in rule
+            "version (R10.3.5), the user's own first, as \"Your review\", then by Score, then name.") in rule
+    assert ("Where the values are the app's own saved options, which stand before any Trust's (**Install options…**, before any pick), "
+            "it shows \"You\", with the Trusts still in the picker to switch to, and \"You\" to come back to.") in rule
     assert "With no such review the line is \"No reviews found for this application or version\", dimmed" in rule
 
 
@@ -9129,7 +9136,25 @@ def test_the_install_dialog_shows_whose_settings_they_are_warns_of_a_choice_and_
         assert wait(lambda: says("scope") == "everyone")
         named("save").clicked.emit()
         assert wait(lambda: be._install_settings(URL).get("scope") == "everyone") and be._install_settings(URL)[catalog.OPTIONS_FROM] == desk
+        # Install options… where the values are the app's own saved options: the line shows "You", the Trusts are still
+        # in the picker, a pick shows that Trust's values, and "You" again the app's own, with the kept pick kept (Q2-6)
+        be._set_install_settings(URL, {"appMenu": True, "stableName": True, "commandLink": True, catalog.OPTIONS_FROM: desk})
+        be.reload()
+        opened(be._plan(URL, "1.0"), True)
+
+        def listed():
+            v = named("reviewerSelect").property("options")
+            return [list(o) for o in (v.toVariant() if hasattr(v, "toVariant") else v)]
+        assert named("reviewerSelect").property("label") == "You" and says("plan.valuesOwn") is True and says("appMenu") is True
+        assert listed() == [["", "You"], [str(desk), "Desk"], [str(zed), "<b>Zed</b>"]]
+        QMetaObject.invokeMethod(dlg, "pick", Qt.ConnectionType.DirectConnection, Q_ARG("QVariant", str(desk)))
+        assert wait(lambda: named("reviewerSelect").property("label") == "Desk") and says("appMenu") is False and says("keptPick") == desk
+        assert listed()[0] == ["", "You"]
+        QMetaObject.invokeMethod(dlg, "pick", Qt.ConnectionType.DirectConnection, Q_ARG("QVariant", ""))
+        assert wait(lambda: named("reviewerSelect").property("label") == "You") and says("appMenu") is True
+        assert says("picked") is False and says("keptPick") == desk
         be._set_install_settings(URL, {})
+        be.reload()
         # no review of the app: the dim line, and no picker
         be.db.x("DELETE FROM reviews")
         be.reload()
