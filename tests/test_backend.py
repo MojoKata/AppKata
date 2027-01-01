@@ -3654,7 +3654,8 @@ def test_a_setups_reason_this_version_doesnt_know_is_taken_and_said_and_its_star
     for known in install.SETUP_STOPPED:
         assert app.parser().parse_args([f"--setup-stopped={known}"]).setup_stopped == known
     assert app.parser().parse_args([]).setup_stopped is None
-    for no_word in ("", "two words", "a/b", "x" * 65, "né", "-"[:0] + "a;b", "a.b", "held-by-another-account:2"):
+    # (a digit outside 0 to 9 is none of the form's either, as a letter outside ASCII isn't: P4-23)
+    for no_word in ("", "two words", "a/b", "x" * 65, "né", "-"[:0] + "a;b", "a.b", "held-by-another-account:2", "step-\u0663", "step-\uff13"):
         with pytest.raises(SystemExit):
             app.parser().parse_args([f"--setup-stopped={no_word}"])
         assert install.setup_reason_named(no_word) == ""
@@ -3673,7 +3674,7 @@ def test_a_setups_reason_this_version_doesnt_know_is_taken_and_said_and_its_star
     assert 'reopens = setup_may_have_closed_appkata(a.setup_stopped or "")' in code and "choices=sorted(SETUP_STOPPED)" not in code
     assert code.count("keep_setup_note(") - code.count("def keep_setup_note(") == code.count("setup_stopped_says(why))") == 3
     rule = " ".join(reqdocs.item("R2.11.5").split())
-    assert ("The option takes any one word as its reason, and the word's form is fixed for every later version's setup: ASCII letters (A to Z, a to z), digits, `-` and `_`, "
+    assert ("The option takes any one word as its reason, and the word's form is fixed for every later version's setup: ASCII letters (A to Z, a to z), digits (0 to 9), `-` and `_`, "
             "1 to 64 characters (a value of another form is no reason: the start ends at its argument, and an open AppKata handed such a "
             "value logs its kind and says nothing): "
             "the setup is the new version's and the AppKata it starts the installed one, so a "
