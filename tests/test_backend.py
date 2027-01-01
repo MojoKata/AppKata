@@ -8182,6 +8182,13 @@ def test_a_link_that_is_refused_says_each_fault_where_it_was_clicked_and_opens_n
         toasts.clear()
     be.openLink("https://example.org/jo/app")
     assert opened == ["https://example.org/jo/app"] and toasts == []
+    # R3.4 (#1107's review, P4-9; the owner's question Q4-1, B): the requirement said a README's relative links are
+    # resolved, which no code ever did; it says what holds, that one is refused as any text with no scheme is
+    import reqdocs
+    assert desktop.link_faults("docs/install.md") == [desktop.LINK_SCHEME] and desktop.link_faults("#usage") == [desktop.LINK_SCHEME]
+    said = " ".join(reqdocs.item("R3.4").split())
+    assert ("A relative link in the README's text is not resolved: clicked, it is refused as any text that names no scheme is (R1.3)." in said
+            and "Relative links are resolved" not in said)
     # the backend's own link, a self-managed AppKata's releases page, is opened by the same function
     be._open_link("https://example.org/jo app/releases")
     assert toasts == [("error", wording.say(desktop.LINK_SPACE, label="Link address"))] and len(opened) == 1
