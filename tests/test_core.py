@@ -2114,6 +2114,24 @@ def test_a_save_of_what_the_reader_gave_back_changes_no_byte_of_it(ending):
     assert saved_as_read(once) == once
 
 
+def test_parsing_a_review_file_makes_nothing_per_line_but_the_line(tmp_path):
+    """Pass 3 of #1096's review, P3-10: each line was an object with a dict of its own for its ending, about
+    twenty times a plain line's memory, in the parse of a Trust's file, whose size nothing bounds. The bound
+    here is three times what the lines' own list takes (8 bytes a line), far under an object a line (over 160)."""
+    import tracemalloc
+    count = 1_000_000
+    text = TRUSTS_FILE + "\n" * count + "# Demo\n\nAvoid it.\n"
+    tracemalloc.start()
+    try:
+        tf = trustfile.parse(text)
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    assert [(r.app, r.trust) for r in tf.rows] == [("Demo", 0), ("Other", 4)] and tf.sections["Demo"] == "Avoid it."
+    assert peak < 3 * 8 * count, f"{peak / count:.0f} bytes a line"
+    assert all(type(l) is str for l in trustfile._lines(text[:200]))
+
+
 def test_the_moves_writer_keeps_a_crlf_file_with_no_final_newline_but_for_its_row_and_a_newline(tmp_path):
     """The owner's case (Dec 31): CRLF endings and no final newline, through the move as the application makes it."""
     from appkata_core import sync

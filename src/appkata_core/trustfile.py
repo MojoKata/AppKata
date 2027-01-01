@@ -562,17 +562,15 @@ def _is_sep(line: str) -> bool:
     return bool(re.fullmatch(r"\s*\|?\s*:?-{3,}:?\s*(\|\s*:?-{3,}:?\s*)*\|?\s*", line))
 
 
-class _Line(str):
-    """A line of a file as it was read: its text, and in `end` the line ending it had there ("\\n", "\\r\\n",
-    "\\r", or "" for a last line with none). A line a change writes is a plain `str`, which has none of its own."""
-    end = ""
+# Where a line of the file ends: the one rule, for every reader and writer of it (:func:`_lines`, :func:`_kept`).
+_LINE_END = r"\r\n|\n|\r"
 
 
 def _lines(text: str) -> list[str]:
-    """A file's lines, each with the ending it had (:class:`_Line`): the one reader of the file's lines, for what
-    reads it (:func:`parse`, of the user's own file and of a Trust's alike) and what writes it
-    (:func:`set_review`, :func:`move_review`, and the review a save is given: :func:`_written`), so all agree on
-    which line is which.
+    """A file's lines, as plain strings: the one reader of the file's lines, for what reads it (:func:`parse`, of
+    the user's own file and of a Trust's alike) and, with each line's ending beside it, for what writes it
+    (:func:`_kept`: :func:`set_review`, :func:`move_review`, and the review a save is given, :func:`_written`),
+    so all agree on which line is which.
 
     A line ends where CommonMark, and so GitHub-flavored Markdown (R10.1), ends one: at a line feed, at a
     carriage return, or at the two together, and nowhere else. `str.splitlines` also ends one at a form feed,
@@ -580,14 +578,35 @@ def _lines(text: str) -> list[str]:
     another review's paragraph into a line break (pass 2 of #1096's review, P2-21). That fix then took a line
     feed alone, and a file whose lines end in a lone carriage return (as GitHub shows it, a table) was one line
     with no table: a Trust of that file lost every verdict, and the user's own had two readers that disagreed
-    (pass 3, P3-1)."""
-    parts = re.split(r"(\r\n|\n|\r)", text or "")
+    (pass 3, P3-1).
+
+    Nothing is made per line but the string itself: a Trust's file is parsed at Add trust's Check and at each
+    Sync, and a line that was an object with its ending (:class:`_Line`) cost about twenty times the memory, 650
+    MB for a file of four million blank lines where it had been 33 (pass 3, P3-10). Only a writer, which works
+    on the user's own file, keeps the endings."""
+    lines = re.split(_LINE_END, text or "")
+    if not lines[-1]:               # what follows the last line ending, where nothing does
+        lines.pop()
+    return lines
+
+
+class _Line(str):
+    """A line of the user's own file as a writer read it (:func:`_kept`): its text, and in `end` the line ending
+    it had there ("\\n", "\\r\\n", "\\r", or "" for a last line with none). A line a change writes is a plain
+    `str`, which has none of its own."""
+    end = ""
+
+
+def _kept(text: str) -> list[str]:
+    """A file's lines for a writer of it, each with the ending it had (:class:`_Line`), split by the readers'
+    one rule (:func:`_lines`): what :func:`_text` makes the file of again."""
+    parts = re.split(f"({_LINE_END})", text or "")
     out = []
     for i in range(0, len(parts), 2):
         line = _Line(parts[i])
         line.end = parts[i + 1] if i + 1 < len(parts) else ""
         out.append(line)
-    if out and not out[-1] and not out[-1].end:         # what follows the last line ending, where nothing does
+    if out and not out[-1] and not out[-1].end:
         out.pop()
     return out
 
@@ -597,7 +616,7 @@ def _written(text: str) -> list[str]:
     where a line ends (:func:`_lines`), each to take the file's own ending (:func:`_text`). They were split
     with `str.splitlines`, so a U+2028 or a form feed the reader had kept inside a paragraph or a Download
     filter became a line break at every save (pass 3 of #1096's review, P3-32)."""
-    return [str(l) for l in _lines(text)]
+    return _lines(text)
 
 
 def _text(lines: list[str]) -> str:
@@ -758,7 +777,7 @@ def move_review(text: str, old: str, new: str) -> str | None:
     skipped row that named the new address kept the user's review at the old one with nothing said, and a
     skipped row at the old address was moved, and audited as a review that moved (pass 2 of #1096's review,
     P2-18)."""
-    lines = _lines(text)
+    lines = _kept(text)
     rows = parse(text or "").rows
     mine = [r.line - 1 for r in rows if r.url == old]
     if not mine:
@@ -822,9 +841,9 @@ def set_review(text: str, app: str, source: str, tags: list[str], trust: int | N
     first writes the table row's values into `## <App>::Settings` when it has none of its own.
     details: [[line, value]]; None keeps the review's Details.
 
-    "As it was" is byte for byte (:func:`_lines`, :func:`_text`): every line the review isn't keeps its text and
+    "As it was" is byte for byte (:func:`_kept`, :func:`_text`): every line the review isn't keeps its text and
     its line ending, blank lines at the file's end and another app's heading as it is written among them."""
-    lines = _lines(text)
+    lines = _kept(text)
     url = try_normalize(source)
     tags = [t.lower() for t in tags]
     span = _find_table(lines)
