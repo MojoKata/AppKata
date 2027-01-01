@@ -2462,8 +2462,16 @@ def install(db: DB, app: dict, asset: Asset, kind: str, assets: list[Asset], pro
             phase("Installing")
         if old_first:
             # one that fails or is declined ends the move here, with the app as it was
-            _uninstall_for_a_move(app["name"], moving_from)
-            gone = True
+            try:
+                _uninstall_for_a_move(app["name"], moving_from)
+                gone = True
+            except NoUninstaller as e:
+                # A copy AppKata has no uninstall command for (its installer left no Uninstall entry, #1103) can never
+                # be removed here, so a move that waited for it could never happen: every update of such an app to a
+                # portable file placed the new copy, found no way to remove the old one and took the new one back.
+                # The move goes on, the old copy stays for the user to remove, and the install says so (pass 2 of
+                # #1096's review, question 1: A). It is still there, so the record stays until the new one is stored.
+                said = _not_removed(moving_from, e)
         elif moving_from:
             # what the old copy's folder holds now is the old copy: what the new install puts there isn't (below)
             old_files = _names_in(moving_from.get("target", ""))

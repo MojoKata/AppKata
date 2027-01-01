@@ -8636,6 +8636,50 @@ def test_a_move_runs_no_uninstaller_for_a_copy_that_is_uninstalled_already(regis
     assert list(registry_road["entries"]) == ["HKLM\\DemoTool_is1"] and _installed_by(env) == {"scope": "everyone", "entry": "HKLM\\DemoTool_is1"}
 
 
+@pytest.mark.parametrize("new", ["portable", "installer"])
+@pytest.mark.parametrize("lacks, cause", [("entry", "no uninstall command is known"), ("command", "its Uninstall entry has no uninstall command")])
+def test_a_move_over_a_copy_with_no_uninstall_command_goes_on_and_says_the_old_copy_stayed(registry_road, env, server, tmp_path, lacks, cause, new):
+    import json
+    from appkata_core import install, wording
+    setup, program = _installer_of(server, "exe"), _portable_exe_of(server)
+    p = install.Portable(folder=str(tmp_path / "apps"), command_dir="", scope="me")
+    install.install(env, {**APP, "installVersion": "1.0", "exeKind": "unknown"}, setup, "exe", [setup], portable=p)
+    rec = json.loads(env.one("SELECT record FROM installs")["record"])
+    rec["entry"] = None if lacks == "entry" else {k: v for k, v in rec["entry"].items() if k != "UninstallString"}
+    env.x("UPDATE installs SET record=?", (json.dumps(rec),))          # as an installer that left no Uninstall entry is recorded (#1103)
+    registry_road["started"].clear()
+    if new == "portable":           # its next release is a portable file
+        rec = install.install(env, {**APP, "installVersion": "2.0", "exeKind": "portable"}, program, "exe", [program], portable=p)
+        assert registry_road["started"] == [] and os.path.isfile(rec["exec"])
+    else:                           # or it is moved to Everyone
+        rec = install.install(env, {**APP, "installVersion": "1.0", "exeKind": "inno"}, setup, "exe", [setup],
+                              portable=dataclasses_replace(p, scope="everyone"))
+        assert _what_ran(registry_road) == ["install as administrator"]
+    assert rec["note"] == wording.say(install.EARLIER_NOT_UNINSTALLED, cause=cause)
+    assert rec["note"] == f"Earlier copy not removed: {cause} (uninstall it from Windows Settings → Apps)"
+    stored = json.loads(env.one("SELECT record FROM installs")["record"])
+    assert "note" not in stored and install._type_installed(stored) == new and stored["scope"] == rec["scope"]
+    assert env.one("SELECT version FROM installs")["version"] == ("2.0" if new == "portable" else "1.0")
+
+
+def test_a_move_over_a_copy_with_no_uninstall_command_keeps_its_record_where_the_new_install_doesnt_run(registry_road, env, server, tmp_path):
+    import json
+    from appkata_core import install
+    setup = _installer_of(server, "exe")
+    install.install(env, {**APP, "installVersion": "1.0", "exeKind": "inno"}, setup, "exe", [setup], portable=install.Portable(scope="me"))
+    rec = {**json.loads(env.one("SELECT record FROM installs")["record"]), "entry": None}
+    env.x("UPDATE installs SET record=?", (json.dumps(rec),))
+    registry_road["answers"] = [1223]
+    with pytest.raises(install.Cancelled) as e:         # the old copy is still installed: no "uninstalled", and its record stays
+        install.install(env, {**APP, "installVersion": "1.0", "exeKind": "inno"}, setup, "exe", [setup], portable=install.Portable(scope="everyone"))
+    assert type(e.value) is install.Cancelled and json.loads(env.one("SELECT record FROM installs")["record"]) == rec
+
+
+def dataclasses_replace(obj, **changes):
+    import dataclasses
+    return dataclasses.replace(obj, **changes)
+
+
 # The invariant of a move (pass 2 of #1096's review, P2-4): no uninstaller is started after the new installer. With
 # the new copy first, the old copy's uninstaller ran on whatever entry had the old one's id, and an installer that
 # writes the very entry the old copy had (it decides its own scope), under a display name that isn't the app's,
