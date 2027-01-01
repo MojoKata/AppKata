@@ -609,12 +609,50 @@ def _cells(line: str) -> list[str]:
     return out
 
 
+_SEP_CELL = r"[ \t\v\f]*:?-+:?[ \t\v\f]*"
+_SEP_ROW = re.compile(rf"[ \t\v\f]*\|?({_SEP_CELL}(?:\|{_SEP_CELL})*)\|?[ \t\v\f]*")
+
+
+def _sep_cells(line: str) -> int:
+    """How many cells a table's delimiter row has, as GitHub reads one (R10.1), or 0 for a line that is none:
+    dashes, colons and bars, with spaces and tabs among them (and a vertical tab or a form feed, which cmark-gfm
+    takes too). Python's `\\s` was allowed there, which is also a no-break space, U+0085, U+2028 and the like: a
+    row padded with one made a table here that GitHub shows as text (pass 3 of #1096's review, P3-30). A cell is
+    one dash or more (cmark-gfm's `table_marker`, `[:]?[-]+[:]?`): three were asked for, so a file whose
+    delimiter row is `|-|-|-|-|-|`, a table on GitHub, had no table here and a Trust of it no verdict (pass 4,
+    P4-3)."""
+    m = _SEP_ROW.fullmatch(line)
+    return m.group(1).count("|") + 1 if m else 0
+
+
 def _is_sep(line: str) -> bool:
-    """Whether a line is a table's delimiter row, as GitHub reads one (R10.1): dashes, colons and bars, with
-    spaces and tabs among them (and a vertical tab or a form feed, which cmark-gfm takes too). Python's `\\s`
-    was allowed there, which is also a no-break space, U+0085, U+2028 and the like: a row padded with one made
-    a table here that GitHub shows as text (pass 3 of #1096's review, P3-30)."""
-    return bool(re.fullmatch(r"[ \t\v\f]*\|?[ \t\v\f]*:?-{3,}:?[ \t\v\f]*(\|[ \t\v\f]*:?-{3,}:?[ \t\v\f]*)*\|?[ \t\v\f]*", line))
+    return _sep_cells(line) > 0
+
+
+_HTML_NAMES = ("address article aside base basefont blockquote body caption center col colgroup dd details dialog dir div dl dt "
+               "fieldset figcaption figure footer form frame frameset h1 h2 h3 h4 h5 h6 head header hr html iframe legend li link "
+               "main menu menuitem nav noframes ol optgroup option p param search section summary table tbody td tfoot th thead "
+               "title tr track ul")
+_ATTRIBUTE = r"""[ \t]+[A-Za-z_:][A-Za-z0-9_.:-]*(?:[ \t]*=[ \t]*(?:[^ \t"'=<>`]+|'[^']*'|"[^"]*"))?"""
+_OTHER_BLOCK = re.compile(
+    r" {0,3}(?:"
+    r">"                                                    # a block quote
+    r"|(?:[-+*]|[0-9]{1,9}[.)])(?:[ \t]|$)"                 # a list item
+    r"|([-*_])(?:[ \t]*\1){2,}[ \t]*$"                     # a thematic break
+    r"|<(?:script|pre|style|textarea)(?:[ \t>]|$)|<!--|<\?|<![A-Za-z]|<!\[CDATA\["           # HTML, CommonMark's kinds 1 to 5
+    rf"|</?(?:{_HTML_NAMES.replace(' ', '|')})(?:[ \t]|/?>|$)"                                 # ...6
+    rf"|(?:<[A-Za-z][A-Za-z0-9-]*(?:{_ATTRIBUTE})*[ \t]*/?>|</[A-Za-z][A-Za-z0-9-]*[ \t]*>)[ \t]*$"      # ...and 7
+    r")", re.I)
+
+
+def _ends_table(line: str) -> bool:
+    """Whether a line after a table's delimiter row ends the table, by GitHub-flavored Markdown's rule: a blank
+    line, or one that starts another block (a block quote, a heading, a fence, a list item, a thematic break,
+    HTML, or code indented four columns). Every other line is a row of the table, one with no `|` too, which is
+    a row of one cell (the spec's example 202)."""
+    if not line.strip(" \t") or line.startswith("\t") or line[:4] in ("    ", "   \t", "  \t", " \t"):
+        return True
+    return bool(_heading(line) or _fence_open(line) or _OTHER_BLOCK.match(line))
 
 
 # Where a line of the file ends: the one rule, for every reader and writer of it (:func:`_lines`, :func:`_kept`).
@@ -724,14 +762,23 @@ def _text(lines: list[str], mark: str = "") -> str:
 
 
 def _find_table(lines: list[str]) -> tuple[int, int] | None:
-    """(header line, first line after the table) of the trust table, or None."""
+    """(header line, first line after the table) of the trust table, or None: the one finder of it, for the
+    reader (:func:`parse`) and the writers (:func:`set_review`, and :func:`move_review` through the reader).
+
+    The table is found as GitHub finds one (R10.1): its header is followed by a delimiter row
+    (:func:`_sep_cells`) of as many cells as the header has, and it goes on to the first line that ends it
+    (:func:`_ends_table`). No cells were counted, so a five-cell header over `|---|---|`, two paragraphs on
+    GitHub, was a table here; and the table ended at the first line with no `|`, a row on GitHub, so a note
+    between two rows dropped every row after it, an Avoid among them, with nothing said: such a line is now a
+    row of the wrong number of columns, which a parse warning names (R10.2), and the rows after it are read
+    (pass 4 of #1096's review, P4-3)."""
     code = _fenced(lines)
     for i, line in enumerate(lines):
         if code[i] or "|" not in line or i + 1 >= len(lines):
             continue
-        if [c.lower() for c in _cells(line)] == COLUMNS and _is_sep(lines[i + 1]):
+        if [c.lower() for c in _cells(line)] == COLUMNS and _sep_cells(lines[i + 1]) == len(COLUMNS):
             j = i + 2
-            while j < len(lines) and lines[j].strip().startswith("|") or (j < len(lines) and "|" in lines[j] and lines[j].strip()):
+            while j < len(lines) and not _ends_table(lines[j]):
                 j += 1
             return i, j
     return None

@@ -2181,7 +2181,58 @@ def test_a_tables_delimiter_row_is_padded_with_spaces_and_tabs_as_github_reads_o
     text = f"| App | Source | Tags | Trust | Rating |\n{row}\n| Demo | https://github.com/example/demo | | 0 | |\n"
     tf = trustfile.parse(text)
     assert tf.has_table == a_table and [r.app for r in tf.rows] == (["Demo"] if a_table else [])
-    assert trustfile._is_sep(" :---: | ---: |:--- ") and not trustfile._is_sep("| -- | --- |")
+    assert trustfile._is_sep(" :---: | ---: |:--- ") and trustfile._is_sep("| -- | --- |") and trustfile._sep_cells("|-|:-:|") == 2
+
+
+# Pass 4 of #1096's review, P4-3 (latent). How it slipped past: P3-30 made the delimiter row's padding GitHub's
+# and its test asserted the rest of the old rule as if it were GitHub's too (`not _is_sep("| -- | --- |")`); where
+# the table ends was never held against the spec. The class is P3-1's: what GitHub shows as the table is one
+# here. The harness: the spec's own table rules (cmark-gfm's `table_marker`, examples 202 and 203), each with an
+# Avoid row whose verdict a Trust's readers would lose or wrongly get.
+TABLE_HEAD = "| App | Source | Tags | Trust | Rating |\n"
+AVOID_ROW = "| Demo | https://github.com/example/demo | malware | 0 | |\n"
+OTHER_ROW = "| Other | https://github.com/example/other | foss | 4 | |\n"
+
+
+@pytest.mark.parametrize("delimiter, a_table", [
+    ("|-|-|-|-|-|", True), ("|--|:-|-:|:-:|--|", True), ("-|-|-|-|-", True), (":-: | - | - | - | -", True),
+    ("|---|---|", False), ("|---|---|---|---|", False), ("|---|---|---|---|---|---|", False), ("|---|", False),
+    ("|:|-|-|-|-|", False), ("|-:-|-|-|-|-|", False), ("| | | | | |", False),
+])
+def test_the_trust_tables_delimiter_row_is_githubs_one_dash_a_cell_and_as_many_cells_as_the_header(delimiter, a_table):
+    tf = trustfile.parse(TABLE_HEAD + delimiter + "\n" + AVOID_ROW)
+    assert tf.has_table == a_table and [(r.app, r.trust) for r in tf.rows] == ([("Demo", 0)] if a_table else [])
+    assert bool(tf.warnings) != a_table
+    # the writer finds the same table: a save of another app adds its row to it, or makes the file's table
+    saved = trustfile.set_review(TABLE_HEAD + delimiter + "\n" + AVOID_ROW, "Other", "https://github.com/example/other", ["foss"], 4, None, "")
+    assert saved.count("| App | Source |") == (1 if a_table else 2)
+    assert [r.app for r in trustfile.parse(saved).rows] == (["Demo", "Other"] if a_table else ["Other"])
+
+
+@pytest.mark.parametrize("line, a_row", [
+    ("a note with no bar", True), ("Demo 2", True), ("=====", True), ("<b>bold</b> text", True), ("<https://example.org/x>", True),
+    ("\u00a0", True),                                      # (no blank line to GitHub: a row of one empty cell, which is skipped)
+    ("", False), ("   ", False), ("\t", False),
+    ("# Other", False), ("> quoted", False), ("```", False), ("~~~", False), ("- item", False), ("1. item", False), ("2) item", False),
+    ("***", False), ("- - -", False), ("___", False), ("<div>", False), ("</table>", False), ("<!-- note -->", False), ("<br/>", False),
+    ("    | Indented | https://github.com/example/indented | | 1 | |", False), ("\t| x |", False),
+])
+def test_the_trust_table_goes_on_to_the_line_that_ends_it_as_github_ends_one(line, a_row):
+    text = "# Reviews\n\n" + TABLE_HEAD + "|---|---|---|---|---|\n" + OTHER_ROW + line + "\n" + AVOID_ROW
+    tf = trustfile.parse(text)
+    # a row after a line GitHub shows as a row of the table is read, its Avoid too; after a line that ends the
+    # table on GitHub it is none
+    assert [(r.app, r.trust) for r in tf.rows] == [("Other", 4)] + ([("Demo", 0)] if a_row else [])
+    # the line itself is a row of the wrong number of columns, which a warning names by its line (R10.2)
+    assert tf.warnings == (["Line 6: expected 5 columns, found 1."] if a_row and line.strip() else [])
+    # the writers find the same table: the move finds the row below the line, and a save changes that row in place
+    moved = trustfile.move_review(text, "https://github.com/example/demo", "https://github.com/example/demo-studio")
+    assert (moved == text.replace("example/demo |", "example/demo-studio |")) if a_row else (moved is None)
+    saved = trustfile.set_review(text, "Demo", "https://github.com/example/demo", ["malware"], 1, None, "")
+    if a_row:
+        assert saved.startswith(text.replace("| malware | 0 | |", "| malware | 1 |  |")) and saved.count("| Demo |") == 1
+    import reqdocs
+    assert "A line with no `|` between two rows is one: it is a row of one cell, as GitHub shows it, and the rows after it are read." in " ".join(reqdocs.item("R10.2").split())
 
 
 # Pass 4 of #1096's review, P4-26 (latent) with P4-30. How it slipped past: the rounds before made the file's
