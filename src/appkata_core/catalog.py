@@ -10,7 +10,7 @@ from collections.abc import Callable
 from datetime import datetime, timedelta, timezone
 
 from . import manifest, sandbox, scoring, trustfile, versions
-from .assets import best, catalog_build, category, exe_kind_saved, exe_type, of_each_kind, offered
+from .assets import best, catalog_build, category, exe_kind_installed, exe_kind_saved, exe_type, of_each_kind, offered
 from . import APPKATA_REPO, __version__
 from .db import DB
 from .forges import Asset
@@ -320,6 +320,8 @@ def _build(db: DB, os_name: str, cpu: str | None, runs_sandboxed: Callable[[str,
                 names = [x["name"] for x in rel.get("assets", [])]
                 ek = exe_kind_saved(saved, ch.asset.name) or \
                     (manifest.exe_kind(declared, exe_type(ch.asset.name, release=names), ch.asset.name, names, cpu) if ch.kind == "exe" else "")
+                if ch.kind == "exe":        # ...and a portable program's next file, where nothing says what it is (R4.9.3)
+                    ek = exe_kind_installed(ek, irec)
                 chosen = {"name": ch.asset.name, "url": ch.asset.url, "size": ch.asset.size, "digest": ch.asset.digest,
                           "kind": ch.kind, "exeKind": ek, "category": category(ch.kind, ek)}
         c1, c2 = colors(url)

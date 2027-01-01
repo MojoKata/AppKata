@@ -1330,16 +1330,26 @@ def test_what_the_user_said_an_exe_is_is_kept_and_comes_before_the_manifest(be, 
 
 
 @linux_files
-@pytest.mark.parametrize("record, taken_as", [({"current": {"path": "1.0", "version": "1.0"}, "target": "demo", "kept": []}, "portable"),
-                                              ({"installer": "inno", "entry": None}, "unknown")],
-                         ids=["installed-as-a-portable-program", "installed-by-its-installer"])
-def test_an_update_whose_exe_nothing_classifies_stays_portable_for_an_app_installed_as_a_portable_program(be, windows, handed, record, taken_as):
-    """R4.9.3: an app installed from `tool-1.0-portable.exe`, whose name said what it is, and a next release
-    whose `tool-1.1.exe` says nothing: with the kind no longer kept, it would be run as an installer."""
-    source(be, release("1.0", "tool-1.0-portable.exe"))
-    installed_from(be, "exe", "tool-1.0-portable.exe", record)
-    synced(be.db, release("1.1", "tool-1.1.exe"), release("1.0", "tool-1.0-portable.exe"))
+@pytest.mark.parametrize("kind, file, record, taken_as", [
+    ("exe", "tool-1.0-portable.exe", {"current": {"path": "1.0", "version": "1.0"}, "target": "demo", "kept": []}, "portable"),
+    ("zip", "tool-1.0-win-x64.zip", {"current": {"path": "1.0", "version": "1.0"}, "target": "demo", "kept": []}, "portable"),
+    ("exe", "tool-1.0-setup.exe", {"installer": "inno", "entry": None}, "unknown"),
+    ("msix", "tool-1.0.msix", {"msix": "Demo.Tool", "scope": "me"}, "unknown")],
+    ids=["installed-from-a-portable-exe", "installed-from-a-zip", "installed-by-its-installer", "installed-as-a-package"])
+def test_an_update_whose_exe_nothing_classifies_stays_portable_for_an_app_installed_as_a_portable_program(be, windows, handed, kind, file,
+                                                                                                         record, taken_as):
+    """R4.9.3: an app installed from `tool-1.0-portable.exe`, whose name said what it is, or from a `.zip`, and a
+    next release whose `tool-1.1.exe` says nothing: with the kind no longer kept, it would be run as an
+    installer (and, for the `.zip`'s app, the move then removed its folder: pass 2 of #1096's review, P2-2).
+    The catalog's card and the dialog's say what the install takes it for."""
+    source(be, release("1.0", file))
+    installed_from(be, kind, file, record)
+    synced(be.db, release("1.1", "tool-1.1.exe"), release("1.0", file))
     be.reload()
+    asset = be._app(URL)["asset"]
+    assert (asset["name"], asset["exeKind"]) == ("tool-1.1.exe", taken_as)
+    assert asset["category"] == ("portable" if taken_as == "portable" else "unknown")
+    assert cards_of(be._plan(URL, "1.1")) == [("tool-1.1.exe", "exe", taken_as)]
     handed.ends = True
     be.install(URL)
     assert wait(lambda: handed and not be.busy)

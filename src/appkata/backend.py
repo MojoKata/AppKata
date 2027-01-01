@@ -1915,7 +1915,7 @@ class Backend(QObject):
         return manifest.exe_kind(declared, exe_type(asset.name, install.head_bytes(asset.url), names), asset.name, names, arch())
 
     def _plan(self, url: str, version: str) -> dict:
-        from appkata_core.assets import category, same_card
+        from appkata_core.assets import category, exe_kind_installed, same_card
         from appkata_core.platform import OS, arch, linux_family
         a = self._app(url) or {}
         out = {"url": url, "name": a.get("name", ""), "version": version, "candidates": [], "chosen": 0, "ask": False,
@@ -1932,7 +1932,7 @@ class Backend(QObject):
             ek = ""
             if ch.kind == "exe":        # look inside the file for an installer's markers (R4.2.1); the project's manifest says first,
                                         # of the file it describes (R2.7.1)
-                ek = self._exe_kind(a, ch.asset, assets)
+                ek = exe_kind_installed(self._exe_kind(a, ch.asset, assets), self._install_record(url))
             cat = category(ch.kind, ek)
             from appkata_core.windows import scopes
             offered = scopes(ch.kind, ek) if OS == "windows" else []
@@ -2061,13 +2061,14 @@ class Backend(QObject):
         (PR #1096's review, question 1; the walk thru of Dec 31, item 57)."""
         return bool(c.get("exeKind")) and c.get("asked") is True
 
-    def _installed_as_portable_exe(self, url: str) -> bool:
-        """Whether the app is installed from an `.exe` placed as a portable program."""
-        row = self.db.one("SELECT kind, record FROM installs WHERE url=?", (url,))
+    def _install_record(self, url: str) -> dict:
+        """The record of the app's install: {} for an app that isn't installed, or whose record can't be read."""
+        row = self.db.one("SELECT record FROM installs WHERE url=?", (url,))
         try:
-            return bool(row) and row["kind"] == "exe" and bool(json.loads(row["record"] or "{}").get("current"))
+            rec = json.loads(row["record"] or "{}") if row else {}
         except ValueError:
-            return False
+            return {}
+        return rec if isinstance(rec, dict) else {}
 
     def _answer_install_dialog(self, url: str, answer: dict) -> None:
         """Replace the install dialog's keys in the app's settings row with this answer, keeping the
@@ -2372,12 +2373,10 @@ class Backend(QObject):
                 said = ek if not choice or self._said_what_the_exe_is(saved) else ""
                 if ch.kind == "exe" and not ek:
                     # the install dialog's answer, then the project's manifest, then what the file shows (R4.2.1, R2.7)
-                    from appkata_core.assets import category
-                    ek = self._exe_kind(a, ch.asset, assets)
-                    if category("exe", ek) == "unknown" and self._installed_as_portable_exe(url):
-                        # nothing says what this release's file is: it is taken for what the installed one is, a
-                        # portable program, and never run as an installer for want of a name that says so (R4.9.3)
-                        ek = "portable"
+                    # ...and where nothing says what this release's file is, it is taken for what the installed copy
+                    # is, a portable program (R4.9.3), as the catalog's card and the dialog's take it
+                    from appkata_core.assets import exe_kind_installed
+                    ek = exe_kind_installed(self._exe_kind(a, ch.asset, assets), self._install_record(url))
                 port = self._app_options(url, choice)
                 sbx = self._sandbox_for_install(url, kind=ch.kind)    # the grant set to bake in (R17.4, R17.11)
                 refused = self._command_refused(url)      # before: a refusal is said when it is news (R4.3.1.3)
