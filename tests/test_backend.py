@@ -8960,6 +8960,7 @@ def test_a_run_time_install_that_waits_for_a_restart_says_so_and_concludes_nothi
     # a restart pending with the DLL already replaced is read as any install: still older is still said
     rows[0]["msvcrtNeeds"] = "14.50"
     here.update(runtime="14.29.30139.0", leaves="14.44.35211.0")
+    assert chip() == (True, True, False)
     assert offered() == [("info", "Microsoft Visual C++ Run-time installed. Restart Windows to finish."),
                          ("error", "Visual C++ run-time still older than Tool needs: Microsoft's download has no newer one")]
     assert chip() == (False, True, False)

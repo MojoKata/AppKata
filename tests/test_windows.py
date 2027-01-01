@@ -1706,7 +1706,7 @@ def test_a_run_time_older_than_the_app_needs_counts_as_missing_and_what_it_needs
     for file, of in (("AppRow.qml", "app"), ("AppDetail.qml", "d")):
         with open(os.path.join(here, "src", "appkata", "qml", file), encoding="utf-8") as f:
             chip = f.read()
-        assert (f'tip: "Microsoft Visual C++ Run-time" + (root.{of}.msvcrtOlder ? ": older than this app needs" : '
+        assert (f'tip: "Microsoft Visual C++ Run-time" + (root.{of}.msvcrtRestart ? ": restart Windows to finish its install" : root.{of}.msvcrtOlder ? ": older than this app needs" : '
                 f'root.{of}.msvcrtMissing ? ": not installed" : "")') in chip
         assert f"backend.msvcrtNeeded({{ url: root.{of}.url, name: root.{of}.name, older: !!root.{of}.msvcrtOlder }})" in chip
     with open(os.path.join(here, "src", "appkata", "qml", "ConfirmDialog.qml"), encoding="utf-8") as f:
