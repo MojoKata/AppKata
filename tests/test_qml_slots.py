@@ -586,6 +586,29 @@ def test_a_moved_reviews_row_names_the_new_address_in_the_form_it_was_written_in
     assert len(trustfile.parse(both).rows) == 2 and trustfile.move_review(both, URL, MOVED) is None
 
 
+# Pass 2 of #1096's review, P2-18. How it slipped past: the move's tests wrote only rows that are reviews, so "a row
+# that names the address" and "a review at the address" were the same thing in each. The class is two readers of
+# one file that disagree on what a row is; the harness gives the move every kind of row the file's reader skips
+# (R10.2), at each address, and holds the move to what the reader says the file holds.
+SKIPPED_ROWS = {"listed twice": "| demo | {at} | | | |", "a bad tag": "| Other | {at} | Bad Tag | 3 | |",
+                "a value past 5": "| Other | {at} | foss | 9 | |", "no app": "|  | {at} | foss | 3 | |"}
+
+
+@pytest.mark.parametrize("skipped", sorted(SKIPPED_ROWS))
+def test_the_reviews_move_goes_by_the_reviews_the_file_holds_not_by_every_row_that_names_an_address(skipped):
+    from appkata_core import trustfile
+    head = "| App | Source | Tags | Trust | Rating |\n|---|---|---|---|---|\n"
+    mine = f"| Demo | {URL} | foss | 4 | 5 |\n"
+    # a row the reader skips, at the new address, is no review there: the user's review moves
+    text = head + mine + SKIPPED_ROWS[skipped].format(at=MOVED) + "\n"
+    assert [r.url for r in trustfile.parse(text).rows] == [URL]
+    after = trustfile.move_review(text, URL, MOVED)
+    assert after == text.replace(mine, mine.replace(URL, MOVED)) and MOVED in [r.url for r in trustfile.parse(after).rows]
+    # ...and one at the old address is no review to move: the file stays as it is, and nothing is said to have moved
+    text = head + (f"| Demo | {MOVED}x | foss | 4 | 5 |\n" if skipped == "listed twice" else "") + SKIPPED_ROWS[skipped].format(at=URL) + "\n"
+    assert URL not in [r.url for r in trustfile.parse(text).rows] and trustfile.move_review(text, URL, MOVED) is None
+
+
 # ---------------------------------------------------------------- Add trust and Add source add what was previewed (R7.6.2, R7.2)
 # CR1 #493: both dialogs kept the last preview while the address was edited, and their buttons handed over the
 # field's text. Add trust showed one Trust's signers and added another's, or added nothing and closed as if it

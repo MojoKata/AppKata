@@ -696,19 +696,18 @@ def move_review(text: str, old: str, new: str) -> str | None:
     the new address, and nothing else of the file changes, in that line or any other: its sections, which
     go by the app's name, are its own still. None where there is nothing to move: no row
     names `old`, or one names `new` already, whose review is the user's own of the app at that address and is
-    not written over. Both are normalized addresses (R2.3), as a row's Source is read."""
+    not written over. Both are normalized addresses (R2.3), as a row's Source is read.
+
+    A review is a row :func:`parse` keeps (R10.2): one it skips (an App listed twice, a bad tag, a Trust or
+    Rating outside 0 to 5, an empty App cell) is no review, at either address. Every five-cell row counted: a
+    skipped row that named the new address kept the user's review at the old one with nothing said, and a
+    skipped row at the old address was moved, and audited as a review that moved (pass 2 of #1096's review,
+    P2-18)."""
     lines = (text or "").splitlines()
-    span = _find_table(lines)
-    if not span:
+    rows = parse(text or "").rows
+    if any(r.url == new for r in rows):
         return None
-    mine = []
-    for n in range(span[0] + 2, span[1]):
-        c = _cells(lines[n])
-        at = try_normalize(_unlink(c[1])) if len(c) == 5 else None
-        if at == new:
-            return None
-        if at == old:
-            mine.append(n)
+    mine = [r.line - 1 for r in rows if r.url == old]
     if not mine:
         return None
     for n in mine:
