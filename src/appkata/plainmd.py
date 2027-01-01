@@ -43,7 +43,7 @@ img input ins kbd label legend li link main map mark marquee menu meta meter nav
 option output p param picture pre progress q rp rt ruby s samp script section select slot small source span strike
 strong style sub summary sup svg table tbody td template textarea tfoot th thead time title tr track tt u ul var
 video wbr""".split())
-HOLDS_NO_WORDS = ("style", "script")       # dropped with what is between the opening tag and the closing one
+HOLDS_NO_WORDS = ("style", "script")       # dropped with what is between the opening tag and the closing one (_CLOSES)
 
 _LINE_ENDS = re.compile(r"\r\n?|[\x0b\x0c\x1c-\x1e\x85\u2028\u2029]")
 _FENCE = re.compile(r"[ \t>]*(?:(?:[-*+]|\d{1,9}[.)])[ \t]+)*(`{3,}|~{3,})(.*)$")
@@ -62,7 +62,9 @@ _TAG = re.compile(rf"""<([A-Za-z][A-Za-z0-9\-]*)(?:{_GAP}+[A-Za-z_:][A-Za-z0-9_.
                   rf"""|</([A-Za-z][A-Za-z0-9\-]*){_GAP}*>""")
 _DECLARATION = re.compile(r"<(?:![A-Za-z][^<>]*|\?[^<>]*\?|!\[CDATA\[.*?\]\])>", re.S)
 TAG_SPAN = 2000
-_LABEL, _TARGET = r"\[[^\]]{0,500}\]", r"\([^)]{0,2000}\)"
+_CLOSES = {"style": re.compile(r"</style\s*>", re.I), "script": re.compile(r"</script\s*>", re.I)}
+_LABEL = r"\[[^\]]{0,500}\]"
+_TARGET = r"\([^)]{0,2000}\)"
 _IMAGE = re.compile(rf"!{_LABEL}(?:{_TARGET}|{_LABEL})")
 _BADGE = re.compile(rf"\[\s*(?:!{_LABEL}(?:{_TARGET}|{_LABEL})\s*){{1,50}}\](?:{_TARGET}|{_LABEL})")
 _OPENS = re.compile(r"<(?=[A-Za-z/!?])|!(?=\[)")
@@ -149,7 +151,7 @@ def _words(text: str, out: list) -> None:
                 tag = _TAG.match(text, at, min(size, at + TAG_SPAN))
                 name = (tag[1] or tag[2]).lower() if tag else ""
                 if tag and name in HOLDS_NO_WORDS and tag[1]:
-                    closing = None if name in no_more else re.compile(rf"</{name}\s*>", re.I).search(text, tag.end())
+                    closing = None if name in no_more else _CLOSES[name].search(text, tag.end())
                     if not closing:
                         no_more.add(name)
                     drop(closing.end() if closing else size)
