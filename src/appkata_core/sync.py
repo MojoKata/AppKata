@@ -179,15 +179,23 @@ def sync_app(db: DB, http: Http, url: str, root: str | None = None) -> None:
         icon = os.path.join(root or data_dir(), old["icon"]) if old.get("icon") else ""
         hero = os.path.join(root or data_dir(), old["hero"]) if old.get("hero") else ""
         meta_info: dict = {}
-        unread = False          # a metainfo file that is there and couldn't be fetched: what it says isn't known
+        read_from = ""          # the metainfo file this Sync read its answer from
+        # what the last Sync's metainfo gave, and the file that gave it (`_kept_metainfo`)
+        kept_info, kept_file = _kept_metainfo(db, url) if old.get("raw_base") else ({}, "")
+        held = False
         meta_paths = metadata.metainfo_paths(paths)[:2]
         for mp in meta_paths:
             try:
                 meta_info = metadata.parse_metainfo(f.raw(mp, info.default_branch).decode("utf-8", "replace"))
                 if meta_info:
+                    read_from = mp
                     break
             except SourceError:
-                unread = True
+                # there, and not fetched: what it says isn't known. Where it is the file that gave what is kept,
+                # the kept values hold its place, and no file behind it in the order is read in its stead (below)
+                if kept_info and mp == kept_file:
+                    meta_info, held = dict(kept_info), True
+                    break
         # A metainfo that isn't read this time and isn't known to be gone says nothing now, which is not "it says
         # nothing": one that is there and couldn't be fetched (`unread`), or a list the forge cut short that names
         # none (`cut`). What the last Sync's metainfo gave then stands in for it (`held`): its ID, name, summary,
@@ -199,10 +207,16 @@ def sync_app(db: DB, http: Http, url: str, root: str | None = None) -> None:
         # gave: a manifest gone in the same Sync kept its name, as if the metainfo had said it (pass 3, P3-16);
         # and it held for an unread file alone, so a metainfo past a cut list (GitLab cuts at 1,000 entries) kept
         # its ID and lost the rest (P3-17).
-        held = False
-        if not meta_info and old.get("raw_base") and (unread or (cut and not meta_paths)):
-            meta_info = _kept_metainfo(db, url)
-            held = bool(meta_info)
+        #
+        # The kept values are one file's, and stand in where that file isn't read: it couldn't be fetched, or a cut
+        # list doesn't name it. They stood in only where no file at all was read, so a finished metainfo that
+        # answered 503 beside its template (`<id>.metainfo.xml` and `.metainfo.xml.in`, as meson projects keep
+        # them) gave the template's answer: its placeholders are skipped, so the ID and the name were dropped, and
+        # what was kept was written over with the template's images alone (pass 4, P4-17). And they stood in for
+        # any file that couldn't be fetched: a metainfo renamed, whose new file answered 503, had the old file's ID
+        # and name back (pass 4's question 8: A: another file that isn't read holds nothing).
+        if not read_from and not held and kept_info and cut and kept_file not in paths:
+            meta_info, held = dict(kept_info), True
         # The project's own manifest (R2.7), from the tree's root: what it declares comes before
         # what is worked out below. One that is gone (the tree doesn't list it, or it answers 404)
         # or can't be read is no manifest. One that is there and couldn't be fetched (a 503, a
@@ -281,7 +295,8 @@ def sync_app(db: DB, http: Http, url: str, root: str | None = None) -> None:
             # the next Sync that can't read it.
             appstream_id = meta_info.get("id") or ""
             kept = json.dumps(declared, sort_keys=True) if declared else ""
-            gave = json.dumps({k: v for k, v in meta_info.items() if v}, sort_keys=True) if any(meta_info.values()) else ""
+            gave = json.dumps({**{k: v for k, v in meta_info.items() if v}, _KEPT_FROM: kept_file if held else read_from},
+                              sort_keys=True) if any(meta_info.values()) else ""
             if stale:
                 pass
             elif appstream_id or kept or gave:
@@ -303,15 +318,21 @@ def sync_app(db: DB, http: Http, url: str, root: str | None = None) -> None:
         _failed(db, url, repo, said, Unreachable.code, {"unexpected": type(e).__name__})
 
 
-def _kept_metainfo(db: DB, url: str) -> dict:
-    """What the app's metainfo gave at the last Sync that read it (app_meta.metainfo: its ID, name, summary, icon
-    and screenshot addresses), {} where none is kept or what is kept can't be read."""
+_KEPT_FROM = "file"         # in app_meta.metainfo: the path of the metainfo file that gave the values beside it
+
+
+def _kept_metainfo(db: DB, url: str) -> tuple[dict, str]:
+    """(What the app's metainfo gave at the last Sync that read it, the path of the file that gave it): from
+    app_meta.metainfo, its ID, name, summary, icon and screenshot addresses. ({}, "") where none is kept, what is
+    kept can't be read, or it names no file: what is kept is one file's, and stands in for that file alone."""
     row = db.one("SELECT metainfo FROM app_meta WHERE url=?", (url,)) or {}
     try:
         kept = json.loads(row.get("metainfo") or "{}")
     except ValueError:
-        return {}
-    return {k: v for k, v in kept.items() if isinstance(v, str) and v} if isinstance(kept, dict) else {}
+        return {}, ""
+    if not isinstance(kept, dict) or not isinstance(kept.get(_KEPT_FROM), str) or not kept[_KEPT_FROM]:
+        return {}, ""
+    return {k: v for k, v in kept.items() if isinstance(v, str) and v and k != _KEPT_FROM}, kept[_KEPT_FROM]
 
 
 # Everything AppKata keeps of an app by its URL, but its `apps` row and its Source. A Trust's

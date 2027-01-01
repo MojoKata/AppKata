@@ -4488,7 +4488,8 @@ def test_a_template_metainfo_gives_no_name_summary_or_id_and_a_stored_id_goes_wi
     assert kept(tmp_path, app, "icon") == picture(w.icons[0]) and kept(tmp_path, app, "hero") == picture(w.heroes[0])
     # no ID is kept, and of the template only what it still gives: its images' addresses (P3-16)
     assert db.one("SELECT appstream_id, manifest, metainfo FROM app_meta WHERE url=?", (w.source,)) == {
-        "appstream_id": "", "manifest": "", "metainfo": json.dumps({"icon": w.icons[0], "screenshot": w.heroes[0]}, sort_keys=True)}
+        "appstream_id": "", "manifest": "", "metainfo": json.dumps({"icon": w.icons[0], "screenshot": w.heroes[0],
+                                                                    "file": "data/org.acme.widget.metainfo.xml"}, sort_keys=True)}
 
 
 @pytest.mark.parametrize("forge", sorted(WIDGETS))
@@ -4521,7 +4522,7 @@ def test_a_metainfo_that_cant_be_fetched_leaves_what_an_earlier_sync_took_from_i
 # the metainfo isn't read (each way) while something that came before it changes, with each value held to what the
 # metainfo itself gave.
 GAVE = {"id": "org.acme.widget", "name": "Widget Pro", "summary": "From the metainfo", "icon": "https://cdn.example/widget-icon.png",
-        "screenshot": "https://cdn.example/widget-shot.png"}
+        "screenshot": "https://cdn.example/widget-shot.png", "file": "data/org.acme.widget.metainfo.xml"}       # (and the file that gave them)
 
 
 def _gave(db, source):
@@ -4596,6 +4597,45 @@ def test_a_metainfo_past_a_cut_list_keeps_all_it_gave_not_its_id_alone(tmp_path,
     assert ("A list of files that the forge cut short (a very large repository's) is not the whole repository: the manifest and the "
             'README are then asked for by their names, and only "not found" says one is gone; a metainfo it doesn\'t name is not known to be '
             "gone either, and what the last Sync took from it stays (R3.2.1).") in " ".join(reqdocs.item("R2.7.1").split())
+
+
+# Pass 4 of #1096's review, P4-17 and its question 8 (A). How they slipped past: every test of a metainfo that
+# isn't read served a project with one metainfo file, so "the file that wasn't read" and "the file that gave what
+# is kept" were one file, and "no file was read" was the same as "that file wasn't read". The class is P3-16's, a
+# value kept from the wrong place. The harness: two metainfo files, with each one unread in turn, and what is kept
+# held to the file that gave it.
+def test_what_a_metainfo_gave_stands_in_for_that_file_alone(tmp_path, monkeypatch):
+    template, finished = "data/org.acme.widget.metainfo.xml.in", "data/org.acme.widget.metainfo.xml"
+    w = widget("forgejo", paths=[template] + WIDGET_PATHS)
+    w.routes[w.raw + template] = (b"<component><id>@APP_ID@</id><name>@NAME@</name><summary>@SUMMARY@</summary>"
+                                  b"<icon type=\"remote\">https://cdn.example/template-icon.png</icon></component>")
+    db, asked = sync_of(tmp_path, monkeypatch, w)
+    before = _all_kept(tmp_path, db, w.source)
+    assert before[0]["name"] == "Widget Pro" and _gave(db, w.source) == GAVE and w.raw + template not in asked
+    # the finished file answers 503, and its template is there: what the finished file gave holds its place, the
+    # template isn't read in its stead, and what is kept stays the finished file's
+    db, asked = sync_of(tmp_path, monkeypatch, w, {**w.routes, w.raw + finished: _status(503)}, db=db)
+    assert rows(db)[w.source]["error_code"] is None and w.raw + finished in asked and w.raw + template not in asked
+    assert db.one("SELECT appstream_id FROM app_meta WHERE url=?", (w.source,))["appstream_id"] == "org.acme.widget"
+    assert _all_kept(tmp_path, db, w.source) == before and _gave(db, w.source) == GAVE
+    # question 8: the metainfo is renamed (its ID changed) and the new file can't be fetched: the old file is gone, and
+    # what it gave is no answer for another file, so nothing of it stands in
+    renamed = "data/com.acme.widget2.metainfo.xml"
+    moved = widget("forgejo", paths=[renamed if p == finished else p for p in WIDGET_PATHS])
+    db, asked = sync_of(tmp_path, monkeypatch, moved, {**moved.routes, moved.raw + renamed: _status(503)}, db=db)
+    app = rows(db)[w.source]
+    assert app["error_code"] is None and moved.raw + renamed in asked and app["name"] == "widget"
+    assert db.one("SELECT * FROM app_meta WHERE url=?", (w.source,)) is None
+    # ...and once it is read, it is the file whose values are kept
+    db, _ = sync_of(tmp_path, monkeypatch, moved, {**moved.routes, moved.raw + renamed: WIDGET_METAINFO.replace("org.acme.widget", "com.acme.widget2").encode()}, db=db)
+    assert _gave(db, w.source) == {**GAVE, "id": "com.acme.widget2", "file": renamed}
+    db, _ = sync_of(tmp_path, monkeypatch, moved, {**moved.routes, moved.raw + renamed: _status(503)}, db=db)
+    assert rows(db)[w.source]["name"] == "Widget Pro" and _gave(db, w.source) == {**GAVE, "id": "com.acme.widget2", "file": renamed}
+    # what is kept with no file named (as nothing writes it) stands in for none
+    db.x("UPDATE app_meta SET metainfo=? WHERE url=?", (json.dumps({k: v for k, v in GAVE.items() if k != "file"}), w.source))
+    assert sync._kept_metainfo(db, w.source) == ({}, "")
+    assert ("What is kept is the one file's that gave it, and stands in for that file alone: a template behind it isn't read in its place, "
+            "and another metainfo file that couldn't be fetched (a renamed one) keeps nothing of it.") in " ".join(reqdocs.item("R3.2.1").split())
 
 
 def test_a_sync_reads_the_finished_metainfo_where_a_template_is_there_too(tmp_path, monkeypatch):
