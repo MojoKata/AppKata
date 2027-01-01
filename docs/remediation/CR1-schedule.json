@@ -1411,6 +1411,7 @@
     "src/appkata/qml/AddSourceDialog.qml",
     "src/appkata/qml/AddTrustDialog.qml",
     "src/appkata/qml/InstallDialog.qml",
+    "src/appkata/qml/ReviewDialog.qml",
     "src/appkata/qml/SourceRow.qml",
     "src/appkata_core/assets.py",
     "src/appkata_core/catalog.py",
