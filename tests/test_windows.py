@@ -9291,7 +9291,42 @@ def test_an_installer_that_writes_its_own_shortcut_where_the_portable_copys_was_
     rec = install.install(env, {**APP, "installVersion": "2.0", "exeKind": "electron"}, setup, "exe", [setup], portable=p)
     assert "note" not in rec and sorted(os.listdir(folder)) == ["Demo Tool.exe", "unins000.exe"]
     assert os.path.isfile(lnk) and w.shortcut_targets(lnk)[os.path.normcase(lnk)] == os.path.join(folder, "Demo Tool.exe")
-    assert not install._still_starts(shortcut)          # it is the installer's by now, and no more the old record's
+    assert install._still_starts(shortcut) is False     # it is the installer's by now, and no more the old record's
+
+
+# Pass 4 of #1096's review, P4-7 and its question 3 (A). How it slipped past: P3-21's test read the shortcut back
+# through a stand-in that answers with the very text it was made with, where the shell writes a program's path
+# its own way, and no test made the read fail. The class is what held of P2-8: one file under two spellings
+# compared as text. The harness: the old copy's program named through a link to its folder in the record and by
+# its real path in the shell's answer, and a shortcut whose read fails, each through a move to an installer.
+@pytest.mark.parametrize("read", ["another spelling", "fails"])
+def test_an_old_shortcut_is_removed_whatever_way_its_program_is_spelled_and_one_that_cant_be_read_is_named(registry_road, env, server, tmp_path,
+                                                                                                          monkeypatch, read):
+    from appkata_core import install, wording
+    setup, program = _installer_of(server, "exe"), _portable_exe_of(server, "1.0")
+    (tmp_path / "real-apps").mkdir()
+    os.symlink(tmp_path / "real-apps", tmp_path / "apps", target_is_directory=True)        # the apps folder, reached through a link
+    p = install.Portable(folder=str(tmp_path / "apps"), command_dir="", scope="me", app_menu=True)
+    was = install.install(env, {**APP, "installVersion": "1.0", "exeKind": "portable"}, program, "exe", [program], portable=p)
+    (shortcut,) = was["shortcuts"]
+    lnk = shortcut["path"]
+    assert str(tmp_path / "apps") in shortcut["target"] and os.path.isfile(lnk)
+    stand_in = w.shortcut_targets
+
+    def as_the_shell_writes_it(*where):
+        if read == "fails":
+            raise OSError(1, "PowerShell failed")
+        return {at: os.path.realpath(starts) if starts else "" for at, starts in stand_in(*where).items()}
+    monkeypatch.setattr(w, "shortcut_targets", as_the_shell_writes_it)
+    assert install._still_starts(shortcut) is (None if read == "fails" else True)
+    rec = install.install(env, {**APP, "installVersion": "2.0", "exeKind": "inno"}, setup, "exe", [setup], portable=p)
+    assert not os.path.lexists(was["target"])                   # the old copy's folder, and its program, are gone
+    if read == "fails":         # kept, since nothing tells whose it is, and named for the user to remove
+        assert os.path.isfile(lnk)
+        assert rec["note"] == wording.say(install.EARLIER_NOT_DELETED, cause="its Start-menu shortcut couldn't be read", folder=lnk)
+        assert rec["note"] == f"Earlier copy not removed: its Start-menu shortcut couldn't be read (delete {lnk})"
+    else:                       # removed: no Start-menu entry is left that starts a program which is gone
+        assert not os.path.lexists(lnk) and "note" not in rec
 
 
 def test_a_portable_copys_own_shortcut_goes_with_it_where_the_installer_writes_none(registry_road, env, server, tmp_path, monkeypatch):

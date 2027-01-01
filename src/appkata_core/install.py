@@ -3528,8 +3528,14 @@ def _remove_earlier_copy(name: str, old: dict, new: dict, old_files: list[str]) 
     from . import windows
     target = old.get("target", "")
     check_not_running(target, name)
+    unread = []             # the old copy's shortcuts that can't be read: kept, and said (below)
     for x in old.get("shortcuts", []):
-        if x not in new.get("shortcuts", []) and _still_starts(x):
+        if x in new.get("shortcuts", []):
+            continue
+        starts = _still_starts(x)
+        if starts is None:
+            unread.append(x["path"])
+        elif starts:
             _remove_shortcut(x, target)
     # (the same file under another spelling of its folder is the same file: other letters' case, a junction or a
     # `subst` drive to the command links folder. Compared as text, the old path was "not the new copy's", and the
@@ -3566,21 +3572,38 @@ def _remove_earlier_copy(name: str, old: dict, new: dict, old_files: list[str]) 
     for path, remove in links:          # one outside the folder that is still there, and still the old copy's
         if os.path.lexists(path) and (remove is windows.remove_link or windows.is_shim(path)):
             return wording.say(EARLIER_NOT_DELETED, cause="its link couldn't be removed", folder=path)
+    # A shortcut of the old copy that couldn't be read is kept, since nothing tells whose it is by now, and it is
+    # named, as a link that can't be removed is: it had a line in the log alone, and a Start-menu entry that
+    # starts a program which is deleted by now stayed with nothing said (pass 4 of #1096's review, question 3: A).
+    for path in unread:
+        if os.path.lexists(path):
+            return wording.say(EARLIER_NOT_DELETED, cause="its Start-menu shortcut couldn't be read", folder=path)
     return ""
 
 
-def _still_starts(x: dict) -> bool:
+def _still_starts(x: dict) -> bool | None:
     """Whether a Start-menu shortcut a record names still starts the program that record made it for
-    (`x["target"]`): one that starts another by now is another's, though it be a program in the same folder."""
+    (`x["target"]`): one that starts another by now is another's, though it be a program in the same folder.
+    None for a shortcut that can't be read, of which neither is known.
+
+    The two programs are the same by their names or, for one on a disk, by their real paths, as
+    `windows.shortcut_is_for` compares them: the shell writes a program's path its own way (a short 8.3 name, the
+    folder behind a junction or a `subst` drive). They were compared as text alone, so a shortcut that still
+    starts the old copy's program under another spelling was kept, and its program deleted with the old folder:
+    a dead Start-menu entry, with nothing said (pass 4 of #1096's review, P4-7)."""
     from . import windows
     at = os.path.normcase(os.path.normpath(x["path"]))
     try:
         starts = windows.shortcut_targets(x["path"]).get(at, "")
     except (OSError, ValueError, subprocess.SubprocessError) as e:
         log.warning("couldn't read which program %s starts: %s", x["path"], e)
+        return None
+    made_for = x.get("target") or ""
+    if not starts or not made_for:
         return False
     same = lambda p: os.path.normcase(os.path.normpath(p))
-    return bool(starts) and same(starts) == same(x.get("target") or "")
+    real = lambda p: os.path.normcase(os.path.realpath(p))
+    return same(starts) == same(made_for) or (not starts.startswith("\\\\") and real(starts) == real(made_for))
 
 
 def _not_removed(old: dict, why: InstallError) -> str:
