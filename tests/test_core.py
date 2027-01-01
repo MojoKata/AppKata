@@ -2308,6 +2308,44 @@ def test_a_fence_is_commonmarks_for_every_reader_and_writer_of_a_review_file(bet
     assert _bars_trust_of_1_0(saved) == (4 if fenced else 0)
 
 
+# Pass 5 of #1096's review, P5-30 (latent Med; its question 9: A). How it slipped past: the writer's tests saved
+# prose, and the reader's tests read headings, and no test saved a text with a heading in it and read the file
+# back. The class: text taken from the user written into a file whose structure is text too. The harness: each
+# line the reader would take for a heading of the file's structure, in an app review's text and a version
+# review's, refused with its line; and each line that only looks like one, saved and read back as the text it is.
+@pytest.mark.parametrize("text, line, own", [
+    ("Good.\n\n# Notes\n\nmore words", 3, False), ("   # Why #", 1, False), ("#\tNotes", 1, False), ("```\ncode\n```\n# Notes", 4, False),
+    ("Good.\n## Demo::Settings\n- Trust: 5", 2, True), ("## demo[1.0]\nmine", 1, True), ("x\n\n ### Demo[2.0]::Details ##", 3, True),
+    ("x\r\n# Notes", 2, False), ("- ```\n  code\n# Notes", 3, False),
+])
+@pytest.mark.parametrize("version", ["", "1.0"])
+def test_a_save_refuses_a_review_text_with_a_line_the_file_would_read_as_a_heading_of_its_structure(text, line, own, version):
+    file = FENCES_FILE.partition("{between}")[0].replace("Foo", "Demo")
+    with pytest.raises(trustfile.ReviewText) as refused:
+        trustfile.set_review(file, "Demo", "https://github.com/example/demo", ["foss"], 0, None, text, version=version)
+    assert (refused.value.line, refused.value.own) == (line, own)
+    with pytest.raises(trustfile.ReviewText):               # ...and of an app the file has no review of yet, and of an empty file
+        trustfile.set_review("", "Demo", "https://github.com/example/demo", ["foss"], 0, None, text, version=version)
+
+
+@pytest.mark.parametrize("text", [
+    "Good.\n\n```\n# Notes\n## Demo::Settings\n```\n\nmore", "#Notes", "## Notes\n\n### More", "\\# Notes", "    # indented four",
+    "#\u00a0Notes", "# ", "- ```\n  # Notes\n  ```", "## Demo\n\n## Other[1.0]\n\n## Demo [1.0", "Demo[1.0]::Settings",
+])
+@pytest.mark.parametrize("version", ["", "1.0"])
+def test_a_review_text_that_only_looks_like_a_heading_of_the_files_structure_is_saved_and_read_back(text, version):
+    file = FENCES_FILE.partition("{between}")[0].replace("Foo", "Demo").replace("# Demo\n\nFine.\n\n", "")
+    saved = trustfile.set_review(file, "Demo", "https://github.com/example/demo", ["foss"], 0, None, text, version=version)
+    if version:         # P5-30's case: a later save of another version leaves this one's Avoid as the user gave it
+        saved = trustfile.set_review(saved, "Demo", "https://github.com/example/demo", ["foss"], 4, None, "Fine again.", version="2.0")
+    tf = trustfile.parse(saved)
+    row = {r.app: r for r in tf.rows}["Demo"]
+    assert not tf.warnings and list(tf.sections) == ["Demo"]
+    mine = tf.settings["Demo"]["_versions"][0]["text"] if version else tf.sections["Demo"]
+    assert mine == text.strip("\n")
+    assert trustfile.review_for(tf.settings["Demo"], {"trust": row.trust, "rating": row.rating, "tags": row.tags}, version or "9.9", "linux")["trust"] == 0
+
+
 # Pass 5 of #1096's review, P5-20 (and P5-21, latent, which the same rule closes). How it slipped past: round 4's
 # harness held each fence and heading line at the file's top level, and allowing a heading three spaces of indent
 # is what made a list item's indented code lines headings: the two rules met in a case neither test had. The

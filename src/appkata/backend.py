@@ -3402,6 +3402,8 @@ class Backend(QObject):
                              "commit": res.committed[:7] or None, "signed": res.signed if res.committed else None, "pushed": res.pushed})
             except review.Unreadable as e:          # the file is as it was: nothing is written over one that can't be read
                 out = {"saved": False, "error": wording.say(review.NOT_SAVED_UNREADABLE, path=path, cause=e.strerror)}
+            except trustfile.ReviewText as e:       # ...nor a text the file would read as another section or part (P5-30)
+                out = {"saved": False, "error": wording.say(review.NOT_SAVED_OWN_HEADING if e.own else review.NOT_SAVED_HEADING, line=e.line)}
             except OSError as e:
                 out = {"saved": False, "error": f"Couldn't write {path}: {e}"}
             except Exception as e:       # noqa: BLE001

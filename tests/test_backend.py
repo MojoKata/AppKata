@@ -8437,6 +8437,24 @@ def test_a_save_answers_when_git_cant_be_run_and_when_anything_else_goes_wrong(b
     be.saveReview(URL, ["foss"], 4, 5, "Good.", False, False)
     assert wait(lambda: saved) and wait(lambda: be.finishing == [])
     assert saved == [{"saved": False, "error": "Review not saved: something nobody expected"}]
+    # ...and a text the file would read as a section of its own is refused with its line, and nothing is written
+    # (pass 5 of #1096's review, P5-30; its question 9: A)
+    del saved[:]
+    monkeypatch.undo()
+    be._prefs["reviewPath"] = str(path)
+    monkeypatch.setattr(be, "_app", lambda url: {"url": url, "name": "Demo", "tags": []})
+    was = path.read_bytes()
+    audited = be.db.one("SELECT count(*) n FROM audit WHERE kind='review'")["n"]
+    for text, says in (("Bad.\n\n# Why\n\nIt phones home.", "Review not saved: line 3 is a first-level heading, which starts a section of its own (make it ## or lower)"),
+                       ("## Demo::Settings", "Review not saved: line 1 is one of the app's own headings, which starts another part of its review (reword it)")):
+        be.saveReview(URL, ["malware"], 0, None, text, False, False)
+        assert wait(lambda: saved) and wait(lambda: be.finishing == [])
+        assert saved == [{"saved": False, "error": says}] and path.read_bytes() == was
+        del saved[:]
+    assert be.db.one("SELECT count(*) n FROM audit WHERE kind='review'")["n"] == audited
+    assert ('A text with a line the file would read as a first-level heading, or as one of the app\'s own headings (R10.3), is not saved: '
+            '"Review not saved: line <n> is a first-level heading, which starts a section of its own (make it ## or lower)"'
+            ) in " ".join(__import__("reqdocs").item("R8.5").split())
     # ...and a commit whose signature couldn't be read is answered, and recorded, as not known: the Audit can't be
     # corrected, and said "signed": false of a commit that in practice is signed (pass 5 of #1096's review, P5-15)
     del saved[:]

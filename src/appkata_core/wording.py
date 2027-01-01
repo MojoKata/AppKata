@@ -111,6 +111,11 @@ TABLE = {
     # ended in an error nothing else names)
     "review-not-saved-unreadable": "Review not saved: {path} can't be read ({cause})",
     "review-not-saved": "Review not saved: {cause}",
+    # (...or its text has a line the file would read as a heading of its own structure, which would take the
+    # review's Settings out of the app's section: nothing is written, and the text stays as typed. Pass 5 of
+    # #1096's review, P5-30; its question 9: A.)
+    "review-not-saved-heading": "Review not saved: line {line} is a first-level heading, which starts a section of its own (make it ## or lower)",
+    "review-not-saved-own-heading": "Review not saved: line {line} is one of the app's own headings, which starts another part of its review (reword it)",
     # (...or it is saved, and its commit step made no commit: the file's repository is in the middle of a merge, a
     # cherry-pick, a revert or a rebase (`what`), which a commit would end or land inside; the moved review's step
     # says the same in its own words. Pass 5 of #1096's review, P5-18, P5-19.)

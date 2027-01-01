@@ -998,6 +998,34 @@ def _tidy(lines: list[str]) -> list[str]:
     return out
 
 
+class ReviewText(ValueError):
+    """A review's text that can't be written as it is typed (:func:`set_review`): its line `line`, counted from 1
+    as the dialog's editor shows them, is one the file would read as part of its own structure, a first-level
+    heading (`own` false), which starts a section of its own, or one of the app's own headings (`own` true:
+    `## <App>::Settings`, `## <App>[<version>]` and the two under it), which starts another part of its review."""
+    def __init__(self, line: int, own: bool):
+        super().__init__(f"line {line} is {'one of the app' + chr(39) + 's own headings' if own else 'a first-level heading'}")
+        self.line, self.own = line, own
+
+
+def _check_review_text(app: str, section: str) -> None:
+    """Refuse a review's text that holds a heading of the file's structure (a ReviewText): a line in a fenced code
+    block is text, as everywhere (:func:`_fenced`).
+
+    The writer put the text in the file as typed, and a line `# Notes` in it is a first-level heading: the
+    review's Settings, written after the text, then fell under a section "Notes" that has no row and is ignored,
+    so the user's own Avoid for a version read as the Trust's value after the next save (pass 5 of #1096's
+    review, P5-30; its question 9: A, refuse and keep the text as typed)."""
+    lines = _written(section or "")
+    code = _fenced(lines)
+    for n, line in enumerate(lines):
+        if not code[n] and _app_heading(line) is not None:
+            raise ReviewText(n + 1, False)
+    blocks = _section_blocks(app, lines)
+    if len(blocks) > 1:
+        raise ReviewText(blocks[1][2] + 1, True)
+
+
 def set_review(text: str, app: str, source: str, tags: list[str], trust: int | None, rating: int | None,
                section: str, settings: dict | None = None, version: str = "", details: list[list[str]] | None = None,
                dates: dict | None = None) -> str:
@@ -1016,7 +1044,11 @@ def set_review(text: str, app: str, source: str, tags: list[str], trust: int | N
     ends with, before the next app's heading or at the file's end, stay as they were read. The whole section
     was rebuilt and tidied, so a save of the file's last review took the blank lines at the file's end, runs of
     blank lines in the app's other version reviews became one, and a review with no text and no verdict got a
-    blank line after its heading (pass 3 of #1096's review, P3-12)."""
+    blank line after its heading (pass 3 of #1096's review, P3-12).
+
+    A ReviewText, and nothing made, for a text with a line the file would read as a heading of its own structure
+    (:func:`_check_review_text`)."""
+    _check_review_text(app, section)
     mark, lines = _kept(text)
     url = try_normalize(source)
     tags = [t.lower() for t in tags]

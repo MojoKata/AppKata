@@ -94,7 +94,11 @@ R8.5. **Saving.**
    file always ends in a newline, so a last line that has none gets one. In an `AppKata.md` file,
    yours or a Trust's, a line ends at a line feed, at a carriage return, or at the two together, as
    GitHub reads it (R10.1), and at no other character; a byte-order mark the file starts with is
-   passed over, so a table on the first line is found, and a save keeps the mark.
+   passed over, so a table on the first line is found, and a save keeps the mark. A text with a
+   line the file would read as a first-level heading, or as one of the app's own headings (R10.3),
+   is not saved: "Review not saved: line <n> is a first-level heading, which starts a section of
+   its own (make it ## or lower)", or "... is one of the app's own headings, which starts another
+   part of its review (reword it)"; a line inside a fenced code block is text.
 2. With auto-commit, AppKata commits the file on its own (message: `Review <App>`, or
    `Review <App> <version>`) and reads
    whether the commit is signed, which is whether it carries a signature: by git's own reading of

@@ -141,7 +141,12 @@ def test_every_code_has_its_words_in_the_one_table_and_the_table_holds_nothing_n
     # (what a review's save, its commit or Amend with signing says, R8.5)
     saves = _constants(review, "review-")
     assert saves == {"NOT_SIGNED_NO_REPOSITORY": "review-commit-not-signed-no-repository", "NOT_SAVED_UNREADABLE": "review-not-saved-unreadable",
-                     "NOT_SAVED": "review-not-saved", "NOT_COMMITTED_IN_PROGRESS": "review-not-committed-in-progress"}
+                     "NOT_SAVED": "review-not-saved", "NOT_COMMITTED_IN_PROGRESS": "review-not-committed-in-progress",
+                     "NOT_SAVED_HEADING": "review-not-saved-heading", "NOT_SAVED_OWN_HEADING": "review-not-saved-own-heading"}
+    assert wording.say(review.NOT_SAVED_HEADING, line=3) == (
+        "Review not saved: line 3 is a first-level heading, which starts a section of its own (make it ## or lower)")      # (P5-30, question 9: A)
+    assert wording.say(review.NOT_SAVED_OWN_HEADING, line=12) == (
+        "Review not saved: line 12 is one of the app's own headings, which starts another part of its review (reword it)")
     assert wording.say(review.NOT_COMMITTED_IN_PROGRESS, what="a merge", repository="/home/jo/reviews") == (
         "Review not committed: a merge is in progress in /home/jo/reviews (finish it, then save again)")          # (P5-18, P5-19)
     assert wording.say(sync.REVIEW_MOVED_IN_PROGRESS, cause="a rebase is in progress in /home/jo/reviews", path="/home/jo/AppKata.md") == (

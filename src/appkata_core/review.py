@@ -24,6 +24,10 @@ NOT_SIGNED_NO_REPOSITORY = "review-commit-not-signed-no-repository"
 NOT_SAVED_UNREADABLE = "review-not-saved-unreadable"
 # (a save that ended in an error nothing else names: the thread's answer, whatever went wrong)
 NOT_SAVED = "review-not-saved"
+# (a save of a review whose text has a line the file would read as a heading of its structure, trustfile.ReviewText:
+# a first-level heading, or one of the app's own headings; nothing is written)
+NOT_SAVED_HEADING = "review-not-saved-heading"
+NOT_SAVED_OWN_HEADING = "review-not-saved-own-heading"
 # (a save's commit step, or a moved review's, in a repository where a merge, cherry-pick, revert or rebase is in
 # progress: the file is written, and nothing is staged or committed)
 NOT_COMMITTED_IN_PROGRESS = "review-not-committed-in-progress"
