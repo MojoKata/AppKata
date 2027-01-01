@@ -1716,7 +1716,7 @@ def test_a_filter_may_use_64_kib_and_the_findings_lines_are_too_large_for_it():
     start = time.perf_counter()
     tf = trustfile.parse(text)
     taken = time.perf_counter() - start
-    assert len(tf.warnings) == 300 and tf.settings == {}
+    assert trustfile.warning_count(tf.warnings) == 300 and tf.settings == {}        # (of which the first 100 are kept, P1-13)
     assert taken < 1, taken          # about 60 ms, measured
 
 
