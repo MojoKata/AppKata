@@ -1798,8 +1798,14 @@ def test_runtime_on_real_programs(tmp_path):
     # the walk thru of Dec 31, item 26, on real files: Windows' own reading of a version resource is what .NET reads
     # of the same file, for a library of Windows' and for the run-time this Python carries; a file with no version
     # resource has none; and this computer's run-time is read without failing, as a version or as none
-    net_says = w.windows_reading         # (the one reader this test and scripts/windows_e2e.py share: P2-14, P2-15)
+    def net_says(file):                 # (read as scripts/windows_e2e.py reads it, each answer through w.reading_said: P2-14, P2-15)
+        said = subprocess.run([os.path.join(w.system_folder(), "WindowsPowerShell", "v1.0", "powershell.exe"), "-NoProfile", "-Command",
+                               "$v = (Get-Item -LiteralPath $env:READ).VersionInfo; "
+                               "'{0}.{1}.{2}.{3}' -f $v.FileMajorPart, $v.FileMinorPart, $v.FileBuildPart, $v.FilePrivatePart"],
+                              env={**os.environ, "READ": file}, capture_output=True, text=True, timeout=120)
+        return w.reading_said(said.returncode, said.stdout, said.stderr)
     import re
+    import subprocess
     kernel = os.path.join(w.system_folder(), "kernel32.dll")
     assert re.fullmatch(r"\d+\.\d+\.\d+\.\d+", w.file_version(kernel)) and w.file_version(kernel) == net_says(kernel)
     # a file that is no program (cut short), and one that isn't there: "" only where Windows says "no version
@@ -8737,7 +8743,7 @@ def test_windows_own_reading_of_a_version_is_mapped_to_appkatas_answer_in_one_pl
     where PowerShell prints `0.0.0.0` for a DLL with no usable version and a correct reading is "present"; the
     end-to-end script mapped that itself, took a failed PowerShell's empty answer for "no version", and failed a
     correct reading where the DLL and the redistributable's record are of different releases. The mapping and
-    the reader are windows.py's now, used by both; here their rules, which hold on any system."""
+    reading of PowerShell's answer are windows.py's now, used by both; here their rules, which hold on any system."""
     import re
     assert w.reading_expected("0.0.0.0") == "present" and w.reading_expected("14.44.35211.0") == "14.44.35211.0"
     assert w.reading_expected("0.0.0.1") == "0.0.0.1"
@@ -8749,7 +8755,7 @@ def test_windows_own_reading_of_a_version_is_mapped_to_appkatas_answer_in_one_pl
     here = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
     with open(os.path.join(here, "scripts", "windows_e2e.py"), encoding="utf-8") as f:
         script = f.read()
-    assert "check(read == windows.reading_expected(said)," in script and "return windows.windows_reading(file)" in script
+    assert "check(read == windows.reading_expected(said)," in script and "return windows.reading_said(said.returncode, said.stdout, said.stderr)" in script
     assert "the same release as the DLL's" not in script and 'said != "0.0.0.0"' not in script      # the record is printed, and held to nothing
     with open(__file__, encoding="utf-8") as f:
         assert f.read().count("w.msvcrt_installed() == w.reading_expected(net_says(system))") == 2       # (the test, and this line)

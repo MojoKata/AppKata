@@ -55,8 +55,14 @@ def microsoft_reachable() -> bool:
 
 
 def windows_reads(file: str) -> str:
-    """A file's version as Windows' own tools read it (windows.windows_reading, which raises where PowerShell fails)."""
-    return windows.windows_reading(file)
+    """A file's version as Windows' own tools read it (PowerShell's VersionInfo, four numbers): what AppKata's
+    reading of the same file is held to, as tests/test_windows.py's test of real programs holds it. A PowerShell
+    that fails raises with what it said (windows.reading_said)."""
+    said = subprocess.run([os.path.join(windows.system_folder(), "WindowsPowerShell", "v1.0", "powershell.exe"), "-NoProfile", "-Command",
+                           "$v = (Get-Item -LiteralPath $env:READ).VersionInfo; "
+                           "'{0}.{1}.{2}.{3}' -f $v.FileMajorPart, $v.FileMinorPart, $v.FileBuildPart, $v.FilePrivatePart"],
+                          env={**os.environ, "READ": file}, capture_output=True, text=True, timeout=120)
+    return windows.reading_said(said.returncode, said.stdout, said.stderr)
 
 
 def redistributable_version() -> tuple[int, ...] | None:
