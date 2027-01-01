@@ -9502,8 +9502,21 @@ def test_the_install_dialog_shows_whose_settings_they_are_warns_of_a_choice_and_
         def tips():
             return named("scope-me").property("tipShown"), named("scope-everyone").property("tipShown")
         assert tips() == (False, False)
-        dlg.setProperty("scopeTipFor", "me")
+        # as the tour's hook shows it: Main.qml gives the step's installCard and scopeTip to the dialog's own
+        # tourShow, which chooses the card of that kind and names the choice whose tooltip shows (P3-10: those were
+        # two lines of the hook that no test ran off Windows; the property was set here by hand)
+        from test_dialog_contract import _call, _prop
+        assert [c["kind"] for c in _prop(dlg, "cands")] == ["exe"] and _prop(dlg, "cur")["kind"] == "exe"
+        _call(dlg, "tourShow", "zip", "")                   # (a kind the plan has no card of: its first card)
+        assert _prop(dlg, "cur")["kind"] == "exe" and _prop(dlg, "sel") == 0 and tips() == (False, False)
+        _call(dlg, "tourShow", "exe", "me")
+        assert _prop(dlg, "cur")["kind"] == "exe" and _prop(dlg, "scopeTipFor") == "me"
+        assert named("scopeWhy").property("text") == not_me + ". Check who it is installed for."
         assert wait(lambda: tips() == (True, False), 30), "the warning's tooltip didn't show"
+        _call(dlg, "tourShow", "", "me")                    # (no card named: the one chosen stays)
+        assert _prop(dlg, "cur")["kind"] == "exe"
+        with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "src", "appkata", "qml", "Main.qml"), encoding="utf-8") as f:
+            assert 'installDialog.tourShow(step.installCard || "", step.scopeTip || "")' in f.read()
         assert wait(lambda: any(o.objectName() == "scopeNote" and o.property("text") == not_me for o in _items(root)), 30)
         root.grabWindow().save(str(tmp_path / "install-for-warning-tooltip.png"))
         dlg.setProperty("scopeTipFor", "everyone")                               # (a choice with no warning has no tooltip)

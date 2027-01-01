@@ -21,6 +21,13 @@ Dialog {
     // believed to install for one scope only is that scope; it follows the card until a choice is clicked
     property bool scopeTouched: false
     property string scopeTipFor: ""    // the tour: the choice whose warning's tooltip is shown, as the pointer over it shows it
+    // the tour's step on an open dialog (Main.qml's hook gives its installCard and scopeTip): the card of that kind
+    // chosen, as a click on it chooses it ("": the plan's own), and the tooltip of that choice's warning shown. Here,
+    // where the dialog's tests run it: as lines of the hook they ran in no test off Windows (#1107's review, P3-10)
+    function tourShow(kind, tip) {
+        if (kind) sel = Math.max(0, cands.findIndex(c => c.kind === kind))
+        scopeTipFor = tip || ""
+    }
     readonly property string scopeStart: !win ? "me" : cur.scopeStart || win.scope || "me"
     onScopeStartChanged: if (!scopeTouched) scope = scopeStart
     property bool motw: false          // Windows: Mark of the Web (R15.11.1)

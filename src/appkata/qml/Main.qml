@@ -282,8 +282,7 @@ ApplicationWindow {
         if (step.addSource) addSourceDialog.openWith(step.addSource)
         if (step.installPlan) installDialog.openWith(backend.planFor(step.installPlan), false)
         // W07: the card of a kind chosen, as a click on it chooses it, and the Install for row's warning with its tooltip
-        if (step.installCard) installDialog.sel = Math.max(0, installDialog.cands.findIndex(c => c.kind === step.installCard))
-        installDialog.scopeTipFor = step.scopeTip || ""
+        installDialog.tourShow(step.installCard || "", step.scopeTip || "")
         if (step.installOptions) installDialog.openWith(backend.planFor(step.installOptions), true)
         if (step.about) about.open()
         if (step.selfInstall) selfInstallDialog.openWith(backend.selfInstallOffer)

@@ -2097,6 +2097,24 @@ def test_the_pickers_own_you_entry_comes_back_to_the_apps_saved_options_and_keep
     dlg.close()
 
 
+def test_the_tours_step_on_the_install_dialog_chooses_the_card_of_its_kind_and_names_the_choice_whose_tip_shows(ui, be):
+    """P3-10: the tour's hook chose W07's card and showed its tooltip by two lines of Main.qml that ran in no test
+    off Windows. They are the dialog's own tourShow now, which the hook calls with the step's installCard and
+    scopeTip: the card of that kind is chosen as a click chooses it, whichever place it has; a kind the plan
+    has no card of, or none named, leaves the choice; and the choice named is the one whose tooltip shows
+    (tests/test_backend.py holds that on the real plan of an installer, in a real window)."""
+    dlg = _dialog(ui, "install")
+    plan = _plan(be)
+    plan["cards"] = [dict(plan["cards"][0]), {"channel": "release", "category": "portable", "kind": "tarball", "label": "Tarball"},
+                     {"channel": "release", "category": "system", "kind": "deb", "label": "Debian package"}]
+    _call(dlg, "openWith", plan, False)
+    assert (_prop(dlg, "sel"), _prop(dlg, "cur")["kind"], _prop(dlg, "scopeTipFor")) == (0, "appimage", "")
+    for kind, tip, sel in (("deb", "me", 2), ("tarball", "", 1), ("", "everyone", 1), ("exe", "", 0), ("appimage", "me", 0)):
+        _call(dlg, "tourShow", kind, tip)
+        assert (_prop(dlg, "sel"), _prop(dlg, "cur")["kind"], _prop(dlg, "scopeTipFor")) == (sel, plan["cards"][sel]["kind"], tip), (kind, tip)
+    dlg.close()
+
+
 # "Customize…" after an answered question (found by #1107's round 2): the Sandbox dialog opened from the card's
 # template alone, so a suggestion of "Standard, without the network, with ~/Notes" opened as plain Standard, and
 # its Save replaced the card's settings with that. It opens on what the card shows.
