@@ -16,7 +16,7 @@ import re
 import pytest
 
 import written
-from appkata_core import applog, desktop, gitsig, install, messages, sync, wording
+from appkata_core import applog, desktop, gitsig, install, messages, review, sync, wording
 
 # (every file here is read as written, tests/written.py: in a mutation run the copy's file of a module is mutmut's)
 HERE = os.path.normpath(written.root())
@@ -121,7 +121,11 @@ def test_every_code_has_its_words_in_the_one_table_and_the_table_holds_nothing_n
         "Review not moved to the new URL: https://github.com/acme/new has one already (remove one in /home/jo/AppKata.md)")
     assert wording.say(sync.REVIEW_NOT_MOVED, cause="Permission denied", path="/home/jo/AppKata.md") == (
         "Review not moved to the new URL: Permission denied (change its Source in /home/jo/AppKata.md)")
-    scope_moves = {**scope_moves, **reviews}
+    # (what a review's save, its commit or Amend with signing says, R8.5)
+    saves = _constants(review, "review-")
+    assert saves == {"NOT_SIGNED_NO_REPOSITORY": "review-commit-not-signed-no-repository"}
+    assert wording.say(review.NOT_SIGNED_NO_REPOSITORY, path="/home/jo/AppKata.md") == "Commit not signed: /home/jo/AppKata.md is in no git repository"
+    scope_moves = {**scope_moves, **reviews, **saves}
     # each code a module names has its template, and the table has no other but the labels
     assert sorted(table) == sorted([*said.values(), *labels, *lines.values(), *moves.values(), *taken.values(), *scope_moves.values()]) and wording.MESSAGES.codes() == sorted(table)
     assert all(re.fullmatch(r"(address|link|label|app-log|app-taken|source-url|trust-add|install|review)(-[a-z]+)+", code) for code in table)

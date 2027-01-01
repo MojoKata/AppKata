@@ -5,6 +5,7 @@ from __future__ import annotations
 import contextlib
 import errno
 import os
+import secrets
 import shutil
 import tempfile
 from dataclasses import dataclass
@@ -67,6 +68,10 @@ def write(path: str, text: str) -> None:
     - Never one the user made read-only, which is a file that can't be written (a PermissionError), though its
       folder would let another be put in its place.
     - By a temporary file of its own name in the same folder, removed on any failure, then put in its place.
+    - A file that isn't there yet is made with the mode any new file has, by the system's own rule (the
+      account's umask), which is never read or set here: it is the whole process's, and setting it to 0 to read
+      it made whatever another thread created in that moment (a Sync's, an install's) writable by every account
+      (pass 3 of #1096's review, P3-9).
 
     It was `<path>.tmp` written and then renamed over the path, in two copies (review.save, sync.move_own_review):
     a link became a plain file while the file it led to, the one the user publishes, kept the old text; the mode
@@ -79,21 +84,34 @@ def write(path: str, text: str) -> None:
     there = os.path.exists(real)
     if there and not os.access(real, os.W_OK):
         raise PermissionError(errno.EACCES, "the file is read-only", real)
-    fd, tmp = tempfile.mkstemp(dir=folder, prefix=os.path.basename(real) + ".", suffix=".tmp")
+    fd, tmp = _temporary(folder, os.path.basename(real), new=not there)
     try:
         with os.fdopen(fd, "w", encoding="utf-8", newline="") as f:       # the line endings the text has, on Windows too
             f.write(text)
         if there:
             shutil.copymode(real, tmp)
-        else:                       # a new file has the mode any new file has, not a temporary file's 0600
-            umask = os.umask(0)
-            os.umask(umask)
-            os.chmod(tmp, 0o666 & ~umask)
         os.replace(tmp, real)
     except BaseException:
         with contextlib.suppress(OSError):
             os.remove(tmp)
         raise
+
+
+def _temporary(folder: str, name: str, new: bool) -> tuple[int, str]:
+    """(an open file, its path): the temporary file :func:`write` writes, `<name>.<random>.tmp` in the folder. For
+    a file that is there, one kept to this account until it is given that file's mode (`tempfile.mkstemp`'s
+    0600). For a `new` file, one made as any new file is: asked for with 0666, of which the system keeps what
+    the account's umask lets it."""
+    if not new:
+        return tempfile.mkstemp(dir=folder, prefix=name + ".", suffix=".tmp")
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0) | getattr(os, "O_NOFOLLOW", 0)
+    for _ in range(100):
+        tmp = os.path.join(folder, f"{name}.{secrets.token_hex(4)}.tmp")
+        try:
+            return os.open(tmp, flags, 0o666), tmp
+        except FileExistsError:
+            continue
+    raise FileExistsError(errno.EEXIST, "no temporary file could be made", folder)
 
 
 def current(path: str, app: str, url: str) -> dict:

@@ -730,6 +730,28 @@ def test_a_linked_review_files_repository_is_the_files_own_for_the_state_the_com
     assert [a for _, a in ran] == ["rev-parse"]
 
 
+def test_a_new_review_file_has_the_mode_any_new_file_has_and_the_umask_is_never_set(tmp_path, monkeypatch):
+    """Pass 3 of #1096's review, P3-9: the writer set the process's umask to 0 to read it, and a file another
+    thread made in that moment was writable by every account. The umask is the whole process's: nothing here
+    may set it, so the test fails any call of `os.umask` while the file is written."""
+    if os.name == "nt":
+        pytest.skip("a file's mode is POSIX's")
+    was = os.umask(0o027)
+    try:
+        monkeypatch.setattr(os, "umask", lambda mask: pytest.fail(f"the umask was set to {mask:o}"))
+        path = tmp_path / "reviews" / "AppKata.md"
+        review.write(str(path), "# Mine\n")
+        assert path.read_text() == "# Mine\n" and os.stat(path).st_mode & 0o777 == 0o666 & ~0o027 == 0o640
+        assert os.listdir(path.parent) == ["AppKata.md"]
+        # a file that is there keeps the mode it has, whatever the umask
+        os.chmod(path, 0o600)
+        review.write(str(path), "# Mine, again\n")
+        assert path.read_text() == "# Mine, again\n" and os.stat(path).st_mode & 0o777 == 0o600
+    finally:
+        monkeypatch.undo()
+        os.umask(was)
+
+
 @linux_only
 def test_portable_options(env, server, tmp_path):
     """Install folder, stable name, app-menu entry and command link (R4.3.1)."""
