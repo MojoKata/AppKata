@@ -9224,7 +9224,7 @@ def test_a_reviews_install_for_lines_warn_of_a_choice_in_the_trusts_name_and_ope
         return p["ask"], p["reasons"], p["cards"][0]["scopeWhy"], (p["cards"][0]["scopes"], p["cards"][0]["scopeNotes"], p["cards"][0]["scopeStart"])
     assert plan() == (False, [], "", (both, {}, "me")) and me not in be.reviewData(URL)["installSettings"]
     # a Trust's review says the installer doesn't install for one account: Just me has the warning, in the Trust's name,
-    # the row starts on Everyone, and the dialog opens, with the reason on a line of its own
+    # the row starts on Everyone, and the dialog opens (the reason is the tooltip of the icon on the choice, #1160)
     desk = reviews_over_versions(be, "Desk", "## Demo::Settings\n\n- Install for me (windows): no\n")
     not_me = "Desk says this installer doesn't install only for you"
     assert plan() == (True, ["scope"], not_me, (both, {"me": not_me}, "everyone"))
@@ -9346,12 +9346,13 @@ def test_a_reviews_install_for_lines_warn_of_a_choice_in_the_trusts_name_and_ope
     assert read.warnings == [] and trustfile.resolve_settings(read.settings["Demo"], "windows")[me] is False
     assert trustfile.resolve_settings(read.settings["Demo"], "windows")[everyone] is True
     assert me not in trustfile.resolve_settings(read.settings["Demo"], "linux")
-    # the dialog: both choices always, the icon and its words as text, and the reason on a line of its own
+    # the dialog: both choices always, the icon and its words as text, and no line of its own for the reason (#1160)
     with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "src", "appkata", "qml", "InstallDialog.qml"), encoding="utf-8") as f:
         qml = f.read()
     assert 'model: root.scopes.length > 1 ? [["me", "Just me"], ["everyone", "Everyone on this computer"]] : []' in qml
     assert 'Icon { objectName: "scopeWarning"; visible: scopePill.note !== ""; name: "warn"' in qml
-    assert 'text: root.cur.scopeWhy ? root.cur.scopeWhy + ". Check who it is installed for." : ""' in qml
+    assert "scopeWhy" not in qml and "Check who it is installed for" not in qml
+    assert 'contentItem: Text { objectName: "scopeNote"; textFormat: Text.PlainText; text: scopePill.note' in qml
     rule = " ".join(reqdocs.item("R15.7.2").split())
     assert ("AppKata keeps two facts of such an installer with the app's options, also once the app has been uninstalled: **Install for "
             "me** and **Install for everyone**, each yes, no or not recorded.") in rule
@@ -9372,7 +9373,8 @@ def test_a_reviews_install_for_lines_warn_of_a_choice_in_the_trusts_name_and_ope
             in " ".join(reqdocs.item("R15.4.1").split()))
     assert ("And on Windows it asks where a review's Install for me or Install for everyone line moved who the file's installer is "
             "installed for (R15.7.2)" in " ".join(reqdocs.item("R4.9.1").split()))
-    assert "on a line of its own, whatever else it asks" in " ".join(reqdocs.item("R4.9.1").split())
+    r491 = " ".join(reqdocs.item("R4.9.1").split())
+    assert "has a warning icon whose tooltip says" in r491 and "No line elsewhere in the dialog repeats them." in r491 and "Check who it is installed for" not in r491
 
 
 # PR #1107's review, P2-3. Where the row starts and what an install with no dialog asks the installer for were two
@@ -10291,7 +10293,7 @@ def test_the_demo_datas_install_for_screen_has_a_trusts_fact_and_no_state_that_n
         assert (cards["zip"]["scopes"], cards["zip"]["scopeNotes"], cards["zip"]["scopeStart"], cards["zip"]["scopeWhy"]) \
             == (["me", "everyone"], {}, "me", "")
         # the card the step chooses, the installer: the Trust's fact warns of Just me, this computer's record
-        # has everyone as working, the row starts on Everyone, and the dialog says why on a line of its own
+        # has everyone as working, the row starts on Everyone, and the icon on Just me says why
         chosen = cards[step["installCard"]]
         assert (chosen["category"], chosen["scopes"]) == ("system", ["me", "everyone"])
         assert (chosen["scopeNotes"], chosen["scopeStart"], chosen["scopeWhy"]) == ({"me": not_me}, "everyone", not_me)
@@ -10315,7 +10317,7 @@ def test_the_demo_datas_install_for_screen_has_a_trusts_fact_and_no_state_that_n
 
 
 # ...and the dialog itself, in a real window, with the real plan: the picker's line, the icon on the choice a review
-# warns of, the row on the other choice, the reason on a line of its own, and a pick that changes every value.
+# warns of, the row on the other choice, the reason in its tooltip, and a pick that changes every value.
 # (The tests above read the plan and the dialog's text; nothing had opened the dialog on a plan with a warning.)
 # And its clicks (#1107's review, P2-5, P2-6): the step called "the warned choice can be picked" called the Trust
 # picker's function, so nothing clicked Just me or pressed Install, and what Install sends was held by no test; and the
@@ -10370,7 +10372,10 @@ def test_the_install_dialog_shows_whose_settings_they_are_warns_of_a_choice_and_
         icons = {o.parent().parent().objectName(): o.property("visible") for o in _items(dlg) if o.objectName() == "scopeWarning"}
         assert icons == {"scope-me": True, "scope-everyone": False}
         assert not [o for o in _items(dlg) if o.objectName() == "why"]           # (no sentence says why it asks: #1156)
-        assert named("scopeWhy").property("text") == not_me + ". Check who it is installed for."
+        # The owner's decision of Jan 1 (#1160): the review's words were on a line at the dialog's top too,
+        # "<Trust> says this installer doesn't install only for you. Check who it is installed for.", the same
+        # words as the tooltip of the icon on the choice. The line is gone; the icon and its tooltip say it.
+        assert not [o for o in _items(dlg) if o.objectName() == "scopeWhy"] and not any("Check who it is installed for" in str(o.property("text") or "") for o in _items(root))
         root.grabWindow().save(str(tmp_path / "install-for-warning.png"))
         # the tour's Windows screen of this row (W07) shows the warning's tooltip with no pointer over it: the
         # tooltip of the choice the tour names, with the warning's words, and no other
@@ -10387,7 +10392,6 @@ def test_the_install_dialog_shows_whose_settings_they_are_warns_of_a_choice_and_
         assert _prop(dlg, "cur")["kind"] == "exe" and _prop(dlg, "sel") == 0 and tips() == (False, False)
         _call(dlg, "tourShow", "exe", "me")
         assert _prop(dlg, "cur")["kind"] == "exe" and _prop(dlg, "scopeTipFor") == "me"
-        assert named("scopeWhy").property("text") == not_me + ". Check who it is installed for."
         assert wait(lambda: tips() == (True, False), 30), "the warning's tooltip didn't show"
         _call(dlg, "tourShow", "", "me")                    # (no card named: the one chosen stays)
         assert _prop(dlg, "cur")["kind"] == "exe"
@@ -10406,7 +10410,7 @@ def test_the_install_dialog_shows_whose_settings_they_are_warns_of_a_choice_and_
         assert wait(lambda: says("plan.reviewer") == zed)
         assert named("reviewerSelect").property("label") == "<b>Zed</b>"           # (a Trust's name, as its characters)
         assert says("appMenu") is True and says("stableName") is False and says("scope") == "me" and says("keptPick") == zed
-        assert named("scope-me").property("note") == "" and named("scopeWhy").property("visible") is False
+        assert named("scope-me").property("note") == ""
 
         def click(item):
             at = item.mapToScene(QPointF(item.property("width") / 2, item.property("height") / 2)).toPoint()
@@ -10425,11 +10429,12 @@ def test_the_install_dialog_shows_whose_settings_they_are_warns_of_a_choice_and_
         # (#1156: a close call opens with no card chosen and Install off; the row and the review's line are the
         # chosen card's, so they come with the card clicked)
         assert plan["undecided"] is True and says("sel") == -1 and named("save").property("enabledButton") is False
-        assert named("scopeWhy").property("visible") is False
         first = next(o for o in _items(dlg) if o.objectName() == "cardArea" and _prop(o.parentItem(), "c")["name"] == one)
         click(first)
         assert wait(lambda: says("sel") == 0) and named("save").property("enabledButton") is True
-        assert named("scopeWhy").property("visible") is True and named("scopeWhy").property("text") == not_me + ". Check who it is installed for."
+        # (the chosen card's row has the icon, with the review's words; no line of the dialog says them)
+        assert named("scope-me").property("note") == not_me and says("scope") == "everyone"
+        assert not [o for o in _items(dlg) if o.objectName() == "scopeWhy"] and not any("Check who it is installed for" in str(o.property("text") or "") for o in _items(root))
         root.grabWindow().save(str(tmp_path / "install-for-close-call.png"))
         # Just me, the warned choice, is clicked: it is the choice, and stays it when another card is chosen and the
         # first again; Install sends it, with the Trust picked here, and the installer is asked for it (P2-6)

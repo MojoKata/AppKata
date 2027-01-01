@@ -2255,13 +2255,13 @@ function sandboxQuestion(T, o) {
 
 // ---------------------------------------------------------------- Install options on Windows (R4.9, R15.4, R15.11.1)
 // o.scopeWarning: a first install (the dialog is "Install <App> <version>", with Install), the installer's card chosen,
-// and a Trust's review saying its installer doesn't install for one account: the sentence on its own line, the icon on
-// Just me with these words as its tooltip, and the row on Everyone. An installed app's row starts on the scope it is
+// and a Trust's review saying its installer doesn't install for one account: the icon on Just me with these words as
+// its tooltip, and the row on Everyone (no line of the dialog says them a second time, R4.9.1). An installed app's row starts on the scope it is
 // installed for, so Install options… is never in that state (#1107's review, P2-7).
 function installDialogWindows(T, o = {}) {
   const first = !!o.scopeWarning;
   let s = (first ? catalogView(T, { detail: 'keepassxc' }) : appsView(T, { detail: 'keepassxc' })) + scrim(T);
-  const a = APPS.keepassxc, dw = 680, dh = first ? 580 : 748, dx = (W - dw) / 2, dy = (H - dh) / 2, x0 = dx + 30, iw = dw - 60;
+  const a = APPS.keepassxc, dw = 680, dh = first ? 558 : 748, dx = (W - dw) / 2, dy = (H - dh) / 2, x0 = dx + 30, iw = dw - 60;
   s += rect(dx, dy, dw, dh, 20, T.surface, { filter: 'lift' });
   s += appIconArt(x0, dy + 28, 40, a, T);
   s += text(x0 + 54, dy + 55, first ? 'Install KeePassXC 2.7.10' : 'Install options for KeePassXC', { size: 20, weight: 700, fill: T.text });
@@ -2270,10 +2270,6 @@ function installDialogWindows(T, o = {}) {
   s += recommendedByLine(T, x0, y, o.recommended || {});      // ("You" in Install options…: the app's own saved options, R4.9.2)
   y += 40;
   y += 8;
-  if (first) {        // the review's sentence, on a line of its own whatever else the dialog asks (R4.9.1)
-    s += text(x0, y + 2, o.scopeWarning + '. Check who it is installed for.', { size: 14, fill: T.text });
-    y += 22;
-  }
   const cards = [
     ['zip archive', 'Portable', 'Runs from your install folder; no admin password. Updates replace the file.', 'KeePassXC-2.7.10-Win64.zip', '33 MB', true],
     ['.msi installer', 'System package', 'Installed by its own installer, which Windows lists in Settings → Apps.', 'KeePassXC-2.7.10-Win64.msi', '38 MB', false]];

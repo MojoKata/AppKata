@@ -2222,8 +2222,8 @@ class Backend(QObject):
         # An install that would show no dialog opens it where a review's line moved who the chosen file is
         # installed for (R4.9.1): the row's warning, with the Trust's name, is then seen before any prompt of
         # Windows for administrator rights. Only a review's line: what this computer recorded is its own. The
-        # card says the words (its "scopeWhy"), which the dialog shows on a line of their own while that card
-        # is the chosen one, whatever else it asks (#1107's review, P2-5)
+        # card's "scopeWhy" holds the words, which the dialog shows as the tooltip of the warning icon on that
+        # choice of the Install for row (its "scopeNotes"), and on no line of their own (#1160)
         picked = out["cards"][out["chosen"]] if out["cards"] else {}
         if OS == "windows" and picked.get("channel") == "release" and picked.get("scopeWhy"):
             out["reasons"].append("scope")

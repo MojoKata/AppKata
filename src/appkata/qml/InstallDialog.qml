@@ -263,16 +263,9 @@ Dialog {
         textFormat: Text.PlainText          // (it names a Trust, and a cause that may be a forge's words)
         text: root.pickFailed
     }
-    Text {
-        // A review's line moved who the chosen card's installer is installed for (R4.9.1): said before any prompt
-        // of Windows, on a line of its own, whatever else the dialog asks. As the last case of the line above it
-        // was never on screen beside a close call or another reason (#1107's review, P2-5). It names a Trust,
-        // whose name is its file's own word: shown as text.
-        objectName: "scopeWhy"; visible: text !== ""
-        width: parent.width; wrapMode: Text.WordWrap; color: Theme.text; font.pixelSize: 14
-        textFormat: Text.PlainText
-        text: root.cur.scopeWhy ? root.cur.scopeWhy + ". Check who it is installed for." : ""
-    }
+    // (A review's line that moved who the chosen card's installer is installed for, R4.9.1, is said where the
+    // choice is: the warning icon on that choice of the Install for row, and its tooltip. A line up here said the
+    // same words a second time; the owner's decision, #1160.)
     Column {
         width: parent.width; spacing: 8
         Repeater {
