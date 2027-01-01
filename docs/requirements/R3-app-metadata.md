@@ -76,8 +76,11 @@ of the repository. A template of one, which the project's build fills in, counts
 name, a summary or an ID that still holds a placeholder of the build's (`@NAME@`, `{{ name }}`)
 is skipped, as one that isn't there: the app's ID links its Flatpak or package (R16.1.3), and a
 placeholder would link none. A Sync that couldn't fetch a metainfo the repository lists keeps what
-the last one took from it (the ID, the name, the summary, the icon and the hero image), as for the
-manifest (R2.7.1): only a file that is gone, or that says it no longer, takes them away.
+the last one took from it (the ID, the name, the summary, and the addresses of its icon and
+screenshot), and so does one whose list of files was cut short and names no metainfo (R2.7.1):
+each stands where the metainfo's own would, in the orders of R3.2, R3.3, R3.4 and R3.5, so what
+comes before it still comes first. Only a file that is gone, or that says it no longer, takes
+them away.
 
 R3.3. **Hero image.** AppKata uses the first one it finds:
 

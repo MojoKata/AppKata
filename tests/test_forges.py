@@ -4454,7 +4454,9 @@ def test_a_template_metainfo_gives_no_name_summary_or_id_and_a_stored_id_goes_wi
     app = rows(db)[w.source]
     assert (app["error_code"], app["name"], app["summary"]) == (None, "widget", DESCRIPTION)          # the forge's own, for both
     assert kept(tmp_path, app, "icon") == picture(w.icons[0]) and kept(tmp_path, app, "hero") == picture(w.heroes[0])
-    assert db.one("SELECT * FROM app_meta WHERE url=?", (w.source,)) is None
+    # no ID is kept, and of the template only what it still gives: its images' addresses (P3-16)
+    assert db.one("SELECT appstream_id, manifest, metainfo FROM app_meta WHERE url=?", (w.source,)) == {
+        "appstream_id": "", "manifest": "", "metainfo": json.dumps({"icon": w.icons[0], "screenshot": w.heroes[0]}, sort_keys=True)}
 
 
 @pytest.mark.parametrize("forge", sorted(WIDGETS))
@@ -4468,14 +4470,100 @@ def test_a_metainfo_that_cant_be_fetched_leaves_what_an_earlier_sync_took_from_i
     assert rows(db)[w.source]["error_code"] is None and w.raw + "data/org.acme.widget.metainfo.xml" in asked
     assert db.one("SELECT appstream_id FROM app_meta WHERE url=?", (w.source,))["appstream_id"] == "org.acme.widget"
     assert _all_kept(tmp_path, db, w.source) == before
-    assert [url for url in asked if url in w.icons + w.heroes] == []        # no image further down the order takes its place
-    assert "A Sync that couldn't fetch a metainfo the repository lists keeps what the last one took from it" in " ".join(reqdocs.item("R3.2.1").split())
+    # the metainfo's own images are asked for again, at the addresses it gave, and no image further down the order
+    assert [url for url in asked if url in w.icons + w.heroes] == [w.icons[0], w.heroes[0]]
+    assert "A Sync that couldn't fetch a metainfo the repository lists keeps what the last one took from it (the ID, the name" in " ".join(
+        reqdocs.item("R3.2.1").split())
     if forge != "forgejo":
         return
     # ...and one that is gone from the repository takes it away
     gone = widget("forgejo", paths=[p for p in WIDGET_PATHS if not p.endswith(".metainfo.xml")])
     db, _ = sync_of(tmp_path, monkeypatch, gone, db=db)
     assert db.one("SELECT * FROM app_meta WHERE url=?", (w.source,)) is None
+
+
+# Pass 3 of #1096's review, P3-16 and P3-17 (and what still held of P2-12). How they slipped past: P2-12's test failed
+# the metainfo alone, on a project with no manifest, so "what the row had" and "what the metainfo gave" were the
+# same values, and it made the list whole, so a metainfo past a cut list was never "not read". The class is a
+# value kept from the wrong place: the row holds whatever won last time. The harness: a good Sync, then one where
+# the metainfo isn't read (each way) while something that came before it changes, with each value held to what the
+# metainfo itself gave.
+GAVE = {"id": "org.acme.widget", "name": "Widget Pro", "summary": "From the metainfo", "icon": "https://cdn.example/widget-icon.png",
+        "screenshot": "https://cdn.example/widget-shot.png"}
+
+
+def _gave(db, source):
+    row = db.one("SELECT metainfo FROM app_meta WHERE url=?", (source,))
+    return json.loads(row["metainfo"] or "{}") if row else None
+
+
+def test_a_metainfo_that_isnt_read_gives_what_it_gave_last_not_what_the_row_had(tmp_path, monkeypatch):
+    w = with_manifest("forgejo")
+    meta = w.raw + "data/org.acme.widget.metainfo.xml"
+    db, _ = sync_of(tmp_path, monkeypatch, w)
+    before = _all_kept(tmp_path, db, w.source)
+    assert before[0]["name"] == "Widget Studio" and _gave(db, w.source) == GAVE        # the manifest's name wins, and the metainfo's is kept
+    # the manifest is gone and the metainfo can't be fetched, in one Sync: the name is the metainfo's, as R3.5 orders them
+    db, asked = sync_of(tmp_path, monkeypatch, w, {**w.routes, w.manifest: _status(404), meta: _status(503)}, db=db)
+    app = rows(db)[w.source]
+    assert (app["error_code"], app["name"]) == (None, "Widget Pro") and declared(db, w.source) == {} and meta in asked
+    assert kept(tmp_path, app, "icon") == picture(w.icons[0]) and kept(tmp_path, app, "hero") == picture(w.heroes[0])
+    assert db.one("SELECT appstream_id FROM app_meta WHERE url=?", (w.source,))["appstream_id"] == "org.acme.widget" and _gave(db, w.source) == GAVE
+    assert [url for url in asked if url in w.icons[1:] + w.heroes[1:]] == []
+    # the same with a manifest that no longer names the app
+    db, _ = sync_of(tmp_path, monkeypatch, w, db=db)
+    assert rows(db)[w.source]["name"] == "Widget Studio"
+    db, _ = sync_of(tmp_path, monkeypatch, w, {**w.routes, w.manifest: b'[install]\ntype = "portable"\n', meta: _status(503)}, db=db)
+    assert rows(db)[w.source]["name"] == "Widget Pro"
+    # a metainfo that is read and gives nothing any more keeps nothing, and one that is gone takes all of it away
+    db, _ = sync_of(tmp_path, monkeypatch, w, {**w.routes, w.manifest: _status(404), meta: b"<component></component>"}, db=db)
+    assert rows(db)[w.source]["name"] == "widget" and db.one("SELECT * FROM app_meta WHERE url=?", (w.source,)) is None
+    said = " ".join(reqdocs.item("R3.2.1").split())
+    assert ("A Sync that couldn't fetch a metainfo the repository lists keeps what the last one took from it (the ID, the name, the summary, "
+            "and the addresses of its icon and screenshot), and so does one whose list of files was cut short and names no metainfo "
+            "(R2.7.1): each stands where the metainfo's own would, in the orders of R3.2, R3.3, R3.4 and R3.5, so what comes before it "
+            "still comes first") in said
+
+
+def test_a_manifests_image_that_fails_beside_an_unread_metainfo_gives_the_metainfos_and_nothing_further_down(tmp_path, monkeypatch):
+    """What still held of P2-12 at pass 3: the manifest's icon and the metainfo both answering 503 gave the next file's icon."""
+    w = with_manifest("forgejo")
+    meta = w.raw + "data/org.acme.widget.metainfo.xml"
+    db, _ = sync_of(tmp_path, monkeypatch, w)
+    before = _all_kept(tmp_path, db, w.source)
+    own = {k: w.raw + v for k, v in declared(db, w.source).items() if k in ("icon", "hero")}
+    assert set(own) == {"icon", "hero"} and before[1] != picture(w.icons[0])
+    down = {**w.routes, meta: _status(503), own["icon"]: _status(503), own["hero"]: _status(503)}
+    # the metainfo's own images fail too (one host in trouble): the images the last Sync kept stay
+    db, asked = sync_of(tmp_path, monkeypatch, w, {**down, w.icons[0]: _status(503), w.heroes[0]: _status(503)}, db=db)
+    assert _all_kept(tmp_path, db, w.source) == before
+    further = lambda asked: sorted({url for url in asked if url in w.icons[1:] + w.heroes[1:]} - set(own.values()))
+    assert further(asked) == [] and w.icons[0] in asked and w.heroes[0] in asked
+    # ...and where they answer, they are the next in the order, as on a Sync that read the metainfo
+    db, asked = sync_of(tmp_path, monkeypatch, w, down, db=db)
+    app = rows(db)[w.source]
+    assert kept(tmp_path, app, "icon") == picture(w.icons[0]) and kept(tmp_path, app, "hero") == picture(w.heroes[0])
+    assert app["name"] == "Widget Studio" and further(asked) == []
+
+
+@pytest.mark.parametrize("forge", sorted(WIDGETS))
+def test_a_metainfo_past_a_cut_list_keeps_all_it_gave_not_its_id_alone(tmp_path, monkeypatch, forge):
+    """R2.7.1, R3.2.1 (pass 3 of #1096's review, P3-17): a project with no manifest and more files than its forge
+    lists (most GNOME and KDE apps on a GitLab) kept its AppStream ID and lost its name, icon and hero for that Sync."""
+    w = widget(forge)
+    db, _ = sync_of(tmp_path, monkeypatch, w)
+    before = _all_kept(tmp_path, db, w.source)
+    assert before[0]["name"] == "Widget Pro" and _gave(db, w.source) == GAVE
+    db, asked = sync_of(tmp_path, monkeypatch, w, {**w.routes, w.api + w.tree: _cut_tree(w, ["src/main.c"])}, db=db)
+    assert _all_kept(tmp_path, db, w.source) == before and _gave(db, w.source) == GAVE
+    assert [url for url in asked if url in w.icons[1:] + w.heroes[1:]] == []
+    # a whole list that names no metainfo says it is gone
+    gone = widget(forge, paths=[p for p in WIDGET_PATHS if not p.endswith(".metainfo.xml")])
+    db, _ = sync_of(tmp_path, monkeypatch, gone, db=db)
+    assert rows(db)[w.source]["name"] == "widget" and db.one("SELECT * FROM app_meta WHERE url=?", (w.source,)) is None
+    assert ("A list of files that the forge cut short (a very large repository's) is not the whole repository: the manifest and the "
+            'README are then asked for by their names, and only "not found" says one is gone; a metainfo it doesn\'t name is not known to be '
+            "gone either, and what the last Sync took from it stays (R3.2.1).") in " ".join(reqdocs.item("R2.7.1").split())
 
 
 def test_a_sync_reads_the_finished_metainfo_where_a_template_is_there_too(tmp_path, monkeypatch):
@@ -4722,7 +4810,7 @@ def test_a_list_of_files_the_forge_cut_short_is_not_the_whole_repository(tmp_pat
     assert declared(db, w.source) == {} and rows(db)[w.source]["name"] != "Widget Studio"
     said = " ".join(reqdocs.item("R2.7.1").split())
     assert ("A list of files that the forge cut short (a very large repository's) is not the whole repository: the manifest and the "
-            'README are then asked for by their names, and only "not found" says one is gone.') in said
+            'README are then asked for by their names, and only "not found" says one is gone;') in said
 
 
 def test_a_first_sync_that_cannot_list_the_repositorys_files_stores_what_the_forge_says(tmp_path, monkeypatch):

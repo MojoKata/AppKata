@@ -207,7 +207,9 @@ The file is the project's own text, as its metainfo is, and is read at each Sync
 couldn't fetch it keeps what the last one read: only a file that is gone (the repository no
 longer lists it, or it answers "not found") or that is no manifest is one no longer. A list of
 files that the forge cut short (a very large repository's) is not the whole repository: the
-manifest and the README are then asked for by their names, and only "not found" says one is gone. A Sync that
+manifest and the README are then asked for by their names, and only "not found" says one is gone;
+a metainfo it doesn't name is not known to be gone either, and what the last Sync took from it
+stays (R3.2.1). A Sync that
 couldn't list the repository's files likewise keeps all that the last one read from them: the
 manifest, the AppStream ID (R3.2.1), the icon, the hero image, the README, and the project's own
 name and summary. A file that

@@ -43,7 +43,7 @@ CREATE TABLE IF NOT EXISTS app_settings(url TEXT PRIMARY KEY, pinned TEXT, min_a
 CREATE TABLE IF NOT EXISTS foreign_installs(url TEXT PRIMARY KEY, location TEXT, version TEXT, checked_at TEXT,
     adopt TEXT DEFAULT '');
 -- package channels (R16): Trusts' channel lines, the project's AppStream ID, link checks
-CREATE TABLE IF NOT EXISTS app_meta(url TEXT PRIMARY KEY, appstream_id TEXT DEFAULT '', manifest TEXT DEFAULT '');
+CREATE TABLE IF NOT EXISTS app_meta(url TEXT PRIMARY KEY, appstream_id TEXT DEFAULT '', manifest TEXT DEFAULT '', metainfo TEXT DEFAULT '');
 CREATE TABLE IF NOT EXISTS channel_checks(
     url TEXT, kind TEXT, value TEXT, state TEXT DEFAULT 'unchecked', detail TEXT DEFAULT '', verified INTEGER,
     etag TEXT DEFAULT '', commit_seen TEXT DEFAULT '', version_seen TEXT DEFAULT '', tag TEXT DEFAULT '',
@@ -153,6 +153,8 @@ class DB:
                 cols = [r[1] for r in self.c.execute("PRAGMA table_info(app_meta)")]
                 if "manifest" not in cols:
                     self.c.execute("ALTER TABLE app_meta ADD COLUMN manifest TEXT DEFAULT ''")
+                if "metainfo" not in cols:
+                    self.c.execute("ALTER TABLE app_meta ADD COLUMN metainfo TEXT DEFAULT ''")
             if v < SCHEMA_VERSION:
                 self.c.execute("INSERT OR REPLACE INTO meta VALUES('schema', ?)", (str(SCHEMA_VERSION),))
 
