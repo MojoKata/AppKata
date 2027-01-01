@@ -362,9 +362,9 @@ def parse_section(app: str, section: str, room: _FilterRoom | None = None) -> tu
             warns += w
         elif kind == "version":
             if not v:
-                warns.append(f"“## {app}[]” names no version; it's ignored.")
+                warns.append(f"“## {_named(app)}[]” names no version; it's ignored.")
             elif v in vers:
-                warns.append(f"“{app}” has two reviews of {v}; the second is ignored.")
+                warns.append(f"“{_named(app)}” has two reviews of {_named(v)}; the second is ignored.")
             else:
                 vers[v] = {"v": v, "text": lines[s + 1:e], "details": [], "opts": {}, "verdict": {}}
                 out["versions"].append(vers[v])
@@ -373,7 +373,7 @@ def parse_section(app: str, section: str, room: _FilterRoom | None = None) -> tu
     for kind, v, s, e in subs:
         label = "Details" if kind == "details" else "Settings"
         if v not in vers:
-            warns.append(f"“### {app}[{v}]::{label}” names no review of {app}; it's ignored.")
+            warns.append(f"“### {_named(app)}[{_named(v)}]::{label}” names no review of it; it's ignored.")
         elif kind == "details":
             vers[v]["details"] += _details_lines(lines[s + 1:e])
         else:

@@ -2302,6 +2302,21 @@ def test_a_files_parse_warnings_are_kept_to_a_number_and_each_names_the_app_in_a
     rows = trustfile.parse(f"| App | Source | Tags | Trust | Rating |\n|---|---|---|---|---|\n| A | {'s' * 500} | foss | 4 | 4 |\n"
                            f"| B | https://github.com/example/b | {'t' * 500}! | 4 | 4 |\n| C | https://github.com/example/c | foss | {'9' * 500} | 4 |\n").warnings
     assert len(rows) == 3 and all(len(w) < 120 for w in rows), rows
+    # P2-29: the three warnings of a version review's heading repeated the app's name and the version whole (one
+    # of them the name twice), and kept a mark that turns the text's direction
+    long_v = "9." * 600 + "1"
+    heads = trustfile.parse(f"| App | Source | Tags | Trust | Rating |\n|---|---|---|---|---|\n| {name} | https://github.com/example/demo | foss | 4 | 4 |\n\n"
+                            f"# {name}\n\n## {name}[]\n\n## {name}[{long_v}]\n\nOne.\n\n## {name}[{long_v}]\n\nTwo.\n\n"
+                            + "".join(f"### {name}[8.{i}]::Details\n\n- Date: 2026-01-01\n\n" for i in range(200))
+                            + f"### {name}[{long_v}x]::Settings\n\n- App menu: yes\n").warnings
+    short, cut = "N" * 40 + "…", long_v[:40] + "…"
+    assert heads[0] == f"“## {short}[]” names no version; it's ignored."
+    assert heads[1] == f"“{short}” has two reviews of {cut}; the second is ignored."
+    assert heads[2] == f"“### {short}[8.0]::Details” names no review of it; it's ignored."
+    assert len(heads) == 101 and heads[-1] == "(+103 more)" and max(len(w) for w in heads) < 200 and len(json.dumps(heads)) < 20000
+    turned = trustfile.parse("| App | Source | Tags | Trust | Rating |\n|---|---|---|---|---|\n| Demo | https://github.com/example/demo | foss | 4 | 4 |\n\n"
+                             "# Demo\n\n## Demo[1\u202egpj.exe]\n\nOne.\n\n## Demo[1\u202egpj.exe]\n\nTwo.\n\n### Demo[2\u202ex]::Details\n\n- Date: x\n").warnings
+    assert turned == ["“Demo” has two reviews of 1\ufffdgpj.exe; the second is ignored.", "“### Demo[2\ufffdx]::Details” names no review of it; it's ignored."]
     rule = " ".join(reqdocs.item("R10.2").split())
     assert ("The first 100 of a file's warnings are kept, and the rest are counted in a last line, \"(+N more)\"; Add trust's preview "
             "shows the first three and \"(+N more)\" for the others.") in rule
