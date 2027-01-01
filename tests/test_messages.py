@@ -107,7 +107,10 @@ def test_every_code_has_its_words_in_the_one_table_and_the_table_holds_nothing_n
     assert all(wording.MESSAGES.names(code) == {"name"} for code in taken.values())
     # (what a move to the other of Just me and Everyone says where it left the app uninstalled, or its old copy in place, R15.4.1)
     scope_moves = _constants(install, "install-")
-    assert sorted(scope_moves.values()) == ["install-earlier-copy-not-deleted", "install-earlier-copy-not-uninstalled", "install-moved-out",
+    assert wording.say(install.EARLIER_ALSO, cause="its link couldn't be removed", folder="C:\\bin\\widget.cmd") == (
+        "its link couldn't be removed (delete C:\\bin\\widget.cmd)")           # (pass 5 of #1096's review, question 1: B)
+    assert sorted(scope_moves.values()) == ["install-earlier-copy-not-deleted", "install-earlier-copy-not-deleted-also",
+                                            "install-earlier-copy-not-uninstalled", "install-moved-out",
                                             "install-moved-out-still-open", "install-not-recorded"]
     assert wording.say(install.MOVED_OUT_STILL_OPEN, name="Widget") == (
         "Widget uninstalled: its new installer was still open after an hour (if it installs the app, uninstall that copy from Windows "

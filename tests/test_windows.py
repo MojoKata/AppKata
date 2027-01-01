@@ -9382,6 +9382,30 @@ def test_a_portable_old_copy_that_cant_be_removed_after_an_installers_install_is
     assert os.path.lexists(stays) and (what != "a link" or not os.path.lexists(was["target"]))
 
 
+def test_each_part_of_a_portable_old_copy_that_stays_is_named(registry_road, env, server, tmp_path, monkeypatch):
+    """R15.4.1 (pass 5 of #1096's review, question 1: B). The install's note named the first part it found that
+    stayed, and it is the only place the parts are named: the record that named them is replaced. How it slipped
+    past: the test above makes one part stay at a time. Here the folder and the command link both stay."""
+    import json
+    from appkata_core import install, wording
+    setup, program = _installer_of(server, "exe"), _portable_exe_of(server, "1.0")
+    p = install.Portable(folder=str(tmp_path / "apps"), command_dir=str(tmp_path / "bin"), scope="me")
+    was = install.install(env, {**APP, "installVersion": "1.0", "exeKind": "portable"}, program, "exe", [program], portable=p)
+    (shim,) = was["shims"]
+    monkeypatch.setattr(install, "_remove_tree", lambda path: None)
+    monkeypatch.setattr(w, "remove_shim", lambda path: (_ for _ in ()).throw(PermissionError(13, "Access is denied", path)))
+    rec = install.install(env, {**APP, "installVersion": "2.0", "exeKind": "inno"}, setup, "exe", [setup], portable=p)
+    assert rec["note"] == (f"Earlier copy not removed: its folder couldn't be deleted (delete {was['target']}); "
+                           f"its link couldn't be removed (delete {shim})")
+    assert rec["note"] == "; ".join([wording.say(install.EARLIER_NOT_DELETED, cause="its folder couldn't be deleted", folder=was["target"]),
+                                     wording.say(install.EARLIER_ALSO, cause="its link couldn't be removed", folder=shim)])
+    assert os.path.lexists(was["target"]) and os.path.lexists(shim)
+    assert "note" not in json.loads(env.one("SELECT record FROM installs")["record"])
+    import reqdocs
+    assert ("the install says the same message after either kind of new copy, naming each part that stayed, one after another "
+            "(\"Earlier copy not removed: <cause> (delete <folder>); <cause> (delete <link>)\").") in " ".join(reqdocs.item("R15.4.1").split())
+
+
 def test_an_installer_that_writes_its_own_shortcut_where_the_portable_copys_was_keeps_it_after_the_move(registry_road, env, server, tmp_path,
                                                                                                        monkeypatch):
     """R15.4.1 (pass 3 of #1096's review, P3-21): the installer installs into the portable copy's folder and writes

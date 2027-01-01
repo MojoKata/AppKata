@@ -65,6 +65,7 @@ MOVED_OUT_STILL_OPEN = "install-moved-out-still-open"
 NOT_RECORDED = "install-not-recorded"
 EARLIER_NOT_UNINSTALLED = "install-earlier-copy-not-uninstalled"
 EARLIER_NOT_DELETED = "install-earlier-copy-not-deleted"
+EARLIER_ALSO = "install-earlier-copy-not-deleted-also"       # (...and each further part of it that stayed, after the first)
 
 
 class MovedOut(InstallError):
@@ -3649,8 +3650,10 @@ def _remove_earlier_copy(name: str, old: dict, new: dict, old_files: list[str]) 
 
     It raises while nothing is removed yet: the app is running (InUse), or its Start-menu shortcut's prompt was
     declined or failed, as :func:`_remove_portable_windows` stops there. After that it goes on, and returns what
-    the install is to say of a part that stayed ("" when none did): a new portable copy taken back then would
-    leave the app with neither copy whole.
+    the install is to say of the parts that stayed ("" when none did): a new portable copy taken back then would
+    leave the app with neither copy whole. Each part that stayed is named, its folder, each command link and
+    each shortcut that couldn't be read: the note named the first it found and no other, and it is the only
+    place they are named, since the record that named them is replaced (pass 5 of #1096's review, question 1: B).
 
     Only the old copy goes, never what is the new copy's:
 
@@ -3697,6 +3700,7 @@ def _remove_earlier_copy(name: str, old: dict, new: dict, old_files: list[str]) 
     # (inside the folder its apps are in: a root that is a drive's own, `D:\\`, ends in the separator already, and
     # `root + os.sep` matched nothing under it, so an old copy under a Just me folder at a drive's root was never
     # removed, with nothing said: pass 3 of #1096's review, P3-27)
+    stayed: list[tuple[str, str]] = []          # (why, which file or folder) of each part that is still there
     root = os.path.realpath(old.get("root") or apps_dir())
     if target and os.path.isdir(target) and os.path.realpath(target).startswith(root.rstrip(os.sep) + os.sep):
         for n in old_files:
@@ -3712,18 +3716,23 @@ def _remove_earlier_copy(name: str, old: dict, new: dict, old_files: list[str]) 
             with contextlib.suppress(OSError):
                 os.rmdir(target)
         if os.path.isdir(target) and (not now_in or set(now_in) & set(old_files)):
-            return wording.say(EARLIER_NOT_DELETED, cause="its folder couldn't be deleted", folder=target)
+            stayed.append(("its folder couldn't be deleted", target))
         # ...and a folder that holds only what came since is the new copy's by now: it stays, and nothing is said
     for path, remove in links:          # one outside the folder that is still there, and still the old copy's
         if os.path.lexists(path) and (remove is windows.remove_link or windows.is_shim(path)):
-            return wording.say(EARLIER_NOT_DELETED, cause="its link couldn't be removed", folder=path)
+            stayed.append(("its link couldn't be removed", path))
     # A shortcut of the old copy that couldn't be read is kept, since nothing tells whose it is by now, and it is
     # named, as a link that can't be removed is: it had a line in the log alone, and a Start-menu entry that
     # starts a program which is deleted by now stayed with nothing said (pass 4 of #1096's review, question 3: A).
     for path in unread:
         if os.path.lexists(path):
-            return wording.say(EARLIER_NOT_DELETED, cause="its Start-menu shortcut couldn't be read", folder=path)
-    return ""
+            stayed.append(("its Start-menu shortcut couldn't be read", path))
+    if not stayed:
+        return ""
+    # one message, each part after the first in the same form: "Earlier copy not removed: <cause> (delete <folder>);
+    # <cause> (delete <link>)"
+    return "; ".join([wording.say(EARLIER_NOT_DELETED, cause=stayed[0][0], folder=stayed[0][1])]
+                     + [wording.say(EARLIER_ALSO, cause=why, folder=path) for why, path in stayed[1:]])
 
 
 def _still_starts(x: dict) -> bool | None:
