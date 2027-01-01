@@ -3569,12 +3569,15 @@ def test_a_reviews_download_filter_is_a_recommendation_whoever_the_review_is_by_
              "a Trust": ({}, {"assetFilter": "nomatch"}, {"assetFilter": "foss-picks"})}
     for kind, (ss, rec, by) in kinds.items():
         eff = catalog.effective_source(ss, rec, by, "linux", "x86_64", False)
-        assert eff["assetFilter"] == "nomatch" and eff["ownFilter"] is False and eff["by"]["assetFilter"] == by["assetFilter"], kind
+        assert eff["assetFilter"] == "nomatch" and eff["sourceFilter"] == "" and eff["by"]["assetFilter"] == by["assetFilter"], kind
+        assert "ownFilter" not in eff           # (one name for the Source's own filter: P4-27)
+        # a dictionary that marks a recommended filter as the Source's own by another name is read by the one name
+        assert catalog.choose_with({**eff, "ownFilter": True}, rel, "linux", "x86_64", "").asset.name == rel[0].name, kind
         assert catalog.choose_with(eff, rel, "linux", "x86_64", "").asset.name == rel[0].name, kind
         assert [c.asset.name for c in catalog.candidates_with(eff, rel, "linux", "x86_64", "")] == [rel[0].name], kind
     for ss in ({"asset_filter": "nomatch"}, {"asset_filters": {"linux-x86_64": "nomatch"}}):
         eff = catalog.effective_source(ss, {"assetFilter": "AppImage"}, {"assetFilter": "foss-picks"}, "linux", "x86_64", False)
-        assert eff["assetFilter"] == "nomatch" and eff["ownFilter"] is True and eff["by"]["assetFilter"] == "you"
+        assert eff["assetFilter"] == "nomatch" == eff["sourceFilter"] and "ownFilter" not in eff and eff["by"]["assetFilter"] == "you"
         assert catalog.choose_with(eff, rel, "linux", "x86_64", "").asset is None and catalog.candidates_with(eff, rel, "linux", "x86_64", "") == []
     # the rows as the database has them: a followed Trust named "you" is a Trust
     rows = [(json.dumps({"assetFilter": "nomatch"}), {"id": 7, "name": "you", "own": 0, "enabled": 1, "score": 3})]

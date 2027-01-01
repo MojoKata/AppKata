@@ -623,7 +623,7 @@ def effective_source(ss: dict, rec: dict, rec_by: dict, os_name: str, cpu: str, 
     `manifestFilter`, which stands behind both filters and ahead of AppKata's own choice (R4.2).
 
     `sourceFilter` is the download filter set in Source settings, "" with none: the one filter that
-    chooses no file where it matches none (:func:`offered_with`), and "ownFilter" says there is one. `assetFilter`
+    chooses no file where it matches none (:func:`offered_with`). It is that fact's one name. `assetFilter`
     is the filter that applies, that one or else a recommended one, and `by` says whose it is; "you" there is said
     of the Source's own filter and of one the user's own review recommends alike, and a followed Trust may be named
     "you", so it tells none from the other: which filter is held is told by where it came from, never by a name.
@@ -643,7 +643,7 @@ def effective_source(ss: dict, rec: dict, rec_by: dict, os_name: str, cpu: str, 
     forge, forge_by = pick("forge", "forge", "")
     filt, filt_by = (own_filter, "you") if own_filter else (rec.get("assetFilter", ""), rec_by.get("assetFilter", ""))
     return {"trackOnly": bool(track), "prereleases": bool(pre), "forge": forge or "", "assetFilter": filt or "",
-            "sourceFilter": own_filter or "", "ownFilter": bool(own_filter),
+            "sourceFilter": own_filter or "",
             "by": {"trackOnly": track_by, "prereleases": pre_by, "forge": forge_by, "assetFilter": filt_by if filt else ""},
             "recommended": {k: rec[k] for k in ("forge", "assetFilter") if k in rec},
             "recommendedBy": {k: rec_by[k] for k in ("forge", "assetFilter") if k in rec_by},
@@ -653,7 +653,7 @@ def effective_source(ss: dict, rec: dict, rec_by: dict, os_name: str, cpu: str, 
 def offered_with(eff: dict, assets: list, os_name: str, cpu: str, family: str) -> tuple[list, str]:
     """assets.offered() with the Source's download filter: the files this computer can install, or
     none and why. A review's recommended filter that leaves no file here is ignored, a Trust's or the user's own
-    review's; your own filter, the one set in Source settings (`sourceFilter`, "ownFilter"), is not (R2.6.4, R4.2,
+    review's; your own filter, the one set in Source settings (`sourceFilter`), is not (R2.6.4, R4.2,
     R10.3.1). The catalog, the install plan and the install all choose from this
     one list (:func:`choose_with`, :func:`candidates_with`; CR1 #788).
 
@@ -661,9 +661,11 @@ def offered_with(eff: dict, assets: list, os_name: str, cpu: str, family: str) -
     else the pattern of the project's manifest (R2.7), where it leaves a file; else AppKata's own
     choice. Only your own filter can leave an app with no file: a manifest's pattern that matches
     nothing here, or that isn't a filter that can be read, is passed over like a Trust's."""
-    # the Source's own filter, by either of its names: `sourceFilter` holds it, and "ownFilter" says of
-    # `assetFilter` that it is that one (effective_source gives both)
-    own = eff.get("sourceFilter") or (eff.get("assetFilter", "") if eff.get("ownFilter") else "")
+    # The Source's own filter has one name, `sourceFilter`, which holds it. After #1096 and #1107 were merged it
+    # had a second, a flag "ownFilter" beside `assetFilter`, read here as well: a half no dictionary the program
+    # makes ever reached, and two marks of one fact that a later writer could set apart (#1107's review, P4-27;
+    # the owner's question Q4-8, A).
+    own = eff.get("sourceFilter")
     if own:
         return offered(assets, os_name, cpu, family, own)
     if eff.get("assetFilter"):
