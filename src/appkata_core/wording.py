@@ -94,7 +94,7 @@ TABLE = {
                            "its install didn't replace the DLL Windows loads (repair Microsoft Visual C++ Redistributable in Windows' installed apps)",
 
     # The install dialog's questions about the sandbox when the Trust in "Settings recommended by" changes, or as it
-    # opens (R4.9.2, R17.3.2), a series in the question form: what will change, then what it means. {trust}, {other},
+    # opens (R4.9.2, R17.3.2), a series of questions, one a dialog: what will change, then what it means. {trust}, {other},
     # {others}: a Trust's name, or "your review"; {settings}: a template with what the review adds to it and removes.
     # Each question's answers are codes of the `answer.` set below; Cancel is no answer, and every question has it.
     "question.sandbox-replace": "Replace the sandbox settings? {trust} suggests {settings}",

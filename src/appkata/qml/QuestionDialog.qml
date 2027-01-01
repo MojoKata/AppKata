@@ -2,8 +2,8 @@ import QtQuick
 import QtQuick.Controls.Basic
 import "."
 
-// A question asked before an action, one of a series (the shared rules' question form, "Messages an app shows"):
-// one question a dialog, so each can explain itself and none is skimmed. It shows the question's words, then its
+// A question asked before an action, one of a series (R4.9.2 has the series this dialog was made for, and R5.5.2
+// the codes its words and answers are made from): one question a dialog, so each can explain itself and none is skimmed. It shows the question's words, then its
 // lines (what the answer changes), and its answers as buttons, each one the asker acts on. Cancel is no answer:
 // it leaves the action untaken, and every question has it, as the x and Escape do. Back, on the left, where
 // there was a question before this one.
