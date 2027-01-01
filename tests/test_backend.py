@@ -9321,8 +9321,8 @@ def test_a_reviews_install_for_lines_warn_of_a_choice_in_the_trusts_name_and_ope
             "a fact recorded here, yes or no, is the one that counts.") in rule
     assert "Installs for" not in rule
     # R15.4.1 says both halves: a review's lines move the row, this computer's record also the install with no dialog (P2-4)
-    assert ("a review's Install for me and Install for everyone lines warn of a choice and move where the row starts, and what this "
-            "computer recorded of an installer does so and is also what an install with no dialog asks for (R15.7.2)."
+    assert ("a review's Install for me and Install for everyone lines warn of a choice and decide where the row starts, and what this "
+            "computer recorded of an installer does too and is also what an install with no dialog asks for (R15.7.2)."
             in " ".join(reqdocs.item("R15.4.1").split()))
     assert ("And on Windows it asks where a review's Install for me or Install for everyone line moved who the file's installer is "
             "installed for (R15.7.2)" in " ".join(reqdocs.item("R4.9.1").split()))

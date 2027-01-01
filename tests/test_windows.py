@@ -9246,8 +9246,14 @@ def test_an_installer_that_decides_its_own_scope_is_updated_with_no_uninstall_be
     assert install._scope_is_asked("exe", "inno") and install._scope_is_asked("msi", "") and install._scope_is_asked("zip", "")
     assert not install._scope_is_asked("exe", exe_kind) and not install._scope_is_asked("msix", "")
     import reqdocs
-    assert ("An installer that decides its scope itself (R15.7.2) is never moved for a scope: what it installed for is recorded and becomes "
-            "the app's setting, and its update is an update.") in " ".join(reqdocs.item("R15.4.1").split())
+    said = " ".join(reqdocs.item("R15.4.1").split())
+    assert ("An installer AppKata can't ask for a scope (R15.7.2's table: \"The installer decides\") is never moved for a scope: what it installed "
+            "for is recorded and becomes the app's setting, and its update is an update.") in said
+    # P4-26: "decides its scope itself" was R15.7.2's word too for an installer that can be asked and may not
+    # obey (WinMerge's Inno Setup), which the code does move; R15.4.1 names the ones that can't be asked, and
+    # the kind that can is moved as before
+    assert "decides its scope itself" not in said and "may still decide for itself" in " ".join(reqdocs.item("R15.7.2").split())
+    assert install._scope_is_asked("exe", "inno")
 
 
 # Pass 4 of #1096's review, P4-9. How it slipped past: every test hands the install the kind of its `.exe`, as if the
@@ -9334,7 +9340,7 @@ def test_a_move_to_an_installer_that_decides_its_scope_and_doesnt_run_names_no_o
     for scope in ("me", "everyone"):
         assert install._scope_of_the_new_copy({"exeKind": exe_kind}, "exe", install.Portable(scope=scope)) == ""
     import reqdocs
-    assert ("""or, of an installer that decides its scope itself, for whom nothing is known, "<App> uninstalled: its install didn't run """
+    assert ("""or, of an installer AppKata can't ask, for whom nothing is known, "<App> uninstalled: its install didn't run """
             """(install it again)\"""") in " ".join(reqdocs.item("R15.4.1").split())
 
 
