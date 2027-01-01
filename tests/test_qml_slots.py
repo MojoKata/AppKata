@@ -1023,8 +1023,22 @@ def test_update_url_leaves_both_reviews_where_the_file_has_one_at_the_new_addres
     assert (last["action"], json.loads(last["detail"])) == ("updated the URL of", {"from": URL, "to": MOVED})
     import reqdocs
     assert ('both reviews stay as they are, and a message says "Review not moved to the new URL: <new URL> has one already (remove the one at '
-            '<old URL> in <file>)"'
+            '<old URL> in <file>)", each address as your file writes it.'
             in " ".join(reqdocs.item("R2.10.1").split()))
+    # Pass 4 of #1096's review, question 4 (B): each address is said as its row writes it, which a search of the file
+    # finds. The normalized ones were said, and these rows, written in git's short form and as a link, have neither.
+    short = lambda url: "git@github.com:" + url.split("github.com/")[1] + ".git"
+    written = both.replace(f"| [the project]({URL}) |", f"| {short(URL)} |").replace(f"| {MOVED} |", f"| [its new home]({MOVED}/) |")
+    assert f"({URL})" not in written and f"| {MOVED} |" not in written and f"| {short(URL)} |" in written
+    path.write_text(written, encoding="utf-8")
+    from appkata_core import trustfile
+    with pytest.raises(trustfile.ReviewAtBoth) as e:
+        trustfile.move_review(written, URL, MOVED)
+    assert (e.value.at_old, e.value.at_new) == (short(URL), MOVED + "/")
+    del toasts[:]
+    assert be._move_own_review(URL, MOVED) is False
+    assert toasts == [("error", f"Review not moved to the new URL: {MOVED}/ has one already (remove the one at {short(URL)} in {path})")]
+    assert path.read_text(encoding="utf-8") == written
 
 
 # Pass 2 of #1096's review, P2-18. How it slipped past: the move's tests wrote only rows that are reviews, so "a row

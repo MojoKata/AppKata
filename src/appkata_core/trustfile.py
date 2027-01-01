@@ -896,7 +896,13 @@ def _source_at(cell: str, old: str, new: str) -> str:
 
 
 class ReviewAtBoth(Exception):
-    """The file has a review at the address a review was to move to (:func:`move_review`): neither is changed."""
+    """The file has a review at the address a review was to move to (:func:`move_review`): neither is changed.
+    `at_old` and `at_new` are the two rows' addresses as the file writes them (a link's, its address), which is
+    what a search of the file finds: the message named the normalized addresses, and a row written another way
+    (`git@github.com:acme/old.git`) wasn't found by the one it named (pass 4 of #1096's review, question 4: B)."""
+    def __init__(self, new: str, at_old: str = "", at_new: str = ""):
+        super().__init__(new)
+        self.at_old, self.at_new = at_old, at_new
 
 
 def move_review(text: str, old: str, new: str) -> str | None:
@@ -918,8 +924,9 @@ def move_review(text: str, old: str, new: str) -> str | None:
     mine = [r.line - 1 for r in rows if r.url == old]
     if not mine:
         return None
-    if any(r.url == new for r in rows):
-        raise ReviewAtBoth(new)
+    there = next((r for r in rows if r.url == new), None)
+    if there:
+        raise ReviewAtBoth(new, _unlink(next(r for r in rows if r.url == old).source), _unlink(there.source))
     for n in mine:
         # the Source cell alone, where it stands in the line: between the line's second and third `|` that is
         # no part of a cell (`\\|`), or its first and second where the row starts with none
