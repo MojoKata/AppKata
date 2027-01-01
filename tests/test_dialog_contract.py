@@ -2149,7 +2149,14 @@ def test_the_question_dialogs_buttons_lie_inside_it_and_apart_whatever_the_lengt
              "answers": [{"code": "answer.test", "text": a, "primary": n == 1} for n, a in enumerate(answers)]}
         _call(ask, "ask", q, with_back)
         assert running(lambda: ask.property("opened"), 5)[0]
-        running(lambda: False, 0.2)             # (the layout settles)
+
+        def laid_out():
+            # what the measure needs: each answer drawn with a width, in the row or under the words as the
+            # row's own width says. It was a wait of 0.2 s, a guess at how long a layout takes (P4-14)
+            shown = [o for o in _items(ask) if isinstance(o, QQuickItem) and o.objectName().startswith("answer-") and o.property("visible") and o.isVisible()]
+            return (len(shown) == len(answers) and all(o.width() > 0 for o in shown) and ask.property("room") > 0
+                    and ask.property("stacked") == (ask.property("footerNeeds") > ask.property("room")))
+        assert running(laid_out, 60)[0], "the question's answers were never laid out: each with a width, and stacked as the row's width says"
         found = {}
         for o in _items(ask):
             if isinstance(o, QQuickItem) and (o.objectName() in ("questionBack", "questionCancel", "questionText") or o.objectName().startswith("answer-")) \
