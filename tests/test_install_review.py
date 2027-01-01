@@ -666,6 +666,70 @@ def test_review_commit_and_push_rules(tmp_path):
         assert _agents_of(home) == []
 
 
+# Pass 3 of #1096's review, P3-2. How it slipped past: round 2 made the writer and the commit step follow a review
+# file's link, and its tests wrote through a link but never committed through one, and every repository a test made
+# held the file itself. The class is "which repository is the file in" answered in more than one place. The
+# harness: a link in one repository to the file in another, through every asker of that question (the dialog's
+# state, a save's commit, Update URL's, Amend with signing), each git run's repository recorded.
+def test_a_linked_review_files_repository_is_the_files_own_for_the_state_the_commit_and_the_amend(tmp_path, monkeypatch):
+    from appkata_core import gitsig, sync
+    home, repo = tmp_path / "home", tmp_path / "reviews"
+
+    def git(at, *args):
+        return subprocess.run(["git", "-C", str(at), *args], check=True, capture_output=True, text=True).stdout.strip()
+    for place in (home, repo):
+        subprocess.run(["git", "init", "-q", "-b", "main", str(place)], check=True)
+        for k, v in (("user.name", "You"), ("user.email", "you@example.com"), ("commit.gpgsign", "false")):
+            git(place, "config", k, v)
+    (home / "dotfile").write_text("mine\n")
+    git(home, "add", "dotfile")
+    git(home, "commit", "-q", "-m", "Dotfiles")
+    (home / "notes.txt").write_text("staged, and no part of any review\n")
+    git(home, "add", "notes.txt")
+    link = home / "AppKata.md"
+    try:
+        os.symlink(repo / "AppKata.md", link)
+    except OSError:
+        pytest.skip("this account may not make a link")
+    homes_head = git(home, "rev-parse", "HEAD")
+    ran, real = [], gitsig.git
+    monkeypatch.setattr(gitsig, "git", lambda at, *args, **kw: ran.append((os.path.realpath(at), args[0])) or real(at, *args, **kw))
+    # the dialog's state is the file's repository's, a link that leads nowhere yet included (the first save makes the file)
+    assert review.repo_state(str(link)).top == git(repo, "rev-parse", "--show-toplevel")
+    # a save's commit, and Update URL's, are in it
+    r = review.save(str(link), "Demo", "https://github.com/example/demo", ["foss"], 4, 5, "Good.", commit=True)
+    assert r.committed == git(repo, "rev-parse", "HEAD") and not r.signed and git(repo, "log", "--format=%s") == "Review Demo"
+    moved = sync.move_own_review(str(link), "https://github.com/example/demo", "https://github.com/example/demo-studio", commit=True)
+    assert moved.saved.committed == git(repo, "rev-parse", "HEAD") and git(repo, "log", "--format=%s").split("\n") == ["Review Demo", "Review Demo"]
+    # Amend with signing is of the review's commit: signed where a key is at hand, and refused by git where none is
+    home_gpg = str(tmp_path / "gnupg")
+    if shutil.which("gpg"):
+        fpr, _ = devtools.gpg_keygen(home_gpg, "You <you@example.com>")
+        monkeypatch.setenv("GNUPGHOME", home_gpg)
+        git(repo, "config", "user.signingkey", fpr)
+        git(home, "config", "user.signingkey", fpr)
+    try:
+        before = git(repo, "rev-parse", "HEAD")
+        r = review.amend_signed(str(link))
+        if shutil.which("gpg"):
+            assert r.signed and r.committed == git(repo, "rev-parse", "HEAD") != before, r.error
+            assert git(repo, "log", "-1", "--format=%G?") != "N"
+    finally:
+        if shutil.which("gpgconf") and shutil.which("gpg"):
+            subprocess.run(["gpgconf", "--kill", "all"], env={**os.environ, "GNUPGHOME": home_gpg}, capture_output=True)
+    # no git run was in the other repository, whose last commit and staged file are as they were
+    assert {at for at, _ in ran} == {os.path.realpath(repo)}, ran
+    assert git(home, "rev-parse", "HEAD") == homes_head and git(home, "status", "--porcelain").split("\n") == ["A  notes.txt", "?? AppKata.md"]
+    # a review file in no repository has no commit to sign: nothing is run
+    alone = tmp_path / "alone" / "AppKata.md"
+    alone.parent.mkdir()
+    alone.write_text("", encoding="utf-8")
+    del ran[:]
+    r = review.amend_signed(str(alone))
+    assert r.error == f"Commit not signed: {alone} is in no git repository" and not r.committed
+    assert [a for _, a in ran] == ["rev-parse"]
+
+
 @linux_only
 def test_portable_options(env, server, tmp_path):
     """Install folder, stable name, app-menu entry and command link (R4.3.1)."""

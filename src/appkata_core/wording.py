@@ -94,6 +94,9 @@ TABLE = {
     # (...or the file has a review at the new address already: both stay)
     "review-not-moved-at-both": "Review not moved to the new URL: {url} has one already (remove one in {path})",
 
+    # (Amend with signing, R8.5, of a review file that is in no git repository)
+    "review-commit-not-signed-no-repository": "Commit not signed: {path} is in no git repository",
+
     # (Add trust, R7.6.2: the address handed over is one no Check previewed, or is a Trust already)
     "trust-add-not-checked": "Trust not added: address not checked (press Check)",
     "trust-add-already-added": "Trust not added: added already",

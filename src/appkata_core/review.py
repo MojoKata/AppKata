@@ -9,7 +9,10 @@ import shutil
 import tempfile
 from dataclasses import dataclass
 
-from . import gitsig, trustfile
+from . import gitsig, trustfile, wording
+
+# (Amend with signing asked of a review file that is in no git repository: nothing is signed)
+NOT_SIGNED_NO_REPOSITORY = "review-commit-not-signed-no-repository"
 
 
 @dataclass
@@ -24,7 +27,15 @@ class RepoState:
 
 
 def repo_state(path: str) -> RepoState:
-    d = os.path.dirname(os.path.abspath(path))
+    """The git repository the review file is in, and what a save needs to know of it (R8.3): the one rule for
+    which repository that is, for the dialog's state, a save's commit, Update URL's and Amend with signing.
+
+    It is the repository of the file the path names, through a link (`~/AppKata.md` to the file in the user's
+    reviews repository), which is the file a save writes (:func:`write`). The commit step alone followed the
+    link: with a home that is itself a git repository, the dialog showed the home's state, the save's commit
+    went to the reviews repository, and Amend with signing rewrote the home's last commit, with whatever was
+    staged there (pass 3 of #1096's review, P3-2)."""
+    d = os.path.dirname(os.path.realpath(path))
     if not os.path.isdir(d):
         return RepoState()
     top = gitsig.git(d, "rev-parse", "--show-toplevel", check=False).strip()
@@ -125,12 +136,11 @@ def commit_file(path: str, message: str, push: bool = False) -> SaveResult:
     that Update URL moved (sync.move_own_review; the walk thru of Dec 31, item 18). The file is the one the
     path names, through a link (:func:`write`)."""
     res = SaveResult(True)
-    path = os.path.realpath(path)
     st = repo_state(path)
     if not st.in_repo:
         res.error = "The file isn't in a git repository, so it wasn't committed."
         return res
-    rel = os.path.relpath(os.path.abspath(path), st.top)
+    rel = os.path.relpath(os.path.realpath(path), os.path.realpath(st.top))
     try:
         gitsig.git(st.top, "add", "--", rel)
         if not gitsig.git(st.top, "diff", "--cached", "--name-only", "--", rel).strip():
@@ -157,9 +167,13 @@ def commit_file(path: str, message: str, push: bool = False) -> SaveResult:
 
 
 def amend_signed(path: str) -> SaveResult:
-    """Re-sign the last commit (the "Amend with signing" action)."""
+    """Re-sign the last commit (the "Amend with signing" action) of the repository the review file is in
+    (:func:`repo_state`), and of no other: a file in none has no commit to sign."""
     st = repo_state(path)
     res = SaveResult(True)
+    if not st.in_repo:
+        res.error = wording.say(NOT_SIGNED_NO_REPOSITORY, path=path)
+        return res
     try:
         gitsig.git(st.top, "commit", "--quiet", "--amend", "--no-edit", "-S", user_waits=True)
         res.committed = gitsig.git(st.top, "rev-parse", "HEAD").strip()
