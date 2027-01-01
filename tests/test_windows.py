@@ -8798,7 +8798,9 @@ def test_a_move_whose_new_install_doesnt_run_says_whom_the_new_install_was_for(r
     everyone = install.Portable(scope="everyone")
     install.install(env, {**APP, "installVersion": "1.0", "exeKind": "inno"}, setup, "exe", [setup], portable=everyone)
     root, base = server
-    (root / f"tool-2.0.{new}").write_bytes(b"MZ, or a package")
+    (root / f"tool-2.0.{new}").write_bytes(b"MZ, an installer")
+    if new == "msix":               # a package by its own file, which a move reads before the old copy goes (question 4 of pass 5)
+        _a_package(root, "tool-2.0.msix")
     a = Asset(f"tool-2.0.{new}", f"{base}/tool-2.0.{new}")
     # its next release is of another type, asked for everyone as the app is: the package can't be installed (an
     # untrusted signer), and the `.msi`'s own prompt is declined
@@ -9039,6 +9041,45 @@ def test_a_move_to_a_portable_copy_for_everyone_makes_the_programs_folder_before
         assert json.loads(env.one("SELECT record FROM installs")["record"])["target"] == rec["target"]
     import reqdocs
     assert ("The folder for everyone is made then too, where it isn't there: its prompt, declined, ends the move with the app as it was."
+            ) in " ".join(reqdocs.item("R15.4.1").split())
+
+
+# Pass 5 of #1096's review, question 4 (A). How it slipped past: the refusals asked before a move's uninstall were
+# the ones of where the new copy goes, and what the downloaded file is was read by the step that places it, after
+# the uninstall. The class is P3-24's again. The harness: each download that shows by itself that it can't be
+# installed, in a move from an installer's copy, with what ran and the record read.
+@pytest.mark.parametrize("download", ["no package", "no archive", "an archive with an unsafe path", "an archive with no program"])
+def test_a_download_that_shows_it_cant_be_installed_stops_the_move_before_the_old_copy_is_uninstalled(registry_road, env, server, tmp_path,
+                                                                                                     monkeypatch, download):
+    import zipfile
+    from appkata_core import install
+    monkeypatch.setattr(w, "powershell", lambda *a, **k: pytest.fail("PowerShell was run for a file that can't be installed"))
+    root, base = server
+    setup = _installer_of(server, "exe")
+    p = install.Portable(folder=str(tmp_path / "apps"), command_dir="", scope="me")
+    install.install(env, {**APP, "installVersion": "1.0", "exeKind": "inno"}, setup, "exe", [setup], portable=p)
+    was, record = _installed_by(env), env.one("SELECT record FROM installs")["record"]
+    name, kind = ("tool-2.0.msix", "msix") if download == "no package" else ("tool-2.0.zip", "zip")
+    if download in ("no package", "no archive"):
+        (root / name).write_bytes(b"MZ, and neither a package nor an archive")
+    else:
+        with zipfile.ZipFile(root / name, "w") as z:
+            z.writestr("../outside.exe" if download.endswith("an unsafe path") else "readme.txt", "MZ")
+    new = Asset(name, f"{base}/{name}")
+    with pytest.raises(Exception) as e:         # noqa: B017, PT011 (whatever a plain install of the file says, said here)
+        install.install(env, {**APP, "installVersion": "2.0"}, new, kind, [new], portable=p)
+    assert not isinstance(e.value, (install.MovedOut, install.NotRecorded)), e.value
+    says = {"no package": "the file is no .msix package; nothing was installed", "no archive": "File is not a zip file",
+            "an archive with an unsafe path": "unsafe path in the archive: ../outside.exe",
+            "an archive with no program": "couldn't find the program in the archive"}[download]
+    assert str(e.value) == says
+    # no uninstaller was started, the app is as it was, and nothing of the trial stays in the downloads' folder
+    assert _what_ran(registry_road) == ["install"] and _installed_by(env) == was and list(registry_road["entries"]) == [was["entry"]]
+    assert env.one("SELECT record FROM installs")["record"] == record
+    assert not [n for folder, _, names in os.walk(install.downloads_dir()) for n in names + [os.path.basename(folder)] if n == "trial"]
+    import reqdocs
+    assert ("So is what the downloaded file itself shows: a file that is no `.msix` package, and an archive that doesn't open, holds an "
+            "unsafe path or names no program, end the move with the app as it was, in the install's own words."
             ) in " ".join(reqdocs.item("R15.4.1").split())
 
 
@@ -9349,6 +9390,8 @@ def test_an_update_to_a_file_of_another_type_leaves_one_copy_the_new_one(registr
         if kind == "zip":
             return Asset(_plain_zip(root, version), f"{base}/tool-{version}-win-x64.zip")
         (root / f"setup-{version}.{kind}").write_bytes(b"MZ, an installer")
+        if kind == "msix":          # a package by its own file, which a move reads before the old copy goes
+            return Asset(_a_package(root, f"setup-{version}.msix"), f"{base}/setup-{version}.msix")
         return Asset(f"setup-{version}.{kind}", f"{base}/setup-{version}.{kind}", 16)
     p = install.Portable(folder=str(tmp_path / "apps"), command_dir="", scope="me")
     a1, a2 = file_of(was, "1.0"), file_of(now_, "2.0")

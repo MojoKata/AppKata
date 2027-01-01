@@ -2460,6 +2460,35 @@ def _refused_whatever_the_old_copy(app: dict, portable: "Portable", app_id: str,
             raise InstallError(f"{target} isn't safe for apps for everyone: {why}")
 
 
+def _refused_by_the_download(app: dict, kind: str, file: str, tmpdir: str) -> None:
+    """Refuse a move's new copy for what its downloaded file itself shows, before the old copy is uninstalled
+    (R15.4.1): an `.msix` that is no package (windows.msix_name reads its manifest, and runs nothing), and an
+    archive that doesn't open, holds an unsafe path or names no program. An archive is asked by the install's own
+    steps (:func:`_extract`, then the search for its program), into a folder of the download's that is removed
+    again: one rule for what an archive must be, here and where it is placed.
+
+    Each was found only when the new copy was installed, after the old copy's uninstaller had run: the move
+    ended "<App> uninstalled: its install ... didn't run (install it again)", its cause in the log alone, and
+    the next install said it (pass 5 of #1096's review, question 4: A). What only Windows can say (a package it
+    won't add, an installer that fails) still ends the move with the app uninstalled."""
+    if kind == "msix":
+        from . import windows
+        try:
+            windows.msix_name(file)
+        except windows.NotAPackage as e:
+            log.warning("%s is no .msix package: %s", os.path.basename(file), e)
+            raise InstallError("the file is no .msix package; nothing was installed") from None
+    elif kind in ("zip", "tarball"):
+        trial = os.path.join(tmpdir, "trial")
+        _remove_tree(trial)
+        try:
+            _extract(kind, file, trial)
+            names = [app["name"], app.get("repo", "").rsplit("/", 1)[-1]]
+            (_find_exe if OS == "windows" else _find_executable)(trial, names)
+        finally:
+            _remove_tree(trial)
+
+
 def _scope_is_asked(kind: str, exe_kind: str) -> bool:
     """Whether Just me or Everyone is AppKata's to choose for a file of this kind (R15.7.2): a portable file's,
     an `.msi`'s and an installer's that takes an argument for it. Only then is another scope than the installed
@@ -2653,6 +2682,8 @@ def install(db: DB, app: dict, asset: Asset, kind: str, assets: list[Asset], pro
             # the next try (pass 3 of #1096's review, P3-24).
             if kind in ("appimage", "tarball", "zip") or (kind == "exe" and app.get("exeKind") == "portable"):
                 _refused_whatever_the_old_copy(app, portable, app_id, kind)
+            # ...and so is what the downloaded file itself shows, which no uninstall changes either
+            _refused_by_the_download(app, kind, file, tmpdir)
             # one that fails or is declined ends the move here, with the app as it was
             try:
                 _uninstall_for_a_move(app["name"], moving_from)
