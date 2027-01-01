@@ -6675,6 +6675,7 @@ _TOASTS = [
     ("_install", '{}: {}'),
     ("_install", '{}: {}'),
     ("_install", '{}: {}'),
+    ("_install", '{}: {}'),             # (a move whose new copy is installed and not recorded: P4-5)
     ("installMsvcrt", 'Microsoft Visual C++ Run-time installed.{ Restart Windows to finish.|}'),
     ("installMsvcrt", "Visual C++ run-time still older than {} {}: Microsoft's download has no newer one"),
     ("installMsvcrt", 'Visual C++ run-time: cancelled.'),
@@ -8504,7 +8505,7 @@ def test_the_review_dialog_opens_on_the_commit_a_moved_reviews_commit_step_left_
     be._prefs["reviewPath"] = str(path)
     made = review.save(str(path), "Demo", URL, ["foss"], 4, 5, "Good.", commit=True, push=True)
     assert made.committed and made.why == "unsigned"
-    assert be._moved_review_says(made, str(path)) == (
+    assert be._moved_review_says(made, str(path), True, URL) == (        # (the moved app's address: its review is the one that opens so, P4-10)
         f"Review moved, not pushed: commit {made.committed[:7]} isn't signed (open the app's review for Amend with signing)")
     monkeypatch.setattr(be, "_app", lambda url: {"url": url, "name": "Demo", "tags": []})
     signed = []
