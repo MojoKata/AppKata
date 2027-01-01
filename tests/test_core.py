@@ -2535,6 +2535,10 @@ def test_a_readme_image_is_a_badge_by_its_service_or_its_files_name_never_by_its
     "https://org.visualstudio.com/project/_apis/build/status/pipeline", "https://builds.sr.ht/~o/r/commits/main/.build.yml.svg",
     "https://deps.rs/repo/github/o/r/status.svg", "https://badges.gitter.im/o/r.svg", "https://raster.shields.io/github/stars/o/r.png",
     "https://github-readme-streak-stats.herokuapp.com/?user=o", "https://api.visitorbadge.io/api/visitors?path=o%2Fr",
+    # three that round 3's anchoring, and "no image extension needed", had let through (pass 4, P4-14): Discord's
+    # badge service under its two hosts, Microsoft's Deploy to Azure button, and Azure Pipelines' pipeline in a folder
+    "https://dcbadge.vercel.app/api/server/abcDEF", "https://dcbadge.limes.pink/api/server/abcDEF?style=flat",
+    "https://aka.ms/deploytoazurebutton", "https://dev.azure.com/azfunc/public/_apis/build/status%2Fazure%2Fcore-tools?branchName=main",
 ])
 def test_a_badge_in_a_readme_is_none_of_its_images(address):
     assert metadata.readme_images(f"# W\n\n![x]({address})\n", hero=False) == []
