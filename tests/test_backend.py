@@ -9172,6 +9172,8 @@ def test_a_picked_trusts_plan_is_made_off_the_windows_thread_and_handed_back_by_
         return real(url, version, pick)
     monkeypatch.setattr(be, "_plan", slow)
     be.pickedPlan.connect(lambda res: got.append((on_main(), res["request"], dict(res["plan"]))))
+    failed = []
+    be.pickedPlan.connect(lambda res: failed.append(res["failed"]))
     # the slot answers at once with the request's number, while the plan is still being made on another thread
     first = be.planPicked(URL, "1.0", str(amy))
     assert first > 0 and got == []
@@ -9194,7 +9196,10 @@ def test_a_picked_trusts_plan_is_made_off_the_windows_thread_and_handed_back_by_
     with caplog.at_level("ERROR", logger="appkata.gui"):
         third = be.planPicked(URL, "1.0", str(amy))
         assert third > second and wait(lambda: len(got) == 3, 60)
-    assert got[2] == (True, third, {}) and any("another Trust's recommendations" in r.getMessage() for r in caplog.records)
+    # (it came back empty, and the dialog dropped it without a word: P3-14. It comes back with the line the dialog shows)
+    assert got[2][:2] == (True, third) and got[2][2] == {"url": URL, "error": "an unexpected error is in the log"}
+    assert failed[2] == "Settings recommended by Amy not shown: an unexpected error is in the log (pick it again)" and failed[:2] == ["", ""]
+    assert any("another Trust's recommendations" in r.getMessage() for r in caplog.records)
     # the window's side: the dialog takes the plan from the signal, and nothing of the slot's answer but its number
     with open(os.path.join(os.path.dirname(__file__), "..", "src", "appkata", "qml", "InstallDialog.qml"), encoding="utf-8") as f:
         qml = f.read()

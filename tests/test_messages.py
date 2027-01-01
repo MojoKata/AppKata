@@ -16,7 +16,7 @@ import re
 import pytest
 
 import written
-from appkata_core import applog, desktop, gitsig, messages, sandbox, windows, wording
+from appkata_core import applog, catalog, desktop, gitsig, messages, sandbox, windows, wording
 
 # (every file here is read as written, tests/written.py: in a mutation run the copy's file of a module is mutmut's)
 HERE = os.path.normpath(written.root())
@@ -107,6 +107,10 @@ def test_every_code_has_its_words_in_the_one_table_and_the_table_holds_nothing_n
     assert wording.say(windows.MSVCRT_NOT_REPLACED, apps="Tool and Other", many="yes") == (
         "Visual C++ run-time still older than Tool and Other need: its install didn't replace the DLL Windows loads "
         "(repair Microsoft Visual C++ Redistributable in Windows' installed apps)")
+    picks = _constants(catalog, "pick-")
+    assert picks == {"PICK_FAILED": "pick-failed"} and wording.MESSAGES.names("pick-failed") == {"trust", "cause"}
+    assert wording.say(catalog.PICK_FAILED, trust="<b>Desk</b>", cause="no download for Linux x86_64 in 1.0") == (
+        "Settings recommended by <b>Desk</b> not shown: no download for Linux x86_64 in 1.0 (pick it again)")
     # (the install dialog's questions about the sandbox and their answers, R4.9.2: a question is `question.<subject>`,
     # and its answers are codes of one small set; each names the Trusts it speaks of)
     asked, answers = _constants(sandbox, "question."), _constants(sandbox, "answer.")
@@ -125,8 +129,8 @@ def test_every_code_has_its_words_in_the_one_table_and_the_table_holds_nothing_n
         "Yes", "No", "Use Desk", "Use stricter settings"]
     # each code a module names has its template, and the table has no other but the labels
     assert sorted(table) == sorted([*said.values(), *labels, *lines.values(), *warns.values(), *runtime.values(), *asked.values(),
-                                    *answers.values()]) and wording.MESSAGES.codes() == sorted(table)
-    assert all(re.fullmatch(r"(address|link|label|app-log|installer|msvcrt)(-[a-z]+)+|(question|answer)\.[a-z]+(-[a-z]+)*", code) for code in table)
+                                    *answers.values(), *picks.values()]) and wording.MESSAGES.codes() == sorted(table)
+    assert all(re.fullmatch(r"(address|link|label|app-log|installer|msvcrt|pick)(-[a-z]+)+|(question|answer)\.[a-z]+(-[a-z]+)*", code) for code in table)
     # a label is its words alone, and a fault's text is its label, given as a value, and then the fault's own words
     for code, words in labels.items():
         assert wording.MESSAGES.names(code) == set() and wording.say(code) == words == table[code]
@@ -137,7 +141,7 @@ def test_every_code_has_its_words_in_the_one_table_and_the_table_holds_nothing_n
     assert len({wording.say(code, label="X") for code in said.values() if code.startswith("link-")}) == 8
     # the order a value's faults are told in is the table's
     assert wording.codes("address-")[:2] == ("address-required", "address-no-form") and wording.codes("link-")[0] == "link-required"
-    assert wording.codes("address-") + wording.codes("link-") + wording.codes("installer-") + wording.codes("msvcrt-") + wording.codes("question.") + wording.codes("answer.") + wording.codes("label-") == tuple(c for c in table if c not in labels and c not in lines.values()) + tuple(labels)
+    assert wording.codes("address-") + wording.codes("link-") + wording.codes("installer-") + wording.codes("msvcrt-") + wording.codes("question.") + wording.codes("answer.") + wording.codes("pick-") + wording.codes("label-") == tuple(c for c in table if c not in labels and c not in lines.values()) + tuple(labels)
     # each fault a line, after its label by its code, and never only the first
     assert wording.faults(wording.TRUST_ADDRESS, ["address-required"]) == "Trust address is required"
     assert wording.faults(wording.ADDRESS, ["address-space", "address-query"]) == 'Address must have no space\nAddress must have no "?"'

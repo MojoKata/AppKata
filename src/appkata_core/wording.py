@@ -11,7 +11,7 @@ What a template makes is text, never markup: a QML `Text` that shows it sets `te
 
 Here are the messages that have codes: each fault of a Trust's address (R7.6.1, `gitsig.address_faults`) and of a
 link's text (R1.3, `desktop.link_faults`), the labels they are told after, the warnings of the install dialog's
-Install for row (R15.7.2), its questions about the sandbox and their answers (R4.9.2), and the App log's line of the
+Install for row (R15.7.2), its questions about the sandbox and their answers and the line of a pick that couldn't be shown (R4.9.2), and the App log's line of the
 level it keeps (R14.6, `applog.set_level`)."""
 
 from __future__ import annotations
@@ -104,6 +104,10 @@ TABLE = {
     "answer.no": "No",
     "answer.use-trust": "Use {trust}",
     "answer.use-stricter": "Use stricter settings",
+
+    # The install dialog's line where a Trust picked in "Settings recommended by" couldn't be shown (R4.9.2): {trust} as
+    # the picker names it ("You", "Your review", a Trust's name), {cause} what kept its plan from being made.
+    "pick-failed": "Settings recommended by {trust} not shown: {cause} (pick it again)",
 
     # (a line of the App log, which names a level as Settings' control does)
     "app-log-level": "App log level: {level, select, debug {Debug} other {Info}}",

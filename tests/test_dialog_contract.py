@@ -1944,6 +1944,59 @@ def test_a_pick_after_the_kind_was_changed_leaves_an_untouched_sandbox_card_on_t
     assert installs[-1][2]["sandbox"] == {"template": "media-player", "overrides": {}} and installs[-1][2]["optionsFrom"] == alice
 
 
+def test_a_picked_trust_whose_plan_cant_be_made_is_said_under_the_picker_and_the_dialog_stays_as_it_was(ui, be, monkeypatch, caplog):
+    """P3-14: a picked Trust's plan that came back with an error (the release's files couldn't be listed), or whose
+    worker raised, was dropped without a word: the picker named the pick, then the Trust before again, and only
+    the log said why. The dialog says it under the picker, in the backend's words (a code of wording's), the
+    values stay the Trust's before, Install is released, and the next pick takes the line away."""
+    from PySide6.QtCore import QObject
+    alice, bob, dee, plan = _trusts_of_demo(be, monkeypatch)
+    how = {"dee": "error"}
+
+    def made(url, version, pick=None):
+        if pick == dee and how["dee"] == "error":
+            return {"url": URL, "error": "no download for Linux x86_64 in 1.0"}
+        if pick == dee:
+            raise RuntimeError("the worker's own")
+        return plan(pick, True)
+    monkeypatch.setattr(be, "_plan", made)
+    dlg = _dialog(ui, "install")
+    ask, select, save, line = (dlg.findChild(QObject, n) for n in ("sandboxQuestion", "reviewerSelect", "save", "pickFailed"))
+
+    def state():
+        return (select.property("label"), _prop(dlg, "plan")["reviewer"], save.property("enabledButton"), line.property("visible"), line.property("text"))
+    _call(dlg, "openWith", plan(bob), False)
+    assert state() == ("Bob", bob, True, False, "")
+    _pick_trust(dlg, str(dee))
+    assert state() == ("Bob", bob, True, True, "Settings recommended by Dee not shown: no download for Linux x86_64 in 1.0 (pick it again)")
+    how["dee"] = "raise"
+    with caplog.at_level("ERROR"):
+        _pick_trust(dlg, str(dee))
+    assert state() == ("Bob", bob, True, True, "Settings recommended by Dee not shown: an unexpected error is in the log (pick it again)")
+    assert [r.exc_info[0] for r in caplog.records if r.exc_info and "another Trust's recommendations" in r.getMessage()] == [RuntimeError]
+    # the next pick takes the line away, and a plan that can be made is shown
+    _pick_trust(dlg, str(alice))
+    assert state()[3:] == (False, "") and ask.property("opened")
+    _answer(ask, "answer-1")
+    assert state() == ("Alice", alice, True, False, "")
+    # ...and so does the dialog opened again
+    how["dee"] = "error"
+    _pick_trust(dlg, str(dee))
+    assert state()[3] is True
+    _call(dlg, "openWith", plan(bob), False)
+    assert state() == ("Bob", bob, True, False, "")
+    dlg.close()
+    # the line names the pick as the picker does, and a plan that was made has none
+    assert be._pick_failed("", {}) == "Settings recommended by You not shown: the app is no longer in the catalog (pick it again)"
+    assert be._pick_failed(str(bob), plan(bob)) == "" and be._pick_failed("9999", {"url": URL, "error": "x"}).startswith("Settings recommended by that Trust not shown: x")
+    be.db.x("UPDATE trusts SET own=1 WHERE id=?", (dee,))
+    assert be._pick_failed(str(dee), {"url": URL, "error": "x"}) == "Settings recommended by Your review not shown: x (pick it again)"
+    be.db.x("UPDATE trusts SET own=0 WHERE id=?", (dee,))
+    import reqdocs
+    assert ("A pick whose values can't be shown (the release's files can't be listed just then) leaves the dialog as it was and says so under "
+            "that line: \"Settings recommended by <Trust> not shown: <cause> (pick it again)\".") in " ".join(reqdocs.item("R4.9.2").split())
+
+
 # "Customize…" after an answered question (found by #1107's round 2): the Sandbox dialog opened from the card's
 # template alone, so a suggestion of "Standard, without the network, with ~/Notes" opened as plain Standard, and
 # its Save replaced the card's settings with that. It opens on what the card shows.

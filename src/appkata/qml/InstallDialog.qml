@@ -84,7 +84,7 @@ Dialog {
     }
     function show(p, changing) {
         plan = p; change = !!changing; sel = p.chosen || 0; exeAs = ""; picked = false; picking = null
-        sandboxPut = null; sandboxAnswered = null; asking = null
+        sandboxPut = null; sandboxAnswered = null; asking = null; pickFailed = ""
         // a question still up is of the plan before: it goes with it, as no answer and no Cancel. Another app's plan
         // arriving over an open question (a second Install click's) left the first app's question on screen over
         // the second's dialog, its answers and Cancel doing nothing (#1107's review, P3-13)
@@ -116,7 +116,11 @@ Dialog {
     // since the values shown are still the Trust's before. A later pick, or the dialog opened again, leaves an
     // earlier pick's plan unused.
     property var picking: null          // the pick whose plan is being made: {request, trust}
+    // the last pick's plan couldn't be made: the backend's line of it, shown under the picker until the next pick.
+    // The picker went back to the Trust before and nothing said why (#1107's review, P3-14)
+    property string pickFailed: ""
     function pick(trust) {
+        pickFailed = ""
         const request = backend.planPicked(plan.url, plan.version || "", trust)
         picking = request ? { request: request, trust: String(trust) } : null
     }
@@ -125,7 +129,9 @@ Dialog {
         function onPickedPlan(res) {
             if (!root.picking || res.request !== root.picking.request) return
             root.picking = null
-            if (root.opened && res.plan && res.plan.url === root.plan.url) root.pickPlanned(res.plan)
+            if (!root.opened) return
+            if (res.failed) root.pickFailed = res.failed
+            else if (res.plan && res.plan.url === root.plan.url) root.pickPlanned(res.plan)
         }
     }
     function pickPlanned(p) {
@@ -202,6 +208,12 @@ Dialog {
         }
         Text { objectName: "noReviews"; visible: parent.found.length === 0; color: Theme.faint; font.pixelSize: 13
                text: "No reviews found for this application or version" }
+    }
+    Text {
+        objectName: "pickFailed"; visible: text !== ""
+        width: parent.width; wrapMode: Text.WordWrap; color: Theme.err; font.pixelSize: 13
+        textFormat: Text.PlainText          // (it names a Trust, and a cause that may be a forge's words)
+        text: root.pickFailed
     }
     Text {
         // why the dialog asks (R4.9.1). With nothing to ask, as Install options… of most apps has it,

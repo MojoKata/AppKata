@@ -491,6 +491,11 @@ def reviewers_of(db: DB, url: str, os_name: str = OS, version: str = "") -> list
 _live = threading.local()
 
 
+# The code of the install dialog's line where a picked Trust's values couldn't be shown (R4.9.2; its words are
+# wording.TABLE's).
+PICK_FAILED = "pick-failed"
+
+
 @contextlib.contextmanager
 def picking(url: str, trust):
     """While the install dialog's plan is made with a Trust picked in it just now (R4.9.2), that pick is the

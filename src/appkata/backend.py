@@ -225,7 +225,7 @@ class Backend(QObject):
     notify = Signal(str, str)                    # title, text (tray)
     exploreResults = Signal("QVariant")
     installPlan = Signal("QVariant")
-    pickedPlan = Signal("QVariant")              # {request, plan}: the plan planPicked was asked for (R4.9.2)
+    pickedPlan = Signal("QVariant")              # {request, plan, failed}: the plan planPicked was asked for (R4.9.2)
     inUse = Signal("QVariant")                   # {url, name, action, version}: "Close <App> to continue" (R15.9)
     _inUse = Signal("QVariant")
     msvcrtNeeded = Signal("QVariant")            # {url, name}: offer the Visual C++ run-time (R15.18.3)
@@ -1868,11 +1868,14 @@ class Backend(QObject):
     def planPicked(self, url: str, version: str, trust) -> int:
         """Asks for the plan again with another Trust picked in the dialog's "Settings recommended by" (R4.9.2;
         _plan_picked). It is made on a worker thread, as install() makes the first one, and handed back by
-        pickedPlan as {"request", "plan"}; the answer here is that request's number, which tells the dialog its
+        pickedPlan as {"request", "plan", "failed"}; the answer here is that request's number, which tells the dialog its
         own pick's plan from an earlier pick's, or 0 where no plan will come (no such app, a trust that is no
         number). Made in the slot, it ran on the window's thread, where the plan reads up to 1 MiB of each .exe
         from its host with a 30 s timeout: a slow host froze the window at every pick (#1107's review, P2-8).
-        A plan that can't be made comes back empty, so the dialog stops waiting."""
+        A plan that can't be made comes back with "failed", the line the dialog then shows in place of the
+        pick ("Settings recommended by <Trust> not shown: <cause> (pick it again)", a code of wording's): it came
+        back empty or with an error nobody read, the picker went back to the Trust before and nothing said why
+        (#1107's review, P3-14)."""
         if self._trust_picked(trust) is None or not self._app(url):
             return 0
         self._pick_requests += 1
@@ -1883,9 +1886,9 @@ class Backend(QObject):
                 plan = self._plan_picked(url, version, trust)
             except Exception:
                 log.exception("the install options of %s with another Trust's recommendations", url)
-                plan = {}
+                plan = {"url": url, "error": "an unexpected error is in the log"}
             # handed over by a signal, which Qt queues to the main thread (as install() hands its plan over)
-            self.pickedPlan.emit({"request": request, "plan": plan})
+            self.pickedPlan.emit({"request": request, "plan": plan, "failed": self._pick_failed(trust, plan)})
         threading.Thread(target=work, daemon=True, name="picked-plan").start()
         return request
 
@@ -1898,6 +1901,17 @@ class Backend(QObject):
             return int(trust)
         except (TypeError, ValueError):
             return None
+
+    def _pick_failed(self, trust, plan: dict) -> str:
+        """What the dialog says of a picked Trust whose plan couldn't be made (R4.9.2; wording's `pick-failed`),
+        or "" for a plan that was: the Trust as the picker names it, and the plan's own error as the cause."""
+        from appkata_core import wording
+        if plan.get("url") and not plan.get("error"):
+            return ""
+        picked = self._trust_picked(trust)
+        row = self.db.one("SELECT name, own FROM trusts WHERE id=?", (picked,)) if isinstance(picked, int) else None
+        name = "You" if picked == "" else "Your review" if row and row["own"] else row["name"] if row else "that Trust"
+        return wording.say(catalog.PICK_FAILED, trust=name, cause=plan.get("error") or "the app is no longer in the catalog")
 
     def _plan_picked(self, url: str, version: str, trust) -> dict:
         """The plan with the Trust of id `trust` picked (R4.9.2): every recommended value is that Trust's, the
