@@ -36,7 +36,11 @@ set.
 Words AppKata didn't write (a Trust file's, a forge's or a service's, a key's, a folder's) are drawn as
 text, every character of them: none is read as markup, whatever is in it, and nothing is fetched for
 them. That holds for every place such words show: a row, a tile, a title, a pill, a tooltip, a
-placeholder. Markdown (a README, release notes, a review) is drawn without images and without HTML.
+placeholder. Markdown (a README, release notes, a review) is drawn without images and without HTML:
+an image, a comment, and a style or a script with what it holds are left out; an HTML element's tags
+are left out and its words kept; anything else written between `<` and `>` is drawn as it is
+written, and code is drawn character for character. What is drawn is the same text however many
+times it is reduced. The first 60,000 characters of one are read.
 
 R5.3. **Header bar.** The window draws its own header bar instead of a system title bar. Dragging
 it moves the window, and double-clicking maximizes or restores. It holds:

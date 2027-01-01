@@ -28,7 +28,7 @@ from appkata_core.http import IN_IDNA_2008, LIMIT_STATUSES, Http, SourceError, t
 from appkata_core import APPKATA_REPO, __version__ as APPKATA_VERSION
 from appkata_core.platform import data_dir
 
-from . import prefs as prefs_mod
+from . import plainmd, prefs as prefs_mod
 from .channelui import Channels
 from appkata_core.pkgbackend import NeedsConfirmation as PackageNeedsConfirmation, Refused as PackageRefused
 
@@ -87,39 +87,16 @@ def keep_setup_note(db, text: str, kind: str = "error") -> bool:
 
 
 def _plain_readme(md: str) -> str:
-    """README as Markdown that Qt's renderer shows well: no HTML, no images or badge rows. Nothing is left that
-    Qt would fetch: a Markdown image in either form, and raw HTML that can name an address, which Qt's Markdown
-    hands to its HTML reader (an `<img>`, and also a `background` attribute or a style's `background-image` on
-    any tag, and a `<style>` element). So every tag with an attribute goes, and a `<style>` with what is in it;
-    a bare `<word>` stays, which a README's code writes for a placeholder."""
-    t = re.sub(r"<!--.*?-->", "", md or "", flags=re.S)
-    t = re.sub(r"<style\b[^>]*>.*?(</style\s*>|\Z)", "", t, flags=re.S | re.I)
-    t = re.sub(r"<(picture|details|summary|p|div|span|a|img|br|h\d|sup|sub|kbd|table|tr|td|th|thead|tbody|center)\b[^>]*>", "", t, flags=re.I)
-    t = re.sub(r"</(picture|details|summary|p|div|span|a|h\d|sup|sub|kbd|table|tr|td|th|thead|tbody|center)>", "", t, flags=re.I)
-    t = re.sub(r"\[!\[[^\]]*\]\([^)]*\)\]\([^)]*\)", "", t)          # linked badges
-    t = re.sub(r"!\[[^\]]*\]\([^)]*\)", "", t)                        # images
-    t = re.sub(r"!\[[^\]]*\]\[[^\]]*\]", "", t)                       # reference-style images
-    t = re.sub(r"(?m)^\s*\[[^\]]+\]:\s*\S+.*$", "", t)                # link reference definitions
-    t = re.sub(r"(?m)^\.\. (\|[^|]+\| )?image::.*$|^\s+:(target|alt|width|height|align):.*$", "", t)   # rst images
-    t = t.replace("![", "[")             # anything image-like left: never fetch from the network
-    t = re.sub(r"</?[A-Za-z][^<>\s/]*[\s/][^<>]*(>|\Z)", "", t)      # a tag with an attribute, or one cut off at the end
-    out, blank = [], 0
-    for l in t.splitlines():
-        if not l.strip():
-            blank += 1
-            if blank > 1:
-                continue
-        else:
-            blank = 0
-        out.append(l)
-    return "\n".join(out).strip()[:60000]
+    """A README or release notes as the window draws them (R3.4, R5.2.2): Markdown with no image and no HTML, so
+    nothing is fetched for it. plainmd has the two rules its text holds and why they hold however Qt reads it."""
+    return plainmd.reduce(md)
 
 
 def plain_review(md: str) -> str:
     """A review's text as the window draws it (R5.7.6): Markdown reduced as a README is, so a review shows no image
-    and nothing is fetched for its words, whoever wrote them (#1107's review, P2-23). Every place that draws a
-    review takes its text through this: App Detail's rows, the earlier reviews, the review dialog's preview."""
-    return _plain_readme(md)
+    and nothing is fetched for its words, whoever wrote them (#1107's review, P2-23, P3-1). Every place that draws
+    a review takes its text through this: App Detail's rows, the earlier reviews, the review dialog's preview."""
+    return plainmd.reduce(md)
 
 
 def markdown_fold(text_item, lines: int) -> float:

@@ -9659,6 +9659,15 @@ def fetching_parts(at, tag):
         "slash": f'<u/style="background-image: url({at}/{tag}-slash.png)">u</u>',
         "words": "Use `vector<int>` and run `tool <file>`.",
         "end": f'<font style="background-image: url({at}/{tag}-end.png)"',
+        # pass 3's: a deletion that joined its two sides into a form that fetches, and a tag with a quoted `<`
+        "bang_tag": f"!<x y>[a]({at}/{tag}-bang_tag.png)",
+        "ref_after": f"!<x y>[r][r]\n\n<x y>[r]: {at}/{tag}-ref_after.png",
+        "split_b": f'<b<x y> style="background-image: url({at}/{tag}-split_b.png)">',
+        "split_body": f'<bo<x y>dy background="{at}/{tag}-split_body.png">',
+        "nested_tag": f'<<x y>b style="background-image: url({at}/{tag}-nested_tag.png)">',
+        "nested_div": f'<<x y>div style="background-image: url({at}/{tag}-nested_div.png)">x<</x y>/div>',
+        "lt_in_quote": f'<b title="<" style="background-image: url({at}/{tag}-lt_in_quote.png)">',
+        "lt_in_single": f"<b title='<' style='background-image: url({at}/{tag}-lt_in_single.png)'>",
     }
 
 
@@ -9669,11 +9678,17 @@ def fetching_forms(at, tag):
 def test_a_reviews_text_is_drawn_without_an_image_or_html_that_names_an_address_and_nothing_is_fetched_for_it(be, image_host):
     """P2-23: a review's text went to the window as its file wrote it, and Qt asked for every image in it as soon
     as the app's page was made, from any host, a hidden review's too. The app's review, a version review and an
-    earlier one, each with every form that fetches: what the backend hands the page names no address to fetch,
-    keeps the review's words, and drawn as Markdown (shown and hidden) asks the host for nothing, while the same
-    Markdown as the file wrote it does ask."""
+    earlier one, each with every form that fetches: what the backend hands the page names no tag and no image
+    (tests/test_plainmd.py's reading of the reduction's two rules), keeps the review's words, and drawn as
+    Markdown (shown and hidden) asks the host for nothing, while the same Markdown as the file wrote it does ask.
+
+    P3-1: the reduction deleted each form once, and a tag deleted last joined its two sides into an image or a
+    styled tag, which was fetched. Pass 3's forms are among these, and text made of Markdown's and HTML's pieces
+    around the host's address in any order is drawn and asks for nothing either."""
+    import random
     from PySide6.QtCore import QObject
-    from appkata import backend as backend_module
+    from appkata import backend as backend_module, plainmd
+    from test_plainmd import PIECES, opens
     at, asked = image_host
     source(be, release("2.0", "demo-2.0-x86_64.AppImage"), release("1.0", APPIMAGE))
     tid = be.db.x("INSERT INTO trusts(url, name, own, verified_commit, score) VALUES(?,?,?,?,?)", ("https://example.org/trust", "Desk", 0, "abc", 3)).lastrowid
@@ -9686,19 +9701,25 @@ def test_a_reviews_text_is_drawn_without_an_image_or_html_that_names_an_address_
     texts = [review["section"], *(o["text"] for o in review["others"])]
     assert len(texts) == 3 and {t.split(".")[0] for t in texts} == {"Newer words", "Older words", "The app's words"}, texts
     for text in texts:
-        assert at not in text, text
-        assert "![" not in text and "<style" not in text and "style=" not in text and "background" not in text.lower()
-        assert "Words before.  Words after." in text and "Use `vector<int>` and run `tool <file>`." in text      # the words stay, a bare <word> too
-        assert "A bold</b> word." in text                  # (a closing tag alone draws nothing)
+        assert opens(text) == [] and backend_module.plain_review(text) == text, text
+        assert "<style" not in text and "-sheet.png" not in text
+        # the words stay, and code as it is written (a word joiner after its `<`, which has no width)
+        assert "Words before.  Words after." in text and "Use `vector<int>` and run `tool <file>`." in text.replace(plainmd.WJ, "")
+        assert "A bold word." in text                       # (an element's tags go, its words stay)
     assert be.reviewShown(fetching_forms(at, "typed")) == backend_module.plain_review(fetching_forms(at, "typed"))
-    assert at not in be.reviewShown(fetching_forms(at, "typed"))
+    assert opens(be.reviewShown(fetching_forms(at, "typed"))) == []
+    rng = random.Random(3107)
+    made = ["".join(rng.choice(PIECES + [at + "/made.png"] * 12) for _ in range(rng.randrange(2, 30))) for _ in range(400)]
     # the README and the release notes are reduced by the same function
     assert backend_module._plain_readme(fetching_forms(at, "x")) == backend_module.plain_review(fetching_forms(at, "x"))
     body = ('    MarkdownText { objectName: "shown"; width: 600 }\n    Column { visible: false\n        MarkdownText { objectName: "hidden"; width: 600 } }\n'
-            + "\n".join(f'    MarkdownText {{ objectName: "raw-{form}"; width: 600 }}' for form in FETCHED))
+            + "\n".join(f'    MarkdownText {{ objectName: "raw-{form}"; width: 600 }}' for form in FETCHED)
+            + "".join(f'\n    MarkdownText {{ objectName: "made-{n}"; width: 600 }}' for n in range(len(made))))
     with window_of(be, body, "review-as-markdown") as root:
         root.findChild(QObject, "shown").setProperty("text", texts[0] + "\n\n" + texts[1])
         root.findChild(QObject, "hidden").setProperty("text", texts[2] + "\n\n" + be.reviewShown(fetching_forms(at, "typed")))
+        for n, text in enumerate(made):
+            root.findChild(QObject, f"made-{n}").setProperty("text", be.reviewShown(text))
         assert not wait(lambda: asked, 3), asked        # (a sleep on purpose: nothing is to be asked for)
         # the same words as the file wrote them are asked for, so this window does fetch and the reduction is why it didn't
         for form in FETCHED:

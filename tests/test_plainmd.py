@@ -1,0 +1,181 @@
+"""The reduction of Markdown AppKata didn't write (src/appkata/plainmd.py): its two rules and its fixed point,
+held over generated and hostile text, not over a list of the forms known to fetch (#1107's review, P3-1).
+
+The rules are read here by this file's own two patterns, apart from the module's: a text that holds them names
+no image and no tag to Qt's Markdown, however Qt reads it. tests/test_backend.py draws such text with Qt and
+holds that nothing is asked for."""
+
+import random
+import re
+import time
+
+import pytest
+
+from appkata import plainmd
+
+AT = "http://h.example/p.png"
+AUTOLINK = re.compile(r"<(?:[A-Za-z][A-Za-z0-9+.\-]{1,31}:[^\s<>\x00-\x1f\x7f]*|[A-Za-z0-9._+\-]+@[A-Za-z0-9][A-Za-z0-9.\-]*)>")
+
+
+def opens(text):
+    """The places in `text` where Qt's Markdown could read a tag or an image: a `<` followed by what starts HTML
+    (a letter, `/`, `!`, `?`) that is no autolink, or a `![`, with no backslash escaping it. An even number of
+    backslashes before it escapes nothing."""
+    found = []
+    for m in re.finditer(r"<(?=[A-Za-z/!?])|!(?=\[)", text):
+        slashes = len(text[:m.start()]) - len(text[:m.start()].rstrip("\\"))
+        if slashes % 2 == 0 and not (m[0] == "<" and AUTOLINK.match(text, m.start())):
+            found.append(text[max(0, m.start() - 12):m.start() + 24])
+    return found
+
+
+def held(text):
+    """`text` reduced, after holding that it names nothing to fetch and is a fixed point of the reduction."""
+    out = plainmd.reduce(text)
+    assert opens(out) == [], (text, out)
+    assert plainmd._once(out) == out and plainmd.reduce(out) == out, (text, out, plainmd._once(out))
+    assert len(out) <= plainmd.CAP
+    return out
+
+
+# each form that made Qt 6.12.1 ask a host for a file, as pass 2 and pass 3 found them (their probes' own inputs)
+FETCHING = {
+    "inline": f"Words before. ![shot]({AT}) Words after.",
+    "reference": f"![shot][ref]\n\n[ref]: {AT}",
+    "shortcut": f"![ref]\n\n[ref]: {AT}",
+    "badge": f"[![badge]({AT})]({AT}-link)",
+    "img": f'<img src="{AT}">',
+    "img2": f'text <IMG\nSRC="{AT}"> text',
+    "body": f'<body background="{AT}">words</body>',
+    "table": f'<table background="{AT}"><tr><td>x</td></tr></table>',
+    "style": f'A <b style="background-image: url({AT})">bold</b> word.',
+    "div": f'<div style="background-image: url({AT})">x</div>',
+    "sheet": f"<style>b {{ background-image: url({AT}) }}</style>\n\n<b>styled</b>",
+    "slash": f'<u/style="background-image: url({AT})">u</u>',
+    "end": f'<font style="background-image: url({AT})"',
+    # pass 3's: a deletion that joined its two sides, and a quoted `<`
+    "bang_tag": f"!<x y>[a]({AT})",
+    "ref_after": f"!<x y>[r][r]\n\n<x y>[r]: {AT}",
+    "split_b": f'<b<x y> style="background-image: url({AT})">',
+    "split_body": f'<bo<x y>dy background="{AT}">',
+    "nested_tag": f'<<x y>b style="background-image: url({AT})">',
+    "nested_div": f'<<x y>div style="background-image: url({AT})">x<</x y>/div>',
+    "lt_in_quote": f'<b title="<" style="background-image: url({AT})">',
+    "lt_in_single": f"<b title='<' style='background-image: url({AT})'>",
+    "comment_split": f"<im<!-- -->g src='{AT}'>",
+    "image_split": f"![a]![]({AT})({AT})",
+    "entity": f"&lt;img src='{AT}'&gt; &#60;img src='{AT}'&#62;",
+}
+# what a reduction may drop, which put anywhere in a form must not leave a fetching one behind
+REMOVABLE = ("<x y>", "<b>", "</b>", "<!---->", "<!-- x -->", f"![]({AT})", "<style></style>", "<br/>", "[r]: x\n", "`", "\\", "\n\n")
+
+
+@pytest.mark.parametrize("name", sorted(FETCHING))
+def test_no_form_that_fetches_is_left_with_anything_removable_put_anywhere_in_it(name):
+    """P3-1: `!<x y>[a](url)` came out as `![a](url)`, since the tag between was deleted after the images
+    were. Each form that fetches, alone and with each removable piece at every place in it (and two of them):
+    what comes out names no tag and no image, and is a fixed point."""
+    form = FETCHING[name]
+    held(form)
+    for piece in REMOVABLE:
+        for at in range(len(form) + 1):
+            held(form[:at] + piece + form[at:])
+    rng = random.Random(name)
+    for _ in range(300):
+        one, two = sorted(rng.randrange(len(form) + 1) for _ in range(2))
+        held(form[:one] + rng.choice(REMOVABLE) + form[one:two] + rng.choice(REMOVABLE) + form[two:])
+
+
+PIECES = ["<", ">", "!", "[", "]", "(", ")", "\\", "`", "``", "```", "~~~", "\n", "\n\n", "    ", "\t", " ", "/", "?", "-->", "<!--",
+          '"', "'", "=", "b", "x y", "img", " src=", " style=", "style", "script", "</", "![", "](", "][", "]:", "> ", "- ", "1. ", "|",
+          "&lt;", "&#60;", plainmd.WJ, "\u2028", "\r\n", "\r", "\x0c", "\x00", AT, "<https://example.org/a>", "<me@example.org>", "# ", "*",
+          "_", "word ", "é", "<x y>", "<b>", "</b>", "<style>", "</style>", "<script>", "<![CDATA[", "]]>", "<?", "?>", "<!DOCTYPE html>",
+          *FETCHING.values()]
+
+
+@pytest.mark.parametrize("seed", range(40))
+def test_generated_text_comes_out_naming_nothing_to_fetch_and_reduced_again_is_itself(seed):
+    """The property the reduction is held by: for any text, what comes out holds no `<` that opens a tag and no
+    `![`, and reducing it again gives it back. Text made of Markdown's and HTML's own pieces and the forms that
+    fetch, in any order."""
+    rng = random.Random(seed)
+    for _ in range(250):
+        held("".join(rng.choice(PIECES) for _ in range(rng.randrange(1, 40))))
+
+
+def test_the_plain_words_a_text_falls_back_to_hold_the_rules_and_are_a_fixed_point(monkeypatch):
+    rng = random.Random(7)
+    texts = ["".join(rng.choice(PIECES) for _ in range(rng.randrange(1, 40))) for _ in range(500)] + list(FETCHING.values())
+    for text in texts:
+        words = plainmd.as_words(text)
+        assert opens(words) == [] and plainmd._once(words) == words, (text, words)
+        assert "```" not in words and not re.search(r"(?m)^[ \t]", words), words
+    assert plainmd.as_words("# A *title*\n    code <b>") == "\\# A \\*title\\*\ncode \\<b\\>"
+    # a text that still changes after ROUNDS reductions is drawn as those words, and is then a fixed point
+    plainmd.reduce.cache_clear()
+    monkeypatch.setattr(plainmd, "_once", lambda text, once=plainmd._once: once(text) if text.count("\\") else text + "x")
+    out = plainmd.reduce("grows <b>")
+    monkeypatch.undo()
+    plainmd.reduce.cache_clear()
+    assert out == "grows \\<b\\>" and held(out) == out
+
+
+def test_code_and_what_is_no_html_keep_every_character():
+    """P3-4: the step that deleted a tag with an attribute took any `<…>` with a space or a slash in it, in code
+    too: an autolink, a placeholder of two words, a generic type. Code is kept as written (read with the word
+    joiner taken out, which parts a `<` from a letter and has no width), and so is prose's `<…>` that is no
+    HTML element; an element's tag is dropped and its words stay."""
+    def shown(text):
+        return held(text).replace(plainmd.WJ, "")
+    assert shown("see <https://example.org/docs>.") == "see <https://example.org/docs>."
+    assert held("mail <me@example.org> now") == "mail <me@example.org> now"
+    for code in ("tool <input file>", "fn f() -> Result<T, E>", "fn show<T: Display>(x: T)", "HashMap<String, i32>",
+                 "std::map<std::string, int>", "git clone <repo url>", "if (a<b && c>d)", "cat <in.txt >out.txt", "![shot](a.png)",
+                 "<img src=x>", "<!-- kept -->", "[ref]: https://example.org"):
+        assert shown(f"Run `{code}` now.") == f"Run `{code}` now."
+        assert shown(f"Run:\n\n```sh\n{code}\n```\n\nDone.") == f"Run:\n\n```sh\n{code}\n```\n\nDone."
+        assert shown(f"1. Run:\n\n   ```\n   {code}\n   ```") == f"1. Run:\n\n   ```\n   {code}\n   ```"
+        assert shown(f"Run:\n\n    {code}\n\nDone.") == f"Run:\n\n    {code}\n\nDone."
+        assert shown(f"~~~\n{code}\n") == f"~~~\n{code}"                       # a fence with no end: code to the end
+    # prose: what is no element is drawn as written (escaped), and Markdown's own escapes stay
+    assert held("git clone <repo url> here") == "git clone \\<repo url> here"
+    assert held("if (a<b && c>d) and a < b") == "if (a\\<b && c>d) and a < b"
+    assert held("1 \\< 2 and \\<b> and \\![x](y)") == "1 \\< 2 and \\<b> and \\![x](y)"
+    assert held("wow![1] and a lone ![") == "wow\\![1] and a lone \\!["
+    # an element's tags go, its words stay; what holds no words goes whole, with no end to the end of its lines
+    assert held('<p align="center">A <b>bold</b> and <a href="https://example.org">linked</a> word.<br/></p>') == "A bold and linked word."
+    assert held("a <!-- gone --> b <!-- kept") == "a  b \\<!-- kept"
+    assert held("a\n<style>b { color: red }</style>\nb\n<SCRIPT src=x>alert(1)\nnever closed") == "a\n\nb\n"[:-1]
+    assert held("<details><summary>More</summary>\n\nHidden words.\n\n</details>") == "More\n\nHidden words."
+    assert held("[![ci](https://example.org/b.svg)](https://example.org/ci) [![a][b]][c]\n\n# Title\n\n\n\nText  \nmore") == "# Title\n\nText  \nmore"
+    assert held(".. image:: shot.png\n   :alt: a shot\n\n[docs]: https://example.org\nWords [here](https://example.org).") == "Words [here](https://example.org)."
+    assert held(None) == "" and held("") == "" and held("\n\n  \n") == ""
+    assert held("a\u2028b\r\nc\rd") == "a\nb\nc\nd"
+
+
+@pytest.mark.parametrize("piece", ["<!--", "<!-- x --", "<style ", "<style>", "<p ", "<p a=\"", "<a '<a \"", "![", "[![", "[![a](b) ", "`", "` `` ``` ",
+                                   "\\", "<", "<x y>", "<b<", "[a]: b\n", "```\n", "> ```\n", "    x\n\n", "<![CDATA[", "<https:", "&lt;", "<p a='x' b=\"y\" "])
+def test_a_long_text_of_one_unclosed_form_is_reduced_in_the_time_its_length_takes(piece):
+    """P3-5: each unclosed `<!--`, `<style ` or `<p ` was searched for its end from its own start, so the time
+    grew with the square of the length: 7.7 s for 100,000 characters of `<!--`, on the window's thread at every
+    change. The same text twice as long as anything read is reduced in well under that (measured under 0.2 s
+    each; the limit is far past that, as docs/testing.md asks of a deadline)."""
+    text = piece * (2 * plainmd.CAP // len(piece))
+    plainmd.reduce.cache_clear()
+    began = time.monotonic()
+    out = plainmd.reduce(text)
+    took = time.monotonic() - began
+    assert took < 3, f"{piece!r}: {took:.2f} s"
+    assert opens(out) == [] and plainmd.reduce(out) == out
+
+
+def test_at_most_the_cap_is_read_and_drawn_and_a_text_asked_for_again_isnt_reduced_again(monkeypatch):
+    long = ("word <b>bold</b> `a<b>` <x y> ![i](u)\n" * 4000)
+    assert len(long) > 2 * plainmd.CAP
+    out = held(long)
+    assert 40000 < len(out) <= plainmd.CAP and out.startswith("word bold `a<" + plainmd.WJ + "b>` \\<x y> \n")
+    ran = []
+    monkeypatch.setattr(plainmd, "_once", lambda text, once=plainmd._once: ran.append(1) or once(text))
+    assert plainmd.reduce(long) == out and plainmd.reduce("a " + long) != out and ran
+    del ran[:]
+    assert plainmd.reduce(long) == out and plainmd.reduce("a " + long) and not ran

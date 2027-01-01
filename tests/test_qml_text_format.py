@@ -34,7 +34,8 @@ STYLED = {
     ("ReviewDialog.qml", "<b>Include my sandbox</b>"): ("the window's own words, two weights", {"Theme.faint"}),
 }
 # Markdown is drawn by MarkdownText alone, and what it is given is reduced first by the backend (no image, no
-# HTML: backend._plain_readme, backend.plain_review): tests/test_backend.py holds that for each.
+# HTML: appkata.plainmd, through backend._plain_readme and backend.plain_review): tests/test_plainmd.py holds its
+# rules over generated text, and tests/test_backend.py that a window drawing it asks no host for anything.
 MARKDOWN = {
     ("MarkdownText.qml", ""): "the component itself: its users give it the text",
     ("AppDetail.qml", "modelData.section"): "a review's text, reduced by backend.detail",

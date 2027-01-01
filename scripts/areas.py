@@ -37,7 +37,7 @@ CODE = {
     # ...and the messages made from a code: agents' formatter (messages) and AppKata's one table of codes (wording)
     "store": _core("catalog", "db", "audit", "applog", "platform", "messages", "wording", "settings", "__init__") + _gui("prefs", "single"),
     # the GUI package's __init__ and __main__ too: how the app starts
-    "ui-backend": _gui("backend", "app", "tour", "layout", "__init__", "__main__"),
+    "ui-backend": _gui("backend", "app", "tour", "layout", "plainmd", "__init__", "__main__"),
     # QML, which coverage.py doesn't measure: the area holds its files, without a figure
     "qml": ["src/appkata/qml/*"],
     # the sandbox tiers' own scripts too (scripts/sandbox/), which run mostly inside the VMs and
@@ -58,7 +58,7 @@ TESTS = {
     # the Audit and the App log, with Explore beside them
     "store": ["tests/test_audit_log_explore.py", "tests/test_messages.py", "tests/test_app_log_level.py",
               "tests/test_settings.py"],
-    "ui-backend": ["tests/test_backend.py", "tests/test_tour_rules.py", "tests/test_demo_promises.py"],
+    "ui-backend": ["tests/test_backend.py", "tests/test_tour_rules.py", "tests/test_demo_promises.py", "tests/test_plainmd.py"],
     "qml": ["tests/test_qml_slots.py", "tests/test_dialog_contract.py", "tests/test_layout.py",
             "tests/test_theme_shown.py", "tests/test_time_shown.py", "tests/test_qml_text_format.py"],
     "scripts": ["tests/test_appimage_host_libs.py", "tests/test_appimage_trim.py", "tests/test_demo_remake.py",
