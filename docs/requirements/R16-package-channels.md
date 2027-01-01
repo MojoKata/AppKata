@@ -32,8 +32,10 @@ R16.1.3. **Linking a channel to an app.** The first that applies:
 
 1. The user's own link, set in Source settings (R2.6.7: **Flatpak** and **Package** fields) or
    when adding a Source from Explore (R16.2.4).
-2. A Trust's `Flatpak`, `Debian package` or `Fedora package` line (R10.3.1), with your own
-   `AppKata.md` first, then the highest Score, then name. `Debian package` is used on Debian,
+2. A Trust's `Flatpak`, `Debian package` or `Fedora package` line (R10.3.1): that of the one Trust whose
+   recommendations apply to the app, as every recommended value is (R4.3.1.6: the Trust picked in the install
+   dialog, else your own `AppKata.md`, else the highest Score, then name), as its review has the line for the
+   version being installed. What another Trust says of a line this one leaves out is not added. `Debian package` is used on Debian,
    Ubuntu and Mint; `Fedora package` on Fedora, RHEL, AlmaLinux and Rocky Linux.
 3. **AppStream** (R16.2.2): a component whose `vcs-browser`, `homepage` or `bugtracker` URL is a
    forge project URL that normalizes (R2.3) to the app's, or whose ID equals the `<id>` in the
@@ -209,7 +211,8 @@ the release files (R4.2.1), then each linked channel. A channel card shows:
 - For either: who will update it (R16.5): "Ubuntu updates it automatically" or "Not updated
   automatically", and the result of the link check (R16.1.4).
 
-R16.3.2. **Which card is Recommended.** A Trust's `Channel` line (R10.3.1; your own first, then
+R16.3.2. **Which card is Recommended.** The `Channel` line (R10.3.1) of the Trust whose
+recommendations apply to the app (R16.1.3: the Trust picked, else your own, else the highest
 Score, then name), "Recommended by <Trust>". Otherwise, in this order: a verified Flatpak, the
 release files in the order of R4.2, a community Flatpak or one on a remote other than Flathub, the
 distribution's package. A channel that failed its link check (R16.1.4) comes last and is never

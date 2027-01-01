@@ -478,8 +478,8 @@ R4.10.3. **Whether an app updates itself** is a statement about the app, not a s
 can't turn an app's own updater on or off, it only steps back. Unticking it means "this app
 doesn't update itself", and AppKata then updates it. It comes from, in order: the app's own setting (the **This
 app updates itself** checkbox in the install dialog and Install options…, R4.9), then the
-`Auto update` option of the highest-Score Trust that sets one for this platform, as its review for the installed or latest version has it (R10.3.3; its
-`(<platform>)` line, else its line without one; R10.3.1, R7.6.8).
+`Auto update` option of the Trust whose recommendations apply to the app (R4.3.1.6: the Trust picked in the install dialog, else your own review, else the Trust with the highest Score), as every recommended value is that one Trust's: for this platform, as its review has it for the version being installed, else the installed version, else its newest (R10.3.3; its
+`(<platform>)` line, else its line without one; R10.3.1, R7.6.8). In the install dialog the checkbox follows the Trust picked there (R4.9.2).
 The App Detail panel says where it came from ("Kenji's app reviews says it updates itself; change
 this in Install options.", or "You marked it as updating itself in Install options.").
 

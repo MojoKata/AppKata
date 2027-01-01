@@ -8970,11 +8970,67 @@ def test_the_install_dialogs_values_are_one_trusts_recommendations_the_picked_on
         reviews_over_versions(be, "Zed", "## Demo::Settings\n\n- Sandbox (linux): standard\n- Flatpak: org.example.Zed\n", score=5)
         reviews_over_versions(be, "Bob", "## Demo::Settings\n\n- Sandbox (linux): strict\n- Flatpak: org.example.Bob\n", score=4)
         assert [name for name, _ in be._review_sandbox_named(URL)] == ["Zed", "Bob"]
-        assert [t["flatpak"] for t in channels._trusts_for(be.db, URL)] == ["", "org.example.Zed", "org.example.Bob"]
+        # the channel lines are one Trust's, as every recommended value: with no pick the default Trust's, which is
+        # the user's own review here and has none; what Zed and Bob say is not added (Q2-5: the dialog said "Settings
+        # recommended by" one Trust over another's Flatpak)
+        assert [(t["name"], t["flatpak"]) for t in channels._trusts_for(be.db, URL)] == [("Mine", "")]
+        assert "flatpak" not in channels.links(be.db, URL, None, "apt")
         with catalog.picking(URL, bob):
             assert [name for name, _ in be._review_sandbox_named(URL)] == ["Zed", "Bob"]
             assert [t["flatpak"] for t in channels._trusts_for(be.db, URL)] == ["org.example.Bob"]
+            assert channels.links(be.db, URL, None, "apt")["flatpak"].via == "Bob"
         assert catalog.live_pick(URL) is None
+        # ...and each Trust's lines are read from its review for the version being installed, the sandbox's and the
+        # channel's too (P2-9: the sandbox read each Trust's newest review, the channels the installed version's)
+        reviews_over_versions(be, "Bob", "## Demo::Settings\n\n- Sandbox (linux): strict\n- Flatpak: org.example.Old\n\n"
+                                         "## Demo[3.0]\n\n### Demo[3.0]::Settings\n\n- Sandbox (linux): developer\n- Flatpak: org.example.New\n", score=4)
+        with catalog.picking(URL, bob):
+            for version, template, flatpak in (("1.0", "strict", "org.example.Old"), ("3.0", "developer", "org.example.New"), ("", "developer", "org.example.New")):
+                with catalog.at_version(URL, version):
+                    assert dict(be._review_sandbox_named(URL))["Bob"]["template"] == template, version
+                    assert channels._trusts_for(be.db, URL)[0]["flatpak"] == flatpak, version
+                    assert catalog.recommended_for(be.db, URL, "linux")[0]["flatpak"] == flatpak, version
+            assert catalog.live_version(URL) == ""
+            be.db.x("INSERT INTO installs(url, name, version, kind, record, installed_at) VALUES(?,?,?,?,?,?)", (URL, "Demo", "1.0", "zip", "{}", now()))
+            assert dict(be._review_sandbox_named(URL))["Bob"]["template"] == "strict"          # (with none being installed: the installed version's)
+            with catalog.at_version(URL, "3.0"):
+                assert dict(be._review_sandbox_named(URL))["Bob"]["template"] == "developer" and channels._trusts_for(be.db, URL)[0]["flatpak"] == "org.example.New"
+            be.db.x("DELETE FROM installs WHERE url=?", (URL,))
+    # "This app updates itself" is the picked Trust's too (Q2-2): the highest Score's line was read whatever was
+    # picked, so a Trust kept as the pick that says "no", or nothing, left another's "yes" stopping the updates
+    be.db.x("DELETE FROM reviews")
+    be.db.x("DELETE FROM trusts")
+    be.db.x("DELETE FROM app_settings")
+    zed = reviews_over_versions(be, "Zed", "## Demo::Settings\n\n- Auto update: yes\n", score=5)
+    amy = reviews_over_versions(be, "Amy", "## Demo::Settings\n\n- Auto update: no\n", score=3)
+    bob = reviews_over_versions(be, "Bob", "## Demo::Settings\n\n- App menu: no\n", score=1)
+
+    def updates_itself(plan=None):
+        at = plan or be._app(URL)
+        return at["autoUpdate"], at["autoUpdateBy"]
+    assert updates_itself() == (True, "Zed") == updates_itself(be._plan(URL, "1.0"))
+    assert updates_itself(be.planPicked(URL, "1.0", str(amy))) == (False, "Amy") and updates_itself(be.planPicked(URL, "1.0", str(bob))) == (False, "")
+    for kept, said in ((amy, (False, "Amy")), (bob, (False, "")), (zed, (True, "Zed"))):
+        be._set_install_settings(URL, {catalog.OPTIONS_FROM: kept})
+        be.reload()
+        assert updates_itself() == said == updates_itself(be._plan(URL, "1.0")), kept
+    # the app's own answer stands before any Trust's, and a pick in the dialog shows the picked Trust's again
+    be._set_install_settings(URL, {catalog.OPTIONS_FROM: zed, "autoUpdate": False})
+    be.reload()
+    assert updates_itself() == (False, "you") == updates_itself(be._plan(URL, "1.0")) and updates_itself(be.planPicked(URL, "1.0", str(zed))) == (True, "Zed")
+    # as the Trust's review has it for the version being installed
+    be._set_install_settings(URL, {})
+    reviews_over_versions(be, "Zed", "## Demo::Settings\n\n- Auto update: no\n\n## Demo[3.0]\n\n### Demo[3.0]::Settings\n\n- Auto update: yes\n", score=5)
+    assert updates_itself(be._plan(URL, "1.0")) == (False, "Zed")
+    rule = " ".join(reqdocs.item("R4.10.3").split())
+    assert ("`Auto update` option of the Trust whose recommendations apply to the app (R4.3.1.6: the Trust picked in the install dialog, "
+            "else your own review, else the Trust with the highest Score), as every recommended value is that one Trust's") in rule
+    assert "In the install dialog the checkbox follows the Trust picked there (R4.9.2)." in rule
+    rule = " ".join(reqdocs.item("R16.1.3").split())
+    assert ("that of the one Trust whose recommendations apply to the app, as every recommended value is (R4.3.1.6: the Trust picked in "
+            "the install dialog, else your own `AppKata.md`, else the highest Score, then name), as its review has the line for the version "
+            "being installed. What another Trust says of a line this one leaves out is not added.") in rule
+    assert "The `Channel` line (R10.3.1) of the Trust whose recommendations apply to the app (R16.1.3: the Trust picked," in " ".join(reqdocs.item("R16.3.2").split())
     # the dialog itself: the line and its picker, and with no review the dim line
     with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "src", "appkata", "qml", "InstallDialog.qml"), encoding="utf-8") as f:
         qml = f.read()

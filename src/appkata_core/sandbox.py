@@ -356,7 +356,7 @@ def stricter_lines(wide: dict, strict: dict) -> list[str]:
     """What is stricter about `strict` than `wide`, each a line, for the install dialog's question about a Trust
     whose sandbox isn't the strictest (R4.9.2, R17.3.2): the level, what it leaves out, and a folder it gives with
     another mode ("Strict instead of Standard", "Without the network and notifications", "With ~/Notes
-    (read-only)"). None where :func:`differs` says the two run alike."""
+    (read-only)"). An empty list for two that :func:`differs` says run alike."""
     a, b = normalize(wide), normalize(strict)
     added, removed = ([], []) if b["level"] == "off" or a["level"] == "off" else changes(a, b)
     lines = [f"{LEVEL_LABELS[b['level']]} instead of {LEVEL_LABELS[a['level']]}"] if a["level"] != b["level"] else []

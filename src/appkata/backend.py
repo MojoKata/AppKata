@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import dataclasses
 import hashlib
 import json
@@ -1971,7 +1972,7 @@ class Backend(QObject):
     def _plan(self, url: str, version: str, pick=None) -> dict:
         """What the install dialog shows for `version`. pick: the Trust picked in the dialog just now (its id),
         whose recommendations then stand over the app's saved options; with no pick, the app's own apply."""
-        with catalog.picking(url, pick):
+        with catalog.picking(url, pick), catalog.at_version(url, version):
             return self._plan_of(url, version)
 
     def _plan_of(self, url: str, version: str) -> dict:
@@ -2080,7 +2081,15 @@ class Backend(QObject):
         out["portable"] = {"folder": eff.root, "appMenu": eff.app_menu, "commandLink": bool(eff.command_dir),
                            "stableName": eff.stable_name, "commandDir": self._prefs.get("commandDir") or "~/bin",
                            "command": self._app_id(url), "commandRefusal": self._command_link_refusal(url), "keep": p.keep}
-        out["autoUpdate"], out["autoUpdateBy"] = bool(a.get("autoUpdate")), a.get("autoUpdateBy", "")
+        # "This app updates itself" (R4.10.3): the app's own saved answer, else what the Trust whose recommendations
+        # these are says for this version, which a pick in the dialog changes with every other value (Q2-2)
+        says = catalog.recommender(self.db, url, OS, version)
+        if "autoUpdate" in saved and catalog.live_pick(url) is None:
+            out["autoUpdate"], out["autoUpdateBy"] = bool(saved["autoUpdate"]), "you"
+        elif says and "autoUpdate" in says["options"]:
+            out["autoUpdate"], out["autoUpdateBy"] = bool(says["options"]["autoUpdate"]), says["trust"]
+        else:
+            out["autoUpdate"], out["autoUpdateBy"] = False, ""
         # the Sandbox card (R17.3, C11): the chosen template, its live summary, and the disk cost of
         # unpacking an AppImage when it's sandboxed (R17.7).
         chosen_card = out["cards"][out["chosen"]] if out["cards"] else {}
@@ -2415,6 +2424,10 @@ class Backend(QObject):
             return url in self._cancel
 
         def work():
+            # the version being installed, for every reader of a Trust's options on this thread that is given none:
+            # the reviews' sandbox lines are this version's (catalog.at_version; #1107's review, P2-9)
+            reading = contextlib.ExitStack()
+            reading.enter_context(catalog.at_version(url, target))
             self._install_lock.acquire()
             try:
                 if url in self._cancel or self._closing:
@@ -2557,6 +2570,7 @@ class Backend(QObject):
                 log.exception("install %s %s crashed", a["name"], target)
                 self._toast.emit("error", f"{a['name']}: {e}")
             finally:
+                reading.close()
                 self._install_lock.release()
                 self._cancel.discard(url)
                 self._stopped.discard(url)
@@ -3531,20 +3545,15 @@ class Backend(QObject):
         is made for the file and the options. Round 1 read the picked Trust alone here, so a pick of a careless
         Trust, or of one with no Sandbox line, dropped a careful Trust's strict line (#1107's review, question
         Q2-1). What a picked Trust suggests is asked instead (_sandbox_questions)."""
-        rows = self.db.all("""SELECT r.settings, t.id, t.name, t.own, t.score FROM reviews r JOIN trusts t ON t.id=r.trust_id
-                              WHERE r.url=? AND t.enabled=1""", (url,))
         from appkata_core.platform import OS
-        out = []
-        for r in sorted(rows, key=lambda r: catalog.trust_order(dict(r))):
-            opts = trustfile.resolve_settings(json.loads(r["settings"] or "{}"), OS)
-            cfg = sandbox.config_from_review(opts)
-            if cfg:
-                out.append({"id": r["id"], "name": "you" if r["own"] else r["name"], "own": bool(r["own"]), "config": cfg})
-        return out
+        # each Trust's lines from its review for the version being installed (catalog.at_version), else the installed
+        # version, else its newest: the one rule of every reader of a Trust's options (R10.3.1; #1107's review, P2-9)
+        return [{"id": r["id"], "name": r["name"], "own": r["own"], "config": cfg}
+                for r in catalog.reviewers_of(self.db, url, OS) if (cfg := sandbox.config_from_review(r["options"]))]
 
     def _sandbox_questions(self, url: str, trust, resolved: dict, picked_now: bool) -> dict:
         """The install dialog's two questions about the sandbox of the Trust whose recommendations its values are
-        (R4.9.2), each None where it isn't asked: {"replace", "stricter"}. trust: that Trust's id; resolved: the
+        (R4.9.2), as {"replace", "stricter"}, each with no question (its value None) while it isn't asked. trust: that Trust's id; resolved: the
         sandbox the plan's card shows (_resolved_sandbox); picked_now: the plan is made for a Trust picked in the
         dialog just now.
 
@@ -3564,7 +3573,7 @@ class Backend(QObject):
 
         Each has "code", "text", "answers" [{"code", "text", "primary"}], and what its answer puts on the card:
         "config" (a sandbox choice as installWith takes it), "template" (the card's select) and "chips". A
-        review grants no secret folder (R17.3.1): the Trust's suggestion is given without them. None of it where
+        review grants no secret folder (R17.3.1): the Trust's suggestion is given without them. Nothing is asked while
         "Follow reviewers' suggestions" is off (R17.15)."""
         from appkata_core import wording
         none = {"replace": None, "stricter": None}

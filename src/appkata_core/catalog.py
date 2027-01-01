@@ -235,7 +235,8 @@ def _build(db: DB, os_name: str, cpu: str | None, runs_sandboxed: Callable[[str,
         # is being installed here, so by the one rule as its review has them for the installed version, else its
         # newest review (options_version)
         rows, picked = [(r["settings"], trusts[r["trust_id"]]) for r in revs], saved.get(OPTIONS_FROM)
-        rec, rec_by = pick_recommended(rows, os_name, options_version("", inst["version"] if inst else ""), dates, picked)
+        one = reviewer(reviewers(rows, os_name, options_version("", inst["version"] if inst else ""), dates), picked)
+        rec, rec_by = (dict(one["options"]), {k: one["name"] for k in one["options"]}) if one else ({}, {})
         eff = effective_source(ssettings, rec, rec_by, os_name, cpu, include_pre_default)
         include_pre, track_only = eff["prereleases"], eff["trackOnly"]
         offered = releases if track_only else [r for r in releases if r.get("assets")]   # a bare tag isn't installable
@@ -247,18 +248,15 @@ def _build(db: DB, os_name: str, cpu: str | None, runs_sandboxed: Callable[[str,
         if is_self and not inst:        # AppKata itself, run from source or a package: it's installed, but not by AppKata
             inst = {"version": __version__, "date": "", "kind": "", "self_unmanaged": True}
         pinned = aset.get("pinned") or ""
-        # updates itself (R4.10): your choice for this app, else the highest-Score Trust that says
-        auto_by = ""
+        # updates itself (R4.10.3): your choice for this app, else what the Trust whose recommendations apply says,
+        # as every recommended value is that one Trust's (`one`). It was the highest-Score Trust that had the line,
+        # whatever Trust was picked: the row said "Updates itself" by one Trust under another's settings, and a
+        # Trust picked that is silent on it let another's line stop the updates (#1107's review, question Q2-2)
+        auto, auto_by = False, ""
         if "autoUpdate" in saved:
             auto = bool(saved["autoUpdate"])
-        else:
-            auto = False
-            for r in revs:
-                rs = trustfile.resolve_settings(json.loads(r["settings"] or "{}") if r["settings"] else {}, os_name,
-                                                inst["version"] if inst else (latest or {}).get("version"), dates)
-                if "autoUpdate" in rs:
-                    auto, auto_by = bool(rs["autoUpdate"]), trusts[r["trust_id"]]["name"]
-                    break
+        elif "autoUpdate" in rec:
+            auto, auto_by = bool(rec["autoUpdate"]), one["trust"]
         state, update_to = "", None
         irec = json.loads(inst.get("record") or "{}") if inst and inst.get("record") else {}
         sandboxed = bool(inst) and not is_self and runs_sandboxed(url, irec)       # R17.12
@@ -438,9 +436,10 @@ def forget_picks(cursor, trust: int) -> list[str]:
 def reviewers(rows: list[tuple[str, dict]], os_name: str, version: str | None = None, dates: dict | None = None) -> list[dict]:
     """The Trusts with a review of an app, in the order the install dialog lists them (R4.9.2): yours, then by
     Score, then name (trust_order). Each with the options its review for `version` recommends on this platform
-    (R10.3.3; the newest review when None): {"id", "name" ("you" for yours), "own", "options"}.
+    (R10.3.3; the newest review when None): {"id", "name" ("you" for yours), "trust", "own", "options"}.
     rows: (settings JSON, trust row); a Trust that is off is none of them."""
     return [{"id": t.get("id"), "name": "you" if t.get("own") else t.get("name", ""), "own": bool(t.get("own")),
+             "trust": t.get("name", ""),            # (the Trust's own name, yours too: what "says it updates itself" names)
              "options": trustfile.resolve_settings(json.loads(js or "{}"), os_name, version, dates)}
             for js, t in sorted(rows, key=lambda r: trust_order(r[1])) if t.get("enabled", 1)]
 
@@ -479,6 +478,7 @@ _SAVED = object()
 def reviewers_of(db: DB, url: str, os_name: str = OS, version: str = "") -> list[dict]:
     """`reviewers` for an app from the database, at the version being installed (options_version)."""
     rows = db.all("SELECT r.settings, t.* FROM reviews r JOIN trusts t ON t.id=r.trust_id WHERE r.url=?", (url,))
+    version = version or live_version(url)
     inst = db.one("SELECT version FROM installs WHERE url=?", (url,))
     meta = db.one("SELECT releases FROM apps WHERE url=?", (url,))
     try:
@@ -507,6 +507,30 @@ def picking(url: str, trust):
             picks.pop(url, None)
         else:
             picks[url] = before
+
+
+@contextlib.contextmanager
+def at_version(url: str, version: str):
+    """While a plan or an install of `version` is made on this thread, it is the version being installed for
+    every reader of a Trust's options that is given none (`reviewers_of`, and through it the sandbox's lines and
+    the channels'): R10.3.1 says every reader takes them from the review for that version, and the sandbox's
+    suggestion read each Trust's newest review, the channel lines the installed version's (#1107's review, P2-9)."""
+    versions = _live.__dict__.setdefault("versions", {})
+    before = versions.get(url, _SAVED)
+    if version:
+        versions[url] = version
+    try:
+        yield
+    finally:
+        if before is _SAVED:
+            versions.pop(url, None)
+        else:
+            versions[url] = before
+
+
+def live_version(url: str) -> str:
+    """The version whose plan or install is being made on this thread (`at_version`), or ""."""
+    return getattr(_live, "versions", {}).get(url, "")
 
 
 def live_pick(url: str):
