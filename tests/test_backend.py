@@ -6872,8 +6872,8 @@ def test_r5_5_2_cites_the_shared_rules_for_a_message_and_keeps_only_what_is_appk
     # owner's decision of Dec 30). When the gap closes, the sentence goes, and this line with it.
     assert ("Only the faults of a Trust's address (R7.6.1) and of a link (R1.3), the warnings of the install dialog's Install for row "
             "(R15.7.2), what is said of a run-time still older after its install (R15.18.3), the install dialog's questions about the "
-            "sandbox with their answers and its line of a pick whose values couldn't be shown (R4.9.2), and the App log's line for its "
-            "level (R14.6.3), "
+            "sandbox with their answers, the lines of what differs and the settings they name among them, and its line of a pick whose "
+            "values couldn't be shown (R4.9.2), and the App log's line for its level (R14.6.3), "
             "are made from codes; every other message is a gap, "
             "[G#1071](https://github.com/MojoKata/AppKata/issues/1071).") in r
     from appkata_core import wording

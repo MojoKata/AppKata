@@ -116,7 +116,31 @@ def test_every_code_has_its_words_in_the_one_table_and_the_table_holds_nothing_n
     asked, answers = _constants(sandbox, "question."), _constants(sandbox, "answer.")
     assert {code: wording.MESSAGES.names(code) for code in asked.values()} == {
         "question.sandbox-replace": {"trust", "settings"}, "question.sandbox-less-strict-than-one": {"trust", "other"},
-        "question.sandbox-less-strict-than-several": {"trust", "others"}}
+        "question.sandbox-less-strict-than-several": {"trust", "others"},
+        # (Q3-8, B: the lines of a question's difference and the settings it names are from codes too)
+        "question.sandbox-line-level": {"level", "before"}, "question.sandbox-line-without": {"things"}, "question.sandbox-line-with": {"things"},
+        "question.sandbox-settings": {"template"}, "question.sandbox-settings-without": {"template", "removed"},
+        "question.sandbox-settings-with": {"template", "added"}, "question.sandbox-settings-without-with": {"template", "removed", "added"}}
+    wide = sandbox.apply_overrides(sandbox.resolve_template("standard"), {"folders": sandbox.parse_folders("+~/Notes")})
+    tight = sandbox.apply_overrides(sandbox.resolve_template("standard"), {"folders": sandbox.parse_folders("+~/Notes:ro"), "network": False})
+    assert sandbox.stricter_lines(sandbox.resolve_template("standard"), sandbox.resolve_template("strict"))[0] \
+        == wording.say(sandbox.LINE_LEVEL, level="Strict", before="Standard") == "Strict instead of Standard"
+    assert sandbox.stricter_lines(wide, tight) == [wording.say(sandbox.LINE_WITHOUT, things="the network"),
+                                                   wording.say(sandbox.LINE_WITH, things="~/Notes (read-only)")] == ["Without the network", "With ~/Notes (read-only)"]
+    assert wording.say(sandbox.LINE_WITH, things="~/{Notes} <b> (read-only)") == "With ~/{Notes} <b> (read-only)"
+    assert sandbox.describe("standard", sandbox.resolve_template("standard")) == wording.say(sandbox.SETTINGS, template="Standard") == "Standard"
+    assert sandbox.describe("standard", wide) == wording.say(sandbox.SETTINGS_WITH, template="Standard", added="~/Notes (read-write)")
+    gone = sandbox.apply_overrides(sandbox.resolve_template("standard"), {"network": False})
+    assert sandbox.describe("standard", gone) == wording.say(sandbox.SETTINGS_WITHOUT, template="Standard", removed="the network") == "Standard, without the network"
+    both = sandbox.apply_overrides(gone, {"folders": sandbox.parse_folders("+~/Notes")})
+    assert sandbox.describe("standard", both) == "Standard, without the network, with ~/Notes (read-write)" \
+        == wording.say(sandbox.SETTINGS_WITHOUT_WITH, template="Standard", removed="the network", added="~/Notes (read-write)")
+    assert sandbox.describe("off", sandbox.grants_from_config({"template": "off"})) == sandbox.TEMPLATE_LABELS["off"]
+    # (no word of a line or of the settings is written where they are made: the two functions name codes alone)
+    import inspect
+    for made in (sandbox.stricter_lines, sandbox.describe):
+        code = inspect.getsource(made).split('"""')[2]
+        assert not re.findall(r"""f?["'][^"']*[A-Za-z]{3,}[^"']*["']""", code.replace('"level"', "").replace('"off"', "")), made.__name__
     assert {code: wording.MESSAGES.names(code) for code in answers.values()} == {
         "answer.yes": set(), "answer.no": set(), "answer.use-trust": {"trust"}, "answer.use-stricter": set()}
     assert wording.say(sandbox.ASK_REPLACE, trust="<b>Desk</b>", settings="Standard, without the network") == (

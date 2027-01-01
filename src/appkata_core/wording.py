@@ -100,6 +100,16 @@ TABLE = {
     "question.sandbox-replace": "Replace the sandbox settings? {trust} suggests {settings}",
     "question.sandbox-less-strict-than-one": "{trust}'s sandbox settings are not as strict as {other}'s. The difference:",
     "question.sandbox-less-strict-than-several": "{trust}'s sandbox settings are not as strict as those of {others} together. The difference:",
+    # ...the lines of a question's difference (sandbox.stricter_lines), and the settings a question names, a template
+    # with what is taken from it and added to it (sandbox.describe): {level}, {before}, {template} are the window's own
+    # names for a level and a template; {things}, {removed}, {added} lists of what a set gives, a folder among them.
+    "question.sandbox-line-level": "{level} instead of {before}",
+    "question.sandbox-line-without": "Without {things}",
+    "question.sandbox-line-with": "With {things}",
+    "question.sandbox-settings": "{template}",
+    "question.sandbox-settings-without": "{template}, without {removed}",
+    "question.sandbox-settings-with": "{template}, with {added}",
+    "question.sandbox-settings-without-with": "{template}, without {removed}, with {added}",
     "answer.yes": "Yes",
     "answer.no": "No",
     "answer.use-trust": "Use {trust}",
