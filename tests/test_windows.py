@@ -1697,7 +1697,7 @@ def test_a_run_time_older_than_the_app_needs_counts_as_missing_and_what_it_needs
     rule = " ".join(reqdocs.item("R15.18.2").split())
     assert ('A run-time older than the app needs counts as missing: the chip warns, its tooltip says "Microsoft Visual C++ Run-time: '
             'older than this app needs", and the install is offered.') in rule
-    assert "A DLL with no version resource has no version AppKata reads, and serves any app." in rule
+    assert "A DLL with no version resource, or one whose version is all zeros, has no version AppKata reads, and serves any app." in rule
     assert "missing, or older than the app needs (R15.18.2), AppKata offers **Install the Visual C++ run-time**" in " ".join(reqdocs.item("R15.18.3").split())
     # the chip, on the row and in the panel, and the dialog's reason
     here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
