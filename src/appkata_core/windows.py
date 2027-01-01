@@ -2490,6 +2490,16 @@ def msix_install(file: str) -> str:
     return out
 
 
+def msix_installed(full_name: str) -> str:
+    """The full name of the package that is installed now for this user under the name and the publisher of
+    `full_name` (`<Name>_<Version>_<Architecture>_<ResourceId>_<PublisherId>`): that very one, or another version
+    of it, updated outside AppKata; "" when none is. A record keeps the full name, which holds the version."""
+    parts = full_name.split("_")
+    by = {"AK_N": parts[0], "AK_P": parts[-1] if len(parts) >= 5 else ""}
+    return powershell("(Get-AppxPackage -Name $env:AK_N | Where-Object { -not $env:AK_P -or $_.PublisherId -eq $env:AK_P } | "
+                      "Select -First 1).PackageFullName", by).strip()
+
+
 def msix_remove(full_name: str) -> None:
     powershell("Remove-AppxPackage -Package $env:AK_N", {"AK_N": full_name}, timeout=600)
 

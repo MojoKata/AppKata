@@ -8840,6 +8840,52 @@ def test_a_refusal_of_the_new_portable_copy_known_beforehand_stops_the_move_befo
     assert env.one("SELECT record FROM installs")["record"] == record and json.loads(record)["installer"] == "inno"
 
 
+@pytest.mark.parametrize("now_installed", ["", "Demo.Tool_1.1.0.0_x64__abc123", "Demo.Tool_1.0.0.0_x64__abc123"],
+                         ids=["removed-from-Settings", "updated-outside", "as-recorded"])
+def test_a_package_that_was_removed_or_updated_outside_is_no_bar_to_a_move_or_an_uninstall(registry_road, env, server, tmp_path, monkeypatch,
+                                                                                            now_installed):
+    """R15.4.1, R15.7.4 (pass 3 of #1096's review, P3-25): the recorded full name, which holds the version, was
+    removed, and Remove-AppxPackage fails for a package that isn't installed."""
+    import json
+    from appkata_core import install
+    recorded, removed = "Demo.Tool_1.0.0.0_x64__abc123", []
+
+    def remove(name):               # as PowerShell answers for a package that isn't installed
+        if name != now_installed:
+            raise OSError(1, "Remove-AppxPackage : Deployment failed with HRESULT: 0x80073CF1, Package was not found.")
+        removed.append(name)
+    monkeypatch.setattr(w, "msix_install", lambda file: recorded, raising=False)
+    monkeypatch.setattr(w, "msix_remove", remove, raising=False)
+    monkeypatch.setattr(w, "msix_installed", lambda full: now_installed, raising=False)
+    root, base = server
+    (root / "tool-1.0.msix").write_bytes(b"PK, a package")
+    package, setup = Asset("tool-1.0.msix", f"{base}/tool-1.0.msix"), _installer_of(server, "exe")
+    p = install.Portable(scope="me")
+    install.install(env, {**APP, "installVersion": "1.0"}, package, "msix", [package], portable=p)
+    assert json.loads(env.one("SELECT record FROM installs")["record"])["msix"] == recorded
+    # its next release is an installer: the package that is there goes, whatever its version, and one that isn't is passed over
+    rec = install.install(env, {**APP, "installVersion": "2.0", "exeKind": "inno"}, setup, "exe", [setup], portable=p)
+    assert removed == ([now_installed] if now_installed else []) and "note" not in rec
+    assert _installed_by(env) == {"scope": "me", "entry": "HKCU\\DemoTool_is1"} and _what_ran(registry_road) == ["install"]
+    # ...and Uninstall of such a record goes through the same way
+    env.x("UPDATE installs SET record=?", (json.dumps({"id": "demo-tool", "msix": recorded, "scope": "me"}),))
+    del removed[:]
+    install.uninstall(env, APP["url"])
+    assert removed == ([now_installed] if now_installed else []) and env.one("SELECT 1 FROM installs") is None
+
+
+def test_the_package_installed_now_is_asked_for_by_its_name_and_publisher(monkeypatch):
+    asked = []
+    monkeypatch.setattr(w, "powershell", lambda script, env=None, **k: asked.append((script, env)) or "Demo.Tool_1.1.0.0_x64__abc123\r\n")
+    assert w.msix_installed("Demo.Tool_1.0.0.0_x64__abc123") == "Demo.Tool_1.1.0.0_x64__abc123"
+    (script, by), = asked
+    assert by == {"AK_N": "Demo.Tool", "AK_P": "abc123"} and "Get-AppxPackage -Name $env:AK_N" in script and "$_.PublisherId -eq $env:AK_P" in script
+    assert "Remove" not in script
+    del asked[:]
+    w.msix_installed("Demo.Tool_1")             # a name that isn't a full one: by its name alone
+    assert asked[0][1] == {"AK_N": "Demo.Tool", "AK_P": ""}
+
+
 # ---------------------------------------------------------------- an app whose .exe became the other type (R4.9.3; the walk thru of Dec 31, item 57)
 # How it slipped past: an update was only ever tested with the type its app was installed as (the saved kind made
 # sure of it), so no test installed over a record of the other type, and nothing asked what became of the old
@@ -8932,6 +8978,7 @@ def test_an_update_to_a_file_of_another_type_leaves_one_copy_the_new_one(registr
     packages = []
     monkeypatch.setattr(w, "msix_install", lambda file: packages.append("Demo.Tool_1") or "Demo.Tool_1", raising=False)
     monkeypatch.setattr(w, "msix_remove", lambda name: packages.remove(name), raising=False)
+    monkeypatch.setattr(w, "msix_installed", lambda name: name if name in packages else "", raising=False)
 
     def file_of(kind, version):
         if kind == "zip":

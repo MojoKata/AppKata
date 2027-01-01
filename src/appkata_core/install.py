@@ -3271,11 +3271,7 @@ def uninstall(db: DB, url: str, confirmed: bool = False, progress=None, cancel=N
         if pkgbackend.installed_version(rec["package"], rec.get("manager")):
             _apply(pkgbackend.backend(), "remove", [rec["package"]], confirmed, progress, cancel, on_wait)
     if rec.get("msix"):
-        from . import windows
-        try:
-            windows.msix_remove(rec["msix"])
-        except OSError as e:
-            raise InstallError(f"Windows couldn't remove the package: {e}") from None
+        _remove_package(rec["msix"])
     elif rec.get("installer"):
         _uninstall_windows(row["name"], rec)
     if OS == "windows" and rec.get("target"):
@@ -3370,16 +3366,29 @@ def _remove_portable_windows(rec: dict, name: str) -> None:
         _remove_tree(t)                         # with what the app left read-only in it (CR1.4-74)
 
 
+def _remove_package(full_name: str) -> None:
+    """Remove the `.msix` package a record names (R15.7.4), as it is installed now: the version that is there,
+    which is another than the recorded one where the package was updated outside AppKata, and nothing where it
+    was removed from Windows' Settings since, which is no failure, as an installer's entry that is gone is none
+    (R15.4.1). The recorded full name, which holds the version, was handed to `Remove-AppxPackage`, which fails
+    for a package that isn't installed: every move of such an app failed, "with the app as it was", and so did
+    its Uninstall, under a record of a package that wasn't there (pass 3 of #1096's review, P3-25)."""
+    from . import windows
+    try:
+        there = windows.msix_installed(full_name)
+        if there:
+            windows.msix_remove(there)
+    except OSError as e:
+        raise InstallError(f"Windows couldn't remove the package: {e}") from None
+
+
 def _uninstall_for_a_move(name: str, old: dict) -> None:
     """Uninstall an installer's copy or an `.msix` package (`old`, its record) ahead of the move's new install
     (R15.4.1), an installer's by its own uninstaller. None is run where the copy's Uninstall entry is gone already (uninstalled from Windows'
     Settings since): there is no copy to remove, and the move goes on."""
     from . import windows
     if old.get("msix"):             # a package, which Windows removes (R15.7.4)
-        try:
-            windows.msix_remove(old["msix"])
-        except OSError as e:
-            raise InstallError(f"Windows couldn't remove the package: {e}") from None
+        _remove_package(old["msix"])
         return
     entry = old.get("entry")
     if entry and windows.entry_id(entry) not in windows.uninstall_entries():
