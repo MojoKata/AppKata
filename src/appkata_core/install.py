@@ -56,7 +56,7 @@ class Cancelled(InstallError):
         super().__init__("cancelled")
 
 
-# What a move to the other of Just me and Everyone says where it didn't end as a plain install (R15.4.1), each
+# What a move (to the other of Just me and Everyone, or to the other type) says where it didn't end as a plain install (R15.4.1), each
 # by its code (wording.TABLE has the words)
 MOVED_OUT = "install-moved-out"
 EARLIER_NOT_UNINSTALLED = "install-earlier-copy-not-uninstalled"
@@ -64,9 +64,9 @@ EARLIER_NOT_DELETED = "install-earlier-copy-not-deleted"
 
 
 class MovedOut(InstallError):
-    """A move to the other of Just me and Everyone that ended with the app installed for neither (R15.4.1): its
-    old copy had to go first, and the new install then didn't run. Its words are the whole of what the user
-    reads, the app's name among them."""
+    """A move (to the other of Just me and Everyone, or to the other type) that ended with the app not installed
+    (R15.4.1): its old copy, an installer's, went first, and the new install then didn't run. Its words are the
+    whole of what the user reads, the app's name among them."""
 
 
 class NoUninstaller(InstallError):
@@ -2348,17 +2348,23 @@ def install(db: DB, app: dict, asset: Asset, kind: str, assets: list[Asset], pro
     if OS == "windows" and prev and not app.get("selfSetup") and (prev.get("scope", "me") != portable.scope
                                                                   or _other_type(prev, kind, app.get("exeKind") or "")):
         # For someone else now (R15.4.1), or as the other of a portable program and an installer's app, which the
-        # project's file has become since (R4.9.3): install afresh, then remove the old copy. An update that
-        # changed type went on from the old record: an installer's copy stayed installed with no record of it,
-        # beside the portable program, and a portable program's folder, shortcut and links beside the installer's.
+        # project's file has become since (R4.9.3): a move, which installs afresh and leaves no old copy. An
+        # update that changed type went on from the old record: an installer's copy stayed installed with no
+        # record of it, beside the portable program, and a portable program's folder, shortcut and links beside
+        # the installer's.
         moving_from, prev = prev, {}
         check_not_running(moving_from.get("target", ""), app["name"])
-    # The one move whose old copy goes first: an .msi to an .msi, one product that Windows Installer keeps once.
-    # Every other old copy stands beside the new one (another hive's Uninstall entry, another folder) and goes
-    # only once the new one is installed, so a new install that fails or is declined leaves the app as it was
-    # and its record true (R15.4.1; CR1, #1106: the old uninstaller ran first for every installer, and a declined
-    # prompt for the new run left the app installed nowhere, with a record that said it was).
-    old_first = moving_from.get("installer") == "msi" and kind == "msi"
+    # An installer's old copy goes first, whatever is installed after it (R15.4.1; the owner's order of Dec 31).
+    # The new copy first (#1106) doesn't hold for an installer: one finds its earlier install by its own ID
+    # whatever scope it is asked for, so the two never stand side by side. Seen with WinMerge's real installers
+    # (Inno Setup): the copy for Everyone was installed over the one for Just me, in the user's own folder; the
+    # one for Just me refused to run beside the one for Everyone (exit code 5); and a move back ran the old
+    # copy's uninstaller on the one copy there was, which left nothing installed under a record that said it
+    # was. What #1106 was for is kept another way, the record staying true: where the new install then fails
+    # or is declined, the record is deleted and the message says the app is uninstalled (`gone`, below).
+    # A portable old copy is a folder of AppKata's own, which a new copy does stand beside: it goes last.
+    old_first = bool(moving_from.get("installer"))
+    gone = False            # the old copy was removed for the move, and no record of a new one is stored yet
     portable = _where_it_is(prev, portable)        # an update: the app stays in the folder it is in (R4.3.1)
     tmpdir = os.path.join(downloads_dir(), app_id)          # kept when a download breaks, to resume it
     file = _in_folder(tmpdir, name)
@@ -2433,7 +2439,9 @@ def install(db: DB, app: dict, asset: Asset, kind: str, assets: list[Asset], pro
         if phase:
             phase("Installing")
         if old_first:
-            _uninstall_windows(app["name"], moving_from)
+            # one that fails or is declined ends the move here, with the app as it was
+            _uninstall_for_a_move(app["name"], moving_from)
+            gone = True
         rec: dict = {"id": app_id, "files": [], "links": [], "verified": verified, "checksum_source": how,
                      **({"checksum_reason": why_not} if why_not else {}), "root": portable.root,
                      **({"selfInstalled": True} if prev.get("selfInstalled") else {}),
@@ -2508,16 +2516,7 @@ def install(db: DB, app: dict, asset: Asset, kind: str, assets: list[Asset], pro
         elif kind in ("exe", "msi") and OS == "windows":     # an installer (R15.7)
             # the manifest's silent arguments are said of one file of the release, as its type is (R2.7.1)
             declared = manifest.silent(app.get("manifest") or {}, asset.name, [x.name for x in assets], arch())
-            try:
-                rec.update(_run_installer(app, file, got, kind, app.get("exeKind") or "unknown", portable, prev, tmpdir, declared))
-            except InstallError as e:
-                if not old_first:
-                    raise
-                # ...and its old copy is gone: no record says it is installed, and the message says what is so
-                log.warning("%s is uninstalled: its old copy was removed for the move, and the new install didn't run: %s",
-                            app["name"], e)
-                db.x("DELETE FROM installs WHERE url=?", (app["url"],))
-                raise MovedOut(wording.say(MOVED_OUT, name=app["name"], scope=portable.scope)) from None
+            rec.update(_run_installer(app, file, got, kind, app.get("exeKind") or "unknown", portable, prev, tmpdir, declared))
         elif kind == "msix" and OS == "windows":            # R15.7.4
             from . import windows
             try:
@@ -2556,7 +2555,8 @@ def install(db: DB, app: dict, asset: Asset, kind: str, assets: list[Asset], pro
         else:
             raise InstallError(f"installing {kind} files isn't supported on {OS} yet")
         if moving_from and not old_first and undo:
-            # the new copy is a portable one, which is taken back when the old one can't be removed: the app is as it was
+            # a portable old copy, and the new one is portable too: it is taken back when the old one can't be
+            # removed, and the app is as it was
             _remove_earlier_copy(app["name"], moving_from, rec)
         # the downloaded file's own SHA-256, under its version, beside those of the versions that are kept
         sums = prev.get("sha256") or {}
@@ -2565,9 +2565,11 @@ def install(db: DB, app: dict, asset: Asset, kind: str, assets: list[Asset], pro
         db.x("""INSERT OR REPLACE INTO installs(url, name, version, date, asset, kind, record, installed_at)
                 VALUES(?,?,?,?,?,?,?,?)""",
              (app["url"], app["name"], rel_version, app.get("date", ""), asset.name, kind, json.dumps(rec), now()))
+        gone = False
         if moving_from and not old_first and not undo:
-            # The new copy is an installer's, which nothing takes back: its record is stored, so what is installed is
-            # what AppKata says is, and an old copy that can't be removed is said with the install (R15.4.1).
+            # A portable old copy, and the new one is an installer's, which nothing takes back: its record is stored,
+            # so what is installed is what AppKata says is, and an old copy that can't be removed is said with the
+            # install (R15.4.1).
             try:
                 _remove_earlier_copy(app["name"], moving_from, rec)
             except InstallError as e:
@@ -2581,9 +2583,17 @@ def install(db: DB, app: dict, asset: Asset, kind: str, assets: list[Asset], pro
         # A quit's stop: a partial download stays, to be resumed (R1.7.3, R4.8.2), which is download()'s own
         # doing: the `.part` and its validator are still there. A stop past the download finds a whole file,
         # which goes with the rest below.
+        if gone:
+            _moved_out(db, app, portable, "stopped by a quit")
         raise
     except Cancelled:
         ok = True                               # download() already removed the partial file
+        if gone:
+            _moved_out(db, app, portable, "cancelled or declined")
+        raise
+    except Exception as e:      # noqa: BLE001
+        if gone:
+            _moved_out(db, app, portable, e)
         raise
     finally:
         if undo:
@@ -3262,22 +3272,31 @@ def _remove_portable_windows(rec: dict, name: str) -> None:
         _remove_tree(t)                         # with what the app left read-only in it (CR1.4-74)
 
 
-def _remove_earlier_copy(name: str, old: dict, new: dict) -> None:
-    """Remove the copy a move leaves behind, once the new one is installed (R15.4.1): `old` is its record and
-    `new` the new copy's. A portable copy's folder, shortcut and links go; an installer's copy is uninstalled
-    by its own uninstaller, where there is still a copy of its own to remove: none where the new installer
-    wrote the very entry the old copy had (it installed over it, for the scope it decides itself), and none
-    where that entry is gone (electron-builder's installer removes its copy for the other scope itself)."""
-    if not old.get("installer"):
-        _remove_portable_windows(old, name)
-        return
+def _uninstall_for_a_move(name: str, old: dict) -> None:
+    """Uninstall an installer's copy (`old`, its record) ahead of the move's new install (R15.4.1), by its own
+    uninstaller. None is run where the copy's Uninstall entry is gone already (uninstalled from Windows'
+    Settings since): there is no copy to remove, and the move goes on."""
     from . import windows
     entry = old.get("entry")
-    if entry:
-        eid = windows.entry_id(entry)
-        if (new.get("entry") and windows.entry_id(new["entry"]) == eid) or eid not in windows.uninstall_entries():
-            return
+    if entry and windows.entry_id(entry) not in windows.uninstall_entries():
+        return
     _uninstall_windows(name, old)
+
+
+def _moved_out(db: DB, app: dict, portable: "Portable", why: object) -> None:
+    """End a move whose old copy was uninstalled and whose new install then didn't run (R15.4.1): nothing of the
+    app is installed, so no record says it is, and the message says what is so, in place of the install's own
+    error (`why`, which the log keeps)."""
+    log.warning("%s is uninstalled: its old copy was removed for the move, and the new install didn't run: %s", app["name"], why)
+    db.x("DELETE FROM installs WHERE url=?", (app["url"],))
+    raise MovedOut(wording.say(MOVED_OUT, name=app["name"], scope=portable.scope)) from None
+
+
+def _remove_earlier_copy(name: str, old: dict, new: dict) -> None:
+    """Remove the portable copy a move leaves behind, once the new one is installed (R15.4.1): `old` is its
+    record and `new` the new copy's. Its folder, shortcut and links go. (An installer's old copy never comes
+    here: it is uninstalled before the new install, :func:`_uninstall_for_a_move`.)"""
+    _remove_portable_windows(old, name)
 
 
 def _not_removed(old: dict, why: InstallError) -> str:

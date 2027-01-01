@@ -8564,88 +8564,108 @@ def _what_ran(road) -> list[str]:
     return out
 
 
-@pytest.mark.parametrize("code, raised", [(1223, "Cancelled"), (1603, "InstallError")], ids=["declined", "failed"])
-def test_a_move_whose_new_install_doesnt_run_leaves_the_old_copy_installed_and_its_record_true(registry_road, env, server, tmp_path, code, raised):
+@pytest.mark.parametrize("kind", ["exe", "msi"])
+@pytest.mark.parametrize("code, raised", [(1223, "Cancelled"), (5, "InstallError")], ids=["declined", "failed"])
+def test_a_move_whose_old_copy_cant_be_uninstalled_ends_with_the_app_as_it_was(registry_road, env, server, tmp_path, kind, code, raised):
     from appkata_core import install
-    a = _installer_of(server, "exe")
+    a = _installer_of(server, kind)
     app = {**APP, "installVersion": "1.0", "exeKind": "inno"}
-    install.install(env, app, a, "exe", [a], portable=install.Portable(scope="me"))
-    was = _installed_by(env)
-    assert was == {"scope": "me", "entry": "HKCU\\DemoTool_is1"} and list(registry_road["entries"]) == ["HKCU\\DemoTool_is1"]
+    install.install(env, app, a, kind, [a], portable=install.Portable(scope="everyone"))
+    was, entries = _installed_by(env), list(registry_road["entries"])
+    assert was["scope"] == "everyone" and entries == [was["entry"]]
     registry_road["answers"] = [code]
     with pytest.raises(getattr(install, raised)) as e:
-        install.install(env, app, a, "exe", [a], portable=install.Portable(scope="everyone"))
+        install.install(env, app, a, kind, [a], portable=install.Portable(scope="me"))
     assert type(e.value) is getattr(install, raised)
-    # the old copy's uninstaller never ran: the app is installed where it was, and the record says so
-    assert _what_ran(registry_road) == ["install", "install as administrator"]
-    assert list(registry_road["entries"]) == ["HKCU\\DemoTool_is1"] and _installed_by(env) == was
+    # the old copy's uninstaller is the first start and the last: no new install ran, and the record is as it was
+    assert _what_ran(registry_road) == ["install as administrator", "uninstall as administrator"]
+    assert list(registry_road["entries"]) == entries and _installed_by(env) == was
 
 
-def test_a_move_installs_the_new_copy_and_then_uninstalls_the_old_one(registry_road, env, server, tmp_path):
+@pytest.mark.parametrize("kind", ["exe", "msi"])
+def test_a_move_uninstalls_an_installers_old_copy_and_then_installs_the_new_one(registry_road, env, server, tmp_path, kind):
     from appkata_core import install
-    a = _installer_of(server, "exe")
+    a = _installer_of(server, kind)
+    key = "DemoTool_is1" if kind == "exe" else "{12345678-1234-1234-1234-123456789ABC}"
     app = {**APP, "installVersion": "1.0", "exeKind": "inno"}
-    install.install(env, app, a, "exe", [a], portable=install.Portable(scope="me"))
-    rec = install.install(env, app, a, "exe", [a], portable=install.Portable(scope="everyone"))
-    assert _what_ran(registry_road) == ["install", "install as administrator", "uninstall"]
-    assert registry_road["started"][2]["program"] == "C:\\HKCU\\Demo Tool\\unins000.exe"
-    assert list(registry_road["entries"]) == ["HKLM\\DemoTool_is1"] and "note" not in rec
-    assert _installed_by(env) == {"scope": "everyone", "entry": "HKLM\\DemoTool_is1"}
+    install.install(env, app, a, kind, [a], portable=install.Portable(scope="me"))
+    rec = install.install(env, app, a, kind, [a], portable=install.Portable(scope="everyone"))
+    # never the new copy beside the old: an installer finds its earlier install by its own ID (the VM's WinMerge)
+    assert _what_ran(registry_road) == ["install", "uninstall", "install as administrator"]
+    assert list(registry_road["entries"]) == ["HKLM\\" + key] and "note" not in rec
+    assert _installed_by(env) == {"scope": "everyone", "entry": "HKLM\\" + key}
     # and back, where the old copy's uninstaller is the one that asks Windows
-    install.install(env, app, a, "exe", [a], portable=install.Portable(scope="me"))
-    assert _what_ran(registry_road)[3:] == ["install", "uninstall as administrator"]
-    assert list(registry_road["entries"]) == ["HKCU\\DemoTool_is1"] and _installed_by(env) == {"scope": "me", "entry": "HKCU\\DemoTool_is1"}
+    install.install(env, app, a, kind, [a], portable=install.Portable(scope="me"))
+    assert _what_ran(registry_road)[3:] == ["uninstall as administrator", "install"]
+    assert list(registry_road["entries"]) == ["HKCU\\" + key] and _installed_by(env) == {"scope": "me", "entry": "HKCU\\" + key}
 
 
-@pytest.mark.parametrize("code, cause", [(1223, "cancelled"), (5, "the uninstaller exited with code 5")], ids=["declined", "failed"])
-def test_a_move_whose_old_copy_cant_be_uninstalled_records_the_new_one_and_says_the_old_one_stayed(registry_road, env, server, tmp_path, code, cause):
+@pytest.mark.parametrize("kind", ["exe", "msi"])
+@pytest.mark.parametrize("to, code, said", [("everyone", 1223, "everyone"), ("everyone", 1603, "everyone"), ("me", 1223, "you alone"),
+                                            ("me", 5, "you alone")],
+                         ids=["everyone-declined", "everyone-failed", "me-cancelled", "me-failed"])
+def test_a_move_whose_new_install_doesnt_run_leaves_the_app_uninstalled_with_no_record_and_says_so(registry_road, env, server, tmp_path,
+                                                                                                    kind, to, code, said):
     from appkata_core import install, wording
-    a = _installer_of(server, "exe")
+    a = _installer_of(server, kind)
     app = {**APP, "installVersion": "1.0", "exeKind": "inno"}
-    install.install(env, app, a, "exe", [a], portable=install.Portable(scope="everyone"))
+    install.install(env, app, a, kind, [a], portable=install.Portable(scope="me" if to == "everyone" else "everyone"))
+    assert _installed_by(env)["scope"] != to
     registry_road["answers"] = [0, code]
-    rec = install.install(env, app, a, "exe", [a], portable=install.Portable(scope="me"))
-    assert _what_ran(registry_road) == ["install as administrator", "install", "uninstall as administrator"]
-    # an installer's install can't be taken back: what is installed is what the record says, and the rest is said
-    assert sorted(registry_road["entries"]) == ["HKCU\\DemoTool_is1", "HKLM\\DemoTool_is1"]
-    assert _installed_by(env) == {"scope": "me", "entry": "HKCU\\DemoTool_is1"}
-    assert rec["note"] == wording.say(install.EARLIER_NOT_UNINSTALLED, cause=cause)
-    assert rec["note"] == f"Earlier copy not removed: {cause} (uninstall it from Windows Settings → Apps)"
-    import json
-    assert "note" not in json.loads(env.one("SELECT record FROM installs")["record"])       # said once, with the install
+    with pytest.raises(install.MovedOut) as e:
+        install.install(env, app, a, kind, [a], portable=install.Portable(scope=to))
+    assert str(e.value) == wording.say(install.MOVED_OUT, name="Demo Tool", scope=to)
+    assert str(e.value) == f"Demo Tool uninstalled: its install for {said} didn't run (install it again)"
+    assert [x.split(" as ")[0] for x in _what_ran(registry_road)] == ["install", "uninstall", "install"]
+    # nothing is installed, and no record says otherwise: the record is true, which is what #1106 asked for
+    assert registry_road["entries"] == {} and _installed_by(env) == {}
+    # ...and Install again installs it, as a first install
+    registry_road["started"].clear()
+    install.install(env, app, a, kind, [a], portable=install.Portable(scope=to))
+    assert len(registry_road["started"]) == 1 and _installed_by(env)["scope"] == to and len(registry_road["entries"]) == 1
 
 
-def test_a_move_runs_no_uninstaller_where_the_new_installer_took_the_old_copy_out_itself(registry_road, env, server, tmp_path):
+def test_a_move_runs_no_uninstaller_for_a_copy_that_is_uninstalled_already(registry_road, env, server, tmp_path):
     from appkata_core import install
     a = _installer_of(server, "exe")
-    app = {**APP, "installVersion": "1.0", "exeKind": "electron"}
+    app = {**APP, "installVersion": "1.0", "exeKind": "inno"}
     install.install(env, app, a, "exe", [a], portable=install.Portable(scope="me"))
-    registry_road["also_removes"] = True
+    registry_road["entries"].clear()                # uninstalled from Windows' Settings since
     rec = install.install(env, app, a, "exe", [a], portable=install.Portable(scope="everyone"))
     assert _what_ran(registry_road) == ["install", "install as administrator"] and "note" not in rec
     assert list(registry_road["entries"]) == ["HKLM\\DemoTool_is1"] and _installed_by(env) == {"scope": "everyone", "entry": "HKLM\\DemoTool_is1"}
 
 
-@pytest.mark.parametrize("code", [1223, 1603], ids=["declined", "failed"])
-def test_an_msi_s_move_takes_the_old_copy_out_first_and_says_the_app_is_uninstalled_when_the_new_install_doesnt_run(registry_road, env, server, tmp_path, code):
+# The invariant of a move (pass 2 of #1096's review, P2-4): no uninstaller is started after the new installer. With
+# the new copy first, the old copy's uninstaller ran on whatever entry had the old one's id, and an installer that
+# writes the very entry the old copy had (it decides its own scope), under a display name that isn't the app's,
+# had the copy it had just installed uninstalled, with a record that said installed. The harness is
+# registry_road with an installer that always writes one entry, whoever starts it and however it is named.
+def test_no_uninstaller_is_started_after_a_moves_new_installer_whatever_entry_it_writes(registry_road, env, server, tmp_path, monkeypatch):
     from appkata_core import install
-    a = _installer_of(server, "msi")
-    app = {**APP, "installVersion": "1.0"}
-    install.install(env, app, a, "msi", [a], portable=install.Portable(scope="me"))
-    key = "{12345678-1234-1234-1234-123456789ABC}"
-    assert _installed_by(env) == {"scope": "me", "entry": "HKCU\\" + key}
-    registry_road["answers"] = [0, code]
-    with pytest.raises(install.MovedOut) as e:
-        install.install(env, app, a, "msi", [a], portable=install.Portable(scope="everyone"))
-    assert str(e.value) == "Demo Tool uninstalled: its install for everyone didn't run (install it again)"
-    assert _what_ran(registry_road) == ["install", "uninstall", "install as administrator"]
-    assert registry_road["entries"] == {} and _installed_by(env) == {}        # nothing is installed, and no record says otherwise
-    # ...and where it runs, the app is installed for everyone
-    registry_road["started"].clear()
-    install.install(env, app, a, "msi", [a], portable=install.Portable(scope="me"))
-    install.install(env, app, a, "msi", [a], portable=install.Portable(scope="everyone"))
-    assert _what_ran(registry_road) == ["install", "uninstall", "install as administrator"]
-    assert _installed_by(env) == {"scope": "everyone", "entry": "HKLM\\" + key} and list(registry_road["entries"]) == ["HKLM\\" + key]
+    inner = w.shell_execute
+
+    def always_for_everyone(program, args="", elevate=False, **how):
+        code = inner(program, args, elevate, **how)
+        removes = os.path.basename(program.replace("\\", "/")).startswith("unins") or args.startswith("/x ")
+        if not removes and w.exit_meaning(code) == "ok":
+            registry_road["entries"].clear()
+            registry_road["entries"]["HKLM\\AcmeSuite"] = {
+                "hive": "HKLM", "key": "AcmeSuite", "wow32": False, "DisplayName": "Acme Suite", "DisplayVersion": "1.0",
+                "UninstallString": '"C:\\HKLM\\Acme Suite\\unins000.exe"'}
+        return code
+    monkeypatch.setattr(w, "shell_execute", always_for_everyone)
+    a = _installer_of(server, "exe")
+    app = {**APP, "name": "Widget", "repo": "acme/widget", "installVersion": "1.0", "exeKind": "nsis"}
+    first = install.install(env, app, a, "exe", [a], portable=install.Portable(scope="me"))
+    assert first["scope"] == "everyone" and w.entry_id(first["entry"]) == "HKLM\\AcmeSuite"
+    # Install options, Save with nothing changed: the same version again, asked for Just me
+    rec = install.install(env, app, a, "exe", [a], portable=install.Portable(scope="me"))
+    ran = _what_ran(registry_road)
+    assert ran == ["install", "uninstall as administrator", "install"]
+    assert not any(x.startswith("uninstall") for x in ran[ran.index("install", 1):])        # the invariant
+    assert list(registry_road["entries"]) == ["HKLM\\AcmeSuite"] and w.entry_id(rec["entry"]) == "HKLM\\AcmeSuite"
+    assert _installed_by(env) == {"scope": "everyone", "entry": "HKLM\\AcmeSuite"}
 
 
 # ---------------------------------------------------------------- an app whose .exe became the other type (R4.9.3; the walk thru of Dec 31, item 57)
@@ -8660,7 +8680,7 @@ def _portable_exe_of(server, version="2.0"):
     return Asset(name, f"{base}/{name}")
 
 
-def test_an_installers_app_whose_exe_became_portable_is_placed_and_then_its_installed_copy_uninstalled(registry_road, env, server, tmp_path):
+def test_an_installers_app_whose_exe_became_portable_is_uninstalled_and_then_placed(registry_road, env, server, tmp_path, monkeypatch):
     import json
     from appkata_core import install
     setup, program = _installer_of(server, "exe"), _portable_exe_of(server)
@@ -8668,16 +8688,29 @@ def test_an_installers_app_whose_exe_became_portable_is_placed_and_then_its_inst
     install.install(env, {**APP, "installVersion": "1.0", "exeKind": "inno"}, setup, "exe", [setup], portable=p)
     was = _installed_by(env)
     assert was == {"scope": "me", "entry": "HKCU\\DemoTool_is1"}
-    # its uninstaller declined: the portable copy is taken back, and the app is as it was
+    # its uninstaller declined: nothing is placed, and the app is as it was
     registry_road["answers"] = [1223]
-    with pytest.raises(install.Cancelled):
+    with pytest.raises(install.Cancelled) as e:
         install.install(env, {**APP, "installVersion": "2.0", "exeKind": "portable"}, program, "exe", [program], portable=p)
-    assert _what_ran(registry_road) == ["install", "uninstall"]
+    assert type(e.value) is install.Cancelled and _what_ran(registry_road) == ["install", "uninstall"]
     assert _installed_by(env) == was and list(registry_road["entries"]) == ["HKCU\\DemoTool_is1"] and not os.path.lexists(tmp_path / "apps" / "demo-tool")
     assert env.one("SELECT version FROM installs")["version"] == "1.0"
-    # and with it run, the app is the portable program alone
+    # its uninstaller run and the portable copy not placed: uninstalled, with no record, and nothing of the new copy left
+    place = install._place
+    monkeypatch.setattr(install, "_place", lambda *a, **k: (_ for _ in ()).throw(OSError(28, "No space left on device")))
+    with pytest.raises(install.MovedOut) as e:
+        install.install(env, {**APP, "installVersion": "2.0", "exeKind": "portable"}, program, "exe", [program], portable=p)
+    assert str(e.value) == "Demo Tool uninstalled: its install for you alone didn't run (install it again)"
+    assert _what_ran(registry_road)[2:] == ["uninstall"] and registry_road["entries"] == {} and env.one("SELECT 1 FROM installs") is None
+    assert not os.path.lexists(tmp_path / "apps" / "demo-tool")
+    # and with both run, the app is the portable program alone, its uninstaller run before anything was placed
+    monkeypatch.setattr(install, "_place", place)
+    install.install(env, {**APP, "installVersion": "1.0", "exeKind": "inno"}, setup, "exe", [setup], portable=p)
+    registry_road["started"].clear()
+    seen = []
+    monkeypatch.setattr(install, "_place", lambda *a, **k: (seen.append(dict(registry_road["entries"])), place(*a, **k))[1])
     rec = install.install(env, {**APP, "installVersion": "2.0", "exeKind": "portable"}, program, "exe", [program], portable=p)
-    assert _what_ran(registry_road)[2:] == ["uninstall"] and registry_road["entries"] == {}
+    assert _what_ran(registry_road) == ["uninstall"] and seen == [{}] and registry_road["entries"] == {}
     stored = json.loads(env.one("SELECT record FROM installs")["record"])
     assert "installer" not in stored and "entry" not in stored and os.path.isfile(rec["exec"]) and stored["current"] == rec["current"]
     assert env.one("SELECT version FROM installs")["version"] == "2.0"

@@ -100,8 +100,8 @@ TABLE = {
     APP_UNINSTALLING: "{name} is being uninstalled.",
     APP_INSTALLING: "{name} has an install running or waiting: cancel it, or wait for it to end.",
 
-    # (a move to the other of Just me and Everyone, R15.4.1: an .msi's old copy went first and its new install didn't
-    # run, said whole; and an old copy that stayed, said after "<App> <version> installed.")
+    # (a move to the other of Just me and Everyone, or to the other type, R15.4.1: an installer's old copy went first
+    # and the new install didn't run, said whole; and an old copy that stayed, said after "<App> <version> installed.")
     "install-moved-out": ("{name} uninstalled: its install for {scope, select, everyone {everyone} other {you alone}} "
                           "didn't run (install it again)"),
     "install-earlier-copy-not-uninstalled": "Earlier copy not removed: {cause} (uninstall it from Windows Settings → Apps)",
