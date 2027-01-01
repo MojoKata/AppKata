@@ -495,7 +495,9 @@ _live = threading.local()
 def picking(url: str, trust):
     """While the install dialog's plan is made with a Trust picked in it just now (R4.9.2), that pick is the
     app's for every reader on this thread (`saved_pick`): the options, the file, the Install for row, the
-    sandbox and the channels all follow it, and nothing is saved until the dialog is answered. None: no pick."""
+    sandbox's questions and the channels all follow it, and nothing is saved until the dialog is answered. The
+    Sandbox card's merged suggestion (R17.3.2) reads no pick: it is every Trust's, whatever is picked. None: no
+    pick."""
     picks = _live.__dict__.setdefault("picks", {})
     before = picks.get(url, _SAVED)
     if trust is not None:
