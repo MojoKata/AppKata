@@ -835,6 +835,44 @@ def test_the_commit_step_makes_no_commit_inside_what_the_user_has_in_progress(tm
     assert wording.MESSAGES.names(review.NOT_COMMITTED_IN_PROGRESS) == {"what", "repository"}
 
 
+# Pass 5 of #1096's review, P5-24. How it slipped past: the own index was held to what its commit holds, never to
+# what making it costs, and every test's repository had two or three files. The class: a git command whose cost
+# grows with the repository, not with the change. The harness: a clean filter that counts its runs, over a
+# repository of many files, around one save's commit.
+def test_a_saves_commit_reads_the_review_file_and_no_other_file_of_the_repository(tmp_path):
+    if os.name == "nt":
+        pytest.skip("the counting filter is a POSIX shell command")
+    repo, runs = tmp_path / "reviews", tmp_path / "runs"
+    repo.mkdir()
+
+    def git(*args):
+        return subprocess.run(["git", "-C", str(repo), *args], check=True, capture_output=True, text=True).stdout
+    subprocess.run(["git", "init", "-q", "-b", "main", str(repo)], check=True)
+    for k, v in (("user.name", "You"), ("user.email", "you@example.com"), ("commit.gpgsign", "false")):
+        git("config", k, v)
+    for n in range(40):
+        (repo / f"file{n}.txt").write_text(f"{n}\n")
+    (repo / ".gitattributes").write_text("* filter=counting\n")
+    path = repo / "AppKata.md"
+    assert review.save(str(path), "Demo", "https://github.com/example/demo", ["foss"], 4, None, "Good.").saved
+    (repo / "staged.txt").write_text("the user's own, staged\n")
+    for name in os.listdir(repo):           # (files older than the index: git reads again one as new as its index, whoever asks)
+        if name != ".git":
+            os.utime(repo / name, (time.time() - 3600,) * 2)
+    git("add", ".")
+    git("reset", "-q", "--", "staged.txt")
+    git("commit", "-q", "-m", "Files")
+    git("add", "staged.txt")
+    git("config", "filter.counting.clean", f"sh -c 'echo run >> {shlex.quote(str(runs))}; cat'")
+    res = review.save(str(path), "Demo", "https://github.com/example/demo", ["foss"], 5, None, "Better.", commit=True)
+    assert res.committed == git("rev-parse", "HEAD").strip() and not res.error, res
+    assert git("show", "--name-only", "--format=", "HEAD").split() == ["AppKata.md"] and "Better." in git("show", "HEAD:AppKata.md")
+    # the review file is read to stage it, and the commit may read it once more: nothing else is read at all
+    assert len(runs.read_text().split()) <= 2, runs.read_text().count("run")
+    assert git("status", "--porcelain").strip() == "A  staged.txt"
+    assert [n for n in os.listdir(repo / ".git") if n.startswith("appkata-index-")] == []         # its own index is gone
+
+
 # Pass 4 of #1096's review, question 5 (A). How it slipped past: every signed commit a test made was signed with
 # OpenPGP, whose signature git names even where it can't check it; an SSH signature with no allowed-signers file
 # set is "N" to git, the very letter of a commit with none. The class: another program's verdict taken for a fact

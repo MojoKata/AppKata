@@ -304,10 +304,20 @@ def _commit(staged: tuple[SaveResult, str, str], message: str, push: bool = Fals
             res.error = wording.say(NOT_COMMITTED_IN_PROGRESS, what=doing, repository=top)
             return res
         mode, blob = gitsig.git(top, "ls-files", "--stage", "--", rel).split()[:2]
-        with tempfile.TemporaryDirectory(prefix="appkata-index-") as folder:
+        # The own index is made from the repository's, beside it (`--index-output` needs the same disk), so each
+        # file's stat data comes along and `git commit`, which refreshes the index it commits from, reads no file
+        # again. It was made of the last commit alone, with no stat data: every save's commit then read and
+        # hashed every tracked file of the repository, each through its clean filter (git-lfs's), where `git
+        # commit -- <file>` had read one (pass 5 of #1096's review, P5-24). An index git won't merge with the
+        # last commit (an unmerged entry a `stash pop` left) is made the slow way, which is as right.
+        beside = os.path.dirname(os.path.join(top, gitsig.git(top, "rev-parse", "--git-path", "index").strip()))
+        with tempfile.TemporaryDirectory(prefix="appkata-index-", dir=beside) as folder:
             its = {"GIT_INDEX_FILE": os.path.join(folder, "index")}
             if gitsig.git(top, "rev-parse", "--verify", "--quiet", "HEAD", check=False).strip():      # (none in a new repository)
-                gitsig.git(top, "read-tree", "HEAD", env=its)
+                try:
+                    gitsig.git(top, "read-tree", "-m", "-i", "--index-output=" + its["GIT_INDEX_FILE"], "HEAD")
+                except gitsig.GitError:
+                    gitsig.git(top, "read-tree", "HEAD", env=its)
             gitsig.git(top, "update-index", "--add", "--cacheinfo", f"{mode},{blob},{rel.replace(os.sep, '/')}", env=its)
             # (the save's commit and its push are what the user asked for and waits for: a program that signs, or
             # the remote's sign-in, may ask them, R1.3)
