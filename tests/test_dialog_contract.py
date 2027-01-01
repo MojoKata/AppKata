@@ -2188,6 +2188,14 @@ def test_the_question_dialogs_buttons_lie_inside_it_and_apart_whatever_the_lengt
     apart(long)
     assert long["answer-0"][4].property("cut") is True and long["answer-1"][4].property("cut") is False
     assert long["answer-0"][2] - long["answer-0"][0] == round(ask.property("room"))
+    # ...which R4.9.2 says, so the requirement, the mockups' table and the dialog agree on where the answers stand (P4-16)
+    import reqdocs
+    assert ("Where the answers' row doesn't fit the dialog they stand under the words, one to a line; a name longer than the dialog is cut "
+            "with \"…\" and shown whole as the button's tip.") in " ".join(reqdocs.item("R4.9.2").split())
+    with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "screenshots", "README.md"), encoding="utf-8") as f:
+        rows = {line.split("|")[1].strip(" `"): line for line in f if line.startswith("| `C1")}
+    assert "they stand under the words, one to a line (R4.9.2); the mockup draws the row" in rows["C15-sandbox-less-strict-one"]
+    assert "which stand under the words where their row doesn't fit" in rows["C16-sandbox-less-strict-several"]
     # an answer still answers from where it stands now
     said = []
     ask.answered.connect(said.append)
