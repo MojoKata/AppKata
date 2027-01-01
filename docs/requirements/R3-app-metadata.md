@@ -102,7 +102,10 @@ R3.3. **Hero image.** AppKata uses the first one it finds:
    project's or an owner's name: `github.io`, `gitlab.io`, `readthedocs.io`, `netlify.app`,
    `pages.dev` or `codeberg.page`); or one with a folder in its path that is named `badge`, `badges`,
    `button` or `buttons`, or has one of them as a whole word of its name (`project_badges`), where
-   the address is no file of a repository (a relative address, a forge's address of a file, or a
+   the folder comes after the parts of the path that name an owner or a project (the first part on
+   one of those hosts; the first two on `github.com`, `gitlab.com`, `codeberg.org`, `bitbucket.org`
+   and the Source's own host), the address is no file of a repository (a relative address, a
+   forge's address of a file, GitLab's own pipeline, coverage and release badges excepted, or a
    copy of a repository's file on jsDelivr, githack or Statically) and the file's name has none of
    `screen`, `shot`, `preview`, `demo` and `showcase`; or one whose
    file is named like one (`badge`, `button` or `visitor`, or their plurals, as a whole word of the

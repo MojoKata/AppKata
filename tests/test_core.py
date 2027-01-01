@@ -2547,6 +2547,9 @@ def test_a_readme_image_is_a_badge_by_its_service_or_its_files_name_never_by_its
     "https://gitlab.com/media/player/badges/main/pipeline.svg", "https://gitlab.example.org/acme/raw/badges/main/coverage.svg",
     "https://gitlab.com/acme/app/badges/media/pipeline.svg", "https://status.example.org/media/badges/up.svg",
     "https://gitlab.com/acme/blob/badges/raw/pipeline.svg",
+    # ...and of a project named so under a subgroup, where GitLab's older address of a file is read at any depth (pass 5, P5-9)
+    "https://gitlab.com/group/imaging/raw/badges/main/pipeline.svg", "https://gitlab.com/group/sub/blob/badges/main/coverage.svg",
+    "https://gitlab.com/group/sub/raw/-/badges/release.svg",
     # services with an image ending that were off the list (pass 4's question 7: A), each as a real README writes it:
     # Cirrus CI (filiph/hn_app), FOSSA (d2-projects/d2-admin), JOSS (greta-dev/greta), PayPal's donate button
     # (alongubkin/phonertc), Discord's widget (mangos/MaNGOS, Orama-Interactive/Pixelorama), DigitalOcean's deploy
@@ -2588,6 +2591,17 @@ def test_a_badge_in_a_readme_is_none_of_its_images(address):
     "https://git.example.org/acme/app/src/commit/0123abcd/docs/badges/window.png",
     "https://cdn.jsdelivr.net/gh/acme/app@main/docs/buttons/window.png", "https://raw.githack.com/acme/app/main/docs/buttons/window.png",
     "https://rawcdn.githack.com/acme/app/0123abcd/docs/badges/window.png", "https://cdn.statically.io/gh/acme/app/main/buttons/window.png",
+    # the other hosts and forms of the same services, and GitHub's address of a file kept in Git LFS (pass 5, P5-9)
+    "https://media.githubusercontent.com/media/acme/app/refs/heads/main/static/buttons/typical.png",
+    "https://fastly.jsdelivr.net/gh/acme/app@main/docs/buttons/window.png", "https://gcore.jsdelivr.net/gh/acme/app@main/badges/window.png",
+    "https://cdn.statically.io/gl/acme/app@main/buttons/window.png", "https://cdn.statically.io/bb/acme/app@main/buttons/window.png",
+    "https://glcdn.githack.com/group/sub/app/raw/main/docs/buttons/window.png", "https://gl.githack.com/acme/app/-/raw/main/buttons/window.png",
+    "https://bbcdn.githack.com/acme/app/raw/0123abcd/badges/window.png", "https://gitlab.com/group/sub/app/raw/main/docs/badges/window.png",
+    # a project or an owner named with a badge word, in the path of its own pages and of its forge's uploads (P5-8)
+    "https://acme.github.io/vue-buttons/window.png", "https://acme.github.io/badge-maker/img/window.png",
+    "https://github.com/acme/vue-buttons/assets/1234/0a1b2c3d-0000-4000-8000-000000000000",
+    "https://github.com/badge-team/app/assets/1234/0a1b2c3d-0000-4000-8000-000000000000", "https://www.gitlab.com/acme/status-badges/uploads/0123abcd/window.png",
+    "https://codeberg.org/badges/buttons/attachments/0a1b2c3d-0000-4000-8000-000000000000",
     # ...and an image of the same hosts that is none of their badge routes
     "https://discord.com/assets/window.png", "https://www.paypalobjects.com/webstatic/window.png", "https://microsoft.com/images/window.png",
 ])
@@ -2600,10 +2614,32 @@ def test_a_readme_image_is_no_badge_for_its_hosts_first_label_on_a_pages_host_or
             "`badge` or `badges` as a part between hyphens, for one, unless the host is one where the first label is a project's or an "
             "owner's name: `github.io`, `gitlab.io`, `readthedocs.io`, `netlify.app`, `pages.dev` or `codeberg.page`); or one with a folder "
             "in its path that is named `badge`, `badges`, `button` or `buttons`, or has one of them as a whole word of its name "
-            "(`project_badges`), where the address is no file of a repository (a relative address, a forge's address of a file, or a copy "
-            "of a repository's file on jsDelivr, githack or Statically) and the file's name has none of `screen`, `shot`, `preview`, `demo` "
-            "and `showcase`; or one whose file is named like one (`badge`, `button` or `visitor`, or their plurals, as a whole word "
-            "of the name, `get-it-on`, `download-on`, `deploy.svg`).") in said
+            "(`project_badges`), where the folder comes after the parts of the path that name an owner or a project (the first part on "
+            "one of those hosts; the first two on `github.com`, `gitlab.com`, `codeberg.org`, `bitbucket.org` and the Source's own host), "
+            "the address is no file of a repository (a relative address, a forge's address of a file, GitLab's own pipeline, coverage "
+            "and release badges excepted, or a copy of a repository's file on jsDelivr, githack or Statically) and the file's name has "
+            "none of `screen`, `shot`, `preview`, `demo` and `showcase`; or one whose file is named like one (`badge`, `button` or "
+            "`visitor`, or their plurals, as a whole word of the name, `get-it-on`, `download-on`, `deploy.svg`).") in said
+
+
+# Pass 5 of #1096's review, P5-8. How it slipped past: P4-13's harness put a badge word in a folder of a service's
+# path, and P2-10's had put one in an owner's and a project's name only on addresses of a repository's file, which
+# the folder rule excuses anyway. The class is P3-15's, a part of an address that is somebody's name read as a
+# service's word, one place on: in the path. The harness: the word in the owner's and the project's place on each
+# kind of host where a path starts with them, with the folder right after them still counted.
+def test_an_owners_or_a_projects_name_in_a_path_is_no_badge_folder_and_the_folder_after_it_is():
+    badge = lambda address, **how: metadata.readme_images(f"# W\n\n![x]({address})\n", hero=False, **how) == []
+    for host in ("github.com", "gitlab.com", "codeberg.org", "bitbucket.org", "www.github.com"):
+        assert not badge(f"https://{host}/badge-team/vue-buttons/uploads/window.png")
+        assert badge(f"https://{host}/acme/app/badges/window.png") and badge(f"https://{host}/acme/app/status-badges/main.svg")
+    for host in ("github.io", "gitlab.io", "readthedocs.io", "netlify.app", "pages.dev", "codeberg.page"):
+        assert not badge(f"https://acme.{host}/vue-buttons/window.png") and badge(f"https://acme.{host}/app/buttons/window.png")
+    # the Source's own host is a forge's, where the Sync says which it is; no other host's path starts with a name
+    mine = "https://git.example.org/acme/vue-buttons/attachments/0a1b2c3d-0000-4000-8000-000000000000"
+    assert badge(mine) and not badge(mine, forge="git.example.org") and not badge(mine, forge="Git.Example.org")
+    assert badge("https://git.example.org/acme/app/badges/main/pipeline.svg", forge="git.example.org")
+    # the two edges the code's comment names, held as they are
+    assert not badge("https://acme.github.io/buttons/window.png") and badge("https://gitlab.com/group/sub/badge-maker/uploads/0123abcd/window.png")
 
 
 # Pass 4 of #1096's review, P4-16 and P4-31. How they slipped past: round 3's test quoted R3.3's sentence, which
@@ -2622,9 +2658,44 @@ def test_r3_3s_sentence_on_badges_names_what_the_code_takes_for_one():
     named = lambda text: set(re.findall(r"`([^`]+)`", text))
     assert named(labels) == metadata._BADGE_LABELS | metadata._BADGE_LABEL
     assert {host.replace(".", "\\.") for host in named(pages)} == set(metadata._PAGES_HOST.pattern[3:-2].split("|"))
-    assert named(rest.partition("where the address")[0]) == metadata._BADGE_FOLDERS | {"project_badges"}
+    assert named(rest.partition("where the folder")[0]) == metadata._BADGE_FOLDERS | {"project_badges"}
     assert named(rest.partition("the file's name has none of")[2]) == set(metadata._A_SCREENSHOT.pattern.split("|"))
     badge = lambda address: metadata.readme_images(f"# W\n\n![x]({address})\n", hero=False) == []
+    # The sentence's other lists, which nothing held to the code (pass 5 of #1096's review, P5-12; P5-9 is the first
+    # of them drifting): the hosts where a path starts with an owner and a project, the addresses of a repository's
+    # file, each service named run through the code under a `buttons` folder, and the words of a badge's file name.
+    assert named(rest.partition("where the folder")[2].partition("the address is no file")[0]) == metadata._FORGE_HOSTS
+    files = rest.partition("the address is no file of a repository (")[2].partition(")")[0]
+    assert files == ("a relative address, a forge's address of a file, GitLab's own pipeline, coverage and release badges excepted, or a "
+                     "copy of a repository's file on jsDelivr, githack or Statically")
+    copies = {"jsDelivr": ["cdn.jsdelivr.net/gh/acme/app@main", "fastly.jsdelivr.net/gh/acme/app@main"],
+              "githack": ["raw.githack.com/acme/app/main", "rawcdn.githack.com/acme/app/0123abcd", "gl.githack.com/acme/app/-/raw/main",
+                          "bb.githack.com/acme/app/raw/main"],
+              "Statically": ["cdn.statically.io/gh/acme/app/main", "cdn.statically.io/gl/acme/app/main", "cdn.statically.io/bb/acme/app/main"]}
+    assert set(re.findall(r"[A-Za-z]+", files.partition("on ")[2])) - {"or"} == set(copies)
+    for service, places in copies.items():
+        for place in places:
+            assert not badge(f"https://{place}/buttons/window.png"), place
+            assert metadata._A_CDNS_COPY.search(place + "/") and badge(f"https://{place.split('/')[0]}.example.org/buttons/window.png"), place
+    for place in ("github.com/acme/app/raw/main", "github.com/acme/app/blob/main", "gitlab.com/g/s/app/-/raw/main", "gitlab.com/g/s/app/raw/main",
+                  "codeberg.org/acme/app/media/branch/main", "git.example.org/acme/app/src/commit/0123abcd", "raw.githubusercontent.com/acme/app/main",
+                  "raw.github.com/acme/app/main", "media.githubusercontent.com/media/acme/app/main"):
+        assert not badge(f"https://{place}/docs/buttons/window.png"), place
+    assert not badge("docs/buttons/window.png")             # a relative address
+    for route in ("badges/main/pipeline.svg", "badges/main/coverage.svg", "-/badges/release.svg"):       # GitLab's own, excepted
+        assert badge(f"https://gitlab.example.org/g/s/raw/{route}") and badge(f"https://gitlab.com/g/s/app/{route}")
+    words = said[said.index("or one whose file is named like one"):].partition(")")[0]
+    assert named(words.partition(", or their plurals")[0]) | {w + "s" for w in named(words.partition(", or their plurals")[0])} == metadata._BADGE_WORDS
+    names = named(words.partition("as a whole word of the name,")[2])
+    assert names == {"get-it-on", "download-on", "deploy.svg"} == {part.strip("^$").replace("\\", "") for part in metadata._BADGE_NAME.pattern.split("|")}
+    for word in metadata._BADGE_WORDS:
+        assert badge(f"art/build-{word}.svg") and badge(f"https://example.org/art/{word.capitalize()}.png") and not badge(f"art/{word}ish.png")
+    for name in names:
+        assert badge(f"art/{name if '.' in name else name + '-flathub.png'}")
+    # "a whole word of its name" is one rule for a folder and a file: split at what is no letter, and at a capital
+    for name in ("projectBadges", "project_badges", "status-badges", "Badges", "badges.v2"):
+        assert badge(f"https://example.org/{name}/window.png") and badge(f"https://example.org/img/{name}.svg"), name
+    assert not badge("https://example.org/badger/window.png") and not badge("https://example.org/img/badger.svg")
     for label in metadata._BADGE_LABELS | metadata._BADGE_LABEL:
         assert badge(f"https://{label}.example.org/window.png")
         for host in named(pages):           # ...but for a host where that label is a project's or an owner's name

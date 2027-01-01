@@ -264,7 +264,7 @@ def sync_app(db: DB, http: Http, url: str, root: str | None = None) -> None:
         # hero (R3.3): manifest → metainfo screenshot → fastlane feature graphic → README image
         hero_urls = ([own["hero"]] if "hero" in own else []) + ([meta_info["screenshot"]] if meta_info.get("screenshot") else []) + \
             [f.raw_url(p, info.default_branch) for p in metadata.hero_candidates(paths)[:2]] + \
-            [metadata.resolve(u, raw_base, os.path.dirname(readme_path)) for u in metadata.readme_images(readme)[:3]]
+            [metadata.resolve(u, raw_base, os.path.dirname(readme_path)) for u in metadata.readme_images(readme, forge=repo.host)[:3]]
         if held and meta_info.get("screenshot"):        # as for the icon
             hero_urls = hero_urls[:("hero" in own) + 1]
         if not hero_urls and not stale:                 # the project names no image for one any more: it has none (the generated banner, R3.3)

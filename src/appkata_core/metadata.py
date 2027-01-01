@@ -60,17 +60,50 @@ _BADGE_FOLDERS = frozenset("badge badges button buttons".split())
 # (P4-15). And one host was named, `raw.githubusercontent.com`: GitHub's older `raw.github.com`, which older
 # READMEs still write and which redirects there, has no `/raw/` in its path, so a screenshot under a `buttons`
 # folder there was a badge (P4-32).
-_RAW_HOSTS = frozenset({"raw.githubusercontent.com", "raw.github.com", "raw.githack.com", "rawcdn.githack.com"})
+#
+# R3.3 names the services, and the code knew one host and one form of each: GitHub's address of a file kept in Git
+# LFS (`media.githubusercontent.com/media/<owner>/<project>/<ref>/`, which `/media/` as any folder had excused
+# until P4-15), jsDelivr's other hosts of the same copy (`fastly.`, `gcore.`), Statically's copies of GitLab's and
+# Bitbucket's files (`/gl/`, `/bb/`), githack's other hosts (`gl.`, `glcdn.`, `bb.`, `bbcdn.`) and GitLab's older
+# form without `/-/` for a project under a subgroup each made a screenshot under a `buttons` folder a badge
+# (pass 5, P5-9). The older form is read at any depth, which a project named `raw` or `blob` under a subgroup has
+# too, in the address of its pipeline badge (what held of P4-15): GitLab's own badge routes are told first, and
+# are never a file.
+_RAW_HOSTS = frozenset({"raw.githubusercontent.com", "raw.github.com", "media.githubusercontent.com"})
 _A_FORGES_FILE = re.compile(
-    r"^/[^/]+/[^/]+/(raw|blob)/"                            # GitHub, Bitbucket, Forgejo and Gitea (`raw/<ref>/`), an older GitLab
+    r"^(/[^/]+){2,}?/(raw|blob)/"                           # GitHub, Bitbucket, Forgejo and Gitea (`raw/<ref>/`), an older GitLab
     r"|/-/(raw|blob)/"                                      # GitLab, under any depth of groups
     r"|^/[^/]+/[^/]+/(raw|media|src)/(branch|tag|commit)/", re.I)      # Gitea and Forgejo
-_A_CDNS_COPY = re.compile(r"^(cdn\.jsdelivr\.net|cdn\.statically\.io)/gh/", re.I)
+_GITLABS_BADGE = re.compile(r"/badges/[^/]+/(pipeline|coverage)\.svg$|/-/badges/release\.svg$", re.I)
+_A_CDNS_COPY = re.compile(r"^(([a-z0-9-]+\.)?jsdelivr\.net/gh|cdn\.statically\.io/(gh|gl|bb)|([a-z0-9-]+\.)?githack\.com)/", re.I)
 
 
 def _a_repositorys_file(host: str, path: str) -> bool:
     host = host.lower()
+    if _GITLABS_BADGE.search(path):
+        return False
     return host in _RAW_HOSTS or bool(_A_FORGES_FILE.search(path)) or bool(_A_CDNS_COPY.search(host + path))
+
+
+# The hosts where a path starts with an owner's name and then a project's, which are no folder of the badge
+# rule, as a pages host's first label is none of the host rule (R3.3): with the Source's own host
+# (:func:`_names_first`). Every part of the path was a folder of the rule, and since P4-13 a badge word as a
+# word of a part counts: a project named `vue-buttons` or `badge-maker`, or an owner `badge-team`, lost every
+# image of its own pages site (`acme.github.io/vue-buttons/window.png`) and of the forge's upload address
+# (`github.com/acme/vue-buttons/assets/...`) as badges (pass 5 of #1096's review, P5-8). Two edges stay: a user
+# site's own root folder (`acme.github.io/buttons/`) is read as a project's name, and a project under a GitLab
+# subgroup has its name one part further than is passed over.
+_FORGE_HOSTS = frozenset({"github.com", "gitlab.com", "codeberg.org", "bitbucket.org"})
+
+
+def _names_first(host: str, forge: str = "") -> int:
+    """How many of a path's first parts on this host name an owner or a project: two on a forge's own host (the
+    ones everybody knows, and `forge`, the Source's), one on a pages host, none elsewhere."""
+    host = host.lower()
+    plain = host[4:] if host.startswith("www.") else host
+    if plain in _FORGE_HOSTS or (forge and host == forge.lower()):
+        return 2
+    return 1 if _PAGES_HOST.search(host) else 0
 _BADGE_WORDS = frozenset("badge badges visitor visitors button buttons".split())
 _BADGE_NAME = re.compile(r"get-it-on|download-on|^deploy\.svg$", re.I)
 
@@ -85,10 +118,10 @@ def _badge_host(host: str) -> bool:
     return not _PAGES_HOST.search(host) and (first in _BADGE_LABELS or bool(_BADGE_LABEL & set(first.split("-"))))
 
 
-def _is_badge(url: str) -> bool:
+def _is_badge(url: str, forge: str = "") -> bool:
     """Whether a README image's address is a badge's, a chart's or a counter's: by the service it is asked of,
     by a badge folder of a service's path, or by its file's name. An address with no host (a file of the
-    repository) is judged by its name alone."""
+    repository) is judged by its name alone. `forge` is the host of the Source whose README it is, where known."""
     name = _file_name(url)
     if re.match(r"(?:[a-z][a-z0-9+.-]*:)?//", url, re.I):
         try:
@@ -101,8 +134,10 @@ def _is_badge(url: str) -> bool:
         # a folder is read as a file's name is: a badge word is one as a whole word of it (`project_badges`,
         # `status-badges`). Only a folder named by the word alone counted, so SonarQube's badges, which its
         # servers route through `/api/project_badges/` and `/images/project_badges/`, were hero candidates
-        # (pass 4 of #1096's review, P4-13)
-        folders = {word for part in parts.path.split("/")[:-1] for word in re.split(r"[-_.]", unquote(part).lower())}
+        # (pass 4 of #1096's review, P4-13). Its words are the ones a file's name has, split the same way (at a
+        # capital too: `projectBadges/` as `projectBadges.svg`), so R3.3's "a whole word of its name" is one
+        # rule for both (pass 5, P5-12); and the parts that name an owner or a project are no folder (P5-8).
+        folders = {word.lower() for part in parts.path.split("/")[1:-1][_names_first(host, forge):] for word in _WORD.findall(unquote(part))}
         if (host and folders & _BADGE_FOLDERS and not _a_repositorys_file(host, parts.path)
                 and not _A_SCREENSHOT.search(name.lower())):
             return True
@@ -203,17 +238,18 @@ def _may_be_the_hero(url: str) -> bool:
     return bool(_A_SCREENSHOT.search(name.lower())) or not any(w.lower() in _NO_HERO for w in _WORD.findall(name))
 
 
-def readme_images(markdown: str, hero: bool = True) -> list[str]:
+def readme_images(markdown: str, hero: bool = True, forge: str = "") -> list[str]:
     """The README's images that are no badge, Markdown's before HTML's. hero: the ones that may be
     the hero image, in the order they are tried (R3.3 item 5): none named like a logo, an icon or
-    a diagram, those named like a screenshot first, a vector drawing after a picture.
+    a diagram, those named like a screenshot first, a vector drawing after a picture. `forge` is the
+    host of the Source whose README it is: a path there starts with an owner's and a project's name.
 
     Each is judged by its file's name, as R3.3 says, never by the rest of its address: the words
     were looked for in all of it, so a project named `graph-editor` or `photograph`, an owner
     `sponsorship-tools` or a folder `docs/architecture/` left every image out, and a project named
     `my-app-x` had every image first (PR #1096's review, P1-7)."""
     urls = IMG_MD.findall(markdown or "") + IMG_HTML.findall(markdown or "")
-    out = [u for u in urls if not _is_badge(u) and _may_be_an_image(u)]
+    out = [u for u in urls if not _is_badge(u, forge) and _may_be_an_image(u)]
     if hero:      # a logo, sponsor badge or diagram isn't a hero image; screenshots are
         out = [u for u in out if _may_be_the_hero(u)]
         out.sort(key=lambda u: (not _FIRST.search(_file_name(u).lower()), _file_name(u).lower().endswith(".svg")))
