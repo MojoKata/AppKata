@@ -79,7 +79,9 @@ placeholder would link none. A Sync that couldn't fetch a metainfo the repositor
 the last one took from it (the ID, the name, the summary, and the addresses of its icon and
 screenshot), and so does one whose list of files was cut short and names no metainfo (R2.7.1):
 each stands where the metainfo's own would, in the orders of R3.2, R3.3, R3.4 and R3.5, so what
-comes before it still comes first. What is kept is the one file's that gave it, and stands in
+comes before it still comes first, and where the kept address of its icon or its screenshot
+doesn't answer, the icon or hero the last Sync kept stays, and nothing after it in the order is
+tried. What is kept is the one file's that gave it, and stands in
 for that file alone: a template behind it isn't read in its place, and another metainfo file
 that couldn't be fetched (a renamed one) keeps nothing of it. Only a file that is gone, or that
 says it no longer, takes them away.

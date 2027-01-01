@@ -4572,6 +4572,10 @@ def test_a_manifests_image_that_fails_beside_an_unread_metainfo_gives_the_metain
     assert _all_kept(tmp_path, db, w.source) == before
     further = lambda asked: sorted({url for url in asked if url in w.icons[1:] + w.heroes[1:]} - set(own.values()))
     assert further(asked) == [] and w.icons[0] in asked and w.heroes[0] in asked
+    # (which R3.2.1 says, where R3's "an image that is refused is passed over for the next one" would read otherwise:
+    # pass 4 of #1096's review, P4-18)
+    assert ("and where the kept address of its icon or its screenshot doesn't answer, the icon or hero the last Sync kept stays, and "
+            "nothing after it in the order is tried") in " ".join(reqdocs.item("R3.2.1").split())
     # ...and where they answer, they are the next in the order, as on a Sync that read the metainfo
     db, asked = sync_of(tmp_path, monkeypatch, w, down, db=db)
     app = rows(db)[w.source]
