@@ -1866,17 +1866,13 @@ def _run_installer(app: dict, file: str, sha256: str, kind: str, exe_kind: str, 
     open and read against it once more, until the installer exits (R15.7.5)."""
     from . import windows
     scope = portable.scope if portable.scope in windows.scopes(kind, exe_kind) else "me"
-    # An installer that was asked for Just me and installed for everyone decides for itself, whatever its kind
-    # offers: WinMerge's Inno Setup takes `/CURRENTUSER` and asks Windows for administrator rights all the same
-    # (its script allows no other scope). AppKata can't read that from the file, so it is learned from what the
-    # installer did and kept with the install: from then on the app is asked for everyone, which is started with
-    # administrator rights from AppKata's own copy (R15.7.5), and the dialog says so before it runs (CR1, #977).
-    # "From then on" (R15.7.2) outlives an uninstall, which deletes the install's record: what was learned is told
-    # here with the app too (`installerScope`, from the options AppKata keeps for the app; PR #1085's review, P1-8).
-    learned = prev.get("installerScope") == "everyone" or app.get("installerScope") == "everyone"
-    decides = learned and "everyone" in windows.scopes(kind, exe_kind)
-    if decides:
-        scope = "everyone"
+    # An installer of a kind that can be asked for either scope may still decide for itself: WinMerge's Inno Setup
+    # takes `/CURRENTUSER` and asks Windows for administrator rights all the same (its script allows no other
+    # scope), and another installs for one account whatever it is asked. AppKata can't read that from the file, so
+    # each run reports what the installer did with the scope it was asked for (`installerDid`, below), which is
+    # kept with the app's options and shown in the dialog's Install for row before the next run (R15.7.2; CR1,
+    # #977, and the walk thru of Dec 31, item 3). The installer is asked for the scope the user chose, also one the
+    # row warns of: what is believed of it moves the row's starting choice, never the choice made.
     msi_log = os.path.join(tmpdir, "msi.log") if kind == "msi" else ""
     prog, args, elevate = windows.installer_command(kind, exe_kind, file, scope, msi_log)
     before = windows.uninstall_entries()
@@ -1912,8 +1908,8 @@ def _run_installer(app: dict, file: str, sha256: str, kind: str, exe_kind: str, 
     entry = windows.changed_entry(before, after, [app["name"], app.get("repo", "").rsplit("/", 1)[-1]], prev.get("entry"))
     # Whether this run made or changed that entry (new, or with a new version): only then does the entry say what
     # this installer did. One that was there untouched is the app's by its name or its record alone, and an all-users
-    # one of those made AppKata say the installer "installs for no single account" and ask for administrator rights
-    # at every later install, of an installer that did as it was asked (PR #1085's review, P1-17).
+    # one of those made AppKata say the installer "installs for no single account" and warn of Just me at every later
+    # install, of an installer that did as it was asked (PR #1085's review, P1-17).
     at = next((k for k, e in after.items() if e is entry), "")
     wrote = bool(at) and (at not in before or before[at].get("DisplayVersion") != entry.get("DisplayVersion"))
     entry = entry or prev.get("entry")
@@ -1921,8 +1917,9 @@ def _run_installer(app: dict, file: str, sha256: str, kind: str, exe_kind: str, 
     if entry:
         rec["scope"] = "everyone" if entry["hive"] == "HKLM" else "me"
         rec["reported"] = str(entry.get("DisplayVersion") or "")
-        if decides or (wrote and scope == "me" and rec["scope"] == "everyone" and "everyone" in windows.scopes(kind, exe_kind)):
-            rec["installerScope"] = "everyone"
+        # ...and only of an installer that can be asked for either: {the scope asked for: the scope it installed for}
+        if wrote and {"me", "everyone"} <= set(windows.scopes(kind, exe_kind)):
+            rec["installerDid"] = {scope: rec["scope"]}
     else:
         log.warning("%s can't be uninstalled here: no Uninstall entry found (uninstall it from Windows Settings → Apps)", app["name"])
     return rec

@@ -10,8 +10,8 @@ file is agents' formatter as it is at the pin, copied here since a build doesn't
 What a template makes is text, never markup: a QML `Text` that shows it sets `textFormat: Text.PlainText`.
 
 Here are the messages that have codes: each fault of a Trust's address (R7.6.1, `gitsig.address_faults`) and of a
-link's text (R1.3, `desktop.link_faults`), the labels they are told after, and the App log's line of the level it
-keeps (R14.6, `applog.set_level`)."""
+link's text (R1.3, `desktop.link_faults`), the labels they are told after, the warnings of the install dialog's
+Install for row (R15.7.2), and the App log's line of the level it keeps (R14.6, `applog.set_level`)."""
 
 from __future__ import annotations
 
@@ -74,6 +74,16 @@ TABLE = {
     "link-not-in-a-url": '{label} must have no "\'<\'", ">", "\\", "^", "`", "\'{\'", "|" or "\'}\'"',
     "link-escape": '{label} must have two hex digits after each "%"',
     "link-half-a-character": "{label} must have whole characters only",
+
+    # The install dialog's Install for row, on Windows (R15.7.2): why one of its two choices has a warning. What a
+    # review says of the app's installer (`- Installs for (windows): me`, or `everyone`), by the Trust whose
+    # review it is or the user's own, and what this computer saw the installer do.
+    "installer-trust-not-everyone": "{trust} says this installer doesn't install for everyone",
+    "installer-trust-not-me": "{trust} says this installer doesn't install only for you",
+    "installer-own-not-everyone": "Your review says this installer doesn't install for everyone",
+    "installer-own-not-me": "Your review says this installer doesn't install only for you",
+    "installer-did-everyone": "This installer installed for everyone when asked for just you",
+    "installer-did-me": "This installer installed for just you when asked for everyone",
 
     # (a line of the App log, which names a level as Settings' control does)
     "app-log-level": "App log level: {level, select, debug {Debug} other {Info}}",

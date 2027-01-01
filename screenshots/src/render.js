@@ -2249,6 +2249,7 @@ function installDialogWindows(T, o = {}) {
   const cards = [
     ['zip archive', 'Portable', 'Runs from your install folder; no admin password. Updates replace the file.', 'KeePassXC-2.7.10-Win64.zip', '33 MB', true],
     ['.msi installer', 'System package', 'Installed by its own installer, which Windows lists in Settings → Apps.', 'KeePassXC-2.7.10-Win64.msi', '38 MB', false]];
+  if (o.scopeWarning) { cards[0][5] = false; cards[1][5] = true; }      // the installer's card is the one chosen
   cards.forEach(([kind, cat, desc, file, size, on], i) => {
     const cy = y + i * 80;
     s += rect(x0, cy, iw, 72, 12, on ? T.accentSoft : T.input, { stroke: on ? T.accent : T.border, sw: on ? 2 : 1 });
@@ -2274,9 +2275,23 @@ function installDialogWindows(T, o = {}) {
   y += 86;            // who it's for (R15.4)
   s += rect(x0, y, iw, 76, 12, T.input, { stroke: T.border });
   s += text(x0 + 16, y + 28, 'Install for', { size: 13, weight: 700, fill: T.text });
-  const p1 = pill(x0 + 100, y + 12, 'Just me', { bg: T.accentSoft, fg: T.accent, stroke: T.accent, size: 12, h: 30 });
-  s += p1.s + pill(x0 + 110 + p1.w, y + 12, 'Everyone on this computer', { bg: T.surface, fg: T.text, stroke: T.border, size: 12, h: 30 }).s;
-  s += text(x0 + 16, y + 62, 'Only you can use it. No administrator rights are needed.', { size: 12, fill: T.muted });
+  // both choices, always; one believed not to work for this installer has a warning icon, whose tooltip says why
+  // (here a Trust's review says it), and the row starts on the other (R15.7.2)
+  const chosen = { bg: T.accentSoft, fg: T.accent, stroke: T.accent, size: 12, h: 30 }, other = { bg: T.surface, fg: T.text, stroke: T.border, size: 12, h: 30 };
+  let scopeTip = '';
+  if (o.scopeWarning) {
+    const label = 'Just me', w1 = tw(label, 12, { bold: true }) + 44;
+    s += rect(x0 + 100, y + 12, w1, 30, 15, T.surface, { stroke: T.border });
+    s += icon('warn', x0 + 111, y + 20, 14, T.warn, 1.8) + text(x0 + 131, y + 31.5, label, { size: 12, weight: 700, fill: T.text });
+    s += pill(x0 + 110 + w1, y + 12, 'Everyone on this computer', chosen).s;
+    s += text(x0 + 16, y + 62, 'Every account on this computer can use it. Windows asks for administrator rights when it installs.', { size: 12, fill: T.muted });
+    const words = o.scopeWarning, tipW = tw(words, 12) + 20;
+    scopeTip = rect(x0 + 100, y + 46, tipW, 28, 6, T.text) + text(x0 + 110, y + 64.5, words, { size: 12, fill: T.surface });
+  } else {
+    const p1 = pill(x0 + 100, y + 12, 'Just me', chosen);
+    s += p1.s + pill(x0 + 110 + p1.w, y + 12, 'Everyone on this computer', other).s;
+    s += text(x0 + 16, y + 62, 'Only you can use it. No administrator rights are needed.', { size: 12, fill: T.muted });
+  }
   y += 88;            // Mark of the Web (R15.11.1)
   s += rect(x0, y, iw, 70, 12, T.input, { stroke: T.border });
   s += checkbox(x0 + 16, y + 14, false, T) + text(x0 + 44, y + 28, 'Mark downloads as from the internet', { size: 13, weight: 700, fill: T.text });
@@ -2289,7 +2304,7 @@ function installDialogWindows(T, o = {}) {
   const sb = button(x0 + iw, by, 'Save', T, { primary: true, anchor: 'end' });
   s += sb.s + button(x0 + iw - sb.w - 10, by, 'Cancel', T, { anchor: 'end' }).s;
   s += text(x0, by + 22, 'Applies from the next update.', { size: 12, fill: T.faint });
-  return s;
+  return s + scopeTip;
 }
 
 
@@ -2733,6 +2748,7 @@ const SCREENS = [
   ['W01-close-app', onWindows(T => confirmDialog(T, appsView(T), { app: 'keepassxc', title: 'Close KeePassXC to continue', action: 'Try again', ic: 'sync', danger: false,
     body: 'KeePassXC is running (KeePassXC.exe). Windows can’t replace or remove a running program’s files. Close it, then try again.' })), ['dark', 'light']],
   ['W02-install-options', onWindows(T => installDialogWindows(T)), ['dark', 'light']],
+  ['W06-install-for-warning', onWindows(T => installDialogWindows(T, { scopeWarning: 'mara-dev / foss-picks says this installer doesn’t install only for you' })), ['dark', 'light']],
   ['W03-msvcrt', onWindows(T => confirmDialog(T, appsView(T, { detail: 'flameshot' }), { app: 'flameshot', title: 'Install the Visual C++ run-time?',
     action: 'Install run-time', ic: 'download', danger: false,
     body: 'Flameshot needs the Microsoft Visual C++ Run-time, which isn’t on this computer. It is downloaded from Microsoft and installed for every account on this computer, so Windows asks for administrator rights once.' }), 'flameshot'), ['dark', 'light']],

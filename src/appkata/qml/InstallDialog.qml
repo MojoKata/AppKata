@@ -17,6 +17,11 @@ Dialog {
     property bool autoUpdate: false     // the app updates itself: a fact AppKata records, not a switch (R4.10)
     property bool change: false        // opened from "Install options…": saves without installing
     property string scope: "me"        // Windows: "me" or "everyone" (R15.4)
+    // where the row starts for the chosen card (R15.7.2): the plan's word for that card, which for an installer
+    // believed to install for one scope only is that scope; it follows the card until a choice is clicked
+    property bool scopeTouched: false
+    readonly property string scopeStart: !win ? "me" : cur.scopeStart || win.scope || "me"
+    onScopeStartChanged: if (!scopeTouched) scope = scopeStart
     property bool motw: false          // Windows: Mark of the Web (R15.11.1)
     property string sandboxTpl: ""     // the chosen sandbox template (R17.3), "" = follow the plan's default/reviews
     property bool sandboxTouched: false
@@ -64,7 +69,8 @@ Dialog {
         commandLink = p.portable ? p.portable.commandLink : true
         stableName = p.portable ? p.portable.stableName : true
         autoUpdate = !!p.autoUpdate
-        scope = p.windows ? p.windows.scope || "me" : "me"
+        scopeTouched = false
+        scope = scopeStart
         motw = p.windows ? !!p.windows.motw : false
         appKindChoice = p.kind ? p.kind.choice || "" : ""
         sandboxTouched = false
@@ -109,6 +115,7 @@ Dialog {
         // it says nothing: it said "AppKata couldn't tell whether…" of every such app
         objectName: "why"; visible: text !== ""
         width: parent.width; wrapMode: Text.WordWrap; color: Theme.text; font.pixelSize: 14
+        textFormat: Text.PlainText          // (its last line names a Trust, whose name is its file's own word)
         readonly property var words: ["", "", "two", "three", "four", "five", "six"]
         text: (root.plan.reasons || []).indexOf("channels") >= 0
               ? (root.plan.name || "It") + " can be installed " + (words[root.cands.length] || root.cands.length) + " ways on "
@@ -120,6 +127,9 @@ Dialog {
               ? "Their names don't tell which of this release's files for " + (root.plan.os || "this computer") + " is the one to install. Choose one; updates keep to it."
               : (root.plan.reasons || []).indexOf("exe") >= 0
               ? "Whether this download is a portable program or an installer couldn't be told."
+              // a review's line moved who the chosen installer is installed for (R4.9.1): seen before any prompt
+              : (root.plan.reasons || []).indexOf("scope") >= 0
+              ? (root.plan.scopeWhy || "") + ". Check who it is installed for."
               : ""
     }
     Column {
@@ -396,10 +406,28 @@ Dialog {
                 Repeater {
                     model: root.scopes.length > 1 ? [["me", "Just me"], ["everyone", "Everyone on this computer"]] : []
                     Rectangle {
-                        height: 30; width: sl.implicitWidth + 24; radius: 15
+                        // Both choices stay, and one believed not to work for this installer has a warning icon
+                        // whose tooltip says why: a review says so, or this computer saw the installer do
+                        // otherwise (R15.7.2). It can still be picked. The words name a Trust: shown as text.
+                        id: scopePill
+                        objectName: "scope-" + modelData[0]
+                        readonly property string note: (root.cur.scopeNotes || {})[modelData[0]] || ""
+                        height: 30; width: scopeWords.implicitWidth + 24; radius: 15
                         color: root.scope === modelData[0] ? Theme.accentSoft : Theme.surface; border.color: root.scope === modelData[0] ? Theme.accent : Theme.border
-                        Text { id: sl; anchors.centerIn: parent; text: modelData[1]; font.bold: true; font.pixelSize: 12; color: root.scope === modelData[0] ? Theme.accent : Theme.text }
-                        MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: root.scope = modelData[0] }
+                        Row {
+                            id: scopeWords; anchors.centerIn: parent; spacing: 6
+                            Icon { objectName: "scopeWarning"; visible: scopePill.note !== ""; name: "warn"; size: 14; lineWidth: 1.8; color: Theme.warn
+                                   anchors.verticalCenter: parent.verticalCenter }
+                            Text { text: modelData[1]; font.bold: true; font.pixelSize: 12; color: root.scope === modelData[0] ? Theme.accent : Theme.text
+                                   anchors.verticalCenter: parent.verticalCenter }
+                        }
+                        MouseArea { id: scopeArea; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
+                                    onClicked: { root.scopeTouched = true; root.scope = modelData[0] } }
+                        ToolTip {
+                            id: scopeTip; visible: scopePill.note !== "" && scopeArea.containsMouse; delay: 300
+                            contentItem: Text { objectName: "scopeNote"; textFormat: Text.PlainText; text: scopePill.note
+                                                font: scopeTip.font; color: scopeTip.palette.toolTipText }
+                        }
                     }
                 }
                 Text { visible: root.scopes.length <= 1; anchors.verticalCenter: parent.verticalCenter; color: Theme.muted; font.pixelSize: 13

@@ -392,7 +392,7 @@ bundle) and a system package (for example an AppImage and an `.rpm`, or a Flatpa
 file it would install has others of its kind beside it that R4.2 ranks the same, which differ by
 words AppKata doesn't read (`Tool-1.0-win64.zip` and `Tool-1.0-win64-PDBs.zip`, or a `.deb` for
 each of two Ubuntu releases). A file's name ranks it, and doesn't decide between files that rank
-the same: AppKata picks none of them by itself. Otherwise it installs straight away with the
+the same: AppKata picks none of them by itself. And on Windows it asks where a review's Installs for line moved who the file's installer is installed for (R15.7.2), saying "<Trust> says this installer doesn't install only for you. Check who it is installed for." (or the line's other sentence): the warning and the Trust's name are then seen before Windows asks for administrator rights. Otherwise it installs straight away with the
 preferred file.
 
 R4.9.2. **The dialog**, titled "Install <App> <version>":
@@ -421,7 +421,7 @@ R4.9.2. **The dialog**, titled "Install <App> <version>":
   already a command on this computer (/usr/bin/ls)."); the option itself stays as it was.
   On Linux, **It is**: "As the download shows" (or "Decide from the download" before it's known), "An
   app with a window" or "A command-line tool" (R17.3.3); choosing one moves the Sandbox card with it.
-- On Windows, **Install for**: **Just me** or **Everyone on this computer** (R15.4), when the file
+- On Windows, **Install for**: **Just me** or **Everyone on this computer** (R15.4), each with a warning icon where it is believed not to work for this installer (R15.7.2), when the file
   supports both; otherwise a note saying which one it does.
 - On Linux, for an AppImage or a tarball, the **Sandbox** card: the template the app will run under
   and its summary chips, **Change…** (the Sandbox dialog, R17.3), the reviewers' suggestion with

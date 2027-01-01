@@ -208,8 +208,14 @@ def _installer_ran(monkeypatch, tmp_path, entries, prev, app=None, before=None):
 # deletes the record it was kept in. How they slipped past: this test's first case was itself an entry that was there
 # before the run, and no case had the app uninstalled between two installs. The class is a fact learned from more
 # than what was seen, and kept in less than what it is said to last. So only an entry the run made or changed
-# teaches it, and it is told with the app at each install (tests/test_backend.py has where AppKata keeps it).
-def test_an_installer_that_installs_for_everyone_when_asked_for_just_me_is_remembered_and_asked_for_everyone_after(monkeypatch, tmp_path):
+# teaches it (tests/test_backend.py has where AppKata keeps it).
+#
+# The walk thru of Dec 31, item 3. "Learned" was one case, everyone when asked for Just me, kept as its conclusion and
+# then acted on by the run itself (asked for everyone, whatever the user chose). The row now keeps both choices, so a
+# run asks for the scope it is given and reports what the installer did with it, either way round; the readers of
+# that are the backend's (tests/test_backend.py).
+def test_an_installer_run_asks_for_the_scope_it_is_given_and_reports_what_the_installer_did_with_it(monkeypatch, tmp_path):
+    import types
     import reqdocs
     from appkata_core import install
     machine, mine = entry("HKLM", "Foo_is1", "Foo", "1.0"), entry("HKCU", "Foo_is1", "Foo", "1.0")
@@ -217,37 +223,38 @@ def test_an_installer_that_installs_for_everyone_when_asked_for_just_me_is_remem
     monkeypatch.setattr(w, "run_elevated", lambda file, sha256, args, **how: ran.append(("elevated", args)) or 0)
     held = w.run_held
     rec = _installer_ran(monkeypatch, tmp_path, {"HKLM\\Foo_is1": machine}, {}, before={})      # asked for Just me, installed for everyone
-    assert rec["scope"] == "everyone" and rec["installerScope"] == "everyone" and ran == []
-    # the next install of that app: asked for everyone, with administrator rights, from AppKata's own copy
-    rec = _installer_ran(monkeypatch, tmp_path, {"HKLM\\Foo_is1": machine}, rec)
-    assert ran == [("elevated", "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /ALLUSERS")]
-    assert rec["scope"] == "everyone" and rec["installerScope"] == "everyone"            # ...and kept with each install after
-    # an installer that did as it was asked is not marked, and neither is a kind that can't be asked
-    assert "installerScope" not in _installer_ran(monkeypatch, tmp_path, {"HKCU\\Foo_is1": mine}, {})
+    assert rec["scope"] == "everyone" and rec["installerDid"] == {"me": "everyone"} and ran == []
+    # an installer that did as it was asked is reported so (what this computer saw stands over a review's line)
+    assert _installer_ran(monkeypatch, tmp_path, {"HKCU\\Foo_is1": mine}, {}, before={})["installerDid"] == {"me": "me"}
+    # asked for everyone, which AppKata starts with administrator rights from its own copy: for everyone, or for one account
+
+    def for_everyone(entries, prev, before):
+        listed = iter([before])
+        monkeypatch.setattr(w, "uninstall_entries", lambda: {k: dict(e) for k, e in next(listed, entries).items()})
+        return install._run_installer({"name": "Foo", "repo": "x/foo"}, str(tmp_path / "Foo-Setup.exe"), "0" * 64, "exe", "inno",
+                                      types.SimpleNamespace(scope="everyone"), prev, str(tmp_path))
+    rec = for_everyone({"HKLM\\Foo_is1": machine}, {}, {})
+    assert ran == [("elevated", "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /ALLUSERS")] and rec["installerDid"] == {"everyone": "everyone"}
+    rec = for_everyone({"HKCU\\Foo_is1": mine}, {}, {})
+    assert rec["scope"] == "me" and rec["installerDid"] == {"everyone": "me"} and len(ran) == 2
+    # nothing the record or the app is told moves what is asked for: the scope given is the scope asked
+    told = {"name": "Foo", "repo": "x/foo", "installerScope": "everyone", "installerDid": {"me": "everyone"}}
+    rec = _installer_ran(monkeypatch, tmp_path, {"HKCU\\Foo_is1": mine}, {"installerDid": {"me": "everyone"}}, told, before={})
+    assert rec["installerDid"] == {"me": "me"} and len(ran) == 2                      # (asked for Just me: not elevated by AppKata)
+    # a kind that can't be asked for either scope reports nothing
     monkeypatch.setattr(w, "uninstall_entries", lambda: {"HKLM\\Foo_is1": dict(machine)})
-    import types
     nsis = install._run_installer({"name": "Foo", "repo": "x/foo"}, str(tmp_path / "Foo-Setup.exe"), "0" * 64, "exe", "nsis",
                                   types.SimpleNamespace(scope="me"), {}, str(tmp_path))
-    assert nsis["scope"] == "everyone" and "installerScope" not in nsis and len(ran) == 1
-    # P1-17: an all-users entry this run didn't write teaches nothing of its installer. One of the app's name that was
-    # there, untouched, is the app's entry (#999) and its scope, and so is the record's own
+    assert nsis["scope"] == "everyone" and "installerDid" not in nsis and len(ran) == 2
+    # P1-17: an entry this run didn't write teaches nothing of its installer. One of the app's name that was there,
+    # untouched, is the app's entry (#999) and its scope, and so is the record's own
     for prev in ({}, {"entry": dict(machine)}):
         untouched = _installer_ran(monkeypatch, tmp_path, {"HKLM\\Foo_is1": machine}, prev)
-        assert untouched["scope"] == "everyone" and untouched["entry"] == machine and "installerScope" not in untouched, prev
+        assert untouched["scope"] == "everyone" and untouched["entry"] == machine and "installerDid" not in untouched, prev
     # ...and one the run changed (a new version) does, as one it made
     newer = entry("HKLM", "Foo_is1", "Foo", "1.1")
     rec = _installer_ran(monkeypatch, tmp_path, {"HKLM\\Foo_is1": newer}, {"entry": dict(machine)}, before={"HKLM\\Foo_is1": machine})
-    assert rec["installerScope"] == "everyone" and rec["entry"] == newer
-    assert "installerScope" not in _installer_ran(monkeypatch, tmp_path, {"HKCU\\Foo_is1": mine}, {}, before={})      # (made, for Just me)
-    assert len(ran) == 1
-    # P1-8: after an uninstall there is no record, and the app is told with what was learned of its installer: asked for
-    # everyone outright, with administrator rights, and kept again with the new install
-    told = {"name": "Foo", "repo": "x/foo", "installerScope": "everyone"}
-    rec = _installer_ran(monkeypatch, tmp_path, {"HKLM\\Foo_is1": machine}, {}, told, before={})
-    assert ran[1:] == [("elevated", "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /ALLUSERS")] and rec["installerScope"] == "everyone"
-    monkeypatch.setattr(w, "uninstall_entries", lambda: {"HKLM\\Foo_is1": dict(machine)})
-    nsis = install._run_installer(told, str(tmp_path / "Foo-Setup.exe"), "0" * 64, "exe", "nsis", types.SimpleNamespace(scope="me"), {}, str(tmp_path))
-    assert "installerScope" not in nsis and len(ran) == 2       # (a kind that can't be asked is not, whatever was learned)
+    assert rec["installerDid"] == {"me": "everyone"} and rec["entry"] == newer
     monkeypatch.setattr(w, "run_held", held)
     # what the dialog says before it runs, and after
     here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -258,13 +265,17 @@ def test_an_installer_that_installs_for_everyone_when_asked_for_just_me_is_remem
     assert 'root.scopes.length === 1 ? root.scopes[0] : root.scope) : undefined,' in dialog and 'root.scopes.length === 1 ? "me"' not in dialog
     with open(os.path.join(here, "src", "appkata", "backend.py"), encoding="utf-8") as f:
         backend = f.read()
-    assert 'if "everyone" in offered and cat == "system" and self._installer_scope(url) == "everyone":\n                offered = ["everyone"]' in backend
+    assert 'offered = ["everyone"]' not in backend                # (both choices stay, with a warning on one)
     assert """self._toast.emit("info", f"{a['name']} installed for everyone: its installer installs for no single account")""" in backend
+    assert """self._toast.emit("info", f"{a['name']} installed for you only: its installer doesn't install for everyone")""" in backend
     rule = " ".join(reqdocs.item("R15.7.2").split())
-    assert ('When that happens (the installer made or changed an all-users entry) the install says "<App> installed for everyone: its '
-            'installer installs for no single account", the app is recorded as for everyone, and from then on, also once it has been '
-            "uninstalled, the dialog offers that app's installer for everyone alone and AppKata starts it with administrator rights "
-            "itself (R15.7.5)") in rule
+    assert ('When that happens (the installer made or changed an entry of the other scope than the one it was asked for) the install says '
+            '"<App> installed for everyone: its installer installs for no single account", or "<App> installed for you only: its '
+            'installer doesn\'t install for everyone", the app is recorded as for the scope it was installed for, and what the installer '
+            "did is kept with the app's options, also once the app has been uninstalled, a later install's result over an earlier one's.") in rule
+    assert ("The row starts on the other choice, unless the user chose one for the app or the app is installed, and an install that "
+            "shows no dialog asks the installer for it; so an installer that installs only for everyone is started with administrator "
+            "rights by AppKata itself (R15.7.5).") in rule
 
 
 # CR1, #1003 (seen on the Windows VM). WinMerge's portable zip was recorded with WinMerge32BitPluginProxy.exe as its

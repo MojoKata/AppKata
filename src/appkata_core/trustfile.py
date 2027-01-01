@@ -36,8 +36,9 @@ TAG_MEANINGS = {
 # app rather than the user (forge and download filter, R2.6), and its package channels (R16.1.3); Track only
 # and pre-releases are personal, so not here. Each line is "- <Option>: <value>" or
 # "- <Option> (<platform>): <value>"; a platform line overrides the line without one there.
-# "Installs for" is no recommendation but a fact of the app's Windows installer, which installs only for
-# everyone (R15.7.2): its one value is "everyone" (the walk thru of Dec 31, item 43).
+# "Installs for" is no recommendation but a fact of the app's Windows installer, which installs for everyone, or
+# for one account, whatever it is asked (R15.7.2): its values are "everyone" and "me" (the walk thru of Dec 31,
+# items 43 and 3).
 SETTINGS_KEYS = {"app menu": "appMenu", "command link": "commandLink", "stable name link": "stableName",
                  "forge": "forge", "download filter": "assetFilter", "auto update": "autoUpdate", "auto updates": "autoUpdate",
                  "installs for": "installsFor",
@@ -185,8 +186,9 @@ def _setting_value(key: str, raw: str):
     if key == "channel":
         v = raw.strip("`").strip().lower()
         return v if v in CHANNELS else None
-    if key == "installsFor":             # only what an installer can decide for itself: everyone (R15.7.2)
-        return "everyone" if raw.strip("`").strip().lower() == "everyone" else None
+    if key == "installsFor":             # what an installer decides for itself: everyone, or one account (R15.7.2)
+        v = raw.strip("`").strip().lower()
+        return v if v in ("everyone", "me") else None
     if key == "sandbox":                 # a template name or "off" (R17.3)
         v = raw.strip("`").strip().lower()
         return v if v in SANDBOX_TEMPLATES or v == "off" else None
@@ -269,10 +271,10 @@ def _parse_block(lines: list[str], where: str = "", room: _FilterRoom | None = N
         else:
             value = _setting_value(key, m.group(3))
             if value is None:
-                if key == "installsFor":         # said: "me" reads as a choice a review could make, and is none
+                if key == "installsFor":         # said: "just me" or "both" reads as a value, and is none
                     shown = _quoted(m.group(3))
                     on = f" ({m.group(2)})" if m.group(2) else ""
-                    warns.append(f"{where}: the Installs for{on} value “{shown}” isn't “everyone”, the one it takes; it's ignored.")
+                    warns.append(f"{where}: the Installs for{on} value “{shown}” isn't “everyone” or “me”, the ones it takes; it's ignored.")
                 continue
         if m.group(2):
             plat = PLATFORM_NAMES.get(m.group(2).lower())

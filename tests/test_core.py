@@ -2213,16 +2213,25 @@ def test_a_reviews_settings_say_that_an_apps_windows_installer_installs_only_for
     assert trustfile.format_settings("WinMerge", opts).splitlines()[2:] == ["- App menu: yes", "- Installs for (windows): everyone"]
     for line in ("- installs for (Win): Everyone", "- Installs For (WINDOWS): `everyone`", "* Installs for (windows):   EVERYONE  "):
         assert trustfile.split_settings("WinMerge", f"## WinMerge::Settings\n\n{line}\n")[1] == {"platforms": {"WIN": {"installsFor": "everyone"}}}, line
-    # any other value is no choice a review makes: ignored, and said, and the lines around it are read
-    for value in ("me", "just me", "no", "yes", "everyone and me", "everyone, me"):
+    # the other way round, an installer that installs for one account whatever it is asked (the walk thru of Dec 31, item 3)
+    for line in ("- Installs for (windows): me", "- installs for (Win): ME", "* Installs For (windows): `me`"):
+        assert trustfile.split_settings("WinMerge", f"## WinMerge::Settings\n\n{line}\n")[1] == {"platforms": {"WIN": {"installsFor": "me"}}}, line
+    assert trustfile.format_settings("WinMerge", {"platforms": {"WIN": {"installsFor": "me"}}}).splitlines()[2:] == ["- Installs for (windows): me"]
+    # any other value is none of the two: ignored, and said, and the lines around it are read
+    for value in ("just me", "no", "yes", "both", "everyone and me", "everyone, me"):
         parsed, warns = trustfile.parse_section("WinMerge", f"## WinMerge::Settings\n\n- Installs for (windows): {value}\n- App menu: no\n")
         assert parsed["opts"] == {"appMenu": False}, value
-        assert warns == [f"WinMerge::Settings: the Installs for (windows) value “{value}” isn't “everyone”, the one it takes; it's ignored."]
+        assert warns == [f"WinMerge::Settings: the Installs for (windows) value “{value}” isn't “everyone” or “me”, the ones it takes; it's ignored."]
     parsed, warns = trustfile.parse_section("WinMerge", "## WinMerge::Settings\n\n- Installs for: " + "x" * 200 + "\n")
-    assert parsed["opts"] == {} and warns == ["WinMerge::Settings: the Installs for value “" + "x" * 80 + "…” isn't “everyone”, the one it takes; it's ignored."]
+    assert parsed["opts"] == {} and warns == ["WinMerge::Settings: the Installs for value “" + "x" * 80 + "…” isn't “everyone” or “me”, the ones it takes; it's ignored."]
     # a line for another platform is kept as written and means nothing on Windows; one without a platform holds on every platform
     elsewhere = trustfile.split_settings("WinMerge", "## WinMerge::Settings\n\n- Installs for (linux): everyone\n- Installs for (amiga): everyone\n")[1]
     assert elsewhere == {"platforms": {"LINUX": {"installsFor": "everyone"}}} and "installsFor" not in trustfile.resolve_settings(elsewhere, "windows")
+    # (a platform AppKata doesn't know is ignored with its line, whichever of the two values it has, and nothing is said:
+    # R10.3.1's "unknown platforms are ignored"; a value that is neither is said, whatever its platform)
+    for value, said in (("everyone", 0), ("me", 0), ("both", 1)):
+        parsed, warns = trustfile.parse_section("WinMerge", f"## WinMerge::Settings\n\n- Installs for (amiga): {value}\n")
+        assert parsed["opts"] == {} and len(warns) == said, (value, warns)
     plain = trustfile.split_settings("WinMerge", "## WinMerge::Settings\n\n- Installs for: everyone\n")[1]
     assert plain == {"installsFor": "everyone"} and trustfile.resolve_settings(plain, "windows")["installsFor"] == "everyone"
     # a version review carries it on, as every option (R10.3.3)
@@ -2233,6 +2242,12 @@ def test_a_reviews_settings_say_that_an_apps_windows_installer_installs_only_for
     kept = over.settings["WinMerge"]
     assert trustfile.resolve_settings(kept, "windows", "2.16.60")["installsFor"] == "everyone"
     assert "installsFor" not in trustfile.resolve_settings(kept, "windows", "2.16.30") and "installsFor" not in trustfile.resolve_settings(kept, "linux")
+    # ...and a later version review's line holds from its version on, over the earlier one's (R10.3.2)
+    later = trustfile.parse("| App | Source | Tags | Trust | Rating |\n|---|---|---|---|---|\n| WinMerge | https://github.com/WinMerge/winmerge | foss | 5 | 4 |\n\n"
+                            "# WinMerge\n\n## WinMerge[2.16.40]\n\n### WinMerge[2.16.40]::Settings\n\n- Installs for (windows): everyone\n\n"
+                            "## WinMerge[2.16.50]\n\n### WinMerge[2.16.50]::Settings\n\n- Installs for (windows): me\n").settings["WinMerge"]
+    assert [trustfile.resolve_settings(later, "windows", v).get("installsFor") for v in ("2.16.30", "2.16.44", "2.16.50", "2.17.0")] == \
+        [None, "everyone", "me", "me"]
     # the review dialog: written as Windows' line, whatever the file had for other platforms, and written once
     merged = trustfile.merge_settings({"appMenu": True, "platforms": {"LINUX": {"autoUpdate": True}}}, {"installsFor": "everyone", "appMenu": True}, "windows")
     assert merged == {"appMenu": True, "platforms": {"LINUX": {"autoUpdate": True}, "WIN": {"installsFor": "everyone"}}}
@@ -2248,12 +2263,14 @@ def test_a_reviews_settings_say_that_an_apps_windows_installer_installs_only_for
     assert "installsFor" not in str(trustfile.options_to_write({**full, "_versions": [{"v": "1.0", "opts": {}, "verdict": {}}]}, "2.0",
                                                                {"installsFor": "everyone"}, "windows"))
     rule = " ".join(reqdocs.item("R10.3.1").split())
-    assert "| Installs for | `everyone` | The app's Windows installer installs only for everyone, whatever it is asked (R15.7.2) |" in rule
-    assert ("**Installs for** is about Windows' installers, written `- Installs for (windows): everyone`: a line for another platform means "
-            "nothing. It is no recommendation but what was seen of the installer, and it can only narrow the choice of who an app is "
-            "installed for to everyone (R15.7.2): any other value, such as `me`, is ignored, with a parse warning.") in rule
-    assert ("On Windows it also writes `- Installs for (windows): everyone` for an app whose installer this computer learned it of "
-            "(R15.7.2), never from another review's line alone.") in rule
+    assert ("| Installs for | `everyone` or `me` | The app's Windows installer installs only for everyone, or only for one account, "
+            "whatever it is asked (R15.7.2) |") in rule
+    assert ("**Installs for** is about Windows' installers, written `- Installs for (windows): everyone` or `- Installs for (windows): "
+            "me`: a line for another platform means nothing. It is no recommendation but what was seen of the installer: the install "
+            "dialog's **Install for** row warns of the other choice and starts on the one named (R15.7.2). A later version review's "
+            "line holds from its version on (R10.3.2). Any other value is ignored, with a parse warning.") in rule
+    assert ("On Windows it also writes `- Installs for (windows): everyone`, or `me`, for an app whose installer this computer learned "
+            "it of (R15.7.2), never from another review's line alone.") in rule
 
 
 # PR #1107's review, P1-13. A Trust file makes a parse warning for each bad line, every warning of an app's Settings
@@ -2272,7 +2289,7 @@ def test_a_files_parse_warnings_are_kept_to_a_number_and_each_names_the_app_in_a
     read = trustfile.parse(text)
     kept = read.warnings
     assert len(kept) == trustfile.WARNINGS_KEPT + 1 == 101 and kept[-1] == "(+9900 more)" and trustfile.warning_count(kept) == 10000
-    assert kept[0] == "N" * 40 + "…::Settings: the Installs for value “x” isn't “everyone”, the one it takes; it's ignored."
+    assert kept[0] == "N" * 40 + "…::Settings: the Installs for value “x” isn't “everyone” or “me”, the ones it takes; it's ignored."
     assert kept[1] == "N" * 40 + "…::Settings: a platform on “Trust” is ignored."
     assert max(len(w) for w in kept) < 200 and len(json.dumps(kept)) < 20000            # (it was 1.1 MB for these lines)
     assert read.rows[0].app == name and name in read.sections                           # the name itself is the file's, whole
