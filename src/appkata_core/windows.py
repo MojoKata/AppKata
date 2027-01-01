@@ -2852,9 +2852,18 @@ def pe_damage(data: bytes, size: int) -> str:
     return ""
 
 
+PE_HEADER_WITHIN = 1 << 20      # bytes from a file's start its PE header begins within: far past any real program's
+
+
 def pe_head(path: str) -> tuple[bytes, int]:
     """(A file's first bytes, its length), for pe_damage: the bytes up to the end of its section table, where
-    it is a program and has that many; its first 4096 otherwise. OSError for a file that can't be read."""
+    it is a program and has that many; its first 4096 otherwise. OSError for a file that can't be read.
+
+    The most it reads is PE_HEADER_WITHIN and a section table (65,535 sections at most, 2.6 MB), whatever the
+    file says: a first header that puts the PE header further in is no program's, and pe_damage says so of the
+    first 4096 bytes ("it has no program's header (PE)"). The read was bounded by the file's length alone, so a
+    file with its PE header placed just before its end was read nearly whole, twice over, at every reload: 392 MB
+    of memory for a 200 MB file (#1107's review, P3-26)."""
     import struct
     size = os.path.getsize(path)
     with open(path, "rb") as f:
@@ -2863,13 +2872,15 @@ def pe_head(path: str) -> tuple[bytes, int]:
             pe = struct.unpack_from("<I", data, 0x3C)[0] if data[:2] == b"MZ" else None
         except struct.error:            # (shorter than a program's first header)
             pe = None
-        if pe is not None:
+        if pe is not None and pe <= PE_HEADER_WITHIN:
             if len(data) < pe + 24 <= size:
+                data = b""              # (let go of before the next is read)
                 f.seek(0)
                 data = f.read(pe + 24)
             if pe + 24 <= len(data):
                 end = pe + 24 + struct.unpack_from("<H", data, pe + 20)[0] + 40 * struct.unpack_from("<H", data, pe + 6)[0]
                 if len(data) < end <= size:
+                    data = b""
                     f.seek(0)
                     data = f.read(end)
     return data, size

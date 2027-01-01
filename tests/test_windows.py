@@ -2074,6 +2074,58 @@ def test_a_runtime_dll_that_is_no_whole_program_counts_as_missing_whatever_windo
     assert "    cut = pe_damage(*pe_head(path))\n    if cut:\n        raise OSError(193," in code
 
 
+def test_a_pe_header_placed_far_into_a_large_file_is_no_programs_and_the_file_isnt_read_to_it(tmp_path, monkeypatch):
+    """P3-26: `pe_head` read up to where the first header says the PE header is, bounded by the file's length
+    alone: a 200 MB file with its PE header 4096 bytes before its end was read whole, twice. A file of that
+    shape (sparse here), and one with the header just past the limit: the first 4096 bytes are all that is read,
+    and it counts as no program; a header at the limit is still read, with its section table."""
+    import builtins
+    import struct
+    got = []
+    real_open = builtins.open
+
+    class Counted:
+        def __init__(self, f):
+            self.f = f
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            self.f.close()
+
+        def read(self, n=-1):
+            data = self.f.read(n)
+            got.append(len(data))
+            return data
+
+        def seek(self, at):
+            return self.f.seek(at)
+    monkeypatch.setattr(w, "open", lambda path, mode="r", **k: Counted(real_open(path, mode, **k)), raising=False)
+
+    def program(name, pe, size, sections=3):
+        with real_open(tmp_path / name, "wb") as f:
+            f.write(b"MZ" + b"\0" * 58 + struct.pack("<I", pe))
+            f.seek(pe)
+            f.write(b"PE\0\0" + struct.pack("<HH", 0x8664, sections) + b"\0" * 12 + struct.pack("<HH", 240, 0x22))
+            f.truncate(size)
+        return str(tmp_path / name)
+    size = 64 * 1024 * 1024
+    for name, pe in (("end.dll", size - 4096), ("past.dll", w.PE_HEADER_WITHIN + 1)):
+        del got[:]
+        data, length = w.pe_head(program(name, pe, size))
+        assert (len(data), length, got) == (4096, size, [4096]), (name, len(data), got)
+        assert w.pe_damage(data, length) == "it has no program's header (PE)"
+    del got[:]
+    data, length = w.pe_head(program("at.dll", w.PE_HEADER_WITHIN, size))
+    end = w.PE_HEADER_WITHIN + 24 + 240 + 40 * 3
+    assert (len(data), length, got) == (end, size, [4096, w.PE_HEADER_WITHIN + 24, end]) and w.pe_damage(data, length) == ""
+    # the most a file can make it read: the limit and a full section table
+    del got[:]
+    data, _ = w.pe_head(program("most.dll", w.PE_HEADER_WITHIN, size, sections=65535))
+    assert max(got) == len(data) == w.PE_HEADER_WITHIN + 24 + 240 + 40 * 65535 < 4 * 1024 * 1024
+
+
 def test_boot_time_reads_windows_own_uptime_and_its_windows_lines_run_on_any_system(monkeypatch):
     """P3-2: `boot_time` read `ctypes`, which this module imports only inside its other functions, so on Windows
     it raised NameError, in the thread of a run-time install that ended with a restart pending: no restart mark,
@@ -7813,7 +7865,7 @@ def test_the_data_folders_lock_is_one_processs_and_its_file_stays_readable_and_c
         assert platform.hold_lock(str(path)) == (False, -1)     # a second taker is refused while the first lives
         assert path.read_bytes() == holds                       # ...and the file is anyone's to read
         with open(path, "rb") as f:
-            assert f.read(1 << 20) == holds
+            assert f.readw.PE_HEADER_WITHIN == holds
         assert shutil.copyfile(path, tmp_path / "one") and (tmp_path / "one").read_bytes() == holds
         shutil.copytree(path.parent, tmp_path / "backup")       # ...and to copy, alone and with its folder
         assert sorted(os.listdir(tmp_path / "backup")) == ["appkata.db", "appkata.lock"] and (tmp_path / "backup" / "appkata.lock").read_bytes() == holds
