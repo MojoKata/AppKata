@@ -8397,7 +8397,7 @@ def test_a_git_appkata_runs_asks_nothing_unless_the_user_started_it_and_waits(en
                             marks.setdefault(f"{name}:{function.name}", []).append(ast.unparse(keyword.value))
             sets += [f"{name}:{n}" for n, line in enumerate(text.splitlines(), 1) if re.search(r"GIT_TERMINAL_PROMPT|GIT_ASKPASS|SSH_ASKPASS|GCM_INTERACTIVE", line)
                      and not line.lstrip().startswith("#") and "`" not in line]
-    assert marks == {"sync.py:_check_trust": ["True"], "review.py:save": ["True", "True"], "review.py:amend_signed": ["True"]}, marks
+    assert marks == {"sync.py:_check_trust": ["True"], "review.py:commit_file": ["True", "True"], "review.py:amend_signed": ["True"]}, marks
     assert len(sets) == 3 and all(line.startswith("platform.py:") for line in sets), sets          # (the one name of every run, the four, and what ssh is told)
     said = " ".join(reqdocs.item("R1.3").split())
     assert ("No git AppKata runs asks anything on a terminal, where the user of a window sees no question: git's question there is off in "
