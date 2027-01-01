@@ -86,8 +86,13 @@ def keep_setup_note(db, text: str, kind: str = "error") -> bool:
 
 
 def _plain_readme(md: str) -> str:
-    """README as Markdown that Qt's renderer shows well: no HTML, no images or badge rows."""
+    """README as Markdown that Qt's renderer shows well: no HTML, no images or badge rows. Nothing is left that
+    Qt would fetch: a Markdown image in either form, and raw HTML that can name an address, which Qt's Markdown
+    hands to its HTML reader (an `<img>`, and also a `background` attribute or a style's `background-image` on
+    any tag, and a `<style>` element). So every tag with an attribute goes, and a `<style>` with what is in it;
+    a bare `<word>` stays, which a README's code writes for a placeholder."""
     t = re.sub(r"<!--.*?-->", "", md or "", flags=re.S)
+    t = re.sub(r"<style\b[^>]*>.*?(</style\s*>|\Z)", "", t, flags=re.S | re.I)
     t = re.sub(r"<(picture|details|summary|p|div|span|a|img|br|h\d|sup|sub|kbd|table|tr|td|th|thead|tbody|center)\b[^>]*>", "", t, flags=re.I)
     t = re.sub(r"</(picture|details|summary|p|div|span|a|h\d|sup|sub|kbd|table|tr|td|th|thead|tbody|center)>", "", t, flags=re.I)
     t = re.sub(r"\[!\[[^\]]*\]\([^)]*\)\]\([^)]*\)", "", t)          # linked badges
@@ -96,6 +101,7 @@ def _plain_readme(md: str) -> str:
     t = re.sub(r"(?m)^\s*\[[^\]]+\]:\s*\S+.*$", "", t)                # link reference definitions
     t = re.sub(r"(?m)^\.\. (\|[^|]+\| )?image::.*$|^\s+:(target|alt|width|height|align):.*$", "", t)   # rst images
     t = t.replace("![", "[")             # anything image-like left: never fetch from the network
+    t = re.sub(r"</?[A-Za-z][^<>\s/]*[\s/][^<>]*(>|\Z)", "", t)      # a tag with an attribute, or one cut off at the end
     out, blank = [], 0
     for l in t.splitlines():
         if not l.strip():
@@ -106,6 +112,13 @@ def _plain_readme(md: str) -> str:
             blank = 0
         out.append(l)
     return "\n".join(out).strip()[:60000]
+
+
+def plain_review(md: str) -> str:
+    """A review's text as the window draws it (R5.7.6): Markdown reduced as a README is, so a review shows no image
+    and nothing is fetched for its words, whoever wrote them (#1107's review, P2-23). Every place that draws a
+    review takes its text through this: App Detail's rows, the earlier reviews, the review dialog's preview."""
+    return _plain_readme(md)
 
 
 def markdown_fold(text_item, lines: int) -> float:
@@ -1466,7 +1479,7 @@ class Backend(QObject):
             chain = catalog.review_chain(r, OS, dates)
             cur = trustfile.review_for({}, None, shown, OS, dates, chain=chain)     # the review for this version (10.6.5)
             others = [{"version": x["version"] or "Any version", "trust": x["trust"], "rating": x["rating"], "tags": x["tags"],
-                       "text": x["text"] if x["version"] else (r["section"] or ""),
+                       "text": plain_review(x["text"] if x["version"] else (r["section"] or "")),
                        "date": next((d[1] for d in x["details"] if d[0].lower() == "date"), ""),
                        "newer": bool(x["version"] and cur["version"] and (vcmp.compare(x["version"], cur["version"]) or 0) > 0)}
                       for x in reversed(chain) if x is not cur and (x["version"] or x["text"] or r["section"])]
@@ -1475,7 +1488,7 @@ class Backend(QObject):
             same.append((r["tname"] if not r["own"] else "you", det.get("sha-256", ""), det.get("commit", ""), cur["version"]))
             revs.append({"trustId": r["trust_id"], "name": "Your review" if r["own"] else r["tname"], "own": bool(r["own"]),
                          "avatars": auths or [catalog.avatar_for(r["tname"], r["tname"])], "trust": cur["trust"],
-                         "rating": cur["rating"], "tags": cur["tags"], "section": text or "",
+                         "rating": cur["rating"], "tags": cur["tags"], "section": plain_review(text),
                          "reviewedVersion": cur["version"], "others": others,
                          "othersLabel": ("Other reviews" if any(o["newer"] for o in others) else "Earlier reviews") + f" ({len(others)})",
                          "score": catalog.trust_score(r)})
@@ -3899,6 +3912,11 @@ class Backend(QObject):
         """The generated launcher text, for "Show the launch command" (R17.4): a byte of a path that
         isn't UTF-8 is shown as the replacement character."""
         return self._launcher_bytes(url).decode("utf-8", "replace")
+
+    @Slot(str, result=str)
+    def reviewShown(self, text: str) -> str:
+        """A review's Markdown as it is drawn (plain_review): the review dialog's preview of what is being typed."""
+        return plain_review(text)
 
     @Slot(QObject, str, result=int)
     def markdownCodeFont(self, text_item, family: str) -> int:

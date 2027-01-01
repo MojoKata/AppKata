@@ -74,8 +74,8 @@ Dialog {
     Row {
         spacing: 6
         Icon { name: "folder"; size: 14; color: Theme.faint; anchors.verticalCenter: parent.verticalCenter }
-        Text { text: (root.r.path || "").replace(root.r.defaultDir, "~"); color: Theme.faint; font.pixelSize: 12; font.family: Theme.mono }
-        Text { visible: !!root.cur.exists; text: "· editing your review" + (root.version ? " of " + root.version : ""); color: Theme.faint; font.pixelSize: 12 }
+        Text { textFormat: Text.PlainText; text: (root.r.path || "").replace(root.r.defaultDir, "~"); color: Theme.faint; font.pixelSize: 12; font.family: Theme.mono }
+        Text { textFormat: Text.PlainText; visible: !!root.cur.exists; text: "· editing your review" + (root.version ? " of " + root.version : ""); color: Theme.faint; font.pixelSize: 12 }
     }
     // which review this is (R8.4.1.1)
     Column {
@@ -88,7 +88,7 @@ Dialog {
                 width: 220; height: 38; radius: 11; color: Theme.input; border.color: verMenu.visible ? Theme.accent : Theme.border
                 border.width: verMenu.visible ? 2 : 1
                 readonly property var choice: (root.r.versionChoices || []).find(c => c.key === root.version) || ({ text: "Any version", note: "" })
-                Text { x: 14; anchors.verticalCenter: parent.verticalCenter; width: parent.width - 44; elide: Text.ElideRight
+                Text { textFormat: Text.PlainText; x: 14; anchors.verticalCenter: parent.verticalCenter; width: parent.width - 44; elide: Text.ElideRight
                        text: verBox.choice.text + (verBox.choice.note ? " · " + verBox.choice.note : ""); color: Theme.text; font.pixelSize: 13 }
                 Icon { anchors.right: parent.right; anchors.rightMargin: 12; anchors.verticalCenter: parent.verticalCenter; name: "chevDown"; color: Theme.muted }
                 MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: verMenu.open() }
@@ -101,6 +101,7 @@ Dialog {
                 }
             }
             Text {
+                textFormat: Text.PlainText
                 width: parent.width - verBox.width - 16; anchors.verticalCenter: parent.verticalCenter
                 wrapMode: Text.WordWrap; color: Theme.muted; font.pixelSize: 12
                 visible: text !== ""
@@ -156,12 +157,13 @@ Dialog {
                 spacing: 14
                 StarPicker { id: trustPick; trust: true; value: root.trustValue; onPicked: v => root.trustValue = v }
                 Text {
+                    textFormat: Text.PlainText
                     anchors.verticalCenter: parent.verticalCenter
                     text: root.trustValue === null || root.trustValue === undefined ? "No opinion" : root.trustValue + " · " + root.trustWords[root.trustValue]
                     color: root.trustValue === 0 ? Theme.err : root.trustValue ? Theme.ok : Theme.faint; font.bold: true; font.pixelSize: 14
                 }
             }
-            Text { text: root.trustValue === 0 ? "Avoid hides this app from everyone who trusts your file." : "How far you trust this app and its authors"
+            Text { textFormat: Text.PlainText; text: root.trustValue === 0 ? "Avoid hides this app from everyone who trusts your file." : "How far you trust this app and its authors"
                    color: root.trustValue === 0 ? Theme.err : Theme.faint; font.pixelSize: 12 }
         }
         Rectangle { width: 1; height: 80; color: Theme.border }
@@ -170,7 +172,7 @@ Dialog {
             Text { text: "Rating"; color: Theme.muted; font.bold: true; font.pixelSize: 13 }
             Row { spacing: 14
                 StarPicker { id: ratePick; value: root.ratingValue; onPicked: v => root.ratingValue = v }
-                Text { anchors.verticalCenter: parent.verticalCenter; text: root.ratingValue === null || root.ratingValue === undefined ? "No opinion" : root.ratingValue + " of 5"
+                Text { textFormat: Text.PlainText; anchors.verticalCenter: parent.verticalCenter; text: root.ratingValue === null || root.ratingValue === undefined ? "No opinion" : root.ratingValue + " of 5"
                        color: root.ratingValue === null || root.ratingValue === undefined ? Theme.faint : Theme.text; font.bold: true; font.pixelSize: 14 } }
             Text { text: "How much you like it"; color: Theme.faint; font.pixelSize: 12 }
         }
@@ -186,7 +188,7 @@ Dialog {
             Row { x: 3; y: 3
                 Repeater { model: ["Edit", "Preview"]
                     Rectangle { width: 72; height: 22; radius: 6; color: (index === 1) === tabs.preview ? Theme.segOn : "transparent"
-                        Text { anchors.centerIn: parent; text: modelData; color: (index === 1) === tabs.preview ? Theme.text : Theme.muted; font.bold: true; font.pixelSize: 12 }
+                        Text { textFormat: Text.PlainText; anchors.centerIn: parent; text: modelData; color: (index === 1) === tabs.preview ? Theme.text : Theme.muted; font.bold: true; font.pixelSize: 12 }
                         MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: tabs.preview = index === 1 } } } }
         }
     }
@@ -201,7 +203,7 @@ Dialog {
                     IconButton { implicitWidth: 26; outlined: false; icon: modelData[0]; iconSize: 14
                         onClicked: { const s = editorArea.selectionStart, e = editorArea.selectionEnd, t = editorArea.text
                                      editorArea.text = t.slice(0, s) + modelData[1] + t.slice(s, e) + modelData[2] + t.slice(e); editorArea.forceActiveFocus() } } } }
-            Text { anchors.right: parent.right; anchors.rightMargin: 14; anchors.verticalCenter: parent.verticalCenter
+            Text { textFormat: Text.PlainText; anchors.right: parent.right; anchors.rightMargin: 14; anchors.verticalCenter: parent.verticalCenter
                    text: root.version ? "## " + (root.r.app || "") + "[" + root.version + "]" : "# " + (root.r.app || ""); color: Theme.faint; font.pixelSize: 12; font.family: Theme.mono }
         }
         ScrollView {
@@ -226,7 +228,7 @@ Dialog {
             contentWidth: Math.max(availableWidth, previewText.contentWidth)
             // As wide as the view shows: the text's parent in a ScrollView is the view's content, which is as wide as the
             // text itself, so `parent.width` gave it no width to wrap at and a long paragraph ran off the right edge (CR1 #1033).
-            MarkdownText { id: previewText; objectName: "previewText"; width: previewView.availableWidth; text: editorArea.text; wrapMode: Text.WordWrap
+            MarkdownText { id: previewText; objectName: "previewText"; width: previewView.availableWidth; text: backend.reviewShown(editorArea.text); wrapMode: Text.WordWrap     // (as a follower sees it: no image, R10.3)
                            color: Theme.text; font.pixelSize: 13 }
         }
     }
@@ -245,7 +247,7 @@ Dialog {
             x: 26; width: parent.width - 26; height: detailsCol.height + 14; radius: 9; color: Theme.input; border.color: Theme.border
             Column { id: detailsCol; x: 12; y: 7; width: parent.width - 24
                 Repeater { model: root.r.details || []      // the exact lines (R8.4.5.1): a digest whole, wrapped where the box is narrow
-                    Text { width: detailsCol.width; wrapMode: Text.WrapAnywhere; text: "- " + modelData[0] + ": " + modelData[1]
+                    Text { textFormat: Text.PlainText; width: detailsCol.width; wrapMode: Text.WrapAnywhere; text: "- " + modelData[0] + ": " + modelData[1]
                            color: Theme.muted; font.pixelSize: 12; font.family: Theme.mono } } }
         }
     }
@@ -259,9 +261,9 @@ Dialog {
                        Icon { anchors.centerIn: parent; visible: cbSandbox.checked; name: "check"; size: 13; lineWidth: 2.2; color: "#ffffff" } }
                    contentItem: Text { leftPadding: 26; textFormat: Text.StyledText; color: Theme.text; font.pixelSize: 14; verticalAlignment: Text.AlignVCenter
                        text: "<b>Include my sandbox</b> <font color='" + Theme.faint + "'>as your review's suggestion</font>" } }
-        Text { x: 26; width: parent.width - 26; wrapMode: Text.WordWrap; color: cbSandbox.checked ? Theme.text : Theme.faint; font.pixelSize: 12
+        Text { textFormat: Text.PlainText; x: 26; width: parent.width - 26; wrapMode: Text.WordWrap; color: cbSandbox.checked ? Theme.text : Theme.faint; font.pixelSize: 12
                text: "Sandbox: " + (root.r.sandboxLine || "") }
-        Text { x: 26; width: parent.width - 26; wrapMode: Text.WordWrap; color: Theme.muted; font.pixelSize: 12
+        Text { textFormat: Text.PlainText; x: 26; width: parent.width - 26; wrapMode: Text.WordWrap; color: Theme.muted; font.pixelSize: 12
                visible: cbSandbox.checked && (root.r.sandboxRefused || []).length > 0
                text: "Left out, since a review can't grant it: " + (root.r.sandboxRefused || []).map(x => x[0]).join(", ") + "." }
     }
@@ -282,7 +284,7 @@ Dialog {
                    contentItem: Text { leftPadding: 26; text: "Auto-push"; color: cbPush.enabled ? Theme.text : Theme.faint; font.bold: true; font.pixelSize: 14; verticalAlignment: Text.AlignVCenter } }
         Row { spacing: 6; anchors.verticalCenter: parent.verticalCenter
             Icon { name: "branch"; size: 14; color: Theme.faint; anchors.verticalCenter: parent.verticalCenter }
-            Text { text: (root.r.branch || "") + (root.r.remote ? " → origin  " + root.r.remote.replace(/^https?:\/\//, "").replace(/^git@/, "").replace(/\.git$/, "") : " · no origin remote")
+            Text { textFormat: Text.PlainText; text: (root.r.branch || "") + (root.r.remote ? " → origin  " + root.r.remote.replace(/^https?:\/\//, "").replace(/^git@/, "").replace(/\.git$/, "") : " · no origin remote")
                    color: Theme.faint; font.pixelSize: 12 } }
     }
     // signing status / result (R8.5)
@@ -296,7 +298,7 @@ Dialog {
         Icon { x: 14; y: parent.bad ? 13 : 12; name: parent.bad ? "lock" : parent.warnUnsigned ? "warn" : "key"; lineWidth: 1.7; color: parent.bad ? Theme.err : parent.warnUnsigned ? Theme.warn : Theme.ok }
         Column {
             x: 40; anchors.verticalCenter: parent.verticalCenter; spacing: 3; width: parent.width - 40 - (parent.bad ? 200 : 14)
-            Text { width: parent.width; elide: Text.ElideRight; font.pixelSize: parent.parent.bad ? 13 : 12.5; font.bold: parent.parent.bad
+            Text { textFormat: Text.PlainText; width: parent.width; elide: Text.ElideRight; font.pixelSize: parent.parent.bad ? 13 : 12.5; font.bold: parent.parent.bad
                    color: parent.parent.bad ? Theme.err : Theme.text
                    text: parent.parent.bad ? root.result.error
                          : parent.parent.warnUnsigned ? "Git isn't set to sign commits (commit.gpgsign), so a push would be refused."

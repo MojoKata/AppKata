@@ -183,7 +183,9 @@ lists the app. Each row shows:
 
 - The Trust's avatar stack and name. The name links to the Trust (R2.9.5).
 - The Trust value (R10.1.4), Rating and tags it gives the app.
-- A disclosure arrow that expands the review section (R10.3) as rendered Markdown.
+- A disclosure arrow that expands the review section (R10.3) as rendered Markdown. A review shows no
+  image: one its text names is left out, as in a README, and nothing is fetched for a review's text
+  (R5.2.2). The review dialog's preview (R8.4) draws the text the same way.
 
 The first review with a section starts expanded. The user's own review, when there is one,
 comes first and is labeled "Your review".

@@ -9183,3 +9183,73 @@ def test_the_shared_components_draw_a_callers_words_as_text_and_fetch_nothing(be
         # the row and the tile show the app's own words somewhere: its name above, and what else they draw of it
         shown = " ".join(t or "" for t, _ in texts_shown(root))
         assert words(22) in shown or words(23) in shown, "the tile shows no description"
+
+
+FETCHED = ("inline", "reference", "badge", "body", "table", "style", "div")     # the forms Qt 6.12.1 asks a host for, each alone
+
+
+def fetching_parts(at, tag):
+    """Pieces of Markdown that would make Qt's Markdown ask `at` for a file, or might, each by its form's name: the
+    image forms, and the raw HTML Qt reads an address from (an image, a `background` attribute, a style's
+    `background-image`, a `<style>` element), and two lines of words that must stay."""
+    return {
+        "inline": f"Words before. ![shot]({at}/{tag}-inline.png) Words after.",
+        "reference": f"![shot][ref]\n\n[ref]: {at}/{tag}-reference.png",
+        "badge": f"[![badge]({at}/{tag}-badge.png)]({at}/{tag}-link)",
+        "img": f'<img src="{at}/{tag}-img.png">',
+        "img2": f'text <IMG\nSRC="{at}/{tag}-img2.png"> text',
+        "body": f'<body background="{at}/{tag}-body.png">words</body>',
+        "table": f'<table background="{at}/{tag}-table.png"><tr><td>x</td></tr></table>',
+        "style": f'A <b style="background-image: url({at}/{tag}-style.png)">bold</b> word.',
+        "div": f'<div style="background-image: url({at}/{tag}-div.png)">x</div>',
+        "sheet": f'<style>b {{ background-image: url({at}/{tag}-sheet.png) }}</style>\n\n<b>styled</b>',
+        "slash": f'<u/style="background-image: url({at}/{tag}-slash.png)">u</u>',
+        "words": "Use `vector<int>` and run `tool <file>`.",
+        "end": f'<font style="background-image: url({at}/{tag}-end.png)"',
+    }
+
+
+def fetching_forms(at, tag):
+    return "\n\n".join(fetching_parts(at, tag).values())
+
+
+def test_a_reviews_text_is_drawn_without_an_image_or_html_that_names_an_address_and_nothing_is_fetched_for_it(be, image_host):
+    """P2-23: a review's text went to the window as its file wrote it, and Qt asked for every image in it as soon
+    as the app's page was made, from any host, a hidden review's too. The app's review, a version review and an
+    earlier one, each with every form that fetches: what the backend hands the page names no address to fetch,
+    keeps the review's words, and drawn as Markdown (shown and hidden) asks the host for nothing, while the same
+    Markdown as the file wrote it does ask."""
+    from PySide6.QtCore import QObject
+    from appkata import backend as backend_module
+    at, asked = image_host
+    source(be, release("2.0", "demo-2.0-x86_64.AppImage"), release("1.0", APPIMAGE))
+    tid = be.db.x("INSERT INTO trusts(url, name, own, verified_commit, score) VALUES(?,?,?,?,?)", ("https://example.org/trust", "Desk", 0, "abc", 3)).lastrowid
+    said = {"_app": {"trust": 4}, "_versions": [{"v": "1.0", "text": "Older words.\n\n" + fetching_forms(at, "old"), "details": [], "opts": {}, "verdict": {"trust": 4}},
+                                                {"v": "2.0", "text": "Newer words.\n\n" + fetching_forms(at, "new"), "details": [], "opts": {}, "verdict": {"trust": 4}}]}
+    be.db.x("INSERT INTO reviews(trust_id, url, app, source, tags, trust, rating, section, settings) VALUES(?,?,?,?,?,?,?,?,?)",
+            (tid, URL, "Demo", URL, "[]", 4, 4, "The app's words.\n\n" + fetching_forms(at, "app"), json.dumps(said)))
+    be.reload()
+    review = be.detail(URL)["reviews"][0]
+    texts = [review["section"], *(o["text"] for o in review["others"])]
+    assert len(texts) == 3 and {t.split(".")[0] for t in texts} == {"Newer words", "Older words", "The app's words"}, texts
+    for text in texts:
+        assert at not in text, text
+        assert "![" not in text and "<style" not in text and "style=" not in text and "background" not in text.lower()
+        assert "Words before.  Words after." in text and "Use `vector<int>` and run `tool <file>`." in text      # the words stay, a bare <word> too
+        assert "A bold</b> word." in text                  # (a closing tag alone draws nothing)
+    assert be.reviewShown(fetching_forms(at, "typed")) == backend_module.plain_review(fetching_forms(at, "typed"))
+    assert at not in be.reviewShown(fetching_forms(at, "typed"))
+    # the README and the release notes are reduced by the same function
+    assert backend_module._plain_readme(fetching_forms(at, "x")) == backend_module.plain_review(fetching_forms(at, "x"))
+    body = ('    MarkdownText { objectName: "shown"; width: 600 }\n    Column { visible: false\n        MarkdownText { objectName: "hidden"; width: 600 } }\n'
+            + "\n".join(f'    MarkdownText {{ objectName: "raw-{form}"; width: 600 }}' for form in FETCHED))
+    with window_of(be, body, "review-as-markdown") as root:
+        root.findChild(QObject, "shown").setProperty("text", texts[0] + "\n\n" + texts[1])
+        root.findChild(QObject, "hidden").setProperty("text", texts[2] + "\n\n" + be.reviewShown(fetching_forms(at, "typed")))
+        assert not wait(lambda: asked, 3), asked        # (a sleep on purpose: nothing is to be asked for)
+        # the same words as the file wrote them are asked for, so this window does fetch and the reduction is why it didn't
+        for form in FETCHED:
+            root.findChild(QObject, "raw-" + form).setProperty("text", fetching_parts(at, "raw")[form])
+        assert wait(lambda: {f"/raw-{form}.png" for form in FETCHED} <= set(asked), 30), asked
+        assert all(a.startswith("/raw-") for a in asked), asked
+

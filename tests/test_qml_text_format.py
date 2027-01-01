@@ -48,7 +48,6 @@ PENDING = ("AppDetail.qml", "AppsView.qml", "CatalogView.qml", "ConfirmDialog.qm
            "AddSourceDialog.qml", "AuditView.qml", "InstallDialog.qml", "TrustPanel.qml",                              # P2-24, P2-25, P2-31
            "SandboxDialog.qml",                                                                                       # P2-26
            "ExploreDialog.qml",                                                                                       # P2-32
-           "ReviewDialog.qml",                                                                                        # P2-23
            "LaunchCommandDialog.qml", "RemoveSourceDialog.qml", "SelfInstallDialog.qml", "SettingsDialog.qml",
            "SourceSettingsDialog.qml", "SourcesView.qml")                                                             # the rest of the tree
 
