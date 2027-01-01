@@ -629,10 +629,10 @@ def _is_sep(line: str) -> bool:
     return _sep_cells(line) > 0
 
 
-_HTML_NAMES = ("address article aside base basefont blockquote body caption center col colgroup dd details dialog dir div dl dt "
-               "fieldset figcaption figure footer form frame frameset h1 h2 h3 h4 h5 h6 head header hr html iframe legend li link "
-               "main menu menuitem nav noframes ol optgroup option p param search section summary table tbody td tfoot th thead "
-               "title tr track ul")
+_HTML_NAMES = ("address|article|aside|base|basefont|blockquote|body|caption|center|col|colgroup|dd|details|dialog|dir|div|dl|dt|"
+               "fieldset|figcaption|figure|footer|form|frame|frameset|h1|h2|h3|h4|h5|h6|head|header|hr|html|iframe|legend|li|link|"
+               "main|menu|menuitem|nav|noframes|ol|optgroup|option|p|param|search|section|summary|table|tbody|td|tfoot|th|thead|"
+               "title|tr|track|ul")
 _ATTRIBUTE = r"""[ \t]+[A-Za-z_:][A-Za-z0-9_.:-]*(?:[ \t]*=[ \t]*(?:[^ \t"'=<>`]+|'[^']*'|"[^"]*"))?"""
 _OTHER_BLOCK = re.compile(
     r" {0,3}(?:"
@@ -640,7 +640,7 @@ _OTHER_BLOCK = re.compile(
     r"|(?:[-+*]|[0-9]{1,9}[.)])(?:[ \t]|$)"                 # a list item
     r"|([-*_])(?:[ \t]*\1){2,}[ \t]*$"                     # a thematic break
     r"|<(?:script|pre|style|textarea)(?:[ \t>]|$)|<!--|<\?|<![A-Za-z]|<!\[CDATA\["           # HTML, CommonMark's kinds 1 to 5
-    rf"|</?(?:{_HTML_NAMES.replace(' ', '|')})(?:[ \t]|/?>|$)"                                 # ...6
+    rf"|</?(?:{_HTML_NAMES})(?:[ \t]|/?>|$)"                                                   # ...6
     rf"|(?:<[A-Za-z][A-Za-z0-9-]*(?:{_ATTRIBUTE})*[ \t]*/?>|</[A-Za-z][A-Za-z0-9-]*[ \t]*>)[ \t]*$"      # ...and 7
     r")", re.I)
 
