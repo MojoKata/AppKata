@@ -91,13 +91,14 @@ def brought(msg: dict) -> str:
     never the thing itself. A link names a Source the user may not want in a log, and what the
     message holds is whatever the other end wrote. The setup's reason is said by its name only
     where it has the form a setup's reason has (install.setup_reason_named): one this version knows,
-    or a word it doesn't, which an update that didn't install is then diagnosed by."""
+    or a word it doesn't, which an update that didn't install is then diagnosed by. A value of another
+    form is no reason (R2.11.5), and is said to be that."""
     from appkata_core.install import SETUP_STOPPED, setup_reason_named
     why = msg.get("setupStopped")
     if why:
         named = setup_reason_named(why)
         return f"the setup's reason ({named})" if named in SETUP_STOPPED else \
-            "a setup's reason this version doesn't know" + (f" ({named})" if named else "")
+            f"a setup's reason this version doesn't know ({named})" if named else "a value that is no setup's reason"
     if msg.get("link"):
         return "a link"
     return "a start in the tray" if msg.get("tray") else "a start"
@@ -135,11 +136,21 @@ def from_other(msg: dict, backend, show_window, open_link) -> None:
     Each hand-over that is acted on is a line in the App log, saying what it brought (brought).
     There was none: of 20 hand-overs taken on the VM none was logged, so a log read after the
     fact couldn't say that a start was handed over, or with what (CR1, #1002). A start that asks
-    again is acted on once (single.Server), and is one line."""
+    again is acted on once (single.Server), and is one line.
+
+    A setup's reason is held to its form here as the option and a start file's first line hold it
+    (install.setup_reason_named; R2.11.5): a value of another form (`a.b`, a list, a number) is no
+    reason. It is in the log by its kind, and nothing is told and no wait for the setup's exit code
+    ends by it. It was taken as a reason this version doesn't know, told as one, and the two log
+    lines named a number differently, one "(7)" and one not (#1107's review, P3-28; the owner's
+    question Q3-1, A)."""
+    from appkata_core.install import setup_reason_named
     logging.getLogger("appkata").info("a start was handed over: %s", brought(msg))
     starts_that_never_ended(backend.db)
     if msg.get("setupStopped"):
-        backend.setupStopped(str(msg["setupStopped"]))
+        why = setup_reason_named(msg["setupStopped"])
+        if why:
+            backend.setupStopped(why)
     elif backend.says_quitting():
         show_window()
     elif msg.get("link"):
