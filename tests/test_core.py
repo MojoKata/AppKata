@@ -195,8 +195,9 @@ def test_a_file_named_for_another_cpu_is_passed_over_whatever_separates_its_name
 
 
 def test_the_other_cpus_are_the_ones_r4_2_lists():
-    with open(os.path.join(ROOT, "docs", "requirements", "R4-installing-updating-and-uninstalling.md"), encoding="utf-8") as f:
-        said = re.search(r"A file named for another architecture is passed over.*?\(`foo_1\.0_i386\.deb`\)\.", f.read(), re.S).group(0)
+    import reqdocs
+    r4_files = reqdocs.section(4)
+    said = re.search(r"A file named for another architecture is passed over.*?\(`foo_1\.0_i386\.deb`\)\.", r4_files, re.S).group(0)
     listed = set(re.findall(r"`([^`]+)`", said)) - {"aarch64", "arm64", "arm-64", "armv8", "foo_1.0_i386.deb"}    # those four are arm64's own words
     assert listed == {"i386", "i686", "x86", "win32", "armhf", "armv5", "armv7", "armel", "ppc64", "ppc64le", "ppc64el", "s390x",
                       "riscv64", "loong64", "mips", "mips64el"}
@@ -284,8 +285,9 @@ def test_gos_words_inside_a_version_or_an_apps_own_name_pass_no_file_over(name, 
 
 
 def test_r4_2_gives_gos_names_and_when_they_name_no_cpu():
-    with open(os.path.join(ROOT, "docs", "requirements", "R4-installing-updating-and-uninstalling.md"), encoding="utf-8") as f:
-        r4 = " ".join(f.read().split())
+    import reqdocs
+    r4_files = reqdocs.section(4)
+    r4 = " ".join(r4_files.split())
     said = re.search(r"Go's names for two of them are words of the name too:.*?\(`arm-tool-1\.0\.AppImage`\)\.", r4).group(0)
     assert set(re.findall(r"`([^`]+)`", said)) == {"386", "arm", "Tool-1.386.0.AppImage", "tool_1.0_linux_arm.tar.gz", "arm-tool-1.0.AppImage"}
     assert assets.choose(A("Tool-1.386.0.AppImage"), "linux", "x86_64").asset and assets.choose(A("arm-tool-1.0.AppImage"), "linux", "x86_64").asset
@@ -429,8 +431,9 @@ def test_the_findings_own_apps_get_their_downloads_and_real_side_files_stay_pass
 
 
 def test_r4_2_says_which_files_are_side_files():
-    with open(os.path.join(ROOT, "docs", "requirements", "R4-installing-updating-and-uninstalling.md"), encoding="utf-8") as f:
-        said = re.search(r"A release's side files are never the download.*?is chosen like any other\.", f.read(), re.S).group(0)
+    import reqdocs
+    r4_files = reqdocs.section(4)
+    said = re.search(r"A release's side files are never the download.*?is chosen like any other\.", r4_files, re.S).group(0)
     ticked = re.findall(r"`([^`]+)`", said)
     assert [w for w in ticked if w in SIDE_WORDS] == SIDE_WORDS                 # the words, as the code has them
     for ext in (w for w in ticked if w.startswith(".") and w != "."):           # each extension it gives is one
@@ -1065,8 +1068,9 @@ def test_what_the_saved_answer_says_an_exe_is_goes_with_its_cards_file_alone():
 
 
 def test_r4_9_says_that_a_picked_card_installs_its_own_file_and_what_an_update_takes():
-    with open(os.path.join(ROOT, "docs", "requirements", "R4-installing-updating-and-uninstalling.md"), encoding="utf-8") as f:
-        r4 = " ".join(f.read().split())
+    import reqdocs
+    r4_files = reqdocs.section(4)
+    r4 = " ".join(r4_files.split())
     assert "**Install** takes the file of the card that is chosen" in r4
     assert "a portable `.exe` and an installer `.exe` are two kinds" in r4
     assert "the file's name" in r4.split("R4.9.3.")[1].split("R4.9.4.")[0]

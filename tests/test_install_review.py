@@ -264,13 +264,12 @@ def test_a_file_is_found_in_a_checksum_list_by_the_releases_name_for_it_or_by_it
     Every test's release named its file by a plain name. Here each way to name the file, on each
     side."""
     name, text, listed = _LISTED_AS[named]
-    here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    with open(os.path.join(here, "docs", "requirements", "R4-installing-updating-and-uninstalling.md"), encoding="utf-8") as f:
-        assert ("A list's line is the file's when it names the file as the release does, or when one of the two gives the file's name "
-                "alone and the other a path that ends in it (`./dist/app.AppImage` for `app.AppImage`); a line for a file of that name "
-                "in another folder is another file's. When more than one line is the file's and they differ (a release that names its "
-                "file `app.bin` beside a list with `linux/app.bin` and `windows/app.bin`), the list doesn't say which one the file is, "
-                "and the file passes when its SHA-256 is any of theirs.") in " ".join(f.read().split())
+    r4_files = reqdocs.section(4)
+    assert ("A list's line is the file's when it names the file as the release does, or when one of the two gives the file's name "
+            "alone and the other a path that ends in it (`./dist/app.AppImage` for `app.AppImage`); a line for a file of that name "
+            "in another folder is another file's. When more than one line is the file's and they differ (a release that names its "
+            "file `app.bin` beside a list with `linux/app.bin` and `windows/app.bin`), the list doesn't say which one the file is, "
+            "and the file passes when its SHA-256 is any of theirs.") in " ".join(r4_files.split())
     root, base = server
     (root / "SHA256SUMS").write_text(text, newline="\n")
     a = Asset(name, base + "/App.AppImage")
@@ -322,10 +321,9 @@ def test_a_release_whose_checksum_list_is_in_the_bsd_form_is_checked_against_it(
     # a name's own brackets and its own ") = " are its own too: the BSD form is cut at the last one
     assert install._sha256_in(f"SHA256 (App (1).AppImage) = {_SHA}\n", "App (1).AppImage") == {_SHA}
     assert install._sha256_in(f"SHA256 (a) = b) = {_SHA}\n", "a) = b") == {_SHA}
-    here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    with open(os.path.join(here, "docs", "requirements", "R4-installing-updating-and-uninstalling.md"), encoding="utf-8") as f:
-        assert ("A list's line has one of two forms: `<SHA-256> <file>`, as `sha256sum` writes it (GNU's form), or "
-                "`SHA256 (<file>) = <SHA-256>`, as `shasum --tag` and BSD's `sha256` write it (the BSD form).") in " ".join(f.read().split())
+    r4_files = reqdocs.section(4)
+    assert ("A list's line has one of two forms: `<SHA-256> <file>`, as `sha256sum` writes it (GNU's form), or "
+            "`SHA256 (<file>) = <SHA-256>`, as `shasum --tag` and BSD's `sha256` write it (the BSD form).") in " ".join(r4_files.split())
 
 
 _LISTS_NOTHING = "{} doesn't list this file"
@@ -1852,10 +1850,9 @@ def test_plain_http_to_this_computer_is_asked_of_this_computer_and_of_no_proxy(t
         assert (tmp_path / "x").read_bytes() == b"from here" and proxy.asked == []
     finally:
         httpd.shutdown()
-    with open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "docs", "requirements",
-                           "R4-installing-updating-and-uninstalling.md"), encoding="utf-8") as f:
-        assert ("never as where a redirect from `https:` leads, and never through a proxy: such a request is made to this computer "
-                "directly, whatever the proxy settings say.") in " ".join(f.read().split())
+    r4_files = reqdocs.section(4)
+    assert ("never as where a redirect from `https:` leads, and never through a proxy: such a request is made to this computer "
+            "directly, whatever the proxy settings say.") in " ".join(r4_files.split())
 
 
 def test_an_https_request_still_goes_by_the_environments_proxy(proxy, monkeypatch):
@@ -2397,26 +2394,25 @@ def test_an_address_that_is_no_name_in_another_script_is_sent_as_it_is_written(t
         with pytest.raises(install.NotFetched, match="Download address unsupported: must be an https: address"):        # refused as it was, by what it says of itself
             install.download(address, str(tmp_path / "x.AppImage"), timeout=5)
     assert no_network == []
-    here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    with open(os.path.join(here, "docs", "requirements", "R4-installing-updating-and-uninstalling.md"), encoding="utf-8") as f:
-        assert ("A host name written in another script (`https://ex\u00e4mple.org/app.AppImage`), as it is or in `%` escapes "
-                "(`ex%C3%A4mple.org`), is asked for in its IDNA form "
-                "(`xn--exmple-cua.org`), as an image's address is (R3.1.1), so it is downloaded from like any other. A name that IDNA "
-                "2003 and IDNA 2008 read as two different hosts (one with `\u00df`, `\u03c2` or a zero-width joiner or non-joiner in it) is not "
-                "downloaded from, and the install says so, and to write the host in its IDNA 2008 form (`xn--\u2026`), in which it is one host. Nor is a name "
-                "whose IDNA form changes when the name is written in lower case (`\u023aB.example`), which is no host an image is asked "
-                "from either (R3.1.1): the install says so, and written in lower case it is one host, and is downloaded from, where its "
-                "small letter is one every reading of IDNA maps alike (`\u0250.example` for `\u2c6f.example`). Nor is a name with a "
-                "character that is no letter, mark or digit every "
-                "reading of IDNA maps alike (a letter IDNA 2003 doesn't know, as in `a\uab80b.example`; a symbol; another script's dot), "
-                "the one rule a Trust's address has too (R7.6.1): written in its IDNA form (`xn--\u2026`) each is one host, and is "
-                "downloaded from. Nor is an "
-                "`https:` address whose host part has a character that ends or divides it written as a `%` escape (`:`, `@`, `/`, `\\`, "
-                "`?`, `#`, `[` or `]`, as in `example.org%3A443`), which Http asks for nowhere either (R3.1.1): the install says so. Only an `https:` "
-                "address is read so, and only a name: a host that IDNA would make an address of (full-width digits) is left as written, "
-                "and plain `http:` is this computer's by its own words alone. The address a redirect names is read the same way, and "
-                "refused or rewritten as a first address is."
-                ) in " ".join(f.read().split())
+    r4_files = reqdocs.section(4)
+    assert ("A host name written in another script (`https://ex\u00e4mple.org/app.AppImage`), as it is or in `%` escapes "
+            "(`ex%C3%A4mple.org`), is asked for in its IDNA form "
+            "(`xn--exmple-cua.org`), as an image's address is (R3.1.1), so it is downloaded from like any other. A name that IDNA "
+            "2003 and IDNA 2008 read as two different hosts (one with `\u00df`, `\u03c2` or a zero-width joiner or non-joiner in it) is not "
+            "downloaded from, and the install says so, and to write the host in its IDNA 2008 form (`xn--\u2026`), in which it is one host. Nor is a name "
+            "whose IDNA form changes when the name is written in lower case (`\u023aB.example`), which is no host an image is asked "
+            "from either (R3.1.1): the install says so, and written in lower case it is one host, and is downloaded from, where its "
+            "small letter is one every reading of IDNA maps alike (`\u0250.example` for `\u2c6f.example`). Nor is a name with a "
+            "character that is no letter, mark or digit every "
+            "reading of IDNA maps alike (a letter IDNA 2003 doesn't know, as in `a\uab80b.example`; a symbol; another script's dot), "
+            "the one rule a Trust's address has too (R7.6.1): written in its IDNA form (`xn--\u2026`) each is one host, and is "
+            "downloaded from. Nor is an "
+            "`https:` address whose host part has a character that ends or divides it written as a `%` escape (`:`, `@`, `/`, `\\`, "
+            "`?`, `#`, `[` or `]`, as in `example.org%3A443`), which Http asks for nowhere either (R3.1.1): the install says so. Only an `https:` "
+            "address is read so, and only a name: a host that IDNA would make an address of (full-width digits) is left as written, "
+            "and plain `http:` is this computer's by its own words alone. The address a redirect names is read the same way, and "
+            "refused or rewritten as a first address is."
+            ) in " ".join(r4_files.split())
 
 
 _TWO_HOSTS = ["stra\u00dfe.example", "STRA\u1e9eE.example", "\u03bb\u03cc\u03b3\u03bf\u03c2.example", "a\u200cb.example", "a\u200db.example:8443"]
@@ -3443,8 +3439,7 @@ def test_a_flatpak_bundle_whose_app_flatpak_doesnt_name_or_have_is_not_recorded(
         install.install(env, APP, a, "flatpak", [a])
     assert env.one("SELECT * FROM installs") is None and _downloads() == []
     assert not any(c[0] in ("uninstall", "run") for c in state()["calls"])
-    req = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "docs", "requirements",
-                            "R4-installing-updating-and-uninstalling.md"), encoding="utf-8").read()
+    req = reqdocs.section(4)
     assert "where flatpak names no app, or doesn't have the one it named, the install fails and nothing is recorded" \
         in " ".join(req[req.index("R4.3.2. "):req.index("R4.3.3. ")].split())
 

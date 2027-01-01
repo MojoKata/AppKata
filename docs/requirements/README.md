@@ -49,7 +49,7 @@ their releases, Source settings, origins, and AppKata as its own built-in Source
 
 # 4. Installing, updating and uninstalling
 
-[R4](R4-installing-updating-and-uninstalling.md): choosing the file, the install layout, system
+[R4](R4-installing-updating-and-uninstalling/README.md): choosing the file, the install layout, system
 packages, verification, foreign installs, progress, the install dialog, apps that update
 themselves, and uninstalling.
 

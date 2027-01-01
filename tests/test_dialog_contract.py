@@ -1041,8 +1041,8 @@ def test_the_card_of_a_flatpak_bundle_says_it_is_a_per_user_package_installed_fo
     assert {t for t in seen if t.startswith("Installed for all users")} \
         == ({"Installed for all users with apt; needs your admin password."} if "System package" in cards else set())
     assert f"This release can be installed {ways} ways on Linux x86_64. Choose one; updates keep to it." in seen
-    req = open(os.path.join(os.path.dirname(HARNESS), "..", "..", "docs", "requirements", "R4-installing-updating-and-uninstalling.md"),
-               encoding="utf-8").read()
+    import reqdocs
+    req = reqdocs.section(4)
     r492 = " ".join(req[req.index("R4.9.2. "):req.index("R4.9.3. ")].split())                # the dialog's words are R4.9.2's
     assert '"Installed for you only with Flatpak; no admin password."' in r492 and "**Per-user package**" in r492
     assert "| Flatpak bundle | Per-user package (R4.3.2)" in req[req.index("R4.2.1. "):req.index("R4.3. ")]
@@ -1097,8 +1097,8 @@ def test_the_dialog_of_a_close_call_shows_a_card_for_each_file_and_installs_the_
     shown = [_prop(a.parentItem(), "c")["name"] for a in _items(dlg) if a.objectName() == "cardArea"]
     assert sorted(shown) == sorted(c["name"] for c in plan["cards"]) and all(name in seen for name in files)        # a card each, by its file's name
     assert "Recommended" not in seen
-    r4 = open(os.path.join(os.path.dirname(HARNESS), "..", "..", "docs", "requirements", "R4-installing-updating-and-uninstalling.md"),
-              encoding="utf-8").read()
+    import reqdocs
+    r4 = reqdocs.section(4)
     assert '"' + says.replace(plan["os"], "<OS> <arch>") + '"' in " ".join(r4[r4.index("R4.9.2. "):r4.index("R4.9.3. ")].split())
     for i, name in enumerate(close):            # the first of them is the one chosen as the dialog opens; either is sent as its own file
         dlg.setProperty("sel", plan["cards"].index(next(c for c in plan["cards"] if c["name"] == name)))
