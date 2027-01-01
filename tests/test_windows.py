@@ -1806,8 +1806,17 @@ def test_runtime_on_real_programs(tmp_path):
     import subprocess
     kernel = os.path.join(w.system_folder(), "kernel32.dll")
     assert re.fullmatch(r"\d+\.\d+\.\d+\.\d+", w.file_version(kernel)) and w.file_version(kernel) == net_says(kernel)
+    # a file that is no program (cut short), and one that isn't there: "" only where Windows says "no version
+    # resource" of it, and any other error is raised, which msvcrt_installed reads as no run-time (P1-7)
     (tmp_path / "plain.dll").write_bytes(b"MZ" + b"\0" * 200)
-    assert w.file_version(str(tmp_path / "plain.dll")) == "" and w.file_version(str(tmp_path / "missing.dll")) == ""
+    for odd in ("plain.dll", "missing.dll"):
+        try:
+            assert w.file_version(str(tmp_path / odd)) == "", odd
+        except OSError as e:
+            assert not w.no_version_resource(e.errno), (odd, e)
+            assert w.version_or_present(str(tmp_path / odd), w.file_version) == "", odd
+    with pytest.raises(OSError):
+        w.file_version(str(tmp_path / "missing.dll"))
     system = os.path.join(w.system_folder(), "vcruntime140.dll")
     if os.path.isfile(system):          # (Windows' own reading of the same file is the check: the line before it repeated the code)
         assert w.msvcrt_installed() == net_says(system)
@@ -1854,6 +1863,32 @@ def test_the_version_in_a_version_resources_fixed_part_is_read_by_rules_every_sy
     assert "the first two numbers of the DLL's version" in rule
     # (P1-8: the requirement named only "no version resource", and the decision on all zeros was in the code alone)
     assert "A DLL with no version resource, or one whose version is all zeros, has no version AppKata reads, and serves any app." in rule
+
+
+# PR #1107's review, P1-7. file_version gave "" for a file with no version resource and for every failure of the
+# read, and msvcrt_installed made every "" a run-time "of a version nothing says", which serves any app: a
+# vcruntime140.dll cut short by a failed copy, which Windows can't load, showed no warning and no offer. With the
+# registry's key no longer read (item 26) the DLL's read decides alone. How it slipped past: the one value "" stood
+# for two answers. The class is a failure read as the harmless case; so the error is told apart (Windows' three
+# "no version resource" errors), and the rest is no run-time, said in the log.
+def test_a_runtime_dll_whose_version_windows_cant_read_counts_as_missing_and_one_with_no_version_as_present(caplog):
+    import reqdocs
+    assert [e for e in (0, 2, 5, 32, 193, 1812, 1813, 1814, 1815) if w.no_version_resource(e)] == [1812, 1813, 1814]
+    dll = r"C:\Windows\System32\vcruntime140.dll"
+    assert w.version_or_present(dll, lambda path: "14.44.35211.0") == "14.44.35211.0"
+    assert w.version_or_present(dll, lambda path: "") == "present" and w.msvcrt_state("present", "14.50") == ""
+    assert caplog.text == ""
+
+    def damaged(path):
+        raise OSError(193, "%1 is not a valid Win32 application", path)
+    with caplog.at_level("WARNING"):
+        assert w.version_or_present(dll, damaged) == "" and w.msvcrt_state("", "14.0") == "missing"
+    assert "the Visual C++ run-time counts as missing: Windows couldn't read the version of " + dll in caplog.text and "193" in caplog.text
+    with open(w.__file__, encoding="utf-8") as f:
+        code = f.read()
+    assert "    return version_or_present(dll, file_version)\n" in code and "return unread()" in code       # (what runs on Windows only)
+    assert ("A DLL whose version Windows can't read for another reason (a damaged file) counts as missing, and the log says why."
+            in " ".join(reqdocs.item("R15.18.2").split()))
 
 
 # ---------------------------------------------------------------- an installer run with administrator rights (R15.7.5; CR1, #327)

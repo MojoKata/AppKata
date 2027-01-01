@@ -2784,11 +2784,24 @@ def fixed_file_version(block: bytes) -> str:
     return "%d.%d.%d.%d" % (high >> 16, high & 0xFFFF, low >> 16, low & 0xFFFF)
 
 
+# Windows' errors for a program or library that has no version resource: ERROR_RESOURCE_DATA_NOT_FOUND,
+# ERROR_RESOURCE_TYPE_NOT_FOUND and ERROR_RESOURCE_NAME_NOT_FOUND. Every other error of a version read is a file
+# Windows couldn't read as a program (damaged, cut short, held, gone), which says nothing of a version.
+NO_VERSION_RESOURCE = frozenset({1812, 1813, 1814})
+
+
+def no_version_resource(error: int) -> bool:
+    """Whether Windows' error for a version read says the file has no version resource, and is otherwise whole."""
+    return error in NO_VERSION_RESOURCE
+
+
 def file_version(path: str) -> str:
     """A Windows program's or library's own version, as "14.44.35211.0": the file version of its version
     resource's fixed part (VS_FIXEDFILEINFO), read by Windows (GetFileVersionInfoW, VerQueryValueW) and made
-    into words by `fixed_file_version`. "" for a file with no version resource, with one that names no
-    version (all zeros), or that Windows can't read."""
+    into words by `fixed_file_version`. "" for a file with no version resource, or with one that names no
+    version (all zeros). A file Windows can't read the resources of for any other reason raises OSError
+    with Windows' error: "" for those too made a damaged `vcruntime140.dll` a run-time that serves every app
+    (#1107's review, P1-7)."""
     import ctypes
     from ctypes import wintypes
     api = ctypes.WinDLL("version", use_last_error=True)
@@ -2798,12 +2811,17 @@ def file_version(path: str) -> str:
     api.GetFileVersionInfoW.restype = wintypes.BOOL
     api.VerQueryValueW.argtypes = [ctypes.c_void_p, wintypes.LPCWSTR, ctypes.POINTER(ctypes.c_void_p), ctypes.POINTER(wintypes.UINT)]
     api.VerQueryValueW.restype = wintypes.BOOL
+    def unread() -> str:
+        error = ctypes.get_last_error()
+        if no_version_resource(error):
+            return ""
+        raise OSError(error, ctypes.FormatError(error).strip() or "Windows couldn't read the file's version", path)
     size = api.GetFileVersionInfoSizeW(path, ctypes.byref(wintypes.DWORD()))
     if not size:
-        return ""
+        return unread()
     held = ctypes.create_string_buffer(size)
     if not api.GetFileVersionInfoW(path, 0, size, held):
-        return ""
+        return unread()
     fixed, length = ctypes.c_void_p(), wintypes.UINT()
     if not api.VerQueryValueW(held, "\\", ctypes.byref(fixed), ctypes.byref(length)) or not fixed.value:
         return ""
@@ -2814,7 +2832,9 @@ def msvcrt_installed() -> str:
     """The Visual C++ 2015–2022 run-time on this computer (x64): its version, as "14.44.35211.0", "present"
     for one of a version nothing says, or "" when there is none. The one source is the DLL Windows loads for
     an app, `vcruntime140.dll` in Windows' system folder, and its own version resource (file_version): no
-    DLL is no run-time, and a DLL with no version resource still serves any app (msvcrt_state).
+    DLL is no run-time, and a DLL with no version resource still serves any app (msvcrt_state). A DLL that
+    Windows can't read the version of for another reason (a file cut short by a failed copy, which Windows
+    can't load either) is none: the install is offered, which puts a whole file there, and the log says why.
 
     The registry's run-time key (`VC\\Runtimes\\x64`) was read first, and the DLL only looked for without it: the key
     is the redistributable's own record of its last install, which a copy another product put in System32,
@@ -2829,7 +2849,17 @@ def msvcrt_installed() -> str:
         return ""
     if not os.path.isfile(dll):
         return ""
-    return file_version(dll) or "present"
+    return version_or_present(dll, file_version)
+
+
+def version_or_present(dll: str, read) -> str:
+    """msvcrt_installed's answer for a run-time DLL that is there, by what `read` (file_version) says of it: its
+    version, "present" where it has none, and "" where it couldn't be read, which is logged."""
+    try:
+        return read(dll) or "present"
+    except OSError as e:
+        log.warning("the Visual C++ run-time counts as missing: Windows couldn't read the version of %s (%s)", dll, e)
+        return ""
 
 
 def msvcrt_state(installed: str, needed: str) -> str:
