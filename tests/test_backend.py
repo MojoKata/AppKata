@@ -8923,6 +8923,45 @@ def test_a_trusts_options_are_read_at_the_version_being_installed_by_the_plan_th
 
 # ...and whose recommendations they are: one Trust's, picked in the dialog's first line, "Settings recommended by".
 @linux_files
+# #1107's review, P3-21: round 2's tests of "a Trust's lines are read for the version being installed" set the
+# version themselves (catalog.at_version around their own reads), so they held that the readers take a version, not
+# that the plan and the install's worker set it: with both lines taken out, every test passed, and the plan for 1.0
+# offered what a review wrote for 3.0 (#1113's bug). Here the real paths: the plan, and an install's worker.
+@linux_files
+def test_the_plan_and_the_installs_worker_set_the_version_a_trusts_lines_are_read_for(be, taken, monkeypatch):
+    import sys
+    if sys.platform != "linux":
+        pytest.skip("the sandbox is Linux's")
+    from appkata_core import catalog
+    source(be, release("3.0", "demo-3.0-x86_64.AppImage"), release("1.0", APPIMAGE))
+    reviews_over_versions(be, "Bob", "## Demo::Settings\n\n- Sandbox (linux): strict\n\n"
+                                     "## Demo[3.0]\n\n### Demo[3.0]::Settings\n\n- Sandbox (linux): developer\n", score=4)
+    # the plan: its readers run at the plan's version, and what it shows of the sandbox is that version's review's
+    at, real_plan = [], be._plan_of
+    monkeypatch.setattr(be, "_plan_of", lambda url, version: at.append((version, catalog.live_version(url))) or real_plan(url, version))
+    old, new = be._plan(URL, "1.0"), be._plan(URL, "3.0")
+    assert at == [("1.0", "1.0"), ("3.0", "3.0")] and catalog.live_version(URL) == ""
+    assert (old["sandbox"]["template"], old["sandbox"]["level"]) == ("strict", "strict"), old["sandbox"]
+    assert new["sandbox"]["template"] == "developer" and new["sandbox"]["level"] != "strict", new["sandbox"]
+    # the install's worker: the grant set baked in is resolved at the version it installs, not at the newest review
+    resolved, real_sandbox = [], be._sandbox_for_install
+    toasts = []
+    be.toast.connect(lambda kind, text: toasts.append(text))
+
+    def sandbox_for_install(url, kind=None, is_cli=None):
+        gs = real_sandbox(url, kind=kind, is_cli=is_cli)
+        resolved.append((catalog.live_version(url), dict(be._review_sandbox_named(url))["Bob"]["template"]))
+        return gs
+    monkeypatch.setattr(be, "_sandbox_for_install", sandbox_for_install)
+    monkeypatch.setattr(be, "_setup_prompt_needed", lambda url, choice: False)
+    for version, template in (("1.0", "strict"), ("3.0", "developer")):
+        del resolved[:], toasts[:]
+        be._install(URL, version)
+        assert wait(lambda: toasts and not be.busy and not be._install_lock.locked()), toasts
+        assert resolved and set(resolved) == {(version, template)}, (version, resolved)
+    assert catalog.live_version(URL) == "" and [name for name, _ in taken] == [APPIMAGE, "demo-3.0-x86_64.AppImage"]
+
+
 # #1107's review, P3-20: round 2 made the plan read "This app updates itself" for the version being installed, and
 # left the install reading the catalog's row, which has the line for the installed version, else the newest review.
 # How it slipped past: the round's test asserted the plan and the row, never what an install is given. The class is
