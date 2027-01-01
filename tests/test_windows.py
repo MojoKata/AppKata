@@ -8801,7 +8801,7 @@ def test_an_error_after_a_moves_new_installer_ran_is_not_an_uninstall(registry_r
     """R15.4.1, R13.3 (pass 3 of #1096's review, P3-23): an error once the new copy was installed was taken for a
     new install that didn't run: "uninstalled" was said, and audited, of an app that is installed."""
     import sqlite3
-    from appkata_core import install
+    from appkata_core import install, wording
     a = _installer_of(server, "exe")
     app = {**APP, "installVersion": "1.0", "exeKind": "inno"}
     install.install(env, app, a, "exe", [a], portable=install.Portable(scope="me"))
@@ -8824,12 +8824,22 @@ def test_an_error_after_a_moves_new_installer_ran_is_not_an_uninstall(registry_r
         monkeypatch.setattr(w, "uninstall_entries", uninstall_entries)
     with pytest.raises(install.InstallError) as e:
         install.install(env, app, a, "exe", [a], portable=install.Portable(scope="everyone"))
-    assert type(e.value) is install.InstallError and not isinstance(e.value, install.MovedOut)
+    assert type(e.value) is install.NotRecorded and not isinstance(e.value, install.MovedOut)
     cause = "database is locked" if fails == "the record's write" else "[Errno 5] Access is denied"
-    assert str(e.value) == f"installed, not recorded: {cause} (install it again)"
+    assert str(e.value) == f"installed, not recorded: {cause} (uninstall it from Windows Settings → Apps, then install it again)"
+    assert str(e.value) == wording.say(install.NOT_RECORDED, cause=cause)
     assert _what_ran(registry_road) == ["install", "uninstall", "install as administrator"]
     assert list(registry_road["entries"]) == ["HKLM\\DemoTool_is1"]         # the new copy is installed
     monkeypatch.undo()
+    # Pass 4, P4-5. How it slipped past: the test above read the words and never followed them: what the next Sync
+    # makes of a copy with no record (one installed another way, by its entry's name, which an install refuses
+    # until it is uninstalled: R4.5.3), and what the Audit is given. The end names both copies for the Audit
+    # (tests/test_backend.py has its entries), the old record is gone, and the remedy is the one that Sync leaves open.
+    assert (e.value.version, e.value.file, e.value.new_version, e.value.new_file) == ("1.0", "setup.exe", "1.0", "setup.exe")
+    assert _installed_by(env) == {}
+    import reqdocs
+    assert ("says \"<App>: installed, not recorded: <cause> (uninstall it from Windows Settings → Apps, then install it again)\"; the Audit "
+            "records the old copy's uninstall and the new copy's install (R13.3)") in " ".join(reqdocs.item("R15.4.1").split())
 
 
 @pytest.mark.parametrize("refused", ["the command link's place", "the folder for everyone"])

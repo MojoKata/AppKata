@@ -124,7 +124,9 @@ TABLE = {
     "install-moved-out": ("{name} uninstalled: its install{scope, select, everyone { for everyone} me { for you alone} other {}} "
                           "didn't run (install it again)"),
     # (...or the new copy is installed and its record couldn't be stored: said after the app's name, as an install's error is)
-    "install-not-recorded": "installed, not recorded: {cause} (install it again)",
+    # (its remedy is the one that works: with no record the next Sync finds the copy as one installed another
+    # way, which an install refuses until that copy is uninstalled, R4.5.3)
+    "install-not-recorded": "installed, not recorded: {cause} (uninstall it from Windows Settings → Apps, then install it again)",
     "install-earlier-copy-not-uninstalled": "Earlier copy not removed: {cause} (uninstall it from Windows Settings → Apps)",
     "install-earlier-copy-not-deleted": "Earlier copy not removed: {cause} (delete {folder})",
 

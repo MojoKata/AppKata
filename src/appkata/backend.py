@@ -2497,6 +2497,17 @@ class Backend(QObject):
                 # (pass 2 of #1096's review, P2-7). Recorded as Uninstall records one, with why.
                 self._audit("you", "app", "uninstalled", a["name"], url, {"version": e.version, "file": e.file, "why": "its move's new install didn't run"})
                 self._toast.emit("error", str(e))
+            except install.NotRecorded as e:
+                # a move whose new copy is installed and couldn't be recorded (R15.4.1): the old copy was uninstalled
+                # and a new one installed, and the Audit says both, each with why it is there (R13.3). It was a
+                # plain error, which is no entry: the Audit's last word on the app was its old copy's install
+                # (pass 4 of #1096's review, P4-5).
+                log.warning("install %s %s failed: %s", a["name"], target, e)
+                self._audit("you", "app", "uninstalled", a["name"], url, {"version": e.version, "file": e.file,
+                                                                            "why": "its move's new install was not recorded"})
+                self._audit("you", "app", "installed", a["name"], url, {"version": e.new_version, "from": e.version or None, "file": e.new_file,
+                                                                          "why": "by a move, and not recorded"})
+                self._toast.emit("error", f"{a['name']}: {e}")
             except install.OwnSetupRefused as e:
                 # said as it is: after the app's name, as below, it read "AppKata: Update not installed: ...", the
                 # name a message leaves out, and not the sentence R2.11.5 gives (PR #970's review, P1-8; the VM run)

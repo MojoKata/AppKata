@@ -75,6 +75,17 @@ class MovedOut(InstallError):
         self.version, self.file = version, file
 
 
+class NotRecorded(InstallError):
+    """A move that ended with the app installed and no record of it (R15.4.1): its old copy went first, the new
+    one was installed, and what failed came after (the record's write, the registry's read). Said after the
+    app's name, as an install's error is. `version` and `file` are the copy that was uninstalled, as its record
+    had them, and `new_version` and `new_file` the copy that is installed, for the Audit, which records both
+    (R13.3)."""
+    def __init__(self, message: str, version: str = "", file: str = "", new_version: str = "", new_file: str = ""):
+        super().__init__(message)
+        self.version, self.file, self.new_version, self.new_file = version, file, new_version, new_file
+
+
 class NoUninstaller(InstallError):
     """An installed copy that has no uninstaller to run (:func:`_uninstall_windows`). `cause` is that alone,
     without the remedy the message ends in, for a message that gives its own."""
@@ -2685,11 +2696,20 @@ def install(db: DB, app: dict, asset: Asset, kind: str, assets: list[Asset], pro
             # the installer had ended, the record's write: a locked database, a full disk). It was taken for a new
             # install that didn't run: the record deleted, "uninstalled" said and audited, with the app installed
             # (pass 3 of #1096's review, P3-23). The old copy's record goes where it can, since that copy is gone,
-            # and the error says what is so: installing again records the copy that is there.
+            # and the error says what is so and what to do, which is what the next Sync leaves possible: with no
+            # record it finds the new copy as one installed another way, and an install is refused until that
+            # copy is uninstalled (R4.5.3), so "install it again" alone held only until then; and it is an end of
+            # its own (NotRecorded), which the Audit records as the uninstall and the install it was, where a plain
+            # error is no entry (pass 4, P4-5).
             log.exception("%s is installed, and its record couldn't be stored", app["name"])
-            with contextlib.suppress(Exception):
+            was: dict = {}
+            try:
+                was = db.one("SELECT version, asset FROM installs WHERE url=?", (app["url"],)) or {}
                 db.x("DELETE FROM installs WHERE url=?", (app["url"],))
-            raise InstallError(wording.say(NOT_RECORDED, cause=one_line(str(e)) or type(e).__name__)) from None
+            except Exception:       # noqa: BLE001 (the database is what failed: its row can't go either)
+                log.exception("%s's record couldn't be deleted either: it names a copy that is uninstalled", app["name"])
+            raise NotRecorded(wording.say(NOT_RECORDED, cause=one_line(str(e)) or type(e).__name__),
+                              was.get("version") or "", was.get("asset") or "", rel_version, asset.name) from None
         if gone:
             _moved_out(db, app, _scope_of_the_new_copy(app, kind, portable), e)
         raise

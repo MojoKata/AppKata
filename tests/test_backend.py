@@ -1421,11 +1421,33 @@ def test_a_move_that_left_the_app_uninstalled_is_in_the_audit_as_an_uninstall(be
     entries = be.db.all("SELECT actor, kind, action, subject, url, detail FROM audit WHERE id > ?", (before,))
     assert [(x["actor"], x["kind"], x["action"], x["subject"], x["url"]) for x in entries] == [("you", "app", "uninstalled", "Demo", URL)]
     assert json.loads(entries[0]["detail"]) == {"version": "1.0", "file": "tool-1.0-setup.exe", "why": "its move's new install didn't run"}
+    # ...and a move whose new copy is installed and couldn't be recorded is both, the uninstall and the install, each
+    # saying so (pass 4 of #1096's review, P4-5: it was a plain error, and no entry)
+    words = wording.say(install.NOT_RECORDED, cause="database is locked")
+    monkeypatch.setattr(install, "install", lambda *a, **k: (_ for _ in ()).throw(
+        install.NotRecorded(words, "1.0", "tool-1.0-setup.exe", "1.1", "tool-1.1.msi")))
+    del toasts[:]
+    before = be.db.one("SELECT COALESCE(MAX(id), 0) AS n FROM audit")["n"]
+    be.install(URL)
+    assert wait(lambda: toasts and not be.busy)
+    assert toasts == [("error", "Demo: installed, not recorded: database is locked (uninstall it from Windows Settings → Apps, then install it again)")]
+    entries = be.db.all("SELECT actor, kind, action, subject, url, detail FROM audit WHERE id > ? ORDER BY id", (before,))
+    assert [(x["actor"], x["kind"], x["action"], x["subject"], x["url"]) for x in entries] == [
+        ("you", "app", "uninstalled", "Demo", URL), ("you", "app", "installed", "Demo", URL)]
+    assert [json.loads(x["detail"]) for x in entries] == [
+        {"version": "1.0", "file": "tool-1.0-setup.exe", "why": "its move's new install was not recorded"},
+        {"version": "1.1", "from": "1.0", "file": "tool-1.1.msi", "why": "by a move, and not recorded"}]
+    import reqdocs
+    assert ("a move whose new copy is installed and couldn't be recorded is an uninstall and an install, each of which says so"
+            ) in " ".join(reqdocs.item("R13.3").split())
+    del toasts[:]
+    before = be.db.one("SELECT COALESCE(MAX(id), 0) AS n FROM audit")["n"]
     # ...and a failed install that uninstalled nothing is no entry
     monkeypatch.setattr(install, "install", lambda *a, **k: (_ for _ in ()).throw(install.InstallError("the installer exited with code 5")))
     be.install(URL)
-    assert wait(lambda: len(toasts) == 2 and not be.busy)
-    assert be.db.one("SELECT COALESCE(MAX(id), 0) AS n FROM audit")["n"] == before + 1
+    assert wait(lambda: len(toasts) == 1 and not be.busy)
+    assert toasts == [("error", "Demo: the installer exited with code 5")]
+    assert be.db.one("SELECT COALESCE(MAX(id), 0) AS n FROM audit")["n"] == before
 
 
 @linux_files
