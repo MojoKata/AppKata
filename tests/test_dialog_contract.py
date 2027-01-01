@@ -1617,7 +1617,9 @@ def test_what_a_picked_trust_suggests_for_the_sandbox_is_asked_and_the_merge_sta
             "answered **Use <Trust>** or **Use <Other>**") in rule
     assert ("\"<Trust>'s sandbox settings are not as strict as those of <A> and <B> together. The difference:\" with what the "
             "combination removes, answered **Use <Trust>** or **Use stricter settings**") in rule
-    assert "so **Install options…** and updates don't ask again until what a Trust suggests for the sandbox changes" in rule
+    assert ("so the dialog doesn't ask again as it opens until what the Trusts suggest for the sandbox changes (the picked Trust's own "
+            "suggestion, or the combination). An update never asks, and neither does an install of an app that was installed before, which "
+            "takes its saved options (R4.9.3). For an installed app a changed combination raises the review badge (R17.11).") in rule
     assert ("A Trust picked in the install dialog's \"Settings recommended by\" (R4.9.2) doesn't change which reviews are merged"
             in " ".join(reqdocs.item("R17.11").split()))
     assert "a sandbox that isn't the strictest of the user's Trusts, which hasn't been answered yet (R4.9.2)" in " ".join(reqdocs.item("R4.9.1").split())
