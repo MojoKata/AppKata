@@ -75,6 +75,19 @@ _FLATPAK = re.compile(r"^(?:[A-Za-z0-9_.-]+\s+)?[A-Za-z][\w-]*(?:\.[\w-]+){2,}$"
 _PACKAGE = re.compile(r"^[a-z0-9][a-z0-9+._-]*$")
 
 
+# Characters a quoted value is shown without: the control characters, the line and paragraph separators, and
+# the marks that turn the direction of the text around them (a warning's own words could be made to read
+# in another order). Each is shown as U+FFFD.
+_UNSHOWN = re.compile("[\x00-\x1f\x7f-\x9f\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069]")
+
+
+def _quoted(value: str) -> str:
+    """A file's own value as a parse warning quotes it: its first 80 characters, none of them one that
+    changes how the line around it is drawn (_UNSHOWN). It is text wherever it is shown (PR #1107's review,
+    P1-2: Add trust's preview named no format for it, and read it for markup)."""
+    return _UNSHOWN.sub("\ufffd", value if len(value) <= 80 else value[:80] + "…")
+
+
 def _filter_text(raw: str) -> str:
     """A Download filter line's pattern: best written in backticks, so Markdown leaves it alone."""
     raw = raw.strip()
@@ -201,7 +214,7 @@ def _parse_block(lines: list[str], where: str = "", room: _FilterRoom | None = N
             continue
         if key == "assetFilter":
             rx = _filter_text(m.group(3))
-            shown = rx if len(rx) <= 80 else rx[:80] + "…"
+            shown = _quoted(rx)
             on = f" ({m.group(2)})" if m.group(2) else ""
             had_room = not room.full
             why = room.fault(rx)
@@ -223,7 +236,7 @@ def _parse_block(lines: list[str], where: str = "", room: _FilterRoom | None = N
             value = _setting_value(key, m.group(3))
             if value is None:
                 if key == "installsFor":         # said: "me" reads as a choice a review could make, and is none
-                    shown = m.group(3) if len(m.group(3)) <= 80 else m.group(3)[:80] + "…"
+                    shown = _quoted(m.group(3))
                     on = f" ({m.group(2)})" if m.group(2) else ""
                     warns.append(f"{where}: the Installs for{on} value “{shown}” isn't “everyone”, the one it takes; it's ignored.")
                 continue

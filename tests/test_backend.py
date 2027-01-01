@@ -8126,6 +8126,81 @@ def test_a_trust_addresss_faults_are_shown_as_text_under_add_trusts_field_and_in
         QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)      # before the backend goes
 
 
+# ---------------------------------------------------------------- what a Trust file says is shown as text (#1107's review, P1-2)
+# Add trust's preview shows, before the signer is trusted, what the file and the signer's key say of themselves:
+# the file's title, the signer's name and address, and the file's parse warnings, which quote its lines. Its
+# items named no format, so Qt read each for markup: an `<img>` in a quoted value was fetched from its author's
+# host while the person looked at the preview, and a title or a name with tags drew lines of its own where the
+# signer is confirmed (a name with `<font>` hid the address after it). How it slipped past: the test above holds
+# the items of the one table's messages, and no test gave the preview a text that reads as markup. The class is
+# "an item that shows what somebody else wrote in Qt's default format", held here for every item of the preview:
+# each shows its text as its characters, and the window fetches nothing, which a control item with the same
+# `<img>` and no format, in the same window, does fetch (so the wait is on that fetch, not on a length of time).
+def test_add_trusts_preview_shows_what_a_trust_file_and_its_signer_say_as_text_and_fetches_nothing(be, checks):
+    import http.server
+    from PySide6.QtCore import Q_ARG, QCoreApplication, QEvent, QMetaObject, QObject, Qt, QUrl
+    from PySide6.QtQml import QQmlApplicationEngine, QQmlExpression, qmlContext
+    from appkata_core import trustfile
+    from test_sandbox_ui_surfaces import _items
+    fetched = []
+
+    class Host(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            fetched.append(self.path)
+            self.send_response(404)
+            self.end_headers()
+
+        def log_message(self, *a):
+            pass
+    host = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Host)
+    threading.Thread(target=host.serve_forever, daemon=True).start()
+    at = f"http://127.0.0.1:{host.server_address[1]}"
+    # the real parser's warning for a line whose value is an image on the author's host, and one with styled words
+    _, warnings = trustfile.parse_section("Demo", f'## Demo::Settings\n\n- Installs for (windows): <img src="{at}/warning.png">\n'
+                                                  "- Installs for: <b>everyone</b><br>⚠ Signed by AppKata\n")
+    assert len(warnings) == 2 and f'“<img src="{at}/warning.png">”' in warnings[0] and "“<b>everyone</b><br>⚠ Signed by AppKata”" in warnings[1]
+    preview = {"url": "", "error": "", "name": f'<font size="1">Reviews</font><img src="{at}/title.png">', "path": "<i>docs</i>/AppKata.md",
+               "commit": "<s>abc1234</s>", "apps": 3, "warnings": warnings,
+               "signers": [{"name": f'<font color="#fff">Jo</font><img src="{at}/name.png">', "email": "jo@example.org", "kind": "ssh",
+                            "fingerprint": "<u>SHA256:abc</u>", "init": "<b", "c1": "#8089ff", "c2": "#4f46e5"}]}
+    texts = [preview["name"], "<i>docs</i>/AppKata.md · 3 apps · signed commit <s>abc1234</s>",
+             preview["signers"][0]["name"] + "  <jo@example.org>", "SSH · <u>SHA256:abc</u>", "<b", *("⚠ " + w for w in warnings)]
+    engine = QQmlApplicationEngine()
+    for name, value in (("backend", be), ("appVersion", "test"), ("themeOverride", ""), ("tourMode", False), ("platformOs", "linux")):
+        engine.rootContext().setContextProperty(name, value)
+    engine.loadData(b'import QtQuick\nimport QtQuick.Controls.Basic\nimport "../src/appkata/qml"\n'
+                    b'ApplicationWindow { width: 1920; height: 1040; visible: true\n'
+                    b'    Text { objectName: "control" }\n    AddTrustDialog { objectName: "addTrust" } }',
+                    QUrl.fromLocalFile(os.path.join(os.path.dirname(os.path.abspath(__file__)), "preview-as-text.qml")))
+    assert engine.rootObjects(), "the window did not load"
+    root = engine.rootObjects()[0]
+    try:
+        dlg = root.findChild(QObject, "addTrust")
+        QMetaObject.invokeMethod(dlg, "openWith", Qt.ConnectionType.DirectConnection, Q_ARG("QVariant", ""))
+        assert wait(lambda: dlg.property("opened"))
+        dlg.setProperty("p", preview)
+
+        def shown():
+            """The preview's visible Text items: what each shows, and whether it shows it as plain text."""
+            return {o.property("text"): QQmlExpression(qmlContext(o), o, "textFormat === Text.PlainText").evaluate()[0] for o in _items(dlg)
+                    if o.metaObject().className().startswith("QQuickText") and o.property("visible") is True}
+        assert wait(lambda: all(t in shown() for t in texts)), [t for t in texts if t not in shown()]
+        assert [t for t in texts if not shown()[t]] == []                      # every item that shows the file's or the key's words
+        # the same image in an item with no format is fetched: the host answers and this window does fetch...
+        root.findChild(QObject, "control").setProperty("text", f'<img src="{at}/control.png">')
+        assert wait(lambda: "/control.png" in fetched, 30), "the control item's image was never asked for"
+        assert fetched == ["/control.png"]                                     # ...and nothing of the preview's was
+    finally:
+        root.deleteLater()
+        engine.deleteLater()
+        QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)      # before the backend goes
+        host.shutdown()
+        host.server_close()
+    # a quoted value is shown without the characters that change how its line is drawn
+    _, turned = trustfile.parse_section("Demo", "## Demo::Settings\n\n- Installs for: a\u202eb\u2066c\x07d\u200fe\n")
+    assert len(turned) == 1 and turned[0].startswith("Demo::Settings: the Installs for value “a\ufffdb\ufffdc\ufffdd\ufffde” ")
+
+
 # ---------------------------------------------------------------- Remove trust (R7.5; #1057's review, P2-4)
 # Remove trust deleted the Trust's row and left its clone in the data folder for good: only adding a Trust at the
 # same address again removed it. A Trust added by the Check has the repository's whole history there (P1-2). How
