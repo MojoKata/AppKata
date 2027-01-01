@@ -91,8 +91,10 @@ TABLE = {
 
     # (Update URL, R2.10.1: the Source moved, and the user's own review of its app couldn't be written at the new address)
     "review-not-moved": "Review not moved to the new URL: {cause} (change its Source in {path})",
-    # (...or the file has a review at the new address already: both stay)
-    "review-not-moved-at-both": "Review not moved to the new URL: {url} has one already (remove one in {path})",
+    # (...or the file has a review at the new address already: both stay. The one to remove is named: the one at
+    # the old address, which no Update URL comes back to; removing the other would leave it behind for good.
+    # Pass 3 of #1096's review, question 3: B.)
+    "review-not-moved-at-both": "Review not moved to the new URL: {url} has one already (remove the one at {old} in {path})",
 
     # (Amend with signing, R8.5, of a review file that is in no git repository)
     "review-commit-not-signed-no-repository": "Commit not signed: {path} is in no git repository",

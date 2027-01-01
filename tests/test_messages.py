@@ -124,9 +124,10 @@ def test_every_code_has_its_words_in_the_one_table_and_the_table_holds_nothing_n
         "Review moved, not pushed: no route to host (push /home/jo/AppKata.md's commit yourself)")
     assert wording.say(sync.REVIEW_MOVED_UNSIGNED, commit="c0ffee1") == (
         "Review moved, not pushed: commit c0ffee1 isn't signed (open the app's review for Amend with signing)")
-    assert wording.MESSAGES.names("review-not-moved") == {"cause", "path"} and wording.MESSAGES.names("review-not-moved-at-both") == {"url", "path"}
-    assert wording.say(sync.REVIEW_AT_BOTH, url="https://github.com/acme/new", path="/home/jo/AppKata.md") == (
-        "Review not moved to the new URL: https://github.com/acme/new has one already (remove one in /home/jo/AppKata.md)")
+    assert wording.MESSAGES.names("review-not-moved") == {"cause", "path"} and wording.MESSAGES.names("review-not-moved-at-both") == {"url", "old", "path"}
+    assert wording.say(sync.REVIEW_AT_BOTH, url="https://github.com/acme/new", old="https://github.com/acme/old", path="/home/jo/AppKata.md") == (
+        "Review not moved to the new URL: https://github.com/acme/new has one already (remove the one at https://github.com/acme/old in "
+        "/home/jo/AppKata.md)")
     assert wording.say(sync.REVIEW_NOT_MOVED, cause="Permission denied", path="/home/jo/AppKata.md") == (
         "Review not moved to the new URL: Permission denied (change its Source in /home/jo/AppKata.md)")
     # (what a review's save, its commit or Amend with signing says, R8.5)

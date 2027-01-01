@@ -957,13 +957,15 @@ def test_update_url_leaves_both_reviews_where_the_file_has_one_at_the_new_addres
     toasts = []
     be.toast.connect(lambda kind, text: toasts.append((kind, text)))
     be.updateSourceUrl(URL)
-    assert toasts == [("error", f"Review not moved to the new URL: {MOVED} has one already (remove one in {path})")]
+    # (which one to remove is said: the one at the old address, which no Update URL comes back to; pass 3's question 3, B)
+    assert toasts == [("error", f"Review not moved to the new URL: {MOVED} has one already (remove the one at {URL} in {path})")]
     assert path.read_text(encoding="utf-8") == both             # both rows as they were
     assert kept_by(be, URL) == {} and "sources" in kept_by(be, MOVED)       # the Source moved all the same
     last = be.db.one("SELECT * FROM audit ORDER BY id DESC LIMIT 1")
     assert (last["action"], json.loads(last["detail"])) == ("updated the URL of", {"from": URL, "to": MOVED})
     import reqdocs
-    assert ('both reviews stay as they are, and a message says "Review not moved to the new URL: <new URL> has one already (remove one in <file>)"'
+    assert ('both reviews stay as they are, and a message says "Review not moved to the new URL: <new URL> has one already (remove the one at '
+            '<old URL> in <file>)"'
             in " ".join(reqdocs.item("R2.10.1").split()))
 
 
