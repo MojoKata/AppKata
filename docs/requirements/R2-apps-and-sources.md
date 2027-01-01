@@ -302,7 +302,7 @@ moved, not committed: <cause> (commit <file> yourself)", as while AppKata is clo
 not pushed: <cause> (push <file>'s commit yourself)"; and for a commit that isn't signed "Review
 moved, not pushed: commit <id> isn't signed (open the app's review for Amend with signing)", and
 the app's review dialog then opens on that commit, with **Amend with signing** and **How to set up
-signing**, as after a save (R8.5). A commit that was made, and whose signature then couldn't be
+signing**, as after a save (R8.5); it opens so once, and for that app's review alone. A commit that was made, and whose signature then couldn't be
 read, isn't pushed either: "Review moved, not pushed: commit <id>'s signature not read: <cause>
 (push <file>'s commit yourself)". Where it can't be written (a file you made
 read-only is one), the Source has moved

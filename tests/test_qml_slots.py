@@ -756,10 +756,17 @@ def test_update_urls_moved_review_follows_auto_commit_and_auto_push_as_a_save_do
         assert toasts == ([("error", f"Review moved, not pushed: commit {sha} isn't signed (open the app's review for Amend with signing)")]
                           if auto_push else [])
         # ...and the app's review dialog then opens on that commit, as on a save's answer, while it is the last one
+        # ...of that app alone: another app's review, and one with no review yet, open on Save (pass 4 of #1096's
+        # review, P4-10: every app's dialog opened on the commit, for as long as it was the last one)
+        assert be.reviewData("https://github.com/example/other")["result"] is None
+        assert (be._unsigned_review != "") == auto_push
         opened_on = be.reviewData(MOVED)["result"]
         assert opened_on == ({"saved": True, "committed": sha, "signed": False, "pushed": False,
                               "error": f"Commit {sha} isn't signed, so it wasn't pushed."} if auto_push else None)
-        if auto_push:
+        # ...and for that one opening: after Cancel the app's review opens on Save, as after a save's own answer
+        assert be.reviewData(MOVED)["result"] is None and be._unsigned_review == ""
+        if auto_push:                   # a commit made since is never the one a dialog opens on
+            be._unsigned_review, be._unsigned_review_of = git("rev-parse", "HEAD").strip(), MOVED
             git("commit", "-q", "--allow-empty", "-m", "Another")
             assert be.reviewData(MOVED)["result"] is None and be._unsigned_review == ""
         assert moves == [{"commit": sha, "signed": False, "pushed": False}] and git("status", "--porcelain").strip() == ""
@@ -891,6 +898,7 @@ def test_every_end_of_the_moved_reviews_commit_is_said_in_words_of_the_moves_own
     for kind, text in toasts:           # the owner's rule for a message
         assert "AppKata" not in text.replace(str(path), "") and not text.endswith(".")
     assert (be._unsigned_review == "c0ffee1234") == (ends == "not signed, so not pushed")
+    assert "as after a save (R8.5); it opens so once, and for that app's review alone." in " ".join(reqdocs_item("R2.10.1").split())
     # a commit that was made is in the Audit, whatever came after it (R13.3)
     audited = [json.loads(x["detail"]) for x in be.db.all("SELECT detail FROM audit WHERE kind='review' AND action='committed the moved review of'")]
     assert bool(audited) == bool(isinstance(answer, dict) and answer.get("committed"))
@@ -898,7 +906,7 @@ def test_every_end_of_the_moved_reviews_commit_is_said_in_words_of_the_moves_own
     assert ('A commit step that doesn\'t end so says it: "Review moved, not committed: <cause> (commit <file> yourself)", as while AppKata is '
             'closing; "Review moved, not pushed: <cause> (push <file>\'s commit yourself)"; and for a commit that isn\'t signed "Review moved, '
             'not pushed: commit <id> isn\'t signed (open the app\'s review for Amend with signing)", and the app\'s review dialog then opens on '
-            "that commit, with **Amend with signing** and **How to set up signing**, as after a save (R8.5).") in said
+            "that commit, with **Amend with signing** and **How to set up signing**, as after a save (R8.5)") in said
 
 
 def test_two_reviews_at_one_address_move_together_and_are_committed_as_one_commit_that_names_both(ui, be, threads, monkeypatch, tmp_path):

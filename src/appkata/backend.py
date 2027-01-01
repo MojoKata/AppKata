@@ -3023,7 +3023,7 @@ class Backend(QObject):
             if res.committed:
                 self._audit("you", "review", "committed the moved review of", name, url,
                             {"commit": res.committed[:7], "signed": res.signed, "pushed": res.pushed})
-            said = self._moved_review_says(res, path, push)
+            said = self._moved_review_says(res, path, push, url)
             if said:
                 log.warning("the moved review of %s: %s", name, res.error or said)
                 self._toast.emit("error", said)
@@ -3034,8 +3034,9 @@ class Backend(QObject):
     # the commit of the user's reviews that a moved review's commit step made and didn't sign, for the review
     # dialog to open on (reviewData): its whole id, "" when there is none
     _unsigned_review = ""
+    _unsigned_review_of = ""        # ...and the address of the app whose review moved, which is the one it is shown for
 
-    def _moved_review_says(self, res: review.SaveResult, path: str, push: bool = True) -> str:
+    def _moved_review_says(self, res: review.SaveResult, path: str, push: bool = True, url: str = "") -> str:
         """What the moved review's commit step is said to have ended with, "" where it did what was asked: the
         words are the move's own, naming the review, what didn't happen, why, and what to do (R2.10.1).
 
@@ -3045,7 +3046,7 @@ class Backend(QObject):
         the reviews' repository (reviewData)."""
         from appkata_core import wording
         if res.why == "unsigned":
-            self._unsigned_review = res.committed
+            self._unsigned_review, self._unsigned_review_of = res.committed, url
             return wording.say(sync.REVIEW_MOVED_UNSIGNED, commit=res.committed[:7])
         if res.why == "signature":          # committed, and whether it is signed wasn't read: not pushed for that (P4-11)
             return wording.say(sync.REVIEW_MOVED_SIGNATURE_NOT_READ, commit=res.committed[:7], cause=res.cause, path=path) if push else ""
@@ -3055,20 +3056,26 @@ class Backend(QObject):
             return wording.say(sync.REVIEW_MOVED_NOT_COMMITTED, cause=res.cause or res.error, path=path)
         return ""
 
-    def _unsigned_result(self, st: review.RepoState) -> dict | None:
+    def _unsigned_result(self, st: review.RepoState, url: str = "") -> dict | None:
         """The answer of a commit step that left the reviews' last commit unsigned, as the review dialog shows
         one (its error, How to set up signing, and Save as Amend with signing): the moved review's, while that
-        commit is still the repository's last. None otherwise, and then it is forgotten."""
+        commit is still the repository's last. None otherwise, and then it is forgotten.
+
+        It is the moved app's own, for one opening of its review, as a save's answer is its dialog's for as long
+        as that is open: it is handed to the dialog that opens for the app at `url`, and forgotten with that.
+        It was handed to every app's dialog for as long as the commit was the last one: a user who opened
+        another app's review to write it found "committed locally", which was false of that app, and Amend with
+        signing in place of Save (pass 4 of #1096's review, P4-10)."""
         from appkata_core import gitsig
         sha = self._unsigned_review
-        if not sha or not st.in_repo:
+        if not sha or not st.in_repo or url != self._unsigned_review_of:
             return None
+        self._unsigned_review = self._unsigned_review_of = ""       # this opening's, and no later one's
         try:
             head = gitsig.git(st.top, "rev-parse", "HEAD", check=False).strip()
         except gitsig.GitError:
             return None
         if head != sha:
-            self._unsigned_review = ""
             return None
         return {"saved": True, "committed": sha[:7], "signed": False, "pushed": False,
                 "error": f"Commit {sha[:7]} isn't signed, so it wasn't pushed."}
@@ -3274,7 +3281,7 @@ class Backend(QObject):
                 "branch": st.branch, "signs": st.signs, "signFormat": st.format, "signKey": st.key, "knownTags": known,
                 "tagMeanings": trustfile.TAG_MEANINGS, "autoCommit": bool(self._prefs.get("autoCommit")),
                 "autoPush": bool(self._prefs.get("autoPush")), "defaultDir": os.path.expanduser("~"),
-                "result": self._unsigned_result(st)}
+                "result": self._unsigned_result(st, url)}
 
     def _review_sandbox_lines(self, url: str) -> dict | None:
         """The user's own sandbox for `url` as their review's lines (R10.3.1, R8.4.7; review 2, F9): only a
