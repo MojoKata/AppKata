@@ -817,6 +817,9 @@ MOVED_COMMIT_ENDS = {
     "committed, signed and pushed": dict(committed="c0ffee1234", signed=True, pushed=True),
     "failed": dict(error="Commit failed: gpg failed to sign the data"),
     "nothing to commit": {},
+    # (pass 5 of #1096's review, P5-15: not known is recorded as not known, never as not signed)
+    "committed, its signature not read": dict(committed="c0ffee1234", signed=None, why="signature", cause="git cat-file timed out",
+                                              error="Commit c0ffee1's signature couldn't be read (git cat-file timed out)."),
 }
 
 
@@ -837,7 +840,8 @@ def test_the_moved_reviews_audit_entry_is_of_a_commit_that_was_made(ui, be, thre
     entries = [(a["action"], a["subject"], a["url"], json.loads(a["detail"])) for a in audit.page(be.db, kind="review")]
     made = MOVED_COMMIT_ENDS[ends].get("committed")
     assert entries == ([("committed the moved review of", "Demo Studio", MOVED,
-                         {"commit": "c0ffee1", "signed": "signed" in ends, "pushed": "pushed" in ends})] if made else [])
+                         {"commit": "c0ffee1", "signed": MOVED_COMMIT_ENDS[ends].get("signed", False), "pushed": "pushed" in ends})] if made else [])
+    assert MOVED_COMMIT_ENDS[ends].get("signed", False) == (None if "not read" in ends else "signed" in ends)
     # the move itself is the Source's entry, whatever the commit ended with
     last = be.db.one("SELECT * FROM audit WHERE kind='source' ORDER BY id DESC LIMIT 1")
     assert (last["action"], json.loads(last["detail"])) == ("updated the URL of", {"from": URL, "to": MOVED, "review": "moved"})

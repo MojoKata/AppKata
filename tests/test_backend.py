@@ -8437,6 +8437,19 @@ def test_a_save_answers_when_git_cant_be_run_and_when_anything_else_goes_wrong(b
     be.saveReview(URL, ["foss"], 4, 5, "Good.", False, False)
     assert wait(lambda: saved) and wait(lambda: be.finishing == [])
     assert saved == [{"saved": False, "error": "Review not saved: something nobody expected"}]
+    # ...and a commit whose signature couldn't be read is answered, and recorded, as not known: the Audit can't be
+    # corrected, and said "signed": false of a commit that in practice is signed (pass 5 of #1096's review, P5-15)
+    del saved[:]
+    not_read = "Commit c0ffee1's signature couldn't be read (git cat-file timed out), so it wasn't pushed."
+    monkeypatch.setattr(review, "save", lambda *a, **k: review.SaveResult(True, committed="c0ffee1234", signed=None, why="signature",
+                                                                         cause="git cat-file timed out", error=not_read))
+    be.saveReview(URL, ["foss"], 4, 5, "Good.", True, True)
+    assert wait(lambda: saved) and wait(lambda: be.finishing == [])
+    assert saved == [{"saved": True, "committed": "c0ffee1", "signed": None, "pushed": False, "error": not_read}]
+    entry = json.loads(be.db.one("SELECT detail FROM audit WHERE kind='review' AND action='reviewed' ORDER BY id DESC LIMIT 1")["detail"])
+    assert (entry["commit"], entry["signed"], entry["pushed"]) == ("c0ffee1", None, False)
+    import reqdocs
+    assert "Where a commit's signature couldn't be read, signed is recorded as not known, never as not signed." in " ".join(reqdocs.item("R13.3").split())
 
 
 def test_the_review_dialog_is_busy_as_for_a_save_while_amend_with_signing_runs(be, monkeypatch):
@@ -8470,6 +8483,12 @@ def test_the_review_dialog_is_busy_as_for_a_save_while_amend_with_signing_runs(b
                          and o.property("primary") is True]
             return button
         assert (primary().property("text"), primary().property("enabledButton")) == ("Save", True)
+        # a save whose commit's signature couldn't be read: not known to be unsigned, so no rewrite of it is offered
+        # (pass 5 of #1096's review, P5-15, P5-28)
+        be.reviewSaved.emit({"saved": True, "committed": "c0ffee1", "signed": None, "pushed": False,
+                             "error": "Commit c0ffee1's signature couldn't be read (git log timed out)."})
+        QCoreApplication.processEvents()
+        assert dlg.property("result")["signed"] is None and primary().property("text") == "Save"
         # a save that committed and couldn't sign, as the backend answers it: the button is the amend
         be.reviewSaved.emit({"saved": True, "committed": "c0ffee1", "signed": False, "pushed": False,
                              "error": "Commit c0ffee1 isn't signed, so it wasn't pushed."})

@@ -758,21 +758,65 @@ def test_a_commit_whose_signature_read_fails_is_answered_as_committed(tmp_path, 
     real, pushes = gitsig.git, []
 
     def git(top, *args, **how):
+        # (neither reading of the signature answers: git's own, which runs the signature's check, and the commit's
+        # header, which is read where that one fails)
         if args[0] == "log" and "--format=%G?" in args:
             raise gitsig.GitError("git log timed out")
+        if args[0] == "cat-file":
+            raise gitsig.GitError("git cat-file timed out")
         if args[0] == "push":
             pushes.append(args)
         return real(top, *args, **how)
     monkeypatch.setattr(gitsig, "git", git)
     res = review.save(str(path), "Demo", "https://github.com/example/demo", ["foss"], 4, None, "Good.", commit=True, push=push)
     head = subprocess.run(["git", "-C", str(repo), "log", "-1", "--format=%H %s"], check=True, capture_output=True, text=True).stdout.split(None, 1)
-    assert head[1].strip() == "Review Demo" and res.saved and res.committed == head[0] and not res.signed and not res.pushed and pushes == []
-    assert (res.why, res.cause) == ("signature", "git log timed out")
-    assert res.error == f"Commit {head[0][:7]}'s signature couldn't be read (git log timed out)" + (", so it wasn't pushed." if push else ".")
+    # not known, which is None: never False, which the Audit would keep as "not signed" for good (pass 5, P5-15)
+    assert head[1].strip() == "Review Demo" and res.saved and res.committed == head[0] and res.signed is None and not res.pushed and pushes == []
+    assert (res.why, res.cause) == ("signature", "git cat-file timed out")
+    assert res.error == f"Commit {head[0][:7]}'s signature couldn't be read (git cat-file timed out)" + (", so it wasn't pushed." if push else ".")
     # the move's step answers the same way, of its own commit
     assert sync.move_own_review(str(path), "https://github.com/example/demo", "https://github.com/example/demo-studio").apps == ["Demo"]
     res = sync.commit_moved_review(str(path), ["Demo"], push)
-    assert res.committed and res.committed != head[0] and res.why == "signature" and pushes == []
+    assert res.committed and res.committed != head[0] and res.why == "signature" and res.signed is None and pushes == []
+    # Amend with signing, whose signing went through, says the same of its commit and never "Signing failed": that
+    # offered the amend again, another rewrite of the last commit (P5-28). (The signing itself is left out: no key.)
+    monkeypatch.setattr(gitsig, "git", lambda top, *args, **how: git(top, *(a for a in args if a != "-S"), **how))
+    res = review.amend_signed(str(path))
+    now = subprocess.run(["git", "-C", str(repo), "rev-parse", "HEAD"], check=True, capture_output=True, text=True).stdout.strip()
+    assert (res.committed, res.signed, res.why) == (now, None, "signature")
+    assert res.error == f"Commit {now[:7]}'s signature couldn't be read (git cat-file timed out)."
+
+
+def test_a_commit_whose_signature_git_cant_check_in_time_is_read_from_the_commit_itself(tmp_path, monkeypatch):
+    """Pass 5 of #1096's review, P5-15: git runs the signature's check only for a commit that carries one, so a
+    check out of time is of a signed commit, which the commit's own header says with no program run."""
+    from appkata_core import gitsig
+    repo = tmp_path / "reviews"
+    repo.mkdir()
+
+    def git(*args, **how):
+        return subprocess.run(["git", "-C", str(repo), *args], check=True, capture_output=True, text=True, **how).stdout
+    subprocess.run(["git", "init", "-q", "-b", "main", str(repo)], check=True)
+    for k, v in (("user.name", "You"), ("user.email", "you@example.com"), ("commit.gpgsign", "false")):
+        git("config", k, v)
+    path = repo / "AppKata.md"
+    path.write_text("# Mine\n", encoding="utf-8")
+    git("add", "AppKata.md")
+    git("commit", "-q", "-m", "Reviews")
+    plain = git("rev-parse", "HEAD").strip()
+    head, message = git("cat-file", "commit", "HEAD").split("\n\n", 1)
+    signature = "gpgsig -----BEGIN PGP SIGNATURE-----\n \n iQEzBAABCAAdFiEE\n -----END PGP SIGNATURE-----"
+    signed = git("hash-object", "-t", "commit", "-w", "--stdin", input=f"{head}\n{signature}\n\n{message}").strip()
+    real = gitsig.git
+
+    def slow_check(top, *args, **how):
+        if args[0] == "log" and "--format=%G?" in args:
+            raise gitsig.GitError("git log timed out")
+        return real(top, *args, **how)
+    monkeypatch.setattr(gitsig, "git", slow_check)
+    assert review._signed(str(repo), signed) is True and review._signed(str(repo), plain) is False
+    git("update-ref", "HEAD", signed)
+    assert review.last_commit_of(str(path)) == (signed, True)
 
 
 # Pass 5 of #1096's review, P5-18 and P5-19. How they slipped past: round 4 made the step's commit from an index of

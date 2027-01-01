@@ -19,7 +19,7 @@ app, Source, Trust, Authority or file), the URL when there is one, and details.
   over a limit, rewritten history; R10.8).
 - **Authorities**: added with a Trust, enabled, disabled, removed; a new signer found by Sync,
   approved or ignored.
-- **Reviews**: saved (Trust, Rating, tags, commit, signed, pushed); a commit re-signed; the commit of a review moved with its Source's URL (R2.10.1: commit, signed, pushed), where one was made.
+- **Reviews**: saved (Trust, Rating, tags, commit, signed, pushed); a commit re-signed; the commit of a review moved with its Source's URL (R2.10.1: commit, signed, pushed), where one was made. Where a commit's signature couldn't be read, signed is recorded as not known, never as not signed.
 - **Settings**: the review file chosen; API tokens set or removed (never the token itself); `appkata://` links registered (R11.3); settings imported or exported; system sandbox support enabled, or put off with Not now, and AppKata's AppArmor profile removed by Repair (R17.10, R17.10.2).
 
 Failed operations aren't Audit entries; they're in the App log (R14).

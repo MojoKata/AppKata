@@ -312,7 +312,8 @@ Dialog {
         FButton { text: "Cancel"; onClicked: root.close() },
         FButton {
             primary: true
-            readonly property bool amend: !!root.result && !!root.result.committed && !root.result.signed
+            // (a commit known to be unsigned: one whose signature couldn't be read, `signed` null, is not offered a rewrite)
+            readonly property bool amend: !!root.result && !!root.result.committed && root.result.signed === false
             text: root.saving ? "Saving…" : amend ? "Amend with signing" : "Save"
             enabledButton: !root.saving
             onClicked: {

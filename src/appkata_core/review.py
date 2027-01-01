@@ -5,6 +5,7 @@ from __future__ import annotations
 import contextlib
 import errno
 import functools
+import logging
 import os
 import secrets
 import shutil
@@ -14,6 +15,8 @@ from collections.abc import Callable
 from dataclasses import dataclass
 
 from . import gitsig, trustfile, wording
+
+log = logging.getLogger("appkata.review")
 
 # (Amend with signing asked of a review file that is in no git repository: nothing is signed)
 NOT_SIGNED_NO_REPOSITORY = "review-commit-not-signed-no-repository"
@@ -217,7 +220,9 @@ def current(path: str, app: str, url: str) -> dict:
 class SaveResult:
     saved: bool
     committed: str = ""       # commit id
-    signed: bool = False
+    # whether that commit carries a signature; None where that couldn't be read (`why` is then "signature"), which
+    # is not known, and never recorded or shown as "not signed" (pass 5 of #1096's review, P5-15)
+    signed: bool | None = False
     pushed: bool = False
     error: str = ""           # what went wrong, in the review dialog's words
     # ...and which step it was, for a caller with words of its own (Update URL's move): "repository" (the file is
@@ -354,7 +359,7 @@ def _commit(staged: tuple[SaveResult, str, str], message: str, push: bool = Fals
         # not known to be signed, and so not pushed (R8.5, item 3). The error left the step with the commit made
         # and unsaid: a move said "Review moved, not committed" and wrote no Audit entry, and a save said "Review
         # not saved" of a review that was saved and committed (pass 4 of #1096's review, P4-11).
-        res.signed = False
+        res.signed = None
         res.why, res.cause = "signature", str(e)
         res.error = (f"Commit {res.committed[:7]}'s signature couldn't be read ({e})"
                      + (", so it wasn't pushed." if push else "."))
@@ -396,9 +401,17 @@ def _signed(top: str, commit: str = "HEAD") -> bool:
     Amend with signing, which signs it again the same way, could not get out of it (pass 4 of #1096's review,
     question 5: A). Whose signature it is was never asked here, as an OpenPGP one that can't be checked (E)
     already counted."""
-    if gitsig.git(top, "log", "-1", "--format=%G?", commit, check=False).strip() not in ("", "N"):
-        return True
-    header = gitsig.git(top, "cat-file", "commit", commit, check=False).split("\n\n", 1)[0]
+    try:
+        if gitsig.git(top, "log", "-1", "--format=%G?", commit, check=False).strip() not in ("", "N"):
+            return True
+    except gitsig.GitError as e:
+        # Git's reading runs the signature's check, which can wait on a key server or an agent until the run is
+        # out of time, and it runs it only for a commit that carries a signature: the commit itself still says
+        # whether it does, with no program run. The failure was the whole answer, so a signed commit was "not
+        # known", recorded as not signed and not pushed, and Amend with signing said "Signing failed" of a commit
+        # it had just signed (pass 5 of #1096's review, P5-15, P5-28).
+        log.warning("git couldn't check %s's signature (%s): the commit itself is read for one", commit[:7], e)
+    header = gitsig.git(top, "cat-file", "commit", commit).split("\n\n", 1)[0]
     return any(line.startswith(("gpgsig ", "gpgsig-sha256 ")) for line in header.split("\n"))
 
 
@@ -423,7 +436,15 @@ def amend_signed(path: str) -> SaveResult:
     try:
         gitsig.git(st.top, "commit", "--quiet", "--amend", "--only", "--no-edit", "-S", user_waits=True)
         res.committed = gitsig.git(st.top, "rev-parse", "HEAD").strip()
-        res.signed = _signed(st.top)
     except gitsig.GitError as e:
         res.error = f"Signing failed: {e}"
+        return res
+    try:
+        res.signed = _signed(st.top, res.committed)
+    except gitsig.GitError as e:
+        # The commit is signed again, and its signature wasn't read: an end of its own, as the commit step's is
+        # (P4-11). It was inside the amend's `try`, so it said "Signing failed" of a signing that had gone
+        # through, and the dialog offered Amend with signing again, another rewrite of the last commit (P5-28).
+        res.signed, res.why, res.cause = None, "signature", str(e)
+        res.error = f"Commit {res.committed[:7]}'s signature couldn't be read ({e})."
     return res
