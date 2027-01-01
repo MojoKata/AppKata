@@ -126,7 +126,13 @@ Dialog {
         if (scopes.length === 1) return scopes[0] === "everyone" ? everyone : "me"
         return win.installedFor === "everyone" ? "installer-everyone" : win.installedFor === "me" ? "installer-me" : "installer-decides"
     }
-    readonly property var cands: plan.cards || (plan.candidates || []).map(c => Object.assign({ channel: "release" }, c))
+    // The cards: the plan's, which are the release's files and the channels the app is linked to by the one Trust
+    // whose recommendations these are; and after them, once "Show additional channels…" is clicked, the channels
+    // other Trusts link (`plan.moreCards`). They are withheld again when another Trust's plan is shown (show()):
+    // what is "other" is told from the Trust picked (R4.9.2; the owner's decision, #1158).
+    property bool moreShown: false
+    readonly property var more: plan.moreCards || []
+    readonly property var cands: (plan.cards || (plan.candidates || []).map(c => Object.assign({ channel: "release" }, c))).concat(moreShown ? more : [])
     readonly property bool chan: cur.channel === "flatpak" || cur.channel === "package"
     property string updates: "system"       // who updates a channel install (R16.5.3)
     readonly property bool hasPortable: cands.some(c => c.channel === "release" && c.category === "portable")
@@ -148,6 +154,7 @@ Dialog {
         if (ask && ask.atOpening) { asking = { plan: null, opening: true, stricter: ask }; question.ask(ask) }
     }
     function show(p, changing) {
+        moreShown = false
         plan = p; change = !!changing
         sel = !p.undecided ? p.chosen || 0 : keepCard === "" ? -1 : cands.findIndex(c => c.name === keepCard)
         exeAs = exeAnswer(cur); picked = false; picking = null
@@ -366,6 +373,7 @@ Dialog {
                     Text {      // who recommends it, who updates it, the link check (R16.1.4, R16.3.2, R16.5.2)
                         visible: text !== ""; width: parent.width; wrapMode: Text.WordWrap; textFormat: Text.StyledText; font.pixelSize: 12; color: Theme.accent
                         text: [card.c.recommendedBy ? "Recommended by " + Theme.asText(card.c.recommendedBy) : "",
+                               card.c.linkedBy ? "Linked by " + Theme.asText(card.c.linkedBy) : "",
                                card.c.channel === "flatpak" && card.c.updater ? "<font color='" + Theme.warn + "'>" + Theme.asText(card.c.updater) + " updates Flatpaks automatically</font>" : "",
                                card.c.state === "mismatch" ? "<font color='" + Theme.warn + "'>" + (card.c.via ? Theme.asText(card.c.via) : card.c.source === "installed" ? "The installed copy's link" : "The link") + ": " + Theme.asText(card.c.detail || "doesn't match the project") + "</font>" : ""]
                               .filter(x => x).join("  ·  ")
@@ -376,6 +384,16 @@ Dialog {
                 Text { textFormat: Text.PlainText; anchors.right: parent.right; anchors.rightMargin: 16; y: 14; opacity: card.dim
                        text: card.c.size ? Math.round(card.c.size / 1e6) + " MB" : (card.c.sizeText || ""); color: Theme.faint; font.pixelSize: 12 }
             }
+        }
+        // Under the last card, where other Trusts link channels the cards above don't have: a link, which the
+        // withheld cards replace once it is clicked (R4.9.2)
+        Text {
+            objectName: "moreChannels"
+            visible: !root.moreShown && root.more.length > 0
+            textFormat: Text.PlainText; text: "Show additional channels…"
+            color: Theme.accent; font.pixelSize: 13; font.underline: moreArea.containsMouse
+            MouseArea { id: moreArea; objectName: "moreChannelsArea"; anchors.fill: parent; anchors.margins: -4; hoverEnabled: true
+                        cursorShape: Qt.PointingHandCursor; onClicked: root.moreShown = true }
         }
     }
     Row {       // an unclassified .exe (R4.2.1), or one answered before, whose answer is the one chosen (R4.9.2)

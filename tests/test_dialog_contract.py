@@ -2762,3 +2762,82 @@ def test_customize_after_an_answered_sandbox_question_opens_the_sandbox_dialog_o
     assert opened[-1] == (URL, "media-player", None) and _prop(sandbox_dlg, "tpl") == "media-player" and not _prop(sandbox_dlg, "customized")
     _call(sandbox_dlg, "close")
 
+
+
+# The owner's decision of Jan 1 (#1158): with a Trust picked (or the default), the dialog's channel cards are that
+# Trust's. Where other Trusts link other channels, a link under the last card, "Show additional channels…"; clicked,
+# the withheld cards take its place; and they are withheld again when the Trust changes.
+def test_the_channels_other_trusts_link_wait_behind_a_link_and_are_withheld_again_at_a_pick(ui, be, monkeypatch):
+    import reqdocs
+    from PySide6.QtCore import QObject
+    from PySide6.QtQuick import QQuickItem
+    from test_sandbox_ui_surfaces import _click, _items, _seen
+    monkeypatch.setattr(be, "_app", lambda url: {"url": URL, "name": "Demo", "installed": ""})
+    sent = []
+    monkeypatch.setattr(be, "installWith", lambda *a: sent.append(a))
+    alice = be.db.one("SELECT id FROM trusts WHERE name='Alice'")["id"]
+    _trust(be, "Alice", 3, "- App menu: no\n")
+    bob = _trust(be, "Bob", 2, "- App menu: no\n")
+    flathub = {"channel": "flatpak", "value": "org.example.Demo", "remote": "flathub", "label": "Flathub", "recommended": True, "recommendedBy": "Alice",
+               "state": "matches", "verified": True, "updater": ""}
+    appimage = {"channel": "release", "category": "portable", "kind": "appimage", "label": "AppImage", "name": "demo.AppImage", "recommended": False}
+    other = {"channel": "flatpak", "value": "org.example.Other", "remote": "flathub", "label": "Flathub", "recommended": False, "linkedBy": "Bob",
+             "state": "unchecked", "verified": None, "updater": ""}
+    package = {"channel": "package", "value": "demo", "label": "Ubuntu package", "managerName": "apt", "distro": "Ubuntu", "recommended": False,
+               "linkedBy": "Cy", "state": "unchecked", "updater": ""}
+
+    def plan(trust, more):
+        return {"url": URL, "name": "Demo", "version": "1.0", "chosen": 0, "ask": True, "reasons": ["channels"], "cards": [flathub, appimage],
+                "moreCards": more, "reviewers": [{"id": alice, "label": "Alice"}, {"id": bob, "label": "Bob"}], "reviewer": trust, "reviewerKept": None,
+                "portable": {"appMenu": True, "commandLink": True, "stableName": True}, "sandbox": {"applicable": False}}
+    monkeypatch.setattr(be, "_plan", lambda url, version, pick=None: plan(pick, [package]))        # (Bob picked: his own is no other channel)
+    dlg = _dialog(ui, "install")
+    link = dlg.findChild(QObject, "moreChannels")
+
+    def cards():
+        drawn = [a.parentItem() for a in _items(dlg) if a.objectName() == "cardArea" and isinstance(a, QQuickItem) and a.parentItem().isVisible()]
+        return [(_prop(c, "c")["channel"], _prop(c, "c").get("value", "")) for c in sorted(drawn, key=lambda c: c.mapToScene(c.boundingRect().topLeft()).y())]
+
+    def last_card_ends():
+        drawn = [a.parentItem() for a in _items(dlg) if a.objectName() == "cardArea" and a.parentItem().isVisible()]
+        return max(c.mapToScene(c.boundingRect().bottomLeft()).y() for c in drawn)
+    own, withheld = [("flatpak", "org.example.Demo"), ("release", "")], [("flatpak", "org.example.Other"), ("package", "demo")]
+    # no other Trust links another channel: no link
+    _call(dlg, "openWith", plan(alice, []), False)
+    assert running(lambda: cards() == own, 10)[0] and link.property("visible") is False and "Show additional channels…" not in _seen(dlg)
+    dlg.close()
+    # two do: the link, under the last card, and none of their cards
+    _call(dlg, "openWith", plan(alice, [other, package]), False)
+    assert running(lambda: cards() == own and link.property("visible") is True, 10)[0], cards()
+    assert link.property("text") == "Show additional channels…" and "Linked by Bob" not in _seen(dlg)
+    assert running(lambda: link.mapToScene(link.boundingRect().topLeft()).y() >= last_card_ends(), 10)[0]
+    assert _prop(dlg, "moreShown") is False and [c["value"] for c in _prop(dlg, "more")] == ["org.example.Other", "demo"]
+    recommended = _seen(dlg).count("Recommended")         # (the one pill, of the Trust's own card)
+    # clicked: the withheld cards in its place, after the Trust's own, each saying whose link it is; none is Recommended
+    _click(ui, link)
+    assert running(lambda: cards() == own + withheld, 10)[0], (cards(), _prop(dlg, "moreShown"))
+    assert link.property("visible") is False and {"Linked by Bob", "Linked by Cy"} <= set(_seen(dlg)) and _seen(dlg).count("Recommended") == recommended > 0
+    assert _prop(dlg, "sel") == 0                     # (the card chosen stays chosen)
+    # ...and one of them can be chosen and installed, as the card it is
+    dlg.setProperty("sel", 2)
+    _press(dlg, "save")
+    choice = sent[-1][1].toVariant()
+    assert choice["channel"] == "flatpak" and choice["option"]["value"] == "org.example.Other" and choice["option"]["linkedBy"] == "Bob"
+    # opened again: withheld again
+    _call(dlg, "openWith", plan(alice, [other, package]), False)
+    assert running(lambda: cards() == own and link.property("visible") is True, 10)[0]
+    # shown, then another Trust picked: the link again, with that Trust's other channels behind it
+    _click(ui, link)
+    assert running(lambda: cards() == own + withheld, 10)[0]
+    dlg.setProperty("sel", 3)
+    _pick_trust(dlg, str(bob))
+    assert running(lambda: _prop(dlg, "plan")["reviewer"] == bob and cards() == own and link.property("visible") is True, 10)[0], cards()
+    assert _prop(dlg, "moreShown") is False and _prop(dlg, "sel") == 0
+    _click(ui, link)
+    assert running(lambda: cards() == own + withheld[1:], 10)[0]
+    dlg.close()
+    rule = " ".join(reqdocs.item("R4.9.2").split())
+    assert ("a link under the last card: **Show additional channels…**. Clicked, it is replaced by a card for each such channel, which says "
+            "\"Linked by <Trust>\" and is never **Recommended**") in rule
+    assert 'The cards are withheld again, behind the link, when another Trust is picked in "Settings recommended by".' in rule
+    assert "a channel only another Trust links waits behind **Show additional channels…** (R4.9.2)" in " ".join(reqdocs.item("R16.3.1").split())

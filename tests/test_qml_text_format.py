@@ -26,7 +26,7 @@ STYLED = {
     ("ExploreDialog.qml", "No project link found."): ("a link to enter the address, and the project's address in another color",
                                                    {"modelData.url", "Theme.muted"}),
     ("InstallDialog.qml", '"Recommended by "'): ("a card's notes, the warnings in the warning color",
-                                                 {"card.c.recommendedBy", "card.c.channel", "card.c.updater", "card.c.state", "card.c.via", "card.c.source", "Theme.warn", "x"}),
+                                                 {"card.c.recommendedBy", "card.c.linkedBy", "card.c.channel", "card.c.updater", "card.c.state", "card.c.via", "card.c.source", "Theme.warn", "x"}),
     ("InstallDialog.qml", "<font color='\" + Theme.muted + \"'>— "): ("an update choice's name in bold and its note dimmed", {"Theme.muted"}),
     ("InstallDialog.qml", "<b>Command</b>"): ("the command's name in the monospace font", set()),
     ("InstallDialog.qml", "Pick its folder…</a>"): ("a link that opens the sandbox dialog", {"root.sbxTplEntry"}),

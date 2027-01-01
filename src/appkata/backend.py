@@ -2174,6 +2174,8 @@ class Backend(QObject):
         releases = json.loads((self.db.one("SELECT releases FROM apps WHERE url=?", (url,)) or {}).get("releases") or "[]")
         out["cards"] = self.ch.cards(url, out["candidates"], releases) if self.ch.enabled and OS == "linux" \
             else [{"channel": "release", **c} for c in out["candidates"]]
+        # ...and the channels other Trusts link, which the dialog shows behind "Show additional channels…" (R4.9.2, #1158)
+        out["moreCards"] = self.ch.more_cards(url, releases) if self.ch.enabled and OS == "linux" else []
         if self.ch.fake:
             out["os"] = self.ch.fake.get("os", out["os"])
         if not out["cards"]:

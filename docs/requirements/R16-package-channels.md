@@ -202,7 +202,7 @@ the link against it (R16.1.4) before saving.
 R16.3. **Installing.**
 
 R16.3.1. **Channel cards.** The install dialog (R4.9) has one card per way to install the app here:
-the release files (R4.2.1), then each linked channel. A channel card shows:
+the release files (R4.2.1), then each linked channel; a channel only another Trust links waits behind **Show additional channels…** (R4.9.2). A channel card shows:
 
 - **Flatpak**: "Flathub · <app ID>", a **Verified** or **Community** chip (R16.6.1), "Built by
   Flathub from <tag>" when its manifest says so, "Sandboxed · for you only; no admin password",

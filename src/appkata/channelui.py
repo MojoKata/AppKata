@@ -154,15 +154,46 @@ class Channels:
             for j, c in enumerate(out):
                 c["recommended"] = j == 0 and c.get("state") != channels.MISMATCH and not c.get("unavailable")
         for c in out:
-            if c["channel"] == "package":
-                pv = channels.project_version(self.manager, c.get("version", ""))
-                c["behind"] = channels.releases_behind(releases, pv) if pv else 0
-                c["distro"] = self.distro
-                c["managerName"] = self.manager or "apt"
-            if c["channel"] in ("flatpak", "package"):
-                c["updater"] = self.updater(c["channel"])
-                c["label"] = ("Flathub" if c.get("remote", "flathub") == "flathub" else c.get("remote")) \
-                    if c["channel"] == "flatpak" else f"{self.distro} package"
+            self._dress(c, releases)
+        return out
+
+    def _dress(self, c: dict, releases: list[dict]) -> None:
+        """What a channel's card shows beside its link and facts (R16.3.1): its label, who updates it, and how far a
+        package is behind the project."""
+        if c["channel"] == "package":
+            pv = channels.project_version(self.manager, c.get("version", ""))
+            c["behind"] = channels.releases_behind(releases, pv) if pv else 0
+            c["distro"] = self.distro
+            c["managerName"] = self.manager or "apt"
+        if c["channel"] in ("flatpak", "package"):
+            c["updater"] = self.updater(c["channel"])
+            c["label"] = ("Flathub" if c.get("remote", "flathub") == "flathub" else c.get("remote")) \
+                if c["channel"] == "flatpak" else f"{self.distro} package"
+
+    def more_cards(self, url: str, releases: list[dict]) -> list[dict]:
+        """The cards of the channels other Trusts link for the app (channels.other_links), which the install dialog
+        shows once "Show additional channels…" is clicked (R4.9.2; the owner's decision, #1158). Each as a channel's
+        card is (R16.3.1), with its own link's check and facts, "linkedBy" the Trust whose line it is, never
+        Recommended, and "unavailable" as the app's own Flatpak card has it (R16.3.4). None in the tour, whose
+        channel facts are made up."""
+        if not self.enabled or self.fake:
+            return []
+        out = []
+        for link in channels.other_links(self.db, url, self.links(url), self.manager):
+            one = {link.kind: link}
+            c = channels.channel_card(link, channels.get_check(self.db, url, link.kind, link.value, link.remote),
+                                      self.facts(url, one).get(link.kind))
+            c["recommended"], c["linkedBy"] = False, link.via
+            if link.kind == "flatpak" and flatpak.available():
+                try:
+                    why = install.remote_refusal(link.remote)
+                except Exception:      # noqa: BLE001 — as for refusal(): never break the dialog; the install says it then
+                    log.exception("the Flatpak remote of %s", url)
+                    why = ""
+                if why:
+                    c["unavailable"] = why
+            self._dress(c, releases)
+            out.append(c)
         return out
 
     def summary(self, url: str) -> list[dict]:

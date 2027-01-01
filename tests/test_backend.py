@@ -10015,10 +10015,15 @@ def test_the_install_dialogs_values_are_one_trusts_recommendations_the_picked_on
         # recommended by" one Trust over another's Flatpak)
         assert [(t["name"], t["flatpak"]) for t in channels._trusts_for(be.db, URL)] == [("Mine", "")]
         assert "flatpak" not in channels.links(be.db, URL, None, "apt")
+        # ...they are the channels other Trusts link, which the dialog offers behind "Show additional channels…"
+        # (#1158), in the picker's order; the picked Trust's own is then the app's link and no longer one of them
+        others = lambda: [(link.kind, link.value, link.via) for link in channels.other_links(be.db, URL, channels.links(be.db, URL, None, "apt"), "apt")]     # noqa: E731
+        assert others() == [("flatpak", "org.example.Zed", "Zed"), ("flatpak", "org.example.Bob", "Bob")]
         with catalog.picking(URL, bob):
             assert [name for name, _ in be._review_sandbox_named(URL)] == ["Zed", "Bob"]
             assert [t["flatpak"] for t in channels._trusts_for(be.db, URL)] == ["org.example.Bob"]
             assert channels.links(be.db, URL, None, "apt")["flatpak"].via == "Bob"
+            assert others() == [("flatpak", "org.example.Zed", "Zed")]
         assert catalog.live_pick(URL) is None
         # ...and each Trust's lines are read from its review for the version being installed, the sandbox's and the
         # channel's too (P2-9: the sandbox read each Trust's newest review, the channels the installed version's)

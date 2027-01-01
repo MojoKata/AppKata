@@ -2369,10 +2369,11 @@ function radio(x, cy, on, T) {
     (on ? `<circle cx="${x}" cy="${cy}" r="3.6" fill="#ffffff"/>` : '');
 }
 // Install options with channels: Flathub, the release's AppImage and the distro's package (R16.3)
-function installChannelsDialog(T) {
+// o.more: other Trusts link other channels, which wait behind a link under the last card (R4.9.2)
+function installChannelsDialog(T, o = {}) {
   let s = catalogView(T, { detail: 'localsend' });
   s += scrim(T);
-  const a = APPS.localsend, dw = 700, dh = 596, dx = (W - dw) / 2, dy = (H - dh) / 2, x0 = dx + 30, iw = dw - 60;
+  const a = APPS.localsend, dw = 700, dh = 596 + (o.more ? 26 : 0), dx = (W - dw) / 2, dy = (H - dh) / 2, x0 = dx + 30, iw = dw - 60;
   s += rect(dx, dy, dw, dh, 20, T.surface, { filter: 'lift' });
   s += appIconArt(x0, dy + 28, 40, a, T);
   s += text(x0 + 54, dy + 55, 'Install LocalSend 1.18.2', { size: 20, weight: 700, fill: T.text });
@@ -2408,6 +2409,7 @@ function installChannelsDialog(T) {
     }
     y += ch + 8;
   });
+  if (o.more) { s += text(x0 + 2, y + 12, 'Show additional channels…', { size: 13, fill: T.accent }); y += 26; }
   y += 4;
   // who updates it (R16.5): the system was detected updating Flatpaks, so it keeps doing that by default
   s += rect(x0, y, iw, 108, 12, T.input, { stroke: T.border });
@@ -2760,6 +2762,7 @@ const SCREENS = [
   ['X10-appkata-md-settings', T => settingsStanza(T), ['dark', 'light']],
   // Package channels and versioned reviews (R16, R10.3)
   ['C10-install-channels', withData({ APPS: { localsend: { ver: '1.18.2' } }, INSTALLED: { localsend: null }, STATE: { localsend: null } }, T => installChannelsDialog(T)), ['dark', 'light']],
+  ['C17-install-more-channels', withData({ APPS: { localsend: { ver: '1.18.2' } }, INSTALLED: { localsend: null }, STATE: { localsend: null } }, T => installChannelsDialog(T, { more: true })), ['dark', 'light']],
   ['A17-apps-detail-system-updated', systemUpdatedScene, ['dark']],
   ['A18-apps-version-avoided', versionAvoidedScene, ['dark']],
   ['A19-review-dialog-version', withData({ APPS: { localsend: { ver: '2.0.1' } }, INSTALLED: { localsend: { from: '2.0.1', type: 'Flatpak' } } },

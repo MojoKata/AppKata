@@ -3937,3 +3937,53 @@ def test_the_end_to_end_run_fails_where_its_flatpak_half_was_asked_for_and_flatp
 def test_system_bus():
     with dbus.Connection() as c:
         assert c.name.startswith(":") and c.has_name("org.freedesktop.DBus")
+
+
+# The owner's decision of Jan 1 (#1158): a channel another Trust links is no link of the app's (R16.1.3 keeps to the
+# one Trust whose recommendations apply), and the install dialog offers it behind "Show additional channels…".
+def test_the_channels_other_trusts_link_are_apart_from_the_apps_own_and_are_checked_at_a_sync(db, monkeypatch, two_installations):
+    from appkata_core import catalog
+    fp, url, aid = two_installations, "https://github.com/localsend/localsend", "org.localsend.localsend_app"
+    manifest = f"app-id: {aid}\nmodules:\n  - name: localsend\n    sources:\n      - type: git\n" \
+               "        url: https://github.com/localsend/localsend.git\n        tag: v1.18.2\n"
+    asked = []
+    its_tag = "https://api.github.com/repos/localsend/localsend/git/ref/tags/v1.18.2"
+    http = fake_http({"https://flathub.org/api/v2/verification/": (200, '{"verified": true}', {"ETag": '"e1"'}),
+                      f"https://raw.githubusercontent.com/flathub/{aid}/HEAD/{aid}.yml": manifest, its_tag: '{"ref": "refs/tags/v1.18.2"}'}, asked)
+    fp.offer(aid, "1.18.2", "d" * 64)
+    monkeypatch.setattr(appstream, "load_cached", lambda root="/": None)
+    db.x("INSERT INTO sources(url, settings) VALUES(?,?)", (url, "{}"))
+    db.x("INSERT INTO app_meta(url, appstream_id) VALUES(?,?)", (url, aid))
+
+    def trust(name, score, says, verified="abc", enabled=1):
+        tid = db.x("INSERT INTO trusts(url, name, own, score, verified_commit, enabled) VALUES(?,?,?,?,?,?)",
+                   (f"https://example.com/{name.lower()}/r", name, 0, score, verified, enabled)).lastrowid
+        db.x("INSERT INTO reviews(trust_id, url, app, settings) VALUES(?,?,?,?)", (tid, url, "LocalSend", json.dumps(says)))
+        return tid
+
+    def others(mgr="apt"):
+        return [(link.kind, link.value, link.via, link.source) for link in channels.other_links(db, url, channels.links(db, url, None, mgr), mgr)]
+    trust("Mara", 5, {"commandLink": False})                    # the Trust whose recommendations apply: it links nothing
+    kenji = trust("Kenji", 3, {"flatpak": aid, "debianPackage": "localsend", "fedoraPackage": "localsend-rpm"})
+    trust("Off", 4, {"flatpak": "org.example.Off"}, enabled=0)              # a Trust that is off, and one whose file wasn't verified:
+    trust("Unverified", 4, {"flatpak": "org.example.Unverified"}, verified=None)        # their lines aren't read
+    trust("Lee", 1, {"flatpak": aid, "debianPackage": "localsend-nightly"})  # (the Flatpak Kenji links too is Kenji's, the first)
+    assert channels.links(db, url, None, "apt") == {}
+    assert others() == [("flatpak", aid, "Kenji", "trust"), ("package", "localsend", "Kenji", "trust"), ("package", "localsend-nightly", "Lee", "trust")]
+    assert others("dnf") == [("flatpak", aid, "Kenji", "trust"), ("package", "localsend-rpm", "Kenji", "trust")]
+    assert others("") == [("flatpak", aid, "Kenji", "trust")]
+    # the app's own link is none of them: the user's, and the picked Trust's
+    db.x("UPDATE sources SET settings=?", (json.dumps({"flatpak": aid}),))
+    assert others() == [("package", "localsend", "Kenji", "trust"), ("package", "localsend-nightly", "Lee", "trust")]
+    db.x("UPDATE sources SET settings=?", (json.dumps({"flatpak": f"vendor {aid}"}),))        # (the same ID on another remote is another channel)
+    assert others("")[0][:2] == ("flatpak", aid)
+    db.x("UPDATE sources SET settings='{}'")
+    with catalog.picking(url, kenji):
+        assert channels.links(db, url, None, "apt")["flatpak"].via == "Kenji" and others() == [("package", "localsend-nightly", "Lee", "trust")]
+    # a Sync checks such a link as it checks the app's own, so its card says what the check found
+    monkeypatch.setattr(channels, "manager", lambda: "")
+    assert channels.get_check(db, url, "flatpak", aid, "flathub")["state"] == "unchecked"
+    sync.check_links(db, http)
+    assert [u for u, _ in asked][0] == f"https://flathub.org/api/v2/verification/{aid}/status"
+    kept = channels.get_check(db, url, "flatpak", aid, "flathub")
+    assert (kept["state"], kept["verified"], kept["built_from"]) == ("matches", 1, "v1.18.2")

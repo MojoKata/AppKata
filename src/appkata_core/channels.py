@@ -143,6 +143,42 @@ def links(db: DB, url: str, catalog=None, mgr: str | None = None, ignore_mine: b
     return out
 
 
+def other_links(db: DB, url: str, found: dict[str, Link], mgr: str | None = None) -> list[Link]:
+    """The channels other Trusts link for the app that `found`, its own links (:func:`links`), doesn't have: another
+    Flatpak (its app ID and remote) or another package than the one linked, or one where the app has none. They
+    are no link of the app's (R16.1.3 keeps to the one Trust whose recommendations apply): the install dialog
+    offers them behind "Show additional channels…" (R4.9.2; the owner's decision, #1158). Each Trust but that one,
+    in the order the dialog lists them (yours, then by Score, then name), as its review has the lines for the
+    version being installed; only a Trust that is yours or whose file was verified, as for every line read. A
+    channel two Trusts link is the first one's."""
+    from .catalog import recommender, reviewers_of
+    mgr = manager() if mgr is None else mgr
+    one = recommender(db, url, "linux")
+
+    def key(link: Link) -> tuple:
+        return (link.kind, link.value, link.remote if link.kind == "flatpak" else "")
+    have = {key(link) for link in found.values()}
+    out: list[Link] = []
+    for r in reviewers_of(db, url, "linux"):
+        if one and r["id"] == one["id"]:
+            continue
+        t = db.one("SELECT name, own, verified_commit FROM trusts WHERE id=? AND enabled=1", (r["id"],))
+        if not t or not (t["own"] or t["verified_commit"] is not None):
+            continue
+        o, theirs = r["options"], []
+        if o.get("flatpak"):
+            remote, app_id = _flatpak_value(str(o["flatpak"]))
+            theirs.append(Link("flatpak", app_id, remote, source="trust", via=t["name"]))
+        pkg = str(o.get("debianPackage") or "") if mgr == "apt" else str(o.get("fedoraPackage") or "") if mgr == "dnf" else ""
+        if pkg:
+            theirs.append(Link("package", pkg, manager=mgr, source="trust", via=t["name"]))
+        for link in theirs:
+            if link.value and key(link) not in have:
+                have.add(key(link))
+                out.append(link)
+    return out
+
+
 def recommended_channel(db: DB, url: str) -> tuple[str, str]:
     """(channel, Trust name) from the `Channel` line of the Trust whose recommendations apply (R16.3.2), or ("", "")."""
     for t in _trusts_for(db, url):
@@ -1037,6 +1073,15 @@ def releases_behind(releases: list[dict], version: str) -> int:
 
 
 # ---------------------------------------------------------------- the install dialog's cards (R16.3.1, R16.3.2)
+def channel_card(link: Link, chk: dict, facts: dict | None = None) -> dict:
+    """A channel's card for the install dialog (R16.3.1): the link, its check (R16.1.4) and what is known of the
+    channel now (`facts`: version, size…)."""
+    return {"channel": link.kind, "value": link.value, "remote": link.remote, "manager": link.manager,
+            "source": link.source, "via": link.via, "state": chk.get("state", UNCHECKED),
+            "detail": chk.get("detail", ""), "verified": chk.get("verified"), "builtFrom": chk.get("built_from", ""),
+            **(facts or {})}
+
+
 def options(db: DB, url: str, release_files: list[dict], found: dict[str, Link], checks: dict[str, dict] | None = None,
             facts: dict[str, dict] | None = None) -> list[dict]:
     """Every way to install the app here, Recommended first. `release_files` are the release's cards
@@ -1053,10 +1098,7 @@ def options(db: DB, url: str, release_files: list[dict], found: dict[str, Link],
     pkc = checks.get("package", {})
 
     def chan(kind: str, link: Link, chk: dict) -> dict:
-        return {"channel": kind, "value": link.value, "remote": link.remote, "manager": link.manager,
-                "source": link.source, "via": link.via, "state": chk.get("state", UNCHECKED),
-                "detail": chk.get("detail", ""), "verified": chk.get("verified"), "builtFrom": chk.get("built_from", ""),
-                **facts.get(kind, {})}
+        return channel_card(link, chk, facts.get(kind))
 
     verified_fp = fl and flc.get("verified") and flc.get("state") != MISMATCH
     if verified_fp:
