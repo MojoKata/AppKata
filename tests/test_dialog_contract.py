@@ -1609,8 +1609,8 @@ def test_what_a_picked_trust_suggests_for_the_sandbox_is_asked_and_the_merge_sta
     tight = sb.apply_overrides(sb.resolve_template("standard"), {"folders": sb.parse_folders("+~/Notes:ro"), "network": False})
     assert sb.stricter_lines(wide, tight) == ["Without the network", "With ~/Notes (read-only)"]
     rule = " ".join(reqdocs.item("R4.9.2").split())
-    assert ("The card names no Trust. It starts on what R17.11 gives: across Trusts, R17.3.2's least-privilege combination, whatever "
-            "Trust is picked.") in rule
+    assert ("The card names no Trust but in a suggested Off's line, which says who suggests it (R17.3.2). It starts on what R17.11 gives: "
+            "across Trusts, R17.3.2's least-privilege combination, whatever Trust is picked.") in rule
     assert ("\"Replace the sandbox settings? <Trust> suggests <its template, with what the review adds and removes>\", answered **Yes** "
             "or **No**. No keeps the Sandbox card as it was, and every other value still follows the pick.") in rule
     assert ("\"<Trust>'s sandbox settings are not as strict as <Other>'s. The difference:\" with what is stricter about <Other>'s, "
@@ -1761,9 +1761,10 @@ def test_the_install_dialog_asks_about_a_trusts_sandbox_as_it_opens_and_after_a_
     assert len(installs) == sends and be._install_settings(URL)["sandboxPinned"] == pin
     assert "sandbox" not in be._install_settings(URL) and "sandboxAnswered" not in be._install_settings(URL)
     be.db.x("DELETE FROM installs WHERE url=?", (URL,))
-    # the card names no Trust
+    # the card names no Trust but in a suggested Off's line (R17.3.2; P3-17: R4.9.2 said it names none)
     with open(os.path.join(os.path.dirname(__file__), "..", "src", "appkata", "qml", "InstallDialog.qml"), encoding="utf-8") as f:
-        assert "suggested by" not in f.read()
+        code = f.read()
+    assert "suggested by" not in code and '(root.sbx && root.sbx.recommendedBy ? root.sbx.recommendedBy : "A reviewer") + " suggests running it with no sandbox.' in code
 
 
 # #1107's review, P2-8, the window's side: the picked Trust's plan comes by a signal, from a worker. The dialog
