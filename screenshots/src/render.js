@@ -2236,18 +2236,27 @@ function installDialog(T, o = {}) {
 }
 
 // ---------------------------------------------------------------- Install options on Windows (R4.9, R15.4, R15.11.1)
+// o.scopeWarning: a first install (the dialog is "Install <App> <version>", with Install), the installer's card chosen,
+// and a Trust's review saying its installer doesn't install for one account: the sentence on its own line, the icon on
+// Just me with these words as its tooltip, and the row on Everyone. An installed app's row starts on the scope it is
+// installed for, so Install options… is never in that state (#1107's review, P2-7).
 function installDialogWindows(T, o = {}) {
-  let s = appsView(T, { detail: 'keepassxc' }) + scrim(T);
-  const a = APPS.keepassxc, dw = 680, dh = 790, dx = (W - dw) / 2, dy = (H - dh) / 2, x0 = dx + 30, iw = dw - 60;
+  const first = !!o.scopeWarning;
+  let s = (first ? catalogView(T, { detail: 'keepassxc' }) : appsView(T, { detail: 'keepassxc' })) + scrim(T);
+  const a = APPS.keepassxc, dw = 680, dh = first ? 622 : 790, dx = (W - dw) / 2, dy = (H - dh) / 2, x0 = dx + 30, iw = dw - 60;
   s += rect(dx, dy, dw, dh, 20, T.surface, { filter: 'lift' });
   s += appIconArt(x0, dy + 28, 40, a, T);
-  s += text(x0 + 54, dy + 55, 'Install options for KeePassXC', { size: 20, weight: 700, fill: T.text });
+  s += text(x0 + 54, dy + 55, first ? 'Install KeePassXC 2.7.10' : 'Install options for KeePassXC', { size: 20, weight: 700, fill: T.text });
   s += iconBtn(x0 + iw - 12, dy + 48, 'x', T);
   let y = dy + 86;
   s += recommendedByLine(T, x0, y, o.recommended || {});
   y += 40;
   s += para(x0, y + 14, iw, 'This release can be installed two ways on Windows x86_64. Choose one; updates keep to it.', T, { size: 14, lh: 20, fill: T.text }).s;
   y += 50;
+  if (first) {        // the review's sentence, on a line of its own whatever else the dialog asks (R4.9.1)
+    s += text(x0, y + 2, o.scopeWarning + '. Check who it is installed for.', { size: 14, fill: T.text });
+    y += 22;
+  }
   const cards = [
     ['zip archive', 'Portable', 'Runs from your install folder; no admin password. Updates replace the file.', 'KeePassXC-2.7.10-Win64.zip', '33 MB', true],
     ['.msi installer', 'System package', 'Installed by its own installer, which Windows lists in Settings → Apps.', 'KeePassXC-2.7.10-Win64.msi', '38 MB', false]];
@@ -2267,14 +2276,17 @@ function installDialogWindows(T, o = {}) {
     s += text(x0 + iw - 16, cy + 40, size, { size: 12, fill: T.faint, anchor: 'end' });
   });
   y += 168;
-  s += rect(x0, y, iw, 74, 12, T.input, { stroke: T.border });
-  s += icon('folder', x0 + 16, y + 12, 14, T.muted) + text(x0 + 36, y + 24, 'Installs to C:\\Users\\you\\AppData\\Local\\Programs\\keepassxc', { size: 12, fill: T.muted, mono: true });
-  s += checkbox(x0 + 16, y + 40, true, T) + text(x0 + 44, y + 54, 'Add to the app menu', { size: 13, weight: 700, fill: T.text });
-  s += checkbox(x0 + 210, y + 40, true, T) + text(x0 + 238, y + 54, 'Command', { size: 13, weight: 700, fill: T.text });
-  s += text(x0 + 238 + tw('Command ', 13, { bold: true }), y + 54, 'keepassxc', { size: 12.5, fill: T.text, mono: true });
-  s += text(x0 + 238 + tw('Command ', 13, { bold: true }) + tw('keepassxc ', 12.5, { mono: true }), y + 54, 'in …\\bin', { size: 13, fill: T.text });
-  s += checkbox(x0 + 490, y + 40, true, T) + text(x0 + 518, y + 54, 'Stable name link', { size: 13, weight: 700, fill: T.text });
-  y += 86;            // who it's for (R15.4)
+  if (!first) {       // (the portable options, which the installer's card doesn't have)
+    s += rect(x0, y, iw, 74, 12, T.input, { stroke: T.border });
+    s += icon('folder', x0 + 16, y + 12, 14, T.muted) + text(x0 + 36, y + 24, 'Installs to C:\\Users\\you\\AppData\\Local\\Programs\\keepassxc', { size: 12, fill: T.muted, mono: true });
+    s += checkbox(x0 + 16, y + 40, true, T) + text(x0 + 44, y + 54, 'Add to the app menu', { size: 13, weight: 700, fill: T.text });
+    s += checkbox(x0 + 210, y + 40, true, T) + text(x0 + 238, y + 54, 'Command', { size: 13, weight: 700, fill: T.text });
+    s += text(x0 + 238 + tw('Command ', 13, { bold: true }), y + 54, 'keepassxc', { size: 12.5, fill: T.text, mono: true });
+    s += text(x0 + 238 + tw('Command ', 13, { bold: true }) + tw('keepassxc ', 12.5, { mono: true }), y + 54, 'in …\\bin', { size: 13, fill: T.text });
+    s += checkbox(x0 + 490, y + 40, true, T) + text(x0 + 518, y + 54, 'Stable name link', { size: 13, weight: 700, fill: T.text });
+    y += 86;
+  }
+  // who it's for (R15.4)
   s += rect(x0, y, iw, 76, 12, T.input, { stroke: T.border });
   s += text(x0 + 16, y + 28, 'Install for', { size: 13, weight: 700, fill: T.text });
   // both choices, always; one believed not to work for this installer has a warning icon, whose tooltip says why
@@ -2294,18 +2306,26 @@ function installDialogWindows(T, o = {}) {
     s += p1.s + pill(x0 + 110 + p1.w, y + 12, 'Everyone on this computer', other).s;
     s += text(x0 + 16, y + 62, 'Only you can use it. No administrator rights are needed.', { size: 12, fill: T.muted });
   }
-  y += 88;            // Mark of the Web (R15.11.1)
-  s += rect(x0, y, iw, 70, 12, T.input, { stroke: T.border });
-  s += checkbox(x0 + 16, y + 14, false, T) + text(x0 + 44, y + 28, 'Mark downloads as from the internet', { size: 13, weight: 700, fill: T.text });
-  s += text(x0 + 16, y + 54, 'Windows SmartScreen then checks this app’s installers and programs, as it does a browser download.', { size: 12, fill: T.muted });
-  y += 82;
+  y += 88;
+  if (!first) {       // Mark of the Web, in Install options… (R15.11.1)
+    s += rect(x0, y, iw, 70, 12, T.input, { stroke: T.border });
+    s += checkbox(x0 + 16, y + 14, false, T) + text(x0 + 44, y + 28, 'Mark downloads as from the internet', { size: 13, weight: 700, fill: T.text });
+    s += text(x0 + 16, y + 54, 'Windows SmartScreen then checks this app’s installers and programs, as it does a browser download.', { size: 12, fill: T.muted });
+    y += 82;
+  }
   s += rect(x0, y, iw, 76, 12, T.input, { stroke: T.border });
   s += checkbox(x0 + 16, y + 14, false, T) + text(x0 + 44, y + 28, 'This app updates itself', { size: 13, weight: 700, fill: T.text });
   s += para(x0 + 16, y + 48, iw - 32, 'It is installed and its new releases are shown, but updating is left to the app. An app’s own updater can’t be turned off.', T, { size: 12, lh: 16 }).s;
   const by = dy + dh - 58;
-  const sb = button(x0 + iw, by, 'Save', T, { primary: true, anchor: 'end' });
+  const sb = first ? button(x0 + iw, by, 'Install', T, { primary: true, anchor: 'end', ic: 'download' }) : button(x0 + iw, by, 'Save', T, { primary: true, anchor: 'end' });
   s += sb.s + button(x0 + iw - sb.w - 10, by, 'Cancel', T, { anchor: 'end' }).s;
-  s += text(x0, by + 22, 'Applies from the next update.', { size: 12, fill: T.faint });
+  if (first) {
+    const t1 = 'You can change this later from the app’s ';
+    s += text(x0, by + 22, t1, { size: 12, fill: T.faint }) + icon('more', x0 + tw(t1, 12) + 2, by + 11, 13, T.faint);
+    s += text(x0 + tw(t1, 12) + 19, by + 22, 'menu.', { size: 12, fill: T.faint });
+  } else {
+    s += text(x0, by + 22, 'Applies from the next update.', { size: 12, fill: T.faint });
+  }
   return s + scopeTip;
 }
 
@@ -2750,7 +2770,7 @@ const SCREENS = [
   ['W01-close-app', onWindows(T => confirmDialog(T, appsView(T), { app: 'keepassxc', title: 'Close KeePassXC to continue', action: 'Try again', ic: 'sync', danger: false,
     body: 'KeePassXC is running (KeePassXC.exe). Windows can’t replace or remove a running program’s files. Close it, then try again.' })), ['dark', 'light']],
   ['W02-install-options', onWindows(T => installDialogWindows(T)), ['dark', 'light']],
-  ['W06-install-for-warning', onWindows(T => installDialogWindows(T, { scopeWarning: 'mara-dev / foss-picks says this installer doesn’t install only for you' })), ['dark', 'light']],
+  ['W06-install-for-warning', onWindows(withData({ INSTALLED: { keepassxc: null }, STATE: { keepassxc: null } }, T => installDialogWindows(T, { scopeWarning: 'mara-dev / foss-picks says this installer doesn’t install only for you' }))), ['dark', 'light']],
   ['W03-msvcrt', onWindows(T => confirmDialog(T, appsView(T, { detail: 'flameshot' }), { app: 'flameshot', title: 'Install the Visual C++ run-time?',
     action: 'Install run-time', ic: 'download', danger: false,
     body: 'Flameshot needs the Microsoft Visual C++ Run-time, which isn’t on this computer. It is downloaded from Microsoft and installed for every account on this computer, so Windows asks for administrator rights once.' }), 'flameshot'), ['dark', 'light']],

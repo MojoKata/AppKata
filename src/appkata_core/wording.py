@@ -76,8 +76,8 @@ TABLE = {
     "link-half-a-character": "{label} must have whole characters only",
 
     # The install dialog's Install for row, on Windows (R15.7.2): why one of its two choices has a warning. What a
-    # review says of the app's installer (`- Installs for (windows): me`, or `everyone`), by the Trust whose
-    # review it is or the user's own, and what this computer saw the installer do.
+    # review says of the app's installer (`- Install for me (windows): no`, `- Install for everyone (windows): no`),
+    # by the Trust whose review it is or the user's own, and what this computer saw the installer do.
     "installer-trust-not-everyone": "{trust} says this installer doesn't install for everyone",
     "installer-trust-not-me": "{trust} says this installer doesn't install only for you",
     "installer-own-not-everyone": "Your review says this installer doesn't install for everyone",

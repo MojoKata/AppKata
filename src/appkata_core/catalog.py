@@ -468,7 +468,7 @@ def options_version(target: str, installed: str) -> str | None:
     every reader of them: the install dialog's starting values, an install that shows no dialog, the file
     either takes, and the catalog. They read each Trust's newest review whatever version was installed,
     while the catalog read the installed version's, so a line written for a later version (a Download
-    filter, an Installs for) applied to an older one that was pinned, held or offered (#1107's review, P1-1
+    filter, a fact of its installer) applied to an older one that was pinned, held or offered (#1107's review, P1-1
     and question 4)."""
     return target or installed or None
 
@@ -531,8 +531,16 @@ def recommended_for(db: DB, url: str, os_name: str = OS, version: str = "", pick
     """The options recommended for an app (pick_recommended): the picked Trust's, which is the one the app's
     options keep unless `picked` names another, as its review has them for `version`, the version being
     installed: without one, for the installed version, else the newest (options_version)."""
-    one = reviewer(reviewers_of(db, url, os_name, version), saved_pick(db, url) if picked is _SAVED else picked)
+    one = recommender(db, url, os_name, version, picked)
     return (dict(one["options"]), {k: one["name"] for k in one["options"]}) if one else ({}, {})
+
+
+def recommender(db: DB, url: str, os_name: str = OS, version: str = "", picked=_SAVED) -> dict | None:
+    """The Trust whose recommendations apply to an app (`reviewer`, of `reviewers_of`), with its options for
+    `version`: {"id", "name", "own", "options"}, or None with no review. For a reader that must tell the user's
+    own review from a Trust's: by "own", never by the name, which a followed Trust may share ("you"; #1107's
+    review, P2-2)."""
+    return reviewer(reviewers_of(db, url, os_name, version), saved_pick(db, url) if picked is _SAVED else picked)
 
 
 def source_at(db: DB, url: str, version: str, os_name: str = OS, cpu: str | None = None, picked=_SAVED) -> dict:

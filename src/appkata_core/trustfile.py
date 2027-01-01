@@ -36,24 +36,25 @@ TAG_MEANINGS = {
 # app rather than the user (forge and download filter, R2.6), and its package channels (R16.1.3); Track only
 # and pre-releases are personal, so not here. Each line is "- <Option>: <value>" or
 # "- <Option> (<platform>): <value>"; a platform line overrides the line without one there.
-# "Installs for" is no recommendation but a fact of the app's Windows installer, which installs for everyone, or
-# for one account, whatever it is asked (R15.7.2): its values are "everyone" and "me" (the walk thru of Dec 31,
-# items 43 and 3).
+# "Install for me" and "Install for everyone" are no recommendations but two facts of the app's Windows installer
+# (R15.7.2): whether it installs for one account when asked to, and whether it installs for everyone when asked
+# to, each "yes" or "no". A line of either with no value clears the fact a review before it carried (INSTALL_FOR,
+# CLEARED; the walk thru of Dec 31, approved 11:47 PM, which replaced the one line "Installs for").
 SETTINGS_KEYS = {"app menu": "appMenu", "command link": "commandLink", "stable name link": "stableName",
                  "forge": "forge", "download filter": "assetFilter", "auto update": "autoUpdate", "auto updates": "autoUpdate",
-                 "installs for": "installsFor",
+                 "install for me": "installForMe", "install for everyone": "installForEveryone",
                  "flatpak": "flatpak", "debian package": "debianPackage", "fedora package": "fedoraPackage", "channel": "channel",
                  "sandbox": "sandbox", "sandbox folders": "sandboxFolders", "sandbox network": "sandboxNetwork",
                  "sandbox sound": "sandboxSound", "sandbox devices": "sandboxDevices", "sandbox services": "sandboxServices",
                  "sandbox mpris name": "sandboxMprisName", "sandbox app folder": "sandboxAppFolder"}
 SETTINGS_LABELS = {"appMenu": "App menu", "commandLink": "Command link", "stableName": "Stable name link",
                    "forge": "Forge", "assetFilter": "Download filter", "autoUpdate": "Auto update",
-                   "installsFor": "Installs for",
+                   "installForMe": "Install for me", "installForEveryone": "Install for everyone",
                    "flatpak": "Flatpak", "debianPackage": "Debian package", "fedoraPackage": "Fedora package", "channel": "Channel",
                    "sandbox": "Sandbox", "sandboxFolders": "Sandbox folders", "sandboxNetwork": "Sandbox network",
                    "sandboxSound": "Sandbox sound", "sandboxDevices": "Sandbox devices", "sandboxServices": "Sandbox services",
                    "sandboxMprisName": "Sandbox MPRIS name", "sandboxAppFolder": "Sandbox app folder"}
-SETTINGS_ORDER = ("appMenu", "commandLink", "stableName", "forge", "assetFilter", "autoUpdate", "installsFor",
+SETTINGS_ORDER = ("appMenu", "commandLink", "stableName", "forge", "assetFilter", "autoUpdate", "installForMe", "installForEveryone",
                   "flatpak", "debianPackage", "fedoraPackage", "channel",
                   "sandbox", "sandboxFolders", "sandboxNetwork", "sandboxSound", "sandboxDevices", "sandboxServices",
                   "sandboxMprisName", "sandboxAppFolder")
@@ -68,6 +69,11 @@ SANDBOX_SETS = {"sandboxSound": {"play", "record"}, "sandboxDevices": {"camera",
 # one with a `.*` suffix; equal to sandbox.mpris_name's (a test checks), as above
 _MPRIS_NAME = re.compile(r"org\.mpris\.MediaPlayer2(\.[A-Za-z_-][A-Za-z0-9_-]*)+(\.\*)?")
 VERDICT = ("trust", "rating", "tags")          # a review's own values, never platform-specific (R10.3.1)
+# The two facts of an app's Windows installer, by the choice of the install dialog's Install for row each is about
+# (R15.7.2): True ("yes"), False ("no"), or CLEARED, a line with no value, which ends a fact carried from an earlier
+# review from its version on (R10.3.2) and is no fact to any reader (resolve_settings leaves it out).
+INSTALL_FOR = {"me": "installForMe", "everyone": "installForEveryone"}
+CLEARED = ""
 CHANNELS = ("release", "flatpak", "package")
 FORGE_NAMES = {"github": "github", "github enterprise": "ghe", "ghe": "ghe", "gitlab": "gitlab", "forgejo": "forgejo",
                "codeberg": "forgejo", "gitea": "gitea"}
@@ -186,9 +192,8 @@ def _setting_value(key: str, raw: str):
     if key == "channel":
         v = raw.strip("`").strip().lower()
         return v if v in CHANNELS else None
-    if key == "installsFor":             # what an installer decides for itself: everyone, or one account (R15.7.2)
-        v = raw.strip("`").strip().lower()
-        return v if v in ("everyone", "me") else None
+    if key in INSTALL_FOR.values():      # a fact of the installer: yes or no, and nothing else (R15.7.2)
+        return {"yes": True, "no": False}.get(raw.strip("`").strip().lower())
     if key == "sandbox":                 # a template name or "off" (R17.3)
         v = raw.strip("`").strip().lower()
         return v if v in SANDBOX_TEMPLATES or v == "off" else None
@@ -209,6 +214,8 @@ PLATFORM_NAMES = {"linux": "LINUX", "win": "WIN", "windows": "WIN", "mac": "MAC"
 PLATFORM_WRITE = {"LINUX": "linux", "WIN": "windows", "MAC": "macos"}
 PLATFORM_OF_OS = {"linux": "LINUX", "windows": "WIN", "macos": "MAC"}
 _SETTING_LINE = re.compile(r"^\s*[-*]\s*([^:(]+?)\s*(?:\(\s*([A-Za-z]+)\s*\))?\s*:\s*(.+?)\s*$")
+# ...and a line with no value, which only the installer's two facts read: it clears a carried one (CLEARED)
+_EMPTY_LINE = re.compile(r"^\s*[-*]\s*([^:(]+?)\s*(?:\(\s*([A-Za-z]+)\s*\))?\s*:\s*$")
 
 
 def settings_heading(app: str, version: str = "") -> str:
@@ -226,6 +233,14 @@ def _parse_block(lines: list[str], where: str = "", room: _FilterRoom | None = N
     for l in lines:
         m = _SETTING_LINE.match(l)
         if not m:
+            m = _EMPTY_LINE.match(l)
+            key = SETTINGS_KEYS.get(m.group(1).strip().lower()) if m else None
+            if key in INSTALL_FOR.values():
+                plat = PLATFORM_NAMES.get(m.group(2).lower()) if m.group(2) else None
+                if plat:
+                    out.setdefault("platforms", {}).setdefault(plat, {})[key] = CLEARED
+                elif not m.group(2):
+                    out[key] = CLEARED
             continue
         name = m.group(1).strip().lower()
         if name in VERDICT:
@@ -269,12 +284,13 @@ def _parse_block(lines: list[str], where: str = "", room: _FilterRoom | None = N
                 continue
             value = rx
         else:
-            value = _setting_value(key, m.group(3))
+            # (a value of spaces alone is no value: the line clears, as the one that ends at its colon does)
+            value = CLEARED if key in INSTALL_FOR.values() and not m.group(3).strip() else _setting_value(key, m.group(3))
             if value is None:
-                if key == "installsFor":         # said: "just me" or "both" reads as a value, and is none
+                if key in INSTALL_FOR.values():  # said: "sometimes" or "everyone" reads as a value, and is none
                     shown = _quoted(m.group(3))
                     on = f" ({m.group(2)})" if m.group(2) else ""
-                    warns.append(f"{where}: the Installs for{on} value “{shown}” isn't “everyone” or “me”, the ones it takes; it's ignored.")
+                    warns.append(f"{where}: the {SETTINGS_LABELS[key]}{on} value “{shown}” isn't “yes” or “no”, the ones it takes; it's ignored.")
                 continue
         if m.group(2):
             plat = PLATFORM_NAMES.get(m.group(2).lower())
@@ -403,8 +419,11 @@ def resolve_settings(settings: dict, os_name: str, version: str | None = None, d
     line wins over the line without one. With version reviews, the options carried to `version`
     (the newest review when None; R10.3.3, R10.3.5)."""
     if (settings or {}).get("_versions"):
-        return review_for(settings, None, version, os_name, dates)["opts"]
-    return _resolve_block(settings, os_name)
+        found = review_for(settings, None, version, os_name, dates)["opts"]
+    else:
+        found = _resolve_block(settings, os_name)
+    # a fact of the installer that a line cleared is none here: the line's work was to end what was carried
+    return {k: v for k, v in found.items() if not (k in INSTALL_FOR.values() and v == CLEARED)}
 
 
 def _cmp(a: str, b: str, dates: dict | None) -> int | None:
@@ -488,7 +507,7 @@ def verdict_lines(trust: int | None, rating: int | None, tags: list[str]) -> lis
 # The Sandbox* lines are Linux-only (R10.3.1), so they're written as this platform's lines too.
 SANDBOX_KEYS = ("sandbox", "sandboxFolders", "sandboxNetwork", "sandboxSound", "sandboxDevices", "sandboxServices",
                 "sandboxMprisName", "sandboxAppFolder")
-PLATFORM_SPECIFIC = {"autoUpdate", "assetFilter", "installsFor", *SANDBOX_KEYS}
+PLATFORM_SPECIFIC = {"autoUpdate", "assetFilter", *INSTALL_FOR.values(), *SANDBOX_KEYS}
 
 
 def merge_settings(old: dict, new: dict, os_name: str) -> dict:
@@ -534,21 +553,23 @@ def _format_value(key: str, v) -> str:
         return f"`{v}`"
     if key == "forge":
         return FORGE_WRITE.get(v, v)
-    if key in ("flatpak", "debianPackage", "fedoraPackage", "channel", "installsFor", "sandbox", "sandboxFolders", "sandboxMprisName",
+    if key in ("flatpak", "debianPackage", "fedoraPackage", "channel", "sandbox", "sandboxFolders", "sandboxMprisName",
                *SANDBOX_SETS):
         return str(v)
+    if key in INSTALL_FOR.values() and v == CLEARED:      # the line with no value, written back as it was read
+        return ""
     return "yes" if v else "no"
 
 
 def settings_rows(settings: dict) -> list[tuple[str, str, str]]:
     """(option, platform or "", line) in the order AppKata writes them: the lines without a
     platform, then each option's platform lines (LINUX, WIN, MAC)."""
-    rows = [(k, "", f"- {SETTINGS_LABELS[k]}: {_format_value(k, settings[k])}") for k in SETTINGS_ORDER if k in settings]
+    rows = [(k, "", f"- {SETTINGS_LABELS[k]}: {_format_value(k, settings[k])}".rstrip()) for k in SETTINGS_ORDER if k in settings]
     plats = settings.get("platforms") or {}
     for k in SETTINGS_ORDER:
         for p in ("LINUX", "WIN", "MAC"):
             if k in plats.get(p, {}):
-                rows.append((k, p, f"- {SETTINGS_LABELS[k]} ({PLATFORM_WRITE[p]}): {_format_value(k, plats[p][k])}"))
+                rows.append((k, p, f"- {SETTINGS_LABELS[k]} ({PLATFORM_WRITE[p]}): {_format_value(k, plats[p][k])}".rstrip()))
     return rows
 
 

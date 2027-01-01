@@ -1870,8 +1870,8 @@ def _run_installer(app: dict, file: str, sha256: str, kind: str, exe_kind: str, 
     # takes `/CURRENTUSER` and asks Windows for administrator rights all the same (its script allows no other
     # scope), and another installs for one account whatever it is asked. AppKata can't read that from the file, so
     # each run reports what the installer did with the scope it was asked for (`installerDid`, below), which is
-    # kept with the app's options and shown in the dialog's Install for row before the next run (R15.7.2; CR1,
-    # #977, and the walk thru of Dec 31, item 3). The installer is asked for the scope the user chose, also one the
+    # kept with the app's options as two facts of the installer (windows.install_facts) and shown in the dialog's
+    # Install for row before the next run (R15.7.2; CR1, #977, and the walk thru of Dec 31, item 3). The installer is asked for the scope the user chose, also one the
     # row warns of: what is believed of it moves the row's starting choice, never the choice made.
     msi_log = os.path.join(tmpdir, "msi.log") if kind == "msi" else ""
     prog, args, elevate = windows.installer_command(kind, exe_kind, file, scope, msi_log)

@@ -1889,61 +1889,81 @@ class Backend(QObject):
             return {}
         return self._plan(url, version, trust) if self._app(url) else {}
 
-    def _installer_did(self, url: str) -> dict:
-        """What this computer saw the app's installer do: {the scope it was asked for: the scope it installed
-        for}, each "me" or "everyone" (install._run_installer reports it of a run that made or changed the app's
-        Uninstall entry, and _install keeps it with the app's options, a later run's answer over an earlier one's
-        for the same scope asked). With the options, so it outlives an uninstall, which deletes the install's
-        record: R15.7.2's "from then on" is not "while it is installed" (PR #1085's review, P1-8; #1107's
-        review, question 1)."""
-        did = self._install_settings(url).get("installerDid")
-        return {k: v for k, v in did.items() if k in ("me", "everyone") and v in ("me", "everyone")} if isinstance(did, dict) else {}
+    def _install_for_here(self, url: str) -> dict:
+        """What this computer recorded of the app's installer (R15.7.2): {"me": whether it installs for one
+        account when asked to, "everyone": whether it installs for everyone when asked to}, each True or False,
+        and absent where no install here showed it. An install sets them (windows.install_facts, of what
+        install._run_installer reports of a run that made or changed the app's Uninstall entry), the latest
+        over an earlier one's. Kept with the app's options, so they outlive an uninstall, which deletes the
+        install's record: R15.7.2's "from then on" is not "while it is installed" (PR #1085's review, P1-8)."""
+        kept = self._install_settings(url).get("installFor")
+        return {k: v for k, v in kept.items() if k in ("me", "everyone") and isinstance(v, bool)} if isinstance(kept, dict) else {}
 
-    def _installer_scope_learned(self, url: str) -> str:
-        """What this computer learned an app's installer decides for itself: "everyone" where it installed for
-        everyone when asked for Just me (CR1, #977), "me" where it installed for one account when asked for
-        everyone, else "". It is what a saved review says of the app (reviewData): what this computer saw the
-        installer do, never what another review said of it."""
-        did = self._installer_did(url)
-        only = {got for asked, got in did.items() if got != asked}
-        return only.pop() if len(only) == 1 else ""
-
-    def _installer_scope_told(self, url: str, version: str = "") -> tuple[str, str]:
-        """What a review says an app's Windows installer does whatever it is asked, in its Settings (`- Installs
-        for (windows): everyone`, or `me`; R10.3.1), and whose review: ("everyone" | "me" | "", "you" or the
-        Trust's name). The review is the one whose recommendations apply to the app (catalog.reviewer), as it
-        has the line for `version`, the version being installed (catalog.options_version: read from the newest
-        review, a line written for a later version decided an older one's install; #1107's review, P1-1). It
-        is about Windows' installers: nothing on another system."""
+    def _install_for_told(self, url: str, version: str = "") -> tuple[dict, str, bool]:
+        """What a review says of the app's Windows installer, in its Settings (`- Install for me (windows): no`,
+        `- Install for everyone (windows): yes`; R10.3.1): (the two facts as _install_for_here has them, the
+        Trust's name, whether the review is the user's own). The review is the one whose recommendations apply
+        to the app (catalog.recommender), as it has the lines for `version`, the version being installed
+        (catalog.options_version: read from the newest review, a line written for a later version decided an
+        older one's install; #1107's review, P1-1). The user's own is told by the Trust being theirs, never by
+        its name: a followed Trust named "you" had its line shown as "Your review says" (#1107's review, P2-2).
+        It is about Windows' installers: nothing on another system."""
         from appkata_core.platform import OS
-        if OS != "windows":
-            return "", ""
-        rec, by = catalog.recommended_for(self.db, url, OS, version)
-        return (rec["installsFor"], by.get("installsFor", "")) if rec.get("installsFor") in ("everyone", "me") else ("", "")
+        one = catalog.recommender(self.db, url, OS, version) if OS == "windows" else None
+        if not one:
+            return {}, "", False
+        told = {c: one["options"][k] for c, k in trustfile.INSTALL_FOR.items() if isinstance(one["options"].get(k), bool)}
+        return told, one["name"], bool(one["own"])
 
     def _scope_row(self, url: str, version: str = "") -> dict:
         """The dialog's Install for row for an installer that can be asked for either scope (R15.7.2): both
-        choices stay, and one that is believed not to work has a warning, which says why ("notes": {choice:
-        the words}). This computer learned it (the installer installed for the other scope when asked for this
-        one), or a review says it; and what this computer saw stands over a review: a choice the installer did
-        install for here has no warning from a review's line. "start": the choice the row starts on where
-        nothing else decides it, the one believed to work (none with no warning, or with one on both).
-        "review": the choices whose warning is a review's, which open the dialog where they move the start
-        (_plan). A choice with a warning can still be picked: the installer is then asked for it, and what it
-        does is learned."""
+        choices stay, and one whose fact is "no" has a warning, which says why ("notes": {choice: the words}).
+        This computer's recorded fact wins; for a fact not recorded here, the review's counts, in the Trust's
+        name. So a choice the installer did install for here has no warning from a review's line. "review":
+        the choices whose warning is a review's. "start": the choice the row starts on where nobody chose
+        one, the one that isn't warned ("" with no warning, or with one on both); "startHere": the same by
+        this computer's facts alone, which is what an install that shows no dialog asks for (_scope_of). A
+        choice with a warning can still be picked: the installer is then asked for it, and what it does is
+        recorded."""
         from appkata_core import windows as w, wording
-        did, (said, by) = self._installer_did(url), self._installer_scope_told(url, version)
+        here, (told, by, own) = self._install_for_here(url), self._install_for_told(url, version)
         other = {"me": "everyone", "everyone": "me"}
         saw = {"me": w.DID_EVERYONE_FOR_ME, "everyone": w.DID_ME_FOR_EVERYONE}
-        own, trust = {"me": w.OWN_SAYS_NOT_ME, "everyone": w.OWN_SAYS_NOT_EVERYONE}, {"me": w.TRUST_SAYS_NOT_ME, "everyone": w.TRUST_SAYS_NOT_EVERYONE}
+        mine, trust = {"me": w.OWN_SAYS_NOT_ME, "everyone": w.OWN_SAYS_NOT_EVERYONE}, {"me": w.TRUST_SAYS_NOT_ME, "everyone": w.TRUST_SAYS_NOT_EVERYONE}
         notes, review = {}, []
         for choice in ("me", "everyone"):
-            if did.get(choice) == other[choice]:
+            if here.get(choice) is False:
                 notes[choice] = wording.say(saw[choice])
-            elif said == other[choice] and did.get(choice) != choice:
-                notes[choice] = wording.say(own[choice]) if by == "you" else wording.say(trust[choice], trust=by)
+            elif choice not in here and told.get(choice) is False:
+                notes[choice] = wording.say(mine[choice]) if own else wording.say(trust[choice], trust=by)
                 review.append(choice)
-        return {"notes": notes, "start": other[next(iter(notes))] if len(notes) == 1 else "", "review": review}
+
+        def start(warned: list) -> str:
+            return other[warned[0]] if len(warned) == 1 else ""
+        return {"notes": notes, "review": review, "start": start(list(notes)), "startHere": start([c for c in notes if c not in review])}
+
+    def _scope_of(self, url: str, version: str, kind: str, exe_kind: str, chosen: str, settings: str) -> dict:
+        """Who a file of this kind is installed for, for the plan and for the install alike (R15.7.2): the one
+        place that decides it. They were two computations, which differed where both choices had a warning, so
+        an install with no dialog asked for a choice whose warning was never on screen (#1107's review, P2-3).
+        chosen: the user's choice for the app or the scope it is installed for, which nothing moves; settings:
+        where it goes with nothing believed of the installer (Settings' Install apps for).
+        "start": where the dialog's row starts: the choice that isn't warned, and with a warning on both the
+        one this computer's own record leaves, else `settings`. "silent": what an install that shows no dialog
+        asks the installer for: the same by this computer's record alone, since a review's line moves no
+        install unseen. "why": where the two differ, the review's warning on the choice such an install would
+        have asked for: the plan then opens the dialog (R4.9.1), so wherever no dialog opens, "start" is
+        "silent". "notes", "review": the row's warnings (_scope_row); none for a file that isn't an installer
+        that can be asked for either scope, which goes where `settings` says."""
+        from appkata_core.assets import category
+        from appkata_core.platform import OS
+        from appkata_core.windows import scopes
+        asked = OS == "windows" and category(kind, exe_kind) == "system" and {"me", "everyone"} <= set(scopes(kind, exe_kind))
+        row = self._scope_row(url, version) if asked else {"notes": {}, "review": [], "start": "", "startHere": ""}
+        start = chosen or row["start"] or row["startHere"] or settings
+        silent = chosen or row["startHere"] or settings
+        return {"notes": row["notes"], "review": row["review"], "start": start, "silent": silent,
+                "why": row["notes"].get(silent, "") if start != silent else ""}
 
     def _plan(self, url: str, version: str, pick=None) -> dict:
         """What the install dialog shows for `version`. pick: the Trust picked in the dialog just now (its id),
@@ -1985,12 +2005,10 @@ class Backend(QObject):
             cat = category(ch.kind, ek)
             from appkata_core.windows import scopes
             offered = scopes(ch.kind, ek) if OS == "windows" else []
-            # Install for (R15.4): where the row starts for this card, and its warnings. The user's own choice
-            # or the scope it is installed for, else for an installer that can be asked for either the choice
-            # believed to work (_scope_row), else Settings'
-            row = self._scope_row(url, version) if cat == "system" and {"me", "everyone"} <= set(offered) else {"notes": {}, "start": "", "review": []}
-            out["candidates"].append({"scopes": offered, "scopeNotes": row["notes"], "scopeReview": row["review"],
-                "scopeStart": plain.scope if chose or not row["start"] else row["start"],
+            # Install for (R15.4): where the row starts for this card, its warnings, and the review's warning
+            # that moved the start, which opens the dialog (_scope_of, the one place that decides them)
+            row = self._scope_of(url, version, ch.kind, ek, plain.scope if chose else "", plain.scope)
+            out["candidates"].append({"scopes": offered, "scopeNotes": row["notes"], "scopeStart": row["start"], "scopeWhy": row["why"],
                 "name": ch.asset.name, "kind": ch.kind, "exeKind": ek, "category": cat, "size": ch.asset.size,
                 "label": {"appimage": "AppImage", "tarball": "tar archive", "zip": "zip archive", "flatpak": "Flatpak bundle",
                           "exe": ".exe", "deb": ".deb package", "rpm": ".rpm package", "msi": ".msi installer", "msix": ".msix package",
@@ -2042,12 +2060,12 @@ class Backend(QObject):
                                  next((i for i, c in enumerate(out["cards"]) if mine(c)), 0))
         # An install that would show no dialog opens it where a review's line moved who the chosen file is
         # installed for (R4.9.1): the row's warning, with the Trust's name, is then seen before any prompt of
-        # Windows for administrator rights. Only a review's line: what this computer learned is its own
+        # Windows for administrator rights. Only a review's line: what this computer recorded is its own. The
+        # card says the words (its "scopeWhy"), which the dialog shows on a line of their own while that card
+        # is the chosen one, whatever else it asks (#1107's review, P2-5)
         picked = out["cards"][out["chosen"]] if out["cards"] else {}
-        if (OS == "windows" and picked.get("channel") == "release" and picked.get("scopeStart") != plain.scope
-                and plain.scope in (picked.get("scopeReview") or [])):
+        if OS == "windows" and picked.get("channel") == "release" and picked.get("scopeWhy"):
             out["reasons"].append("scope")
-            out["scopeWhy"] = picked["scopeNotes"][plain.scope]
             out["ask"] = True
         out["updates"] = saved.get("updates", "")
         out["distro"] = self.ch.distro if self.ch.enabled else ""
@@ -2408,20 +2426,18 @@ class Backend(QObject):
                     from appkata_core.assets import exe_type
                     ek = exe_type(ch.asset.name, install.head_bytes(ch.asset.url), [x.name for x in assets])
                 port = self._app_options(url, choice, target)
-                if OS == "windows" and not (saved.get("scope") or self._installed_scope(url)):
-                    # Nobody chose who it's for (an install that shows no dialog, of an app not installed): an
-                    # installer this computer learned decides for itself is asked for what it installs for, as
-                    # the dialog's row would start (R15.7.2). Only what this computer learned: a review's line
-                    # moves no install that shows no dialog, which opens the dialog instead (_plan). And only an
-                    # installer that can be asked for either scope; a portable app goes where Settings says
-                    from appkata_core.assets import category
-                    from appkata_core.windows import scopes
-                    learned = self._installer_scope_learned(url)
-                    if learned and category(ch.kind, ek) == "system" and {"me", "everyone"} <= set(scopes(ch.kind, ek)):
-                        port = dataclasses.replace(port, scope=learned)
+                if OS == "windows":
+                    # Who it's for, as the dialog's row would start (R15.7.2, _scope_of): the user's choice or
+                    # the scope it is installed for, else, where nobody chose (an install that shows no dialog,
+                    # of an app not installed), the choice this computer's record of the installer leaves. Only
+                    # this computer's: a review's line moves no install that shows no dialog, which opens the
+                    # dialog instead (_plan_of). And only an installer that can be asked for either scope; a
+                    # portable app goes where Settings says
+                    port = dataclasses.replace(port, scope=self._scope_of(url, target, ch.kind, ek, saved.get("scope") or self._installed_scope(url),
+                                                                          port.scope)["silent"])
                 sbx = self._sandbox_for_install(url, kind=ch.kind)    # the grant set to bake in (R17.4, R17.11)
                 refused = self._command_refused(url)      # before: a refusal is said when it is news (R4.3.1.3)
-                rec = {}
+                rec, facts = {}, {}
                 if pin and target in install.kept_versions(self.db, url):      # a kept version: no download (R4.3.1.5)
                     # ...and no phase of switch_to's own: it is an install that can't be stopped from its start
                     # (`current`, the links, the menu entry and the record are changed one after the other), as
@@ -2445,7 +2461,10 @@ class Backend(QObject):
                     if rec.get("restart"):
                         self._toast.emit("info", f"Restart Windows to finish installing {a['name']}.")
                     did = rec.get("installerDid") if isinstance(rec.get("installerDid"), dict) else {}
+                    facts = {}
                     for asked, got in did.items():
+                        from appkata_core.windows import install_facts
+                        facts.update(install_facts(asked, got))
                         if got != asked and got in ("me", "everyone"):
                             # asked for one scope, and its installer installed for the other: said, and the app's
                             # option follows what is installed, so the next install asks for what it will get
@@ -2463,10 +2482,9 @@ class Backend(QObject):
                 if "appMenu" in (rec.get("options") or {}):       # what install() applied (a tool's menu entry dropped)
                     port.app_menu = bool(rec["options"]["appMenu"])
                 self._save_options(url, port, {"kind": ch.kind, "file": ch.asset.name, **({"exeKind": ek} if ek else {}),
-                                               # what the installer did with the scope it was asked for, over what an
-                                               # earlier run did with that one (_installer_did)
-                                               **({"installerDid": {**self._installer_did(url), **rec["installerDid"]}}
-                                                  if isinstance(rec.get("installerDid"), dict) and rec["installerDid"] else {})})
+                                               # the facts this run showed of the installer, over those an earlier
+                                               # run recorded (_install_for_here)
+                                               **({"installFor": {**self._install_for_here(url), **facts}} if facts else {})})
                 self._settle_sandbox(url, ch.kind, had if was else None)
                 action = "updated" if was and not version else "installed" if pin else "reinstalled"
                 if version and pin:      # an older version stays put until unpinned
@@ -3132,11 +3150,12 @@ class Backend(QObject):
             opts["forge"] = ss["forge"]
         if (ss.get("asset_filters") or {}).get(f"{OS}-{arch()}"):
             opts["assetFilter"] = ss["asset_filters"][f"{OS}-{arch()}"]
-        # what this computer learned of the app's installer travels too, as the Source settings that describe
+        # what this computer recorded of the app's installer travels too, as the Source settings that describe
         # the app do: a reader's first install then starts on the choice that works, with the other one's
-        # warning (R10.3.1, R15.7.2)
-        if OS == "windows" and self._installer_scope_learned(url):
-            opts["installsFor"] = self._installer_scope_learned(url)
+        # warning (R10.3.1, R15.7.2). Only a fact recorded here: a line the file has of the other stays as it is
+        if OS == "windows":
+            here = self._install_for_here(url)
+            opts.update({key: here[choice] for choice, key in trustfile.INSTALL_FOR.items() if choice in here})
         rv = self._review_versions(url, a, cur)
         sbx = self._review_sandbox_lines(url)
         return {**cur, **rv, "installSettings": opts, "settingsHeading": trustfile.settings_heading(a.get("name", "")),
@@ -3337,7 +3356,8 @@ class Backend(QObject):
         else the newest: catalog.options_version, the one rule of every reader). "by" is that Trust."""
         from appkata_core.platform import OS
         rec, by = catalog.recommended_for(self.db, url, OS, version)
-        out = {k: v for k, v in rec.items() if k not in ("autoUpdate", "installsFor")}    # (a fact of its installer: no option, R15.7.2)
+        # (the two facts of its installer are no options, R15.7.2)
+        out = {k: v for k, v in rec.items() if k != "autoUpdate" and k not in trustfile.INSTALL_FOR.values()}
         return {"settings": out, "by": by[next(iter(out))]} if out else {}
 
     def _app_options(self, url: str, choice: dict | None = None, version: str = "") -> install.Portable:

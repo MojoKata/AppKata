@@ -115,7 +115,7 @@ Dialog {
         // it says nothing: it said "AppKata couldn't tell whether…" of every such app
         objectName: "why"; visible: text !== ""
         width: parent.width; wrapMode: Text.WordWrap; color: Theme.text; font.pixelSize: 14
-        textFormat: Text.PlainText          // (its last line names a Trust, whose name is its file's own word)
+        textFormat: Text.PlainText          // (it names the app, whose name is a Trust file's or a forge's word)
         readonly property var words: ["", "", "two", "three", "four", "five", "six"]
         text: (root.plan.reasons || []).indexOf("channels") >= 0
               ? (root.plan.name || "It") + " can be installed " + (words[root.cands.length] || root.cands.length) + " ways on "
@@ -127,10 +127,17 @@ Dialog {
               ? "Their names don't tell which of this release's files for " + (root.plan.os || "this computer") + " is the one to install. Choose one; updates keep to it."
               : (root.plan.reasons || []).indexOf("exe") >= 0
               ? "Whether this download is a portable program or an installer couldn't be told."
-              // a review's line moved who the chosen installer is installed for (R4.9.1): seen before any prompt
-              : (root.plan.reasons || []).indexOf("scope") >= 0
-              ? (root.plan.scopeWhy || "") + ". Check who it is installed for."
               : ""
+    }
+    Text {
+        // A review's line moved who the chosen card's installer is installed for (R4.9.1): said before any prompt
+        // of Windows, on a line of its own, whatever else the dialog asks. As the last case of the line above it
+        // was never on screen beside a close call or another reason (#1107's review, P2-5). It names a Trust,
+        // whose name is its file's own word: shown as text.
+        objectName: "scopeWhy"; visible: text !== ""
+        width: parent.width; wrapMode: Text.WordWrap; color: Theme.text; font.pixelSize: 14
+        textFormat: Text.PlainText
+        text: root.cur.scopeWhy ? root.cur.scopeWhy + ". Check who it is installed for." : ""
     }
     Column {
         width: parent.width; spacing: 8
@@ -427,7 +434,7 @@ Dialog {
                             Text { textFormat: Text.PlainText; text: modelData[1]; font.bold: true; font.pixelSize: 12; color: root.scope === modelData[0] ? Theme.accent : Theme.text
                                    anchors.verticalCenter: parent.verticalCenter }
                         }
-                        MouseArea { id: scopeArea; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
+                        MouseArea { id: scopeArea; objectName: "scopeArea"; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
                                     onClicked: { root.scopeTouched = true; root.scope = modelData[0] } }
                         ToolTip {
                             id: scopeTip; visible: scopePill.note !== "" && scopeArea.containsMouse; delay: 300

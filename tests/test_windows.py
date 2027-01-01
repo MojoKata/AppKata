@@ -271,11 +271,13 @@ def test_an_installer_run_asks_for_the_scope_it_is_given_and_reports_what_the_in
     rule = " ".join(reqdocs.item("R15.7.2").split())
     assert ('When that happens (the installer made or changed an entry of the other scope than the one it was asked for) the install says '
             '"<App> installed for everyone: its installer installs for no single account", or "<App> installed for you only: its '
-            'installer doesn\'t install for everyone", the app is recorded as for the scope it was installed for, and what the installer '
-            "did is kept with the app's options, also once the app has been uninstalled, a later install's result over an earlier one's.") in rule
-    assert ("The row starts on the other choice, unless the user chose one for the app or the app is installed, and an install that "
-            "shows no dialog asks the installer for it; so an installer that installs only for everyone is started with administrator "
-            "rights by AppKata itself (R15.7.5).") in rule
+            'installer doesn\'t install for everyone", and the app is recorded as for the scope it was installed for. AppKata keeps two facts '
+            "of such an installer with the app's options, also once the app has been uninstalled: **Install for me** and **Install for "
+            "everyone**, each yes, no or not recorded.") in rule
+    assert ("The row starts on the choice that has no warning (with none, or with one on both, where Settings has it), unless the user "
+            "chose one for the app or the app is installed, and an install that shows no dialog asks the installer for the choice this "
+            "computer's own facts leave; so an installer that installs only for everyone is started with administrator rights by AppKata "
+            "itself (R15.7.5).") in rule
 
 
 # CR1, #1003 (seen on the Windows VM). WinMerge's portable zip was recorded with WinMerge32BitPluginProxy.exe as its

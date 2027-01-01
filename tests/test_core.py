@@ -2197,80 +2197,114 @@ def test_settings_per_platform():
     assert "signed" in trustfile.PREDEFINED_TAGS and "signedbinaries" not in trustfile.PREDEFINED_TAGS
 
 
-# The walk thru of Dec 31, item 43 (C). What AppKata learns of an installer that installs only for everyone (#977)
-# stayed on the computer that learned it: every other reader's first install offered Just me, said no administrator
-# rights are needed, and the installer asked Windows for them itself. So a review's Settings carry it, as they carry
-# the Source settings that describe the app. Here the line itself: read, written back, merged by the review dialog,
-# and refused for any value but its one. tests/test_backend.py has who writes it and what an install does with it.
-def test_a_reviews_settings_say_that_an_apps_windows_installer_installs_only_for_everyone():
+# The walk thru of Dec 31, items 43 (C) and 3, and the owner's model of two facts (approved 11:47 PM; #1107's review,
+# question Q2-4, #1114). What AppKata learns of an installer stayed on the computer that learned it, so a review's
+# Settings carry it. It was one line of two values, "Installs for: everyone | me", a conclusion ("only for") drawn
+# from one observation: it couldn't say that an installer does both, and a later version review could turn it to the
+# other value but never end it. How it slipped past: the line was made for the one installer that was met. The class
+# is a conclusion kept where the observations are the facts. So there are two lines, one fact each, yes or no, and a
+# line with no value ends a carried fact. Here the lines themselves: read, written back, merged by the review
+# dialog, cleared, and refused for any other value. tests/test_backend.py has who writes them and what an install
+# does with them.
+def test_a_reviews_settings_carry_two_facts_of_an_apps_windows_installer_and_a_line_with_no_value_clears_one():
     import reqdocs
-    sec = "Notes.\n\n## WinMerge::Settings\n\n- Trust: 4\n- App menu: yes\n- Installs for (windows): everyone\n"
+    me, everyone = trustfile.INSTALL_FOR["me"], trustfile.INSTALL_FOR["everyone"]
+    sec = "Notes.\n\n## WinMerge::Settings\n\n- Trust: 4\n- App menu: yes\n- Install for me (windows): no\n- Install for everyone (windows): yes\n"
     parsed, warns = trustfile.parse_section("WinMerge", sec)
     opts = parsed["opts"]
-    assert opts == {"appMenu": True, "platforms": {"WIN": {"installsFor": "everyone"}}} and warns == [] and parsed["text"] == "Notes."
-    assert trustfile.resolve_settings(opts, "windows") == {"appMenu": True, "installsFor": "everyone"}
+    assert opts == {"appMenu": True, "platforms": {"WIN": {me: False, everyone: True}}} and warns == [] and parsed["text"] == "Notes."
+    assert trustfile.resolve_settings(opts, "windows") == {"appMenu": True, me: False, everyone: True}
     assert trustfile.resolve_settings(opts, "linux") == {"appMenu": True}
-    assert trustfile.format_settings("WinMerge", opts).splitlines()[2:] == ["- App menu: yes", "- Installs for (windows): everyone"]
-    for line in ("- installs for (Win): Everyone", "- Installs For (WINDOWS): `everyone`", "* Installs for (windows):   EVERYONE  "):
-        assert trustfile.split_settings("WinMerge", f"## WinMerge::Settings\n\n{line}\n")[1] == {"platforms": {"WIN": {"installsFor": "everyone"}}}, line
-    # the other way round, an installer that installs for one account whatever it is asked (the walk thru of Dec 31, item 3)
-    for line in ("- Installs for (windows): me", "- installs for (Win): ME", "* Installs For (windows): `me`"):
-        assert trustfile.split_settings("WinMerge", f"## WinMerge::Settings\n\n{line}\n")[1] == {"platforms": {"WIN": {"installsFor": "me"}}}, line
-    assert trustfile.format_settings("WinMerge", {"platforms": {"WIN": {"installsFor": "me"}}}).splitlines()[2:] == ["- Installs for (windows): me"]
-    # any other value is none of the two: ignored, and said, and the lines around it are read
-    for value in ("just me", "no", "yes", "both", "everyone and me", "everyone, me"):
-        parsed, warns = trustfile.parse_section("WinMerge", f"## WinMerge::Settings\n\n- Installs for (windows): {value}\n- App menu: no\n")
+    assert trustfile.format_settings("WinMerge", opts).splitlines()[2:] == ["- App menu: yes", "- Install for me (windows): no",
+                                                                            "- Install for everyone (windows): yes"]
+    for line, key, value in (("- install for me (Win): No", me, False), ("- Install For Me (WINDOWS): `yes`", me, True),
+                             ("* Install for everyone (windows):   NO  ", everyone, False), ("- Install for everyone (win): yes", everyone, True)):
+        assert trustfile.split_settings("WinMerge", f"## WinMerge::Settings\n\n{line}\n")[1] == {"platforms": {"WIN": {key: value}}}, line
+    # the one line it replaces is no option any more: ignored, as every unknown option is, and nothing is said
+    gone, warns = trustfile.parse_section("WinMerge", "## WinMerge::Settings\n\n- Installs for (windows): everyone\n- App menu: no\n")
+    assert gone["opts"] == {"appMenu": False} and warns == []
+    # any other value is neither: ignored, and said, and the lines around it are read
+    for value in ("just me", "everyone", "me", "both", "sometimes", "true", "1"):
+        parsed, warns = trustfile.parse_section("WinMerge", f"## WinMerge::Settings\n\n- Install for me (windows): {value}\n- App menu: no\n")
         assert parsed["opts"] == {"appMenu": False}, value
-        assert warns == [f"WinMerge::Settings: the Installs for (windows) value “{value}” isn't “everyone” or “me”, the ones it takes; it's ignored."]
-    parsed, warns = trustfile.parse_section("WinMerge", "## WinMerge::Settings\n\n- Installs for: " + "x" * 200 + "\n")
-    assert parsed["opts"] == {} and warns == ["WinMerge::Settings: the Installs for value “" + "x" * 80 + "…” isn't “everyone” or “me”, the ones it takes; it's ignored."]
+        assert warns == [f"WinMerge::Settings: the Install for me (windows) value “{value}” isn't “yes” or “no”, the ones it takes; it's ignored."]
+    parsed, warns = trustfile.parse_section("WinMerge", "## WinMerge::Settings\n\n- Install for everyone: " + "x" * 200 + "\n")
+    assert parsed["opts"] == {} and warns == ["WinMerge::Settings: the Install for everyone value “" + "x" * 80
+                                               + "…” isn't “yes” or “no”, the ones it takes; it's ignored."]
     # a line for another platform is kept as written and means nothing on Windows; one without a platform holds on every platform
-    elsewhere = trustfile.split_settings("WinMerge", "## WinMerge::Settings\n\n- Installs for (linux): everyone\n- Installs for (amiga): everyone\n")[1]
-    assert elsewhere == {"platforms": {"LINUX": {"installsFor": "everyone"}}} and "installsFor" not in trustfile.resolve_settings(elsewhere, "windows")
-    # (a platform AppKata doesn't know is ignored with its line, whichever of the two values it has, and nothing is said:
-    # R10.3.1's "unknown platforms are ignored"; a value that is neither is said, whatever its platform)
-    for value, said in (("everyone", 0), ("me", 0), ("both", 1)):
-        parsed, warns = trustfile.parse_section("WinMerge", f"## WinMerge::Settings\n\n- Installs for (amiga): {value}\n")
+    elsewhere = trustfile.split_settings("WinMerge", "## WinMerge::Settings\n\n- Install for me (linux): no\n- Install for me (amiga): no\n")[1]
+    assert elsewhere == {"platforms": {"LINUX": {me: False}}} and me not in trustfile.resolve_settings(elsewhere, "windows")
+    # (a platform AppKata doesn't know is ignored with its line, whatever its value, and nothing is said: R10.3.1's
+    # "unknown platforms are ignored"; a value that is neither is said, whatever its platform)
+    for value, said in (("yes", 0), ("no", 0), ("", 0), ("both", 1)):
+        parsed, warns = trustfile.parse_section("WinMerge", f"## WinMerge::Settings\n\n- Install for me (amiga): {value}\n")
         assert parsed["opts"] == {} and len(warns) == said, (value, warns)
-    plain = trustfile.split_settings("WinMerge", "## WinMerge::Settings\n\n- Installs for: everyone\n")[1]
-    assert plain == {"installsFor": "everyone"} and trustfile.resolve_settings(plain, "windows")["installsFor"] == "everyone"
-    # a version review carries it on, as every option (R10.3.3)
-    over = trustfile.parse("| App | Source | Tags | Trust | Rating |\n|---|---|---|---|---|\n| WinMerge | https://github.com/WinMerge/winmerge | foss | 5 | 4 |\n\n"
-                           "# WinMerge\n\n## WinMerge[2.16.40]\n\n### WinMerge[2.16.40]::Settings\n\n- Installs for (windows): everyone\n\n"
+    plain = trustfile.split_settings("WinMerge", "## WinMerge::Settings\n\n- Install for me: no\n")[1]
+    assert plain == {me: False} and trustfile.resolve_settings(plain, "windows")[me] is False
+    # a version review carries each on, as every option (R10.3.3)
+    table = "| App | Source | Tags | Trust | Rating |\n|---|---|---|---|---|\n| WinMerge | https://github.com/WinMerge/winmerge | foss | 5 | 4 |\n\n"
+    over = trustfile.parse(table + "# WinMerge\n\n## WinMerge[2.16.40]\n\n### WinMerge[2.16.40]::Settings\n\n- Install for me (windows): no\n\n"
                            "## WinMerge[2.16.50]\n\n### WinMerge[2.16.50]::Settings\n\n- Trust: 5\n")
     assert over.warnings == []
     kept = over.settings["WinMerge"]
-    assert trustfile.resolve_settings(kept, "windows", "2.16.60")["installsFor"] == "everyone"
-    assert "installsFor" not in trustfile.resolve_settings(kept, "windows", "2.16.30") and "installsFor" not in trustfile.resolve_settings(kept, "linux")
-    # ...and a later version review's line holds from its version on, over the earlier one's (R10.3.2)
-    later = trustfile.parse("| App | Source | Tags | Trust | Rating |\n|---|---|---|---|---|\n| WinMerge | https://github.com/WinMerge/winmerge | foss | 5 | 4 |\n\n"
-                            "# WinMerge\n\n## WinMerge[2.16.40]\n\n### WinMerge[2.16.40]::Settings\n\n- Installs for (windows): everyone\n\n"
-                            "## WinMerge[2.16.50]\n\n### WinMerge[2.16.50]::Settings\n\n- Installs for (windows): me\n").settings["WinMerge"]
-    assert [trustfile.resolve_settings(later, "windows", v).get("installsFor") for v in ("2.16.30", "2.16.44", "2.16.50", "2.17.0")] == \
-        [None, "everyone", "me", "me"]
-    # the review dialog: written as Windows' line, whatever the file had for other platforms, and written once
-    merged = trustfile.merge_settings({"appMenu": True, "platforms": {"LINUX": {"autoUpdate": True}}}, {"installsFor": "everyone", "appMenu": True}, "windows")
-    assert merged == {"appMenu": True, "platforms": {"LINUX": {"autoUpdate": True}, "WIN": {"installsFor": "everyone"}}}
-    assert trustfile.merge_settings(merged, {"installsFor": "everyone"}, "windows") == merged
-    assert "installsFor" in trustfile.PLATFORM_SPECIFIC
+    assert trustfile.resolve_settings(kept, "windows", "2.16.60")[me] is False
+    assert me not in trustfile.resolve_settings(kept, "windows", "2.16.30") and me not in trustfile.resolve_settings(kept, "linux")
+    # ...a later version review's line holds from its version on, over the earlier one's (R10.3.2), each fact by itself...
+    later = trustfile.parse(table + "# WinMerge\n\n## WinMerge[2.16.40]\n\n### WinMerge[2.16.40]::Settings\n\n- Install for me (windows): no\n"
+                            "- Install for everyone (windows): yes\n\n"
+                            "## WinMerge[2.16.50]\n\n### WinMerge[2.16.50]::Settings\n\n- Install for me (windows): yes\n").settings["WinMerge"]
+    at = ("2.16.30", "2.16.44", "2.16.50", "2.17.0")
+    assert [trustfile.resolve_settings(later, "windows", v).get(me) for v in at] == [None, False, True, True]
+    assert [trustfile.resolve_settings(later, "windows", v).get(everyone) for v in at] == [None, True, True, True]
+    # ...and a line with no value ends a carried fact from its version on: the fact is then not said at all (Q2-4,
+    # #1114: a 2.0 line could be turned to the other value and never ended, so its warning stayed on every later version)
+    text = (table + "# WinMerge\n\n## WinMerge::Settings\n\n- Install for everyone (windows): no\n\n"
+            "## WinMerge[2.16.40]\n\n### WinMerge[2.16.40]::Settings\n\n- Install for me (windows): no\n\n"
+            "## WinMerge[2.16.50]\n\n### WinMerge[2.16.50]::Settings\n\n- Install for me (windows):\n- Install for everyone (windows):   \n\n"
+            "## WinMerge[2.16.60]\n\n### WinMerge[2.16.60]::Settings\n\n- Install for everyone (windows): yes\n")
+    cleared = trustfile.parse(text)
+    assert cleared.warnings == []
+    at = ("2.16.30", "2.16.44", "2.16.50", "2.16.55", "2.16.60", None)
+    assert [trustfile.resolve_settings(cleared.settings["WinMerge"], "windows", v).get(me) for v in at] == [None, False, None, None, None, None]
+    assert [trustfile.resolve_settings(cleared.settings["WinMerge"], "windows", v).get(everyone) for v in at] == [False, False, None, None, True, True]
+    assert all(trustfile.CLEARED not in trustfile.resolve_settings(cleared.settings["WinMerge"], "windows", v).values() for v in at)
+    assert trustfile.resolve_settings({me: trustfile.CLEARED, "appMenu": True}, "windows") == {"appMenu": True}     # (in an app review too)
+    # the cleared line is written back as it was read, so rewriting the file keeps it
+    block = next(r for r in cleared.settings["WinMerge"]["_versions"] if r["v"] == "2.16.50")["opts"]
+    assert block == {"platforms": {"WIN": {me: trustfile.CLEARED, everyone: trustfile.CLEARED}}}
+    assert trustfile.format_settings("WinMerge", block, version="2.16.50").splitlines()[2:] == ["- Install for me (windows):",
+                                                                                                 "- Install for everyone (windows):"]
+    assert trustfile.split_settings("WinMerge", "## WinMerge::Settings\n\n- Install for me:\n")[1] == {me: trustfile.CLEARED}
+    # ...and only these two lines take no value: any other option's line with none is no line, as before
+    none, warns = trustfile.parse_section("WinMerge", "## WinMerge::Settings\n\n- App menu:\n- Trust:\n- Sandbox (linux):\n- Download filter:\n")
+    assert none["opts"] == {} and none["verdict"] == {} and warns == []
+    # the review dialog: written as Windows' lines, whatever the file had for other platforms, and written once
+    merged = trustfile.merge_settings({"appMenu": True, "platforms": {"LINUX": {"autoUpdate": True}}}, {me: False, everyone: True, "appMenu": True}, "windows")
+    assert merged == {"appMenu": True, "platforms": {"LINUX": {"autoUpdate": True}, "WIN": {me: False, everyone: True}}}
+    assert trustfile.merge_settings(merged, {me: False}, "windows") == merged
+    assert {me, everyone} <= trustfile.PLATFORM_SPECIFIC
     text = trustfile.set_review("", "WinMerge", "https://github.com/WinMerge/winmerge", ["foss"], 4, 4, "Compares files.", merged)
-    assert text.endswith("- App menu: yes\n- Auto update (linux): yes\n- Installs for (windows): everyone\n") or \
-        "- App menu: yes\n- Auto update (linux): yes\n- Installs for (windows): everyone" in text
+    assert "- App menu: yes\n- Auto update (linux): yes\n- Install for me (windows): no\n- Install for everyone (windows): yes" in text
     again = trustfile.parse(text)
-    assert again.warnings == [] and trustfile.resolve_settings(again.settings["WinMerge"], "windows")["installsFor"] == "everyone"
-    # a version review writes it only where the review before it doesn't carry it already (R8.4.7)
+    assert again.warnings == [] and trustfile.resolve_settings(again.settings["WinMerge"], "windows")[me] is False
+    # a version review writes a fact only where the review before it doesn't carry it already (R8.4.7), and writes
+    # one that a line cleared before it
     full = again.settings["WinMerge"]
-    assert "installsFor" not in str(trustfile.options_to_write({**full, "_versions": [{"v": "1.0", "opts": {}, "verdict": {}}]}, "2.0",
-                                                               {"installsFor": "everyone"}, "windows"))
+    assert me not in str(trustfile.options_to_write({**full, "_versions": [{"v": "1.0", "opts": {}, "verdict": {}}]}, "2.0", {me: False}, "windows"))
+    ended = {**full, "_versions": [{"v": "1.0", "opts": {"platforms": {"WIN": {me: trustfile.CLEARED}}}, "verdict": {}}]}
+    assert trustfile.options_to_write(ended, "2.0", {me: False}, "windows") == {"platforms": {"WIN": {me: False}}}
     rule = " ".join(reqdocs.item("R10.3.1").split())
-    assert ("| Installs for | `everyone` or `me` | The app's Windows installer installs only for everyone, or only for one account, "
-            "whatever it is asked (R15.7.2) |") in rule
-    assert ("**Installs for** is about Windows' installers, written `- Installs for (windows): everyone` or `- Installs for (windows): "
-            "me`: a line for another platform means nothing. It is no recommendation but what was seen of the installer: the install "
-            "dialog's **Install for** row warns of the other choice and starts on the one named (R15.7.2). A later version review's "
-            "line holds from its version on (R10.3.2). Any other value is ignored, with a parse warning.") in rule
-    assert ("On Windows it also writes `- Installs for (windows): everyone`, or `me`, for an app whose installer this computer learned "
-            "it of (R15.7.2), never from another review's line alone.") in rule
+    assert "| Install for me | yes / no, or no value | Whether the app's Windows installer installs for one account when asked to (R15.7.2) |" in rule
+    assert "| Install for everyone | yes / no, or no value | Whether the app's Windows installer installs for everyone when asked to (R15.7.2) |" in rule
+    assert "Installs for" not in rule
+    assert ("**Install for me** and **Install for everyone** are about Windows' installers, written `- Install for me (windows): no` and "
+            "`- Install for everyone (windows): yes`: a line for another platform means nothing. They are no recommendations but two facts "
+            "of the installer: the install dialog's **Install for** row warns of a choice whose fact is `no` (R15.7.2). Each is carried to "
+            "later versions as every option is, and a later version review's line holds from its version on (R10.3.2); a line with no "
+            "value (`- Install for me (windows):`) ends a carried fact from its version on. Any other value is ignored, with a parse "
+            "warning.") in rule
+    assert ("On Windows it also writes `- Install for me (windows)` and `- Install for everyone (windows)`, each `yes` or `no`, for the "
+            "facts this computer recorded of the app's installer (R15.7.2), never from another review's line alone.") in rule
 
 
 # PR #1107's review, P1-13. A Trust file makes a parse warning for each bad line, every warning of an app's Settings
@@ -2285,17 +2319,17 @@ def test_a_files_parse_warnings_are_kept_to_a_number_and_each_names_the_app_in_a
     import reqdocs
     name = "N" * 2000
     text = (f"| App | Source | Tags | Trust | Rating |\n|---|---|---|---|---|\n| {name} | https://github.com/example/demo | foss | 4 | 4 |\n\n"
-            f"# {name}\n\n## {name}::Settings\n\n" + "- Installs for: x\n- Trust (linux): 3\n" * 5000)
+            f"# {name}\n\n## {name}::Settings\n\n" + "- Install for me: x\n- Trust (linux): 3\n" * 5000)
     read = trustfile.parse(text)
     kept = read.warnings
     assert len(kept) == trustfile.WARNINGS_KEPT + 1 == 101 and kept[-1] == "(+9900 more)" and trustfile.warning_count(kept) == 10000
-    assert kept[0] == "N" * 40 + "…::Settings: the Installs for value “x” isn't “everyone” or “me”, the ones it takes; it's ignored."
+    assert kept[0] == "N" * 40 + "…::Settings: the Install for me value “x” isn't “yes” or “no”, the ones it takes; it's ignored."
     assert kept[1] == "N" * 40 + "…::Settings: a platform on “Trust” is ignored."
     assert max(len(w) for w in kept) < 200 and len(json.dumps(kept)) < 20000            # (it was 1.1 MB for these lines)
     assert read.rows[0].app == name and name in read.sections                           # the name itself is the file's, whole
     # what a place with room for three shows, and a file with fewer than the number keeps them all
     assert trustfile.shown_warnings(kept, 3) == [*kept[:3], "(+9997 more)"]
-    few = trustfile.parse(text[:text.index("- Installs for")] + "- Installs for: x\n- Trust (linux): 3\n").warnings
+    few = trustfile.parse(text[:text.index("- Install for me")] + "- Install for me: x\n- Trust (linux): 3\n").warnings
     assert len(few) == 2 and trustfile.warning_count(few) == 2 and trustfile.shown_warnings(few, 3) == few
     assert trustfile.shown_warnings(kept[:4], 3) == [*kept[:3], "(+1 more)"] and trustfile.kept_warnings([]) == []
     # the table's own warnings repeat a cell no longer either

@@ -171,6 +171,17 @@ OWN_SAYS_NOT_ME, OWN_SAYS_NOT_EVERYONE = "installer-own-not-me", "installer-own-
 DID_EVERYONE_FOR_ME, DID_ME_FOR_EVERYONE = "installer-did-everyone", "installer-did-me"
 
 
+def install_facts(asked: str, got: str) -> dict:
+    """What one run of an installer says of it, as the two facts AppKata keeps of an installer that can be asked
+    for either scope (R15.7.2): {"me": whether it installs for one account when asked to, "everyone": whether it
+    installs for everyone when asked to}, with only the facts this run showed. Asked for one scope and installed
+    for it: that one is so. Asked for one and installed for the other: the one asked is not so, and the other is,
+    since it did install for it. Nothing for a scope that is neither."""
+    if asked not in ("me", "everyone") or got not in ("me", "everyone"):
+        return {}
+    return {asked: True} if asked == got else {asked: False, got: True}
+
+
 def scopes(kind: str, exe_kind: str = "") -> list[str]:
     """Which of "me" and "everyone" an installer can be asked for; [] when it decides itself."""
     if kind in ("zip",) or (kind == "exe" and exe_kind == "portable"):

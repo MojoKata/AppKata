@@ -392,7 +392,7 @@ bundle) and a system package (for example an AppImage and an `.rpm`, or a Flatpa
 file it would install has others of its kind beside it that R4.2 ranks the same, which differ by
 words AppKata doesn't read (`Tool-1.0-win64.zip` and `Tool-1.0-win64-PDBs.zip`, or a `.deb` for
 each of two Ubuntu releases). A file's name ranks it, and doesn't decide between files that rank
-the same: AppKata picks none of them by itself. And on Windows it asks where a review's Installs for line moved who the file's installer is installed for (R15.7.2), saying "<Trust> says this installer doesn't install only for you. Check who it is installed for." (or the line's other sentence): the warning and the Trust's name are then seen before Windows asks for administrator rights. Otherwise it installs straight away with the
+the same: AppKata picks none of them by itself. And on Windows it asks where a review's Install for me or Install for everyone line moved who the file's installer is installed for (R15.7.2), saying "<Trust> says this installer doesn't install only for you. Check who it is installed for." (or the other line's sentence) on a line of its own, whatever else it asks: the warning and the Trust's name are then seen before Windows asks for administrator rights. Otherwise it installs straight away with the
 preferred file.
 
 R4.9.2. **The dialog**, titled "Install <App> <version>":
