@@ -67,9 +67,9 @@ def windows_reads(file: str) -> str:
 
 def redistributable_version() -> tuple[int, ...] | None:
     """The version Microsoft's redistributable recorded of its own install (major, minor, build), or None
-    where it recorded none. Read here only to print beside AppKata's reading, and to hold its first two numbers
-    to it where there is one: AppKata itself reads the DLL Windows loads, never this key (R15.18.2), and the
-    two are records of different things that need not agree past the release."""
+    where it recorded none. Read here only to print beside AppKata's reading, and held to nothing (#1107's
+    review, P2-15): AppKata itself reads the DLL Windows loads, never this key (R15.18.2), and the two are
+    records of different things that need not agree."""
     import winreg
     try:
         with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\Microsoft\VisualStudio\14.0\VC\Runtimes\x64", 0,
@@ -143,8 +143,8 @@ def main() -> int:
                 # The version AppKata reads is the one of the DLL Windows loads, as Windows reads that file. It was held
                 # to the redistributable's own record, the equality item 26 says doesn't always hold: a DLL another
                 # product put there, one with no version, or a servicing build whose record differs, failed a correct
-                # AppKata, and a failed check ends the whole run (#1107's review, P1-9). The record is printed, and its
-                # first two numbers held where there is one.
+                # AppKata, and a failed check ends the whole run (#1107's review, P1-9). The record is printed, and
+                # nothing is held to it (P2-15).
                 read, recorded = windows.msvcrt_installed(), redistributable_version()
                 said = windows_reads(os.path.join(windows.system_folder(), "vcruntime140.dll"))
                 check(read == windows.reading_expected(said),
