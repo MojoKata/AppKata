@@ -2654,6 +2654,8 @@ def everyone_road(winenv, monkeypatch):
     monkeypatch.setattr(w, "shell_execute", shell_execute)
     monkeypatch.setattr(w, "asker_sid", lambda: ME)
     monkeypatch.setattr(w, "secure_folder", lambda path, root, recorded=False: None)
+    # ...and its asking half, which a move calls on its own before the old copy goes: a Programs folder that is right
+    monkeypatch.setattr(w, "check_programs_folder", lambda path: None)
     monkeypatch.setattr(w, "processes_in", lambda folder: [])
     monkeypatch.setattr(w, "drive_root", drive_root, raising=False)
     monkeypatch.setattr(w, "drive_type", drive_type, raising=False)
@@ -3880,6 +3882,7 @@ def _encoded(script: str) -> str:
 # with only Windows' reading and setting of permissions stood in for, and keeps which folders
 # those were asked of.
 SECURE_FOLDER = w.secure_folder
+CHECK_PROGRAMS_FOLDER = w.check_programs_folder
 
 
 def _as_protected(root: bool, me: str = ME) -> dict:
@@ -4031,6 +4034,7 @@ def folders(everyone_road, monkeypatch):
     monkeypatch.setattr(w, "deny_only_sids", lambda: list(road["deny_only"]))
     monkeypatch.setattr(w, "protect", protect)
     monkeypatch.setattr(w, "secure_folder", secure_folder)
+    monkeypatch.setattr(w, "check_programs_folder", CHECK_PROGRAMS_FOLDER)   # its asking half, the code's own too
     return road
 
 
@@ -4900,6 +4904,7 @@ def test_the_everyone_folder_is_made_by_a_script_with_administrator_rights_that_
     monkeypatch.setattr(w, "powershell", POWERSHELL)
     monkeypatch.setattr(w, "asker_sid", ASKER_SID)          # (the stand-in road names a made-up account)
     monkeypatch.setattr(w, "secure_folder", SECURE_FOLDER)
+    monkeypatch.setattr(w, "check_programs_folder", CHECK_PROGRAMS_FOLDER)
     me = _the_users_own(tmp_path)
     mine, _ = w.read_acl(str(tmp_path))
     who = w.user_sids(mine, me)                                 # the user's SIDs, as secure_folder() has them told: none of them gives
@@ -6053,6 +6058,7 @@ def test_each_script_with_administrator_rights_holds_every_path_it_is_told_to_a_
     monkeypatch.setattr(w, "powershell", POWERSHELL)
     monkeypatch.setattr(w, "asker_sid", ASKER_SID)          # (the stand-in road names a made-up account)
     monkeypatch.setattr(w, "secure_folder", SECURE_FOLDER)
+    monkeypatch.setattr(w, "check_programs_folder", CHECK_PROGRAMS_FOLDER)
     monkeypatch.setattr(w, "all_users_programs", ALL_USERS_PROGRAMS)
     monkeypatch.setattr(w, "drive_root", DRIVE_ROOT)
     monkeypatch.setattr(w, "drive_type", DRIVE_TYPE)
@@ -8913,7 +8919,12 @@ def test_an_installer_still_open_at_the_waits_limit_is_not_a_move_that_didnt_run
     assert "or its installer is still open after an hour, which AppKata never ends" in " ".join(reqdocs.item("R15.4.1").split())
 
 
-@pytest.mark.parametrize("refused", ["the command link's place", "the folder for everyone"])
+# Pass 4 of #1096's review, what held of P3-24. How it slipped past: the test below had one refusal of the folder for
+# everyone, the one the fix asked first (a link), and every other one was inside `secure_folder`, which the road
+# stands in for whole. The class: a check that is only reachable with the step that changes something. The harness:
+# each refusal `check_programs_folder` can give, through a move, with what ran and the record read.
+@pytest.mark.parametrize("refused", ["the command link's place", "the folder for everyone", "a folder above it", "a file at its name",
+                                     "one that can't be made", "one that was loosened"])
 def test_a_refusal_of_the_new_portable_copy_known_beforehand_stops_the_move_before_the_old_copy_is_uninstalled(registry_road, env, server,
                                                                                                              tmp_path, monkeypatch, refused):
     """R15.4.1, R15.4.3, R15.6 (pass 3 of #1096's review, P3-24): the installer's copy was uninstalled first, and the
@@ -8929,16 +8940,40 @@ def test_a_refusal_of_the_new_portable_copy_known_beforehand_stops_the_move_befo
         links.mkdir()
         (links / "demo-tool.cmd").write_text("@echo mine\n")
         names = str(links / "demo-tool.cmd")
-    else:                                               # for everyone now, in a Programs folder that is a link
-        (tmp_path / "elsewhere").mkdir()
-        os.symlink(tmp_path / "elsewhere", tmp_path / "Programs", target_is_directory=True)
+    else:                                               # for everyone now, in a Programs folder that is refused as it is found
         p = dataclasses_replace(p, scope="everyone")
+        names, made = str(tmp_path / "Programs"), []
+        # the code's own asking, over this folder: each thing it asks of Windows answered here, and nothing made
+        monkeypatch.setattr(w, "check_programs_folder", CHECK_PROGRAMS_FOLDER)
         monkeypatch.setattr(w, "link_problem", lambda path: "it is a link" if os.path.islink(path) else "")
         monkeypatch.setattr(w, "drive_problem", lambda path: "")
-        names = str(tmp_path / "Programs")
+        monkeypatch.setattr(w, "above_refusal", lambda path: "another account can rename a folder above it" if refused == "a folder above it" else "")
+        monkeypatch.setattr(w, "make_refusal", lambda path: ("you couldn't make a folder where it goes", [], []))
+        monkeypatch.setattr(w, "make_everyone_folder", lambda *a: made.append(a))
+        monkeypatch.setattr(w, "read_acl", lambda path: ({"owner": ME}, ME))
+        monkeypatch.setattr(w, "acl_problem", lambda acl, me, root: "Users may change it")
+        if refused == "the folder for everyone":        # a link
+            (tmp_path / "elsewhere").mkdir()
+            os.symlink(tmp_path / "elsewhere", tmp_path / "Programs", target_is_directory=True)
+            names += " isn't safe for apps for everyone: it is a link"
+        elif refused == "a folder above it":
+            names += " isn't safe for apps for everyone: another account can rename a folder above it"
+        elif refused == "a file at its name":
+            (tmp_path / "Programs").write_text("a file\n")
+            names += f" isn't safe for apps for everyone: {w.NOT_A_FOLDER}; {w.NEVER_CHANGED}"
+        elif refused == "one that can't be made":       # it isn't there, and the user couldn't make a folder where it goes
+            names += " isn't safe for apps for everyone: you couldn't make a folder where it goes"
+        else:                                           # it is there, and not as Administrators keep one
+            (tmp_path / "Programs").mkdir()
+            names += f" isn't safe for apps for everyone: Users may change it; {w.NEVER_CHANGED}"
     with pytest.raises(install.InstallError) as e:
         install.install(env, {**APP, "installVersion": "2.0", "exeKind": "portable"}, program, "exe", [program], portable=p)
     assert not isinstance(e.value, install.MovedOut) and names in str(e.value), str(e.value)
+    assert refused == "the command link's place" or (str(e.value) == names and not made)
+    import reqdocs
+    assert ("What refuses a new portable copy whatever becomes of the old one (something of the user's where its command link goes, "
+            "R4.3.1.3; a folder for everyone that is refused as it is found, R15.4.3) is asked before the old copy is uninstalled, and "
+            "ends the move the same way, in its own words.") in " ".join(reqdocs.item("R15.4.1").split())
     # no uninstaller was started, and the app is as it was
     assert _what_ran(registry_road) == ["install"] and _installed_by(env) == was and list(registry_road["entries"]) == [was["entry"]]
     assert env.one("SELECT record FROM installs")["record"] == record and json.loads(record)["installer"] == "inno"

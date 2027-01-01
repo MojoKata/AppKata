@@ -2365,17 +2365,23 @@ def _other_type(prev: dict, kind: str, exe_kind: str) -> bool:
 
 def _refused_whatever_the_old_copy(app: dict, portable: "Portable", app_id: str, kind: str) -> None:
     """Refuse a move's new portable copy for what doesn't depend on its old copy's removal (R15.4.1), making
-    nothing: what :func:`_check_before_placing` refuses, and for Everyone a Programs folder or an app's folder
-    that is a link, is reached through one, or is on no disk fixed in the computer (R15.4.3, item 3). What is
-    asked as a folder is made or read (its owner, its permissions, a folder already there, which an installer's
-    uninstall may itself remove) comes after, as before."""
+    nothing: what :func:`_check_before_placing` refuses, and for Everyone every refusal of the Programs folder
+    (windows.check_programs_folder: on no fixed disk, a link, a folder above it that another account can change,
+    a file at its name, one that is there and not Administrators' or loosened, one that can't be made where the
+    user could make a folder too; R15.4.3), and an app's folder that is a link, is reached through one, or is on
+    no disk fixed in the computer. Only the Programs folder's making (with its prompt, which can be declined)
+    and the app's own folder as it is made or read (a folder already there, which an installer's uninstall may
+    itself remove) come after, as before."""
     target = os.path.join(portable.root, app_id)
     _check_before_placing({}, app, portable, app_id, target, kind)
     if OS == "windows" and portable.scope == "everyone":
         from . import windows
-        for path in (portable.root, target):
-            if why := windows.drive_problem(path) or windows.link_problem(path):
-                raise InstallError(f"{path} isn't safe for apps for everyone: {why}")
+        try:
+            windows.check_programs_folder(portable.root)
+        except (PermissionError, OSError) as e:
+            raise InstallError(str(e)) from None
+        if why := windows.drive_problem(target) or windows.link_problem(target):
+            raise InstallError(f"{target} isn't safe for apps for everyone: {why}")
 
 
 def _scope_is_asked(kind: str, exe_kind: str) -> bool:
@@ -2561,8 +2567,8 @@ def install(db: DB, app: dict, asset: Asset, kind: str, assets: list[Asset], pro
             phase("Installing")
         if old_first:
             # What would refuse the new copy whatever becomes of the old one is asked first, with the app as it
-            # is: something of the user's where its command link goes, a folder for everyone that is a link or on
-            # no fixed disk. Each was asked after the uninstall, so a refusal known beforehand left the app
+            # is: something of the user's where its command link goes, a Programs folder for everyone that is
+            # refused as it is found. Each was asked after the uninstall, so a refusal known beforehand left the app
             # uninstalled, after a prompt for the uninstall, and its own words (which name the file or folder to
             # see to) were replaced by "uninstalled: its install didn't run", with the same refusal waiting for
             # the next try (pass 3 of #1096's review, P3-24).

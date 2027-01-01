@@ -2336,6 +2336,46 @@ def already_there(path: str) -> str:
     return ALREADY_THERE if acl.get("owner") in (me, ADMINS, SYSTEM, TRUSTED_INSTALLER) else ANOTHERS_THERE
 
 
+def _not_safe(path: str, why: str) -> PermissionError:
+    return PermissionError(f"{path} isn't safe for apps for everyone: {why}")
+
+
+def check_programs_folder(path: str) -> tuple[list[str], list[str]] | None:
+    """Refuse the Programs folder for everyone's apps at `path` for what is wrong with it, reading only and
+    making nothing: the half of :func:`secure_folder` that asks, which that function's own text describes.
+    A PermissionError in its words where the folder is on no fixed disk, is a link or reached through one, has
+    a folder above it that another account can change, is a file, is the user's own, another account's or
+    loosened, or isn't there and can't be made where the user could make a folder too.
+
+    None for a folder that is there and right. For one that isn't there and may be made, what the script that
+    makes it is told of the user (:func:`make_refusal`'s SIDs), for :func:`make_everyone_folder`.
+
+    It is its own function so that a move asks it while the old copy is still installed (install.install): asked
+    only with the making, after the old copy's uninstall, a refusal it could have given beforehand left the app
+    uninstalled, with the same refusal waiting for the next try (pass 3 of #1096's review, what held of P3-24)."""
+    if why := drive_problem(path):
+        raise _not_safe(path, why)
+    if why := link_problem(path):
+        raise _not_safe(path, why)
+    if why := above_refusal(path):
+        raise _not_safe(path, why)
+    if not os.path.isdir(path):
+        # A file at the folder's name is refused here, as a folder that is there and isn't right
+        # is, with nothing asked of Windows. The script makes nothing at a name that is taken,
+        # so the user was asked for administrator rights by a prompt that could only be
+        # followed by "couldn't make <folder>" (CR1, #821).
+        if os.path.lexists(path):
+            raise _not_safe(path, f"{NOT_A_FOLDER}; {NEVER_CHANGED}")
+        why, who, deny_only = make_refusal(path)
+        if why:
+            raise _not_safe(path, why)
+        return who, deny_only
+    acl, me = read_acl(path)
+    if problem := acl_problem(acl, me, True):
+        raise _not_safe(path, f"{problem}; {NEVER_CHANGED}")
+    return None
+
+
 def secure_folder(path: str, root: bool, recorded: bool = False) -> None:
     """Create a folder for everyone's apps, or check one, so no other account can change what's in
     it (R15.4.3). `root` is the Programs folder itself; of an app's folder, `recorded` says an
@@ -2381,32 +2421,23 @@ def secure_folder(path: str, root: bool, recorded: bool = False) -> None:
     beside the program while the folder was loose stayed there, that account's, in a folder
     reported safe (CR1, #339). Uninstalling removes the folder, and installing again makes one."""
     def refuse(why: str):
-        return PermissionError(f"{path} isn't safe for apps for everyone: {why}")
+        return _not_safe(path, why)
 
+    if root:
+        # what is asked of it (check_programs_folder), then the making of one that isn't there, read once made
+        make = check_programs_folder(path)
+        if make is not None:
+            make_everyone_folder(path, *make)
+            if why := link_problem(path):   # once it is there: where its path ends
+                raise refuse(why)
+            acl, me = read_acl(path)
+            if problem := acl_problem(acl, me, True):
+                raise refuse(f"{problem}; {NEVER_CHANGED}")
+        return
     if why := drive_problem(path):
         raise refuse(why)
     if why := link_problem(path):
         raise refuse(why)
-    if root:
-        if why := above_refusal(path):
-            raise refuse(why)
-        if not os.path.isdir(path):
-            # A file at the folder's name is refused here, as a folder that is there and isn't right
-            # is, with nothing asked of Windows. The script makes nothing at a name that is taken,
-            # so the user was asked for administrator rights by a prompt that could only be
-            # followed by "couldn't make <folder>" (CR1, #821).
-            if os.path.lexists(path):
-                raise refuse(f"{NOT_A_FOLDER}; {NEVER_CHANGED}")
-            why, who, deny_only = make_refusal(path)
-            if why:
-                raise refuse(why)
-            make_everyone_folder(path, who, deny_only)
-            if why := link_problem(path):   # once it is there: where its path ends
-                raise refuse(why)
-        acl, me = read_acl(path)
-        if problem := acl_problem(acl, me, True):
-            raise refuse(f"{problem}; {NEVER_CHANGED}")
-        return
     try:
         os.mkdir(path)
         created = True
