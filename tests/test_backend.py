@@ -9458,8 +9458,6 @@ def test_a_trusts_options_are_read_at_the_version_being_installed_by_the_plan_th
             "waiting reads them for the version that update would install, every value of the dialog alike (R4.9.5).") in rule
 
 
-# ...and whose recommendations they are: one Trust's, picked in the dialog's first line, "Settings recommended by".
-@linux_files
 # #1107's review, P3-9 and P3-31: Install took any options row as the dialog's saved answer and installed the default
 # file with no dialog. A row holds more than answers: this computer's record of an installer (kept after an
 # uninstall), and a sandbox saved from the card of a first install that was then cancelled. How it slipped past: the
@@ -9495,6 +9493,7 @@ def test_install_plans_and_asks_for_an_app_whose_options_hold_nothing_the_dialog
 # read `links`, which had nothing, while updates went on through the install record. How it slipped past: Q2-5
 # decided whose line links a new card, and no test had an app installed through one. The installed channel is a
 # link of its own now, the record's.
+@linux_files
 def test_an_app_installed_through_a_trusts_channel_line_stays_linked_when_another_trust_becomes_the_recommender(be):
     import reqdocs
     from appkata_core import channels
@@ -9680,6 +9679,7 @@ def test_the_plan_and_the_installs_worker_set_the_version_a_trusts_lines_are_rea
 # left the install reading the catalog's row, which has the line for the installed version, else the newest review.
 # How it slipped past: the round's test asserted the plan and the row, never what an install is given. The class is
 # P1-1's, one value with two readers of different versions; the plan and the install read it in one place now.
+@linux_files
 def test_an_install_with_no_dialog_lays_the_app_out_by_updates_itself_as_the_review_has_it_for_the_version_it_installs(be, windows, monkeypatch):
     from appkata_core import install
     files = win_files
@@ -9715,6 +9715,8 @@ def test_an_install_with_no_dialog_lays_the_app_out_by_updates_itself_as_the_rev
     assert said(be._plan(URL, "1.0")) == (True, "you") and installs("1.0") == ("1.0", True)
 
 
+# ...and whose recommendations they are: one Trust's, picked in the dialog's first line, "Settings recommended by".
+@linux_files
 def test_the_install_dialogs_values_are_one_trusts_recommendations_the_picked_one_and_the_pick_is_kept(be, windows, monkeypatch):
     import reqdocs
     from appkata_core import catalog, install
