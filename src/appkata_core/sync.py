@@ -451,11 +451,10 @@ def move_own_review(path: str, old: str, new: str, commit: bool = False, push: b
     transaction: the caller moves the Source first, and a review that can't follow leaves it moved."""
     if not path or not os.path.exists(path):
         return ReviewMove()
-    was = review.read(path)         # the one reader: its line endings as they are
-    text = trustfile.move_review(was, old, new)
-    if text is None:
+    # by the file's one reader and one writer, as one step no save comes between (review.change)
+    was = review.change(path, lambda text: trustfile.move_review(text, old, new))
+    if was is None:
         return ReviewMove()
-    review.write(path, text)
     out = ReviewMove([r.app for r in trustfile.parse(was).rows if r.url == old])
     if commit:
         out.saved = commit_moved_review(path, out.apps, push)

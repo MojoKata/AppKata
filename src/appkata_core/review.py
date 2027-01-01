@@ -4,10 +4,13 @@ from __future__ import annotations
 
 import contextlib
 import errno
+import functools
 import os
 import secrets
 import shutil
 import tempfile
+import threading
+from collections.abc import Callable
 from dataclasses import dataclass
 
 from . import gitsig, trustfile, wording
@@ -18,6 +21,28 @@ NOT_SIGNED_NO_REPOSITORY = "review-commit-not-signed-no-repository"
 NOT_SAVED_UNREADABLE = "review-not-saved-unreadable"
 # (a save that ended in an error nothing else names: the thread's answer, whatever went wrong)
 NOT_SAVED = "review-not-saved"
+
+
+# The review file's writes and the git runs on its repository each go one after another, whichever threads ask:
+# a review's save, Update URL's move of one and its commit, and Amend with signing (pass 3 of #1096's review,
+# P3-4). Nothing ordered them: the move's commit runs on a thread of its own, and `git commit` holds the index's
+# lock for its whole run, signing and its passphrase prompt included, so a save beside it failed its `git add`
+# with git's lock advice ("remove the file manually to continue"), and in the other order one commit took the
+# other's text. Two locks, since a write is short and a git run may wait ten minutes on the user: the move's
+# write, which is on the window's thread, waits on no git run. A save that commits holds `_GIT` from before its
+# write to the end of its commit, so its review is written only when its commit can follow at once, and no
+# commit step that ran meanwhile took its text. (`_GIT` is taken before `_FILE`, never after.)
+_FILE = threading.Lock()        # a read, change and write of the file is one step (:func:`change`)
+_GIT = threading.RLock()        # one commit step or amend on the file's repository at a time (:func:`_one_at_a_time`)
+
+
+def _one_at_a_time(step):
+    """A git step on the review file's repository, which waits for the one that runs (`_GIT`)."""
+    @functools.wraps(step)
+    def in_turn(*args, **kwargs):
+        with _GIT:
+            return step(*args, **kwargs)
+    return in_turn
 
 
 @dataclass
@@ -116,6 +141,19 @@ def write(path: str, text: str) -> None:
         raise
 
 
+def change(path: str, how: Callable[[str], str | None]) -> str | None:
+    """Read the review file, and write what `how` makes of its text, as one step no other change of the file
+    comes between: a save's (:func:`save`) and Update URL's move of a review (sync.move_own_review). The text
+    it had where it was written; None, and nothing written, where `how` gives None."""
+    with _FILE:
+        was = read(path)
+        text = how(was)
+        if text is None:
+            return None
+        write(path, text)
+        return was
+
+
 def _temporary(folder: str, name: str, new: bool) -> tuple[int, str]:
     """(an open file, its path): the temporary file :func:`write` writes, `<name>.<random>.tmp` in the folder. For
     a file that is there, one kept to this account until it is given that file's mode (`tempfile.mkstemp`'s
@@ -160,18 +198,23 @@ def save(path: str, app: str, source: str, tags: list[str], trust: int | None, r
          details: list | None = None, dates: dict | None = None) -> SaveResult:
     """Save the app review, or with `version` that version review (R8.5); with commit,
     commit only AppKata.md; push only if that commit is signed."""
-    text = trustfile.set_review(read(path), app, source, tags, trust, rating, section, settings, version, details, dates)
-    write(path, text)
+    written = lambda: change(path, lambda was: trustfile.set_review(was, app, source, tags, trust, rating, section, settings,
+                                                                    version, details, dates))
     if not commit:
+        written()
         return SaveResult(True)
-    return commit_file(path, f"Review {app} {version}" if version else f"Review {app}", push)
+    with _GIT:                      # its write and its commit are one step among the git runs (see `_GIT`)
+        written()
+        return commit_file(path, f"Review {app} {version}" if version else f"Review {app}", push)
 
 
+@_one_at_a_time
 def commit_file(path: str, message: str, push: bool = False) -> SaveResult:
     """The commit step of a written review file (R8.5, items 2 to 4): commit only that file, with `message`, and
     push only if that commit is signed and `push` is asked. The one step, for a review's save and for a review
     that Update URL moved (sync.move_own_review; the walk thru of Dec 31, item 18). The file is the one the
-    path names, through a link (:func:`write`)."""
+    path names, through a link (:func:`write`). One such step runs at a time, and no Amend with signing
+    beside it (`_GIT`): the file is committed as it is when the step's turn comes."""
     res = SaveResult(True)
     try:                            # (git not installed, or a run of it out of time: no answer, and no state)
         st = repo_state(path)
@@ -207,9 +250,11 @@ def commit_file(path: str, message: str, push: bool = False) -> SaveResult:
     return res
 
 
+@_one_at_a_time
 def amend_signed(path: str) -> SaveResult:
     """Re-sign the last commit (the "Amend with signing" action) of the repository the review file is in
-    (:func:`repo_state`), and of no other: a file in none has no commit to sign."""
+    (:func:`repo_state`), and of no other: a file in none has no commit to sign. It waits for a commit step
+    that runs (`_GIT`)."""
     res = SaveResult(True)
     try:
         st = repo_state(path)

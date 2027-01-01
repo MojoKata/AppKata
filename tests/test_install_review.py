@@ -730,6 +730,58 @@ def test_a_linked_review_files_repository_is_the_files_own_for_the_state_the_com
     assert [a for _, a in ran] == ["rev-parse"]
 
 
+def test_a_save_beside_a_moved_reviews_commit_waits_for_it_and_commits_its_own_review_alone(tmp_path, monkeypatch):
+    """Pass 3 of #1096's review, P3-4: the moved review's commit runs on a thread of its own, and nothing ordered
+    it with a save's. Here the move's commit is held where git would wait for a signing passphrase."""
+    import threading
+    from appkata_core import gitsig, sync
+    repo = tmp_path / "reviews"
+    subprocess.run(["git", "init", "-q", "-b", "main", str(repo)], check=True)
+
+    def git(*args):
+        return subprocess.run(["git", "-C", str(repo), *args], check=True, capture_output=True, text=True).stdout
+    for k, v in (("user.name", "You"), ("user.email", "you@example.com"), ("commit.gpgsign", "false")):
+        git("config", k, v)
+    path = repo / "AppKata.md"
+    old, new = "https://github.com/example/demo", "https://github.com/example/demo-studio"
+    assert review.save(str(path), "Demo", old, ["foss"], 4, 5, "Good.").saved
+    assert review.save(str(path), "Other", "https://github.com/example/other", [], 2, None, "So-so.", commit=True).committed
+    held, go, real, runs = threading.Event(), threading.Event(), gitsig.git, []
+
+    def slow(at, *args, **kw):
+        runs.append((threading.current_thread().name, args[0]))
+        if args[0] == "commit" and threading.current_thread().name == "the move":
+            held.set()
+            assert go.wait(60), "the test never let the move's commit go on"
+        return real(at, *args, **kw)
+    monkeypatch.setattr(gitsig, "git", slow)
+    ends = {}
+    moving = threading.Thread(name="the move", target=lambda: ends.update(move=sync.move_own_review(str(path), old, new, commit=True)))
+    saving = threading.Thread(name="the save", target=lambda: ends.update(save=review.save(
+        str(path), "Other", "https://github.com/example/other", [], 5, None, "Better.", commit=True)))
+    moving.start()
+    assert held.wait(60), "the move's commit never started"
+    saving.start()
+    # (a wait for what must not happen: the save writes nothing and runs no git while the move's commit is held, so
+    # a length of time)
+    saving.join(0.5)
+    assert saving.is_alive() and [what for who, what in runs if who == "the save"] == []
+    assert "Better." not in path.read_text(encoding="utf-8")
+    # ...while a change of the file that asks for no commit, as the move's own write on the window's thread is,
+    # waits for no git run
+    assert sync.move_own_review(str(path), "https://github.com/example/none", new).apps == []
+    go.set()
+    moving.join(60), saving.join(60)
+    assert not moving.is_alive() and not saving.is_alive()
+    assert ends["move"].saved.committed and not ends["move"].saved.error and ends["save"].committed and not ends["save"].error
+    assert git("log", "--format=%s").split("\n")[:2] == ["Review Other", "Review Demo"]
+    changed = lambda rev: sorted(l for l in git("show", "--format=", rev).split("\n") if l[:1] in ("+", "-") and l[:3] not in ("+++", "---"))
+    # each commit holds its own review alone
+    assert all("demo" in l for l in changed("HEAD~1")) and len(changed("HEAD~1")) == 2, changed("HEAD~1")
+    assert not any("demo" in l for l in changed("HEAD")) and any("Better." in l for l in changed("HEAD"))
+    assert git("status", "--porcelain") == ""
+
+
 def test_a_new_review_file_has_the_mode_any_new_file_has_and_the_umask_is_never_set(tmp_path, monkeypatch):
     """Pass 3 of #1096's review, P3-9: the writer set the process's umask to 0 to read it, and a file another
     thread made in that moment was writable by every account. The umask is the whole process's: nothing here
