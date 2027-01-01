@@ -775,6 +775,66 @@ def test_a_commit_whose_signature_read_fails_is_answered_as_committed(tmp_path, 
     assert res.committed and res.committed != head[0] and res.why == "signature" and pushes == []
 
 
+# Pass 5 of #1096's review, P5-18 and P5-19. How they slipped past: round 4 made the step's commit from an index of
+# its own for P4-20, and held what that commit holds in a repository with nothing going on; `git commit -- <file>`,
+# which it replaced, was refused by git in a merge, and no test had asked for that refusal. The class: a git
+# command swapped for another whose preconditions git checked for us. The harness: each operation a user can be in
+# the middle of, stopped on a conflict by real git, through a save's step and the move's, with the repository's
+# state read before and after.
+@pytest.mark.parametrize("doing", ["a merge", "a cherry-pick", "a revert", "a rebase"])
+def test_the_commit_step_makes_no_commit_inside_what_the_user_has_in_progress(tmp_path, doing):
+    from appkata_core import sync, wording
+    repo = tmp_path / "reviews"
+    repo.mkdir()
+
+    def git(*args, check=True):
+        return subprocess.run(["git", "-C", str(repo), *args], check=check, capture_output=True, text=True).stdout
+    subprocess.run(["git", "init", "-q", "-b", "main", str(repo)], check=True)
+    for k, v in (("user.name", "You"), ("user.email", "you@example.com"), ("commit.gpgsign", "false")):
+        git("config", k, v)
+    path = repo / "AppKata.md"
+    old, new = "https://github.com/example/demo", "https://github.com/example/demo-studio"
+    assert review.save(str(path), "Demo", old, ["foss"], 4, None, "Good.", commit=True).committed
+    (repo / "notes.txt").write_text("first\n")
+    git("add", "notes.txt")
+    git("commit", "-q", "-m", "Notes")
+    git("checkout", "-q", "-b", "other")
+    (repo / "notes.txt").write_text("theirs\n")
+    (repo / "other.txt").write_text("the other side's\n")
+    git("add", "notes.txt", "other.txt")
+    git("commit", "-q", "-m", "Theirs")
+    git("checkout", "-q", "main")
+    (repo / "notes.txt").write_text("mine\n")
+    git("commit", "-q", "-am", "Mine")
+    if doing == "a revert":
+        (repo / "notes.txt").write_text("mine, again\n")
+        git("commit", "-q", "-am", "Mine again")
+    stopped = {"a merge": ("merge", "other"), "a cherry-pick": ("cherry-pick", "other"), "a revert": ("revert", "--no-edit", "HEAD~1"),
+               "a rebase": ("rebase", "other")}[doing]
+    assert subprocess.run(["git", "-C", str(repo), *stopped], capture_output=True).returncode != 0          # stopped on the conflict
+    state = lambda: (git("rev-parse", "HEAD"), sorted(git("status", "--porcelain").splitlines()), sorted(os.listdir(repo / ".git")))
+    head, status, kept = state()
+    assert "UU notes.txt" in status and not any("AppKata.md" in line for line in status)
+    # a save's step: the review is written, and nothing is staged or committed
+    res = review.save(str(path), "Other", "https://github.com/example/other", ["foss"], 3, None, "Fine.", commit=True, push=True)
+    says = f"Review not committed: {doing} is in progress in {review.repo_state(str(path)).top} (finish it, then save again)"
+    assert (res.saved, res.committed, res.error, res.why) == (True, "", says, "in-progress") and res.cause == says[22:].split(" (")[0]
+    assert "| Other |" in path.read_text(encoding="utf-8")
+    assert state() == (head, sorted([*status, " M AppKata.md"]), kept)          # written, not staged; the operation as it was
+    # ...and the move's, in its own words
+    assert sync.move_own_review(str(path), old, new).apps == ["Demo"]
+    res = sync.commit_moved_review(str(path), ["Demo"], push=True)
+    assert (res.committed, res.why, res.error) == ("", "in-progress", says)
+    assert wording.say(sync.REVIEW_MOVED_IN_PROGRESS, cause=res.cause, path=str(path)) == (
+        f"Review moved, not committed: {res.cause} (finish it, then commit {path} yourself)")
+    assert state() == (head, sorted([*status, " M AppKata.md"]), kept)
+    said = " ".join(reqdocs.item("R8.5").split())
+    assert ("Where you have a merge, a cherry-pick, a revert or a rebase in progress in that repository, AppKata makes no commit, which "
+            "would end it or land inside it, and stages nothing: the review is saved, and the dialog says \"Review not committed: a merge "
+            "is in progress in <repository> (finish it, then save again)\", naming which it is.") in said
+    assert wording.MESSAGES.names(review.NOT_COMMITTED_IN_PROGRESS) == {"what", "repository"}
+
+
 # Pass 4 of #1096's review, question 5 (A). How it slipped past: every signed commit a test made was signed with
 # OpenPGP, whose signature git names even where it can't check it; an SSH signature with no allowed-signers file
 # set is "N" to git, the very letter of a commit with none. The class: another program's verdict taken for a fact

@@ -3052,6 +3052,8 @@ class Backend(QObject):
             return wording.say(sync.REVIEW_MOVED_SIGNATURE_NOT_READ, commit=res.committed[:7], cause=res.cause, path=path) if push else ""
         if res.why == "push":
             return wording.say(sync.REVIEW_MOVED_NOT_PUSHED, cause=res.cause, path=path)
+        if res.why == "in-progress":        # a merge or the like in the file's repository: nothing is committed into it (P5-18)
+            return wording.say(sync.REVIEW_MOVED_IN_PROGRESS, cause=res.cause, path=path)
         if res.error:
             return wording.say(sync.REVIEW_MOVED_NOT_COMMITTED, cause=res.cause or res.error, path=path)
         return ""

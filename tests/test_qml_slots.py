@@ -867,6 +867,10 @@ MOVED_COMMIT_SAYS = {
     "committed, its signature not read": (dict(committed="c0ffee1234", why="signature", cause="git log timed out",
                                                error="Commit c0ffee1's signature couldn't be read (git log timed out), so it wasn't pushed."),
                                           "Review moved, not pushed: commit c0ffee1's signature not read: git log timed out (push {path}'s commit yourself)"),
+    # (pass 5 of #1096's review, P5-18: a merge in progress in the file's repository, which a commit would end)
+    "a merge in progress": (dict(error="Review not committed: a merge is in progress in /home/jo/reviews (finish it, then save again)",
+                                 why="in-progress", cause="a merge is in progress in /home/jo/reviews"),
+                            "Review moved, not committed: a merge is in progress in /home/jo/reviews (finish it, then commit {path} yourself)"),
     "an error nobody expected": (RuntimeError("something nobody\nexpected"),
                                  "Review moved, not committed: something nobody expected (commit {path} yourself)"),
     "a restart in progress": (None, "Review moved, not committed: restart in progress (commit {path} yourself)"),
@@ -910,7 +914,9 @@ def test_every_end_of_the_moved_reviews_commit_is_said_in_words_of_the_moves_own
     assert bool(audited) == bool(isinstance(answer, dict) and answer.get("committed"))
     said = " ".join(reqdocs_item("R2.10.1").split())
     assert ('A commit step that doesn\'t end so says it: "Review moved, not committed: <cause> (commit <file> yourself)", as while AppKata is '
-            'closing; "Review moved, not pushed: <cause> (push <file>\'s commit yourself)"; and for a commit that isn\'t signed "Review moved, '
+            'closing; "Review moved, not pushed: <cause> (push <file>\'s commit yourself)"; where a merge or the like is in progress in the '
+            'file\'s repository (R8.5) "Review moved, not committed: a merge is in progress in <repository> (finish it, then commit <file> '
+            'yourself)"; and for a commit that isn\'t signed "Review moved, '
             'not pushed: commit <id> isn\'t signed (open the app\'s review for Amend with signing)", and the app\'s review dialog then opens on '
             "that commit, with **Amend with signing** and **How to set up signing**, as after a save (R8.5)") in said
 

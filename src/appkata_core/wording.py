@@ -111,6 +111,11 @@ TABLE = {
     # ended in an error nothing else names)
     "review-not-saved-unreadable": "Review not saved: {path} can't be read ({cause})",
     "review-not-saved": "Review not saved: {cause}",
+    # (...or it is saved, and its commit step made no commit: the file's repository is in the middle of a merge, a
+    # cherry-pick, a revert or a rebase (`what`), which a commit would end or land inside; the moved review's step
+    # says the same in its own words. Pass 5 of #1096's review, P5-18, P5-19.)
+    "review-not-committed-in-progress": "Review not committed: {what} is in progress in {repository} (finish it, then save again)",
+    "review-moved-not-committed-in-progress": "Review moved, not committed: {cause} (finish it, then commit {path} yourself)",
 
     # (Add trust, R7.6.2: the address handed over is one no Check previewed, or is a Trust already)
     "trust-add-not-checked": "Trust not added: address not checked (press Check)",

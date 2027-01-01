@@ -21,6 +21,9 @@ NOT_SIGNED_NO_REPOSITORY = "review-commit-not-signed-no-repository"
 NOT_SAVED_UNREADABLE = "review-not-saved-unreadable"
 # (a save that ended in an error nothing else names: the thread's answer, whatever went wrong)
 NOT_SAVED = "review-not-saved"
+# (a save's commit step, or a moved review's, in a repository where a merge, cherry-pick, revert or rebase is in
+# progress: the file is written, and nothing is staged or committed)
+NOT_COMMITTED_IN_PROGRESS = "review-not-committed-in-progress"
 
 
 # The review file's writes and the git runs on its repository each go one after another, whichever threads ask:
@@ -199,7 +202,9 @@ class SaveResult:
     pushed: bool = False
     error: str = ""           # what went wrong, in the review dialog's words
     # ...and which step it was, for a caller with words of its own (Update URL's move): "repository" (the file is
-    # in none), "commit", "unsigned" (committed, and not pushed for that) or "push"; with git's own answer
+    # in none), "in-progress" (a merge or the like is, in its repository: not committed), "commit", "unsigned"
+    # (committed, and not pushed for that), "signature" (committed, its signature not read) or "push"; with git's
+    # own answer
     why: str = ""
     cause: str = ""
 
@@ -248,12 +253,39 @@ def _stage(path: str) -> tuple[SaveResult, str, str]:
         return res, "", ""
     rel = os.path.relpath(os.path.realpath(path), os.path.realpath(st.top))
     try:
+        doing = _in_progress(st.top)
+        if doing:
+            res.why, res.cause = "in-progress", f"{doing} is in progress in {st.top}"
+            res.error = wording.say(NOT_COMMITTED_IN_PROGRESS, what=doing, repository=st.top)
+            return res, st.top, rel
         gitsig.git(st.top, "add", "--", rel)
         if not gitsig.git(st.top, "diff", "--cached", "--name-only", "--", rel).strip():
             res.why = "nothing"                            # nothing changed
     except gitsig.GitError as e:
         res.error, res.why, res.cause = f"Commit failed: {e}", "commit", str(e)
     return res, st.top, rel
+
+
+# What a repository is in the middle of, by the file or folder git keeps while it is (gitrepository-layout(5));
+# `rebase-apply` is `git am`'s too, which is a rebase's kind of step
+_IN_PROGRESS = (("MERGE_HEAD", "a merge"), ("CHERRY_PICK_HEAD", "a cherry-pick"), ("REVERT_HEAD", "a revert"),
+                ("rebase-merge", "a rebase"), ("rebase-apply", "a rebase"))
+
+
+def _in_progress(top: str) -> str:
+    """What the user has in progress in the repository that a commit would end or land inside ("a merge", "a
+    cherry-pick", "a revert", "a rebase"), "" where nothing is. The commit step stages nothing and makes no
+    commit there: the review stays written, and the step says why (R8.5).
+
+    The step is a plain `git commit` from an index of its own, which git takes for the commit that ends a merge
+    or a cherry-pick: "Review <App>" was then a merge commit with both parents and the last commit's files, the
+    other side's changes dropped and counted as merged, `MERGE_HEAD` gone with the conflict still in the index,
+    and with Auto-push it was pushed (pass 5 of #1096's review, P5-18). `git commit -- <file>`, which the step
+    was before, git refused there itself, but not in a rebase stopped on a conflict, where the review's commit
+    went into the branch being rebased (P5-19). And the step's `git add` would mark a conflict in the review
+    file itself as resolved, so this is asked before it."""
+    paths = gitsig.git(top, "rev-parse", *(arg for name, _ in _IN_PROGRESS for arg in ("--git-path", name))).splitlines()
+    return next((what for path, (_, what) in zip(paths, _IN_PROGRESS, strict=True) if os.path.exists(os.path.join(top, path))), "")
 
 
 @_one_at_a_time
@@ -266,6 +298,11 @@ def _commit(staged: tuple[SaveResult, str, str], message: str, push: bool = Fals
     if res.error or res.why == "nothing":
         return res
     try:
+        doing = _in_progress(top)         # (asked again: the step may have waited its turn since the file was staged)
+        if doing:
+            res.why, res.cause = "in-progress", f"{doing} is in progress in {top}"
+            res.error = wording.say(NOT_COMMITTED_IN_PROGRESS, what=doing, repository=top)
+            return res
         mode, blob = gitsig.git(top, "ls-files", "--stage", "--", rel).split()[:2]
         with tempfile.TemporaryDirectory(prefix="appkata-index-") as folder:
             its = {"GIT_INDEX_FILE": os.path.join(folder, "index")}

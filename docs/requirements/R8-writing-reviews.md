@@ -99,7 +99,10 @@ R8.5. **Saving.**
    `Review <App> <version>`) and reads
    whether the commit is signed, which is whether it carries a signature: by git's own reading of
    it, or, where git can't check one (an SSH signature with no `gpg.ssh.allowedSignersFile` set),
-   by the signature in the commit itself.
+   by the signature in the commit itself. Where you have a merge, a cherry-pick, a revert or a
+   rebase in progress in that repository, AppKata makes no commit, which would end it or land
+   inside it, and stages nothing: the review is saved, and the dialog says "Review not committed:
+   a merge is in progress in <repository> (finish it, then save again)", naming which it is.
 3. If the commit isn't signed, AppKata does **not** push. It says so, and offers **Amend with
    signing** and **How to set up signing**. Amend with signing signs the last commit as it is: what
    else is staged in that repository stays staged, and is no part of it.

@@ -122,6 +122,7 @@ def test_every_code_has_its_words_in_the_one_table_and_the_table_holds_nothing_n
     assert reviews == {"REVIEW_NOT_MOVED": "review-not-moved", "REVIEW_AT_BOTH": "review-not-moved-at-both",
                        "REVIEW_MOVED_NOT_COMMITTED": "review-moved-not-committed", "REVIEW_MOVED_NOT_PUSHED": "review-moved-not-pushed",
                        "REVIEW_MOVED_UNSIGNED": "review-moved-not-pushed-unsigned",
+                       "REVIEW_MOVED_IN_PROGRESS": "review-moved-not-committed-in-progress",
                        "REVIEW_MOVED_SIGNATURE_NOT_READ": "review-moved-not-pushed-signature-not-read"}
     assert wording.say(sync.REVIEW_MOVED_SIGNATURE_NOT_READ, commit="c0ffee1", cause="git log timed out", path="/home/jo/AppKata.md") == (
         "Review moved, not pushed: commit c0ffee1's signature not read: git log timed out (push /home/jo/AppKata.md's commit yourself)")     # (P4-11)
@@ -140,7 +141,11 @@ def test_every_code_has_its_words_in_the_one_table_and_the_table_holds_nothing_n
     # (what a review's save, its commit or Amend with signing says, R8.5)
     saves = _constants(review, "review-")
     assert saves == {"NOT_SIGNED_NO_REPOSITORY": "review-commit-not-signed-no-repository", "NOT_SAVED_UNREADABLE": "review-not-saved-unreadable",
-                     "NOT_SAVED": "review-not-saved"}
+                     "NOT_SAVED": "review-not-saved", "NOT_COMMITTED_IN_PROGRESS": "review-not-committed-in-progress"}
+    assert wording.say(review.NOT_COMMITTED_IN_PROGRESS, what="a merge", repository="/home/jo/reviews") == (
+        "Review not committed: a merge is in progress in /home/jo/reviews (finish it, then save again)")          # (P5-18, P5-19)
+    assert wording.say(sync.REVIEW_MOVED_IN_PROGRESS, cause="a rebase is in progress in /home/jo/reviews", path="/home/jo/AppKata.md") == (
+        "Review moved, not committed: a rebase is in progress in /home/jo/reviews (finish it, then commit /home/jo/AppKata.md yourself)")
     assert wording.say(review.NOT_SAVED_UNREADABLE, path="/home/jo/AppKata.md", cause="Permission denied") == (
         "Review not saved: /home/jo/AppKata.md can't be read (Permission denied)")
     assert wording.say(review.NOT_SAVED, cause="git isn't installed") == "Review not saved: git isn't installed"

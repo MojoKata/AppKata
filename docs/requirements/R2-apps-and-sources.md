@@ -299,7 +299,9 @@ address, which all move) with auto-commit on, pushed only if that commit is sign
 is on, and left written otherwise; nothing else of it changes, its line endings included, but that a file
 with no newline at its end gets one (R8.5). A commit step that doesn't end so says it: "Review
 moved, not committed: <cause> (commit <file> yourself)", as while AppKata is closing; "Review moved,
-not pushed: <cause> (push <file>'s commit yourself)"; and for a commit that isn't signed "Review
+not pushed: <cause> (push <file>'s commit yourself)"; where a merge or the like is in progress in
+the file's repository (R8.5) "Review moved, not committed: a merge is in progress in <repository>
+(finish it, then commit <file> yourself)"; and for a commit that isn't signed "Review
 moved, not pushed: commit <id> isn't signed (open the app's review for Amend with signing)", and
 the app's review dialog then opens on that commit, with **Amend with signing** and **How to set up
 signing**, as after a save (R8.5); it opens so once, and for that app's review alone. A commit that was made, and whose signature then couldn't be
