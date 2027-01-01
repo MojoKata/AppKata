@@ -9407,3 +9407,37 @@ def test_a_reviews_sandbox_folders_are_drawn_as_text_on_the_install_dialogs_chip
         box.open()
         drawn_as_text_and_nothing_fetched(root, [f"{path} · read-only", f"{path} · refused: not a folder of yours", path], asked, at)
         assert (path, True) in texts_shown(root)                            # the Sandbox dialog's row is the path alone
+
+
+def test_explores_results_draw_what_a_service_says_as_text_and_fetch_nothing(be, image_host, monkeypatch):
+    """P2-32: Explore drew a repository's or a Nostr announcement's name and description in Qt's default format,
+    so an image in a description was fetched from a host its author chose as the results drew: before the user
+    followed anything. A real search of announcements (the relays stood in for) whose name and description hold a
+    tag and an image, and a Flathub match whose project address does: each is drawn whole as text, the address in
+    its line of markup as its characters, and a host that an item with no format does reach is asked for nothing."""
+    from PySide6.QtCore import QObject
+    from PySide6.QtQml import QQmlExpression, qmlContext
+    from appkata_core import nostr
+    at, asked = image_host
+
+    def words(n):
+        return f'<b>w{n}</b><img src="{at}/c{n}.png">'
+    event = {"pubkey": "ab" * 32, "created_at": 1790000000, "tags": [["d", "editor"], ["name", "editor " + words(1)], ["description", words(2) + " an editor"]]}
+    monkeypatch.setattr(nostr, "repo_announcements", lambda relays: ([event], []))
+    address = f"https://example.org/<img/src={at}/c3.png>/editor"
+    flathub = {"name": words(4), "owner": "", "url": address, "page": "https://flathub.org/apps/org.example.Editor", "description": words(5), "channel": "flatpak",
+               "link": "org.example.Editor", "found": words(6), "verified": True, "service": "flathub", "addable": True, "topics": [], "archived": False}
+    monkeypatch.setattr(be.ch, "explore", lambda http, service, q: {"matches": [dict(flathub)], "error": ""})
+    with window_of(be, '    ExploreDialog { objectName: "explore" }', "explore-as-text") as root:
+        dlg = root.findChild(QObject, "explore")
+        QMetaObject_invoke(dlg, "openWith", "editor", "ngit")
+        assert wait(lambda: any(t == "editor " + words(1) for t, _ in texts_shown(root)), 20), texts_shown(root)
+        assert (words(2) + " an editor", True) in texts_shown(root)
+        dlg.setProperty("service", "flathub")
+        assert wait(lambda: any(t == words(4) for t, _ in texts_shown(root)), 20), texts_shown(root)
+        from test_sandbox_ui_surfaces import _items
+        styled = [o.property("text") for o in _items(root) if o.metaObject().className().startswith("QQuickText") and o.property("visible") is True
+                  and QQmlExpression(qmlContext(o), o, "textFormat === Text.StyledText").evaluate()[0] and "from its" in (o.property("text") or "")]
+        escaped = lambda t: t.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")       # noqa: E731
+        assert len(styled) == 1 and escaped(address.replace("https://", "")) + "</font> · from its " + escaped(words(6)) + " data" in styled[0], styled
+        drawn_as_text_and_nothing_fetched(root, [words(4), words(5)], asked, at)
