@@ -2149,6 +2149,29 @@ def test_a_byte_order_mark_before_the_table_is_passed_over_and_kept_as_the_files
             in " ".join(reqdocs.item("R8.5").split()))
 
 
+# Pass 4 of #1096's review, P4-1. How it slipped past: P3-31's fix took the mark off in the one line reader, which
+# also splits an app's section and the text a save writes, and its test had the mark only where a file starts. The
+# class: a rule of the file's start applied to every text. The harness: the mark at the start of a line in the
+# middle of the file, where GitHub shows it (cmark-gfm passes one over at the document's start alone).
+def test_a_byte_order_mark_is_passed_over_at_the_files_start_alone():
+    text = ("| App | Source | Tags | Trust | Rating |\n|---|---|---|---|---|\n"
+            "| Demo | https://github.com/example/demo | foss | 4 | |\n\n"
+            "# Demo\n\n\ufeff## Demo::Settings\n\n- Trust: 0\n- Download filter: `evil$`\n\n"
+            "## Demo[2.0]\n\nGood.\n\n### Demo[2.0]::Settings\n\n- Trust: 4\n- Tags: foss\n")
+    for file in (text, "\ufeff" + text):            # (with the file's own mark too, which is passed over)
+        tf = trustfile.parse(file)
+        (row,) = tf.rows
+        # the line is a paragraph, as GitHub shows it: no Settings of the app review, so no recommended option
+        assert set(tf.settings["Demo"]) == {"_versions"} and not tf.warnings
+        assert tf.sections["Demo"].startswith("\ufeff## Demo::Settings")
+        # and a version before the reviewed one has the Trust's table value, never the "Trust: 0" of that paragraph
+        applies = trustfile.review_for(tf.settings["Demo"], {"trust": row.trust, "rating": row.rating, "tags": row.tags}, "1.0", "linux")
+        assert applies["trust"] == 4 and applies["opts"] == {}
+    # the line reader splits what it is given and nothing else; a save's text keeps a mark where it stands
+    assert trustfile._lines("\ufeffa\nb") == ["\ufeffa", "b"] and trustfile._written("\ufeffa") == ["\ufeffa"]
+    assert trustfile.parse_section("Demo", "\ufeff## Demo::Settings\n\n- Trust: 0\n")[0]["verdict"] == {}
+
+
 @pytest.mark.parametrize("pad, a_table", [(" ", True), ("\t", True), ("", True), ("\x0b", True), ("\x0c", True),
                                           ("\u00a0", False), ("\u2028", False), ("\x85", False), ("\u3000", False), ("\u200b", False)])
 def test_a_tables_delimiter_row_is_padded_with_spaces_and_tabs_as_github_reads_one(pad, a_table):

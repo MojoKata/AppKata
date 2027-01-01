@@ -590,14 +590,26 @@ def _lines(text: str) -> list[str]:
     MB for a file of four million blank lines where it had been 33 (pass 3, P3-10). Only a writer, which works
     on the user's own file, keeps the endings.
 
-    A byte-order mark the file starts with is no part of its first line, as GitHub passes it over: a file saved
-    with one (Windows' Notepad wrote one in UTF-8 before 2019) whose table comes first had a first cell of
-    U+FEFF and so no table, a Trust of it gave none of its verdicts, and a save of the user's own put a second
-    table before the first (pass 3, P3-31). A writer keeps it as the file's first bytes (:func:`_kept`)."""
-    lines = re.split(_LINE_END, (text or "").removeprefix(_MARK))
+    A byte-order mark is not this function's: it splits what it is given and nothing else. The mark is the
+    file's, passed over at the file's own start alone, as GitHub does (:func:`_unmarked`, for a reader;
+    :func:`_kept`, for a writer). It was taken off here, and so off every text split here: an app's section
+    (:func:`parse_section`) and the text a save writes (:func:`_written`). A mark before `## <App>::Settings`
+    in the middle of a file, which GitHub shows as a paragraph, made those lines the app review's Settings, and
+    a Trust's verdict of a version changed with them (pass 4, P4-1)."""
+    lines = re.split(_LINE_END, text or "")
     if not lines[-1]:               # what follows the last line ending, where nothing does
         lines.pop()
     return lines
+
+
+def _unmarked(text: str) -> str:
+    """A file's text without the byte-order mark it starts with, which is no part of its first line, as GitHub
+    passes it over: a file saved with one (Windows' Notepad wrote one in UTF-8 before 2019) whose table comes
+    first had a first cell of U+FEFF and so no table, a Trust of it gave none of its verdicts, and a save of the
+    user's own put a second table before the first (pass 3 of #1096's review, P3-31). Only at the file's start:
+    a mark anywhere else is a character of its line (pass 4, P4-1). A writer keeps it as the file's first bytes
+    (:func:`_kept`)."""
+    return (text or "").removeprefix(_MARK)
 
 
 class _Line(str):
@@ -662,7 +674,7 @@ def _find_table(lines: list[str]) -> tuple[int, int] | None:
 
 def parse(text: str) -> TrustFile:
     tf = TrustFile()
-    lines = _lines(text)
+    lines = _lines(_unmarked(text))
     span = _find_table(lines)
     if not span:
         tf.warnings.append("No trust table found (expected the columns App | Source | Tags | Trust | Rating).")
