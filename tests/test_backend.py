@@ -9584,6 +9584,59 @@ def test_a_sandbox_chosen_in_the_dialog_is_chosen_knowing_the_suggestion_of_the_
     assert be.sandboxInfo(URL)["reviewBadge"] is True
 
 
+# #1107's review, P4-13. How it slipped past: P3-33's test stubs the apply and ends at the Save, so the marker it
+# added was only ever seen written, never undone or replaced. The class is a second key written with a choice
+# that the roads which undo or replace the choice don't know; here each such road is walked, and the keys that
+# go back with a failed change are one list (_SANDBOX_KEYS) that the marker is in.
+@linux_files
+@pytest.mark.parametrize("then", ["the change can't be written", "Use theirs", "Keep mine", "a new choice in the Sandbox dialog"])
+def test_what_a_save_knew_of_the_updates_suggestion_goes_with_the_choice_it_marks(be, monkeypatch, then):
+    """Demo 1.0 installed and pinned Strict, the update to 3.0 waiting, Bob's review of 3.0 says Developer. Install
+    options… with a sandbox of the user's own, Save: the choice is kept "knowing 3.0's suggestion", for after the
+    update. Where the Save can't be written (a full disk) the choice goes back, and the marker stayed; a later
+    "Use theirs", "Keep mine" or another choice replaces the choice, and the marker stayed. After the update the
+    badge then didn't come for 3.0's suggestion, which no kept choice was made knowing."""
+    import sys
+    if sys.platform != "linux":
+        pytest.skip("the sandbox is Linux's")
+    source(be, release("3.0", "demo-3.0-x86_64.AppImage"), release("1.0", APPIMAGE))
+    reviews_over_versions(be, "Bob", "## Demo::Settings\n\n- Sandbox (linux): strict\n\n"
+                                     "## Demo[3.0]\n\n### Demo[3.0]::Settings\n\n- Sandbox (linux): developer\n", score=4)
+
+    def now_installed(version):
+        be.db.x("DELETE FROM installs WHERE url=?", (URL,))
+        be.db.x("INSERT INTO installs(url, name, version, date, asset, kind, record, installed_at) VALUES(?,?,?,?,?,?,?,?)",
+                (URL, "Demo", version, "2026-01-01T00:00:00Z", f"demo-{version}-x86_64.AppImage", "appimage", "{}", now()))
+        be.reload()
+    now_installed("1.0")
+    strict = {"grants": sandbox.to_json(sandbox.resolve_template("strict")), "template": "strict"}
+    be._set_install_settings(URL, {"sandboxPinned": strict})
+    monkeypatch.setattr(be, "_install", lambda *a, **k: None)
+    full = [OSError(28, "No space left on device")] if then == "the change can't be written" else []
+    monkeypatch.setattr(be, "_regenerate_launcher", lambda url: full[0] if full else None)
+    toasts = []
+    be._toast.connect(lambda kind, text: toasts.append(text))
+    be.installWith(URL, {"kind": "appimage", "file": "demo-3.0-x86_64.AppImage", "install": False, "sandbox": {"template": "online-app", "overrides": {}}})
+    kept = be._install_settings(URL)
+    if then == "the change can't be written":
+        assert toasts == ["Couldn't change the sandbox of Demo, so it runs as it did: [Errno 28] No space left on device"]
+        assert kept.get("sandboxPinned") == strict and "sandbox" not in kept
+    else:
+        assert toasts == [] and kept["sandboxReviewSeenAt"]["version"] == "3.0"
+        if then == "Use theirs":
+            be.setSandbox(URL, None)
+        elif then == "Keep mine":
+            be.db.x("UPDATE app_settings SET install=? WHERE url=?", (json.dumps({"sandboxPinned": strict, "sandboxReviewSeenAt": kept["sandboxReviewSeenAt"]}), URL))
+            be.keepSandbox(URL)
+        else:
+            be.setSandbox(URL, {"template": "strict", "overrides": {}})
+    assert "sandboxReviewSeenAt" not in be._install_settings(URL)
+    now_installed("3.0")
+    if then != "a new choice in the Sandbox dialog":    # (that one is the user's own choice still, made at 1.0: 3.0's suggestion is new to it too)
+        assert be._resolved_sandbox(URL)["source"] == "pinned"
+    assert be.sandboxInfo(URL)["reviewBadge"] is True, "no badge for 3.0's suggestion, which no kept choice was made knowing"
+
+
 # #1107's review, P3-21: round 2's tests of "a Trust's lines are read for the version being installed" set the
 # version themselves (catalog.at_version around their own reads), so they held that the readers take a version, not
 # that the plan and the install's worker set it: with both lines taken out, every test passed, and the plan for 1.0

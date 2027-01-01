@@ -2328,6 +2328,7 @@ class Backend(QObject):
                 seen_shown = self._review_suggestion_summary(url)
             if c.get("install", True) or not row.get("installed") or shown == row.get("installed"):
                 saved["sandboxReviewSeen"] = seen_shown
+                saved.pop("sandboxReviewSeenAt", None)          # (an earlier Save's marker was of the choice this one replaces)
             else:
                 saved["sandboxReviewSeen"] = self._review_suggestion_summary(url)
                 saved["sandboxReviewSeenAt"] = {"version": shown, "terms": seen_shown}
@@ -4647,6 +4648,7 @@ class Backend(QObject):
         else:
             saved["sandbox"] = cfg
         saved["sandboxReviewSeen"] = self._review_suggestion_summary(url)      # chosen knowing it (R17.11)
+        saved.pop("sandboxReviewSeenAt", None)      # ...and only it: what an earlier Save knew of a later version went with that choice (P4-13)
         self._set_install_settings(url, saved)
         r = self._resolved_sandbox(url)
         if cfg is None and a and a.get("installed"):
@@ -4691,6 +4693,7 @@ class Backend(QObject):
         this suggestion; a later, different one raises it again."""
         saved = self._install_settings(url)
         saved["sandboxReviewSeen"] = self._review_suggestion_summary(url)
+        saved.pop("sandboxReviewSeenAt", None)      # (this suggestion is the one kept against: P4-13)
         self._set_install_settings(url, saved)
         a = self._app(url)
         suggested, _ = self._suggestion(url)
@@ -4730,7 +4733,10 @@ class Backend(QObject):
 
     # the keys of an app's settings row that say which sandbox it runs with (R17.11): the user's
     # choice, the grant set it was pinned to, and the review suggestion it was chosen knowing
-    _SANDBOX_KEYS = ("sandbox", "sandboxPinned", "sandboxReviewSeen")
+    # (`sandboxReviewSeenAt` marks the choice as `sandboxReviewSeen` does, for the version an update will install:
+    # it goes back with the choice too, and a later choice takes it away. It outlived both, so after the update
+    # the badge didn't come for a suggestion no kept choice was made knowing: #1107's review, P4-13)
+    _SANDBOX_KEYS = ("sandbox", "sandboxPinned", "sandboxReviewSeen", "sandboxReviewSeenAt")
 
     def _apply_sandbox(self, url: str, settings_before: dict, keys: tuple[str, ...] = _SANDBOX_KEYS) -> bool:
         """A sandbox choice the user has just saved for an installed app, applied now (R17.4).
