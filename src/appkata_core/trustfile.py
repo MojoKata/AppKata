@@ -559,7 +559,11 @@ def _cells(line: str) -> list[str]:
 
 
 def _is_sep(line: str) -> bool:
-    return bool(re.fullmatch(r"\s*\|?\s*:?-{3,}:?\s*(\|\s*:?-{3,}:?\s*)*\|?\s*", line))
+    """Whether a line is a table's delimiter row, as GitHub reads one (R10.1): dashes, colons and bars, with
+    spaces and tabs among them (and a vertical tab or a form feed, which cmark-gfm takes too). Python's `\\s`
+    was allowed there, which is also a no-break space, U+0085, U+2028 and the like: a row padded with one made
+    a table here that GitHub shows as text (pass 3 of #1096's review, P3-30)."""
+    return bool(re.fullmatch(r"[ \t\v\f]*\|?[ \t\v\f]*:?-{3,}:?[ \t\v\f]*(\|[ \t\v\f]*:?-{3,}:?[ \t\v\f]*)*\|?[ \t\v\f]*", line))
 
 
 # Where a line of the file ends: the one rule, for every reader and writer of it (:func:`_lines`, :func:`_kept`).

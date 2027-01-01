@@ -2149,6 +2149,18 @@ def test_a_byte_order_mark_before_the_table_is_passed_over_and_kept_as_the_files
             in " ".join(reqdocs.item("R8.5").split()))
 
 
+@pytest.mark.parametrize("pad, a_table", [(" ", True), ("\t", True), ("", True), ("\x0b", True), ("\x0c", True),
+                                          ("\u00a0", False), ("\u2028", False), ("\x85", False), ("\u3000", False), ("\u200b", False)])
+def test_a_tables_delimiter_row_is_padded_with_spaces_and_tabs_as_github_reads_one(pad, a_table):
+    """R10.1 (pass 3 of #1096's review, P3-30, latent): the row was matched with `\\s`, so one padded with a no-break
+    space was a table here, and its verdicts read, where GitHub shows the Trust's readers no table."""
+    row = "|---|---|---|---|---|".replace("|", f"{pad}|{pad}")
+    text = f"| App | Source | Tags | Trust | Rating |\n{row}\n| Demo | https://github.com/example/demo | | 0 | |\n"
+    tf = trustfile.parse(text)
+    assert tf.has_table == a_table and [r.app for r in tf.rows] == (["Demo"] if a_table else [])
+    assert trustfile._is_sep(" :---: | ---: |:--- ") and not trustfile._is_sep("| -- | --- |")
+
+
 def test_parsing_a_review_file_makes_nothing_per_line_but_the_line(tmp_path):
     """Pass 3 of #1096's review, P3-10: each line was an object with a dict of its own for its ending, about
     twenty times a plain line's memory, in the parse of a Trust's file, whose size nothing bounds. The bound
