@@ -2055,6 +2055,48 @@ def test_the_question_dialogs_buttons_lie_inside_it_and_apart_whatever_the_lengt
     dlg.close()
 
 
+def test_the_pickers_own_you_entry_comes_back_to_the_apps_saved_options_and_keeps_what_they_kept(ui, be, monkeypatch):
+    """P3-16: the picker's "You" entry had no test. Install options… opened on the app's own saved values shows
+    "You" first in the list; a Trust picked there is named and kept by the answer; "You" picked again is the plan
+    with no pick, named "You", and the answer keeps what the app's options kept before."""
+    from PySide6.QtCore import QObject
+    alice, bob, dee, plan = _trusts_of_demo(be, monkeypatch, alice_says="- Command link: no\n", bob_says="- Stable name: no\n")
+    be._set_install_settings(URL, {"optionsFrom": bob, "appMenu": True, "commandLink": True, "stableName": True})
+    installs = []
+    monkeypatch.setattr(be, "_install", lambda *a, **k: installs.append(a))
+
+    def own_or(trust, picked_now=False):
+        p = plan(trust, picked_now)
+        p["valuesOwn"] = trust is None
+        if trust is None:
+            p["reviewer"] = bob
+        return p
+    monkeypatch.setattr(be, "_plan", lambda url, version, pick=None: own_or(pick, True))
+    dlg = _dialog(ui, "install")
+    select = dlg.findChild(QObject, "reviewerSelect")
+
+    def shown():
+        return select.property("label"), [list(o) for o in _prop(select, "options")][0], bool(_prop(dlg, "picked")), _prop(dlg, "keptPick")
+    _call(dlg, "openWith", own_or(None), True)
+    assert shown() == ("You", ["", "You"], False, bob)
+    _pick(dlg, "reviewerSelect", str(alice))
+    assert _prop(dlg, "picking")["trust"] == str(alice) and select.property("label") == "Alice"
+    from test_backend import wait
+    assert wait(lambda: _prop(dlg, "picking") is None, 60), "Alice's plan didn't come"
+    assert shown() == ("Alice", ["", "You"], True, alice)
+    _pick(dlg, "reviewerSelect", "")                # the entry itself, as a click on it in the list sends it
+    assert _prop(dlg, "picking")["trust"] == "" and select.property("label") == "You"
+    assert wait(lambda: _prop(dlg, "picking") is None, 60), "the plan with no pick didn't come"
+    assert shown() == ("You", ["", "You"], False, bob)
+    _press(dlg, "save")
+    assert be._install_settings(URL)["optionsFrom"] == bob
+    # a dialog opened on a Trust's values (a first install) has no "You" to come back to
+    be._set_install_settings(URL, {})
+    _call(dlg, "openWith", own_or(alice), False)
+    assert shown()[:2] == ("Alice", [str(alice), "Alice"])
+    dlg.close()
+
+
 # "Customize…" after an answered question (found by #1107's round 2): the Sandbox dialog opened from the card's
 # template alone, so a suggestion of "Standard, without the network, with ~/Notes" opened as plain Standard, and
 # its Save replaced the card's settings with that. It opens on what the card shows.
