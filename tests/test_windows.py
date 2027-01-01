@@ -8994,6 +8994,54 @@ def test_a_refusal_of_the_new_portable_copy_known_beforehand_stops_the_move_befo
     assert env.one("SELECT record FROM installs")["record"] == record and json.loads(record)["installer"] == "inno"
 
 
+# Pass 5 of #1096's review, question 2 (A). How it slipped past: the test above holds every refusal of the Programs
+# folder, each of which makes nothing, and the one step that asks the user, its making, stayed after the uninstall.
+# The class is P3-24's: what can end the move, asked after the step that can't be undone. The harness: a Programs
+# folder that isn't there, its prompt declined and accepted, with the order of the prompt and the uninstall.
+@pytest.mark.parametrize("prompt", ["declined", "accepted"])
+def test_a_move_to_a_portable_copy_for_everyone_makes_the_programs_folder_before_the_old_copy_is_uninstalled(registry_road, env, server, tmp_path,
+                                                                                                            monkeypatch, prompt):
+    import json
+    from appkata_core import install
+    setup, program = _installer_of(server, "exe"), _portable_exe_of(server)
+    programs = tmp_path / "Programs"
+    p = install.Portable(folder=str(tmp_path / "apps"), folder_everyone=str(programs), command_dir="", scope="me")
+    install.install(env, {**APP, "installVersion": "1.0", "exeKind": "inno"}, setup, "exe", [setup], portable=p)
+    was, record = _installed_by(env), env.one("SELECT record FROM installs")["record"]
+    order = []
+
+    def make(path, *who):               # the script that runs with administrator rights, and its prompt
+        order.append("the Programs folder's prompt")
+        if prompt == "declined":
+            raise w.Declined("the prompt for administrator rights was declined")
+        os.mkdir(path)
+    monkeypatch.setattr(w, "check_programs_folder", CHECK_PROGRAMS_FOLDER)
+    monkeypatch.setattr(w, "secure_folder", lambda path, root, recorded=False: SECURE_FOLDER(path, root=True) if root else os.makedirs(path, exist_ok=True))
+    for name, answer in (("link_problem", ""), ("drive_problem", ""), ("above_refusal", ""), ("acl_problem", "")):
+        monkeypatch.setattr(w, name, lambda *a, answer=answer: answer)
+    monkeypatch.setattr(w, "make_refusal", lambda path: ("", [ME], []))
+    monkeypatch.setattr(w, "read_acl", lambda path: ({"owner": ME}, ME))
+    monkeypatch.setattr(w, "make_everyone_folder", make)
+    uninstall = install._uninstall_for_a_move
+    monkeypatch.setattr(install, "_uninstall_for_a_move", lambda *a: order.append("the old copy's uninstall") or uninstall(*a))
+    moved = lambda: install.install(env, {**APP, "installVersion": "2.0", "exeKind": "portable"}, program, "exe", [program],
+                                    portable=dataclasses_replace(p, scope="everyone"))
+    if prompt == "declined":            # the move is cancelled, and the app is as it was: no uninstaller was started
+        with pytest.raises(install.Cancelled):
+            moved()
+        assert order == ["the Programs folder's prompt"] and not programs.exists()
+        assert _what_ran(registry_road) == ["install"] and _installed_by(env) == was and list(registry_road["entries"]) == [was["entry"]]
+        assert env.one("SELECT record FROM installs")["record"] == record
+    else:                               # the folder is made first, then the old copy goes, then the new one is placed in it
+        rec = moved()
+        assert order == ["the Programs folder's prompt", "the old copy's uninstall"] and _what_ran(registry_road) == ["install", "uninstall"]
+        assert rec["scope"] == "everyone" and os.path.dirname(rec["target"]) == str(programs) and registry_road["entries"] == {}
+        assert json.loads(env.one("SELECT record FROM installs")["record"])["target"] == rec["target"]
+    import reqdocs
+    assert ("The folder for everyone is made then too, where it isn't there: its prompt, declined, ends the move with the app as it was."
+            ) in " ".join(reqdocs.item("R15.4.1").split())
+
+
 @pytest.mark.parametrize("now_installed", ["", "Demo.Tool_1.1.0.0_x64__abc123", "Demo.Tool_1.0.0.0_x64__abc123"],
                          ids=["removed-from-Settings", "updated-outside", "as-recorded"])
 def test_a_package_that_was_removed_or_updated_outside_is_no_bar_to_a_move_or_an_uninstall(registry_road, env, server, tmp_path, monkeypatch,

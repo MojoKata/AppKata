@@ -2437,15 +2437,23 @@ def _refused_whatever_the_old_copy(app: dict, portable: "Portable", app_id: str,
     (windows.check_programs_folder: on no fixed disk, a link, a folder above it that another account can change,
     a file at its name, one that is there and not Administrators' or loosened, one that can't be made where the
     user could make a folder too; R15.4.3), and an app's folder that is a link, is reached through one, or is on
-    no disk fixed in the computer. Only the Programs folder's making (with its prompt, which can be declined)
-    and the app's own folder as it is made or read (a folder already there, which an installer's uninstall may
-    itself remove) come after, as before."""
+    no disk fixed in the computer. Only the app's own folder as it is made or read (a folder already there,
+    which an installer's uninstall may itself remove) comes after, as before.
+
+    And one thing is made: the Programs folder for everyone, where it isn't there (windows.secure_folder, with
+    its prompt for administrator rights). It was made after the old copy's uninstall, so a declined prompt left
+    the app uninstalled; here a declined prompt is the move cancelled, with the app as it was (pass 5 of #1096's
+    review, question 2: A). Where the uninstall then fails, an empty Programs folder of Administrators' stays,
+    which the next install for everyone would have made."""
     target = os.path.join(portable.root, app_id)
     _check_before_placing({}, app, portable, app_id, target, kind)
     if OS == "windows" and portable.scope == "everyone":
         from . import windows
         try:
-            windows.check_programs_folder(portable.root)
+            if windows.check_programs_folder(portable.root) is not None:
+                windows.secure_folder(portable.root, root=True)
+        except windows.Declined:
+            raise Cancelled() from None
         except (PermissionError, OSError) as e:
             raise InstallError(str(e)) from None
         if why := windows.drive_problem(target) or windows.link_problem(target):
