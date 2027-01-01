@@ -677,13 +677,17 @@ def format_row(app: str, source: str, tags: list[str], trust: int | None, rating
     return f"| {_cell(app)} | {_cell(source)} | {', '.join(tags)} | {v(trust)} | {v(rating)} |"
 
 
-def _source_at(cell: str, new: str) -> str:
-    """A row's Source cell, naming `new`, in the form it was written in: a link keeps its text unless the text
-    was the address itself, an address in angle brackets keeps them, and any other is the address alone."""
+def _source_at(cell: str, old: str, new: str) -> str:
+    """A row's Source cell, naming `new` where it named `old`, in the form it was written in: a link keeps its
+    text unless the text was the old address itself, an address in angle brackets keeps them, and any other is
+    the address alone. The text was replaced whenever it read as any address at all, and much reads as one
+    (`urls.try_normalize`: a dot before the first `/`, or a start of `/`, `~`, `./`): "fork of
+    github.com/upstream/demo", which names another project, became this one's new address (pass 2 of #1096's
+    review, P2-17)."""
     s = cell.strip()
     m = re.fullmatch(r"\[([^\]]*)\]\(([^)]+)\)", s)
     if m:
-        return f"[{new if try_normalize(m.group(1)) else m.group(1)}]({new})"
+        return f"[{new if try_normalize(m.group(1)) == old else m.group(1)}]({new})"
     return f"<{new}>" if re.fullmatch(r"<[^>]+>", s) else new
 
 
@@ -713,7 +717,7 @@ def move_review(text: str, old: str, new: str) -> str | None:
         bars = [i for i, ch in enumerate(lines[n]) if ch == "|" and (i == 0 or lines[n][i - 1] != "\\")]
         a, b = bars[1:3] if lines[n].lstrip().startswith("|") else bars[0:2]
         cell = lines[n][a + 1:b]
-        lines[n] = lines[n][:a + 1] + cell.replace(cell.strip(), _cell(_source_at(_cells(lines[n])[1], new)), 1) + lines[n][b:]
+        lines[n] = lines[n][:a + 1] + cell.replace(cell.strip(), _cell(_source_at(_cells(lines[n])[1], old, new)), 1) + lines[n][b:]
     return "\n".join(lines).rstrip("\n") + "\n"
 
 

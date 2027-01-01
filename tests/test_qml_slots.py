@@ -564,6 +564,14 @@ def test_update_url_goes_through_where_the_users_own_review_cant_be_saved_and_sa
     ("[Demo](https://github.com/example/demo/)", "[Demo](https://github.com/example/demo-studio)"),
     ("[https://github.com/example/demo](https://github.com/example/demo)", "[https://github.com/example/demo-studio](https://github.com/example/demo-studio)"),
     ("github.com/example/demo", "https://github.com/example/demo-studio"),
+    # a link's text that isn't the old address is the user's own words, whatever it reads as (P2-17): another
+    # project's address, and text that merely parses as an address
+    ("[fork of github.com/upstream/demo](https://github.com/example/demo)", "[fork of github.com/upstream/demo](https://github.com/example/demo-studio)"),
+    ("[github.com/upstream/demo](https://github.com/example/demo)", "[github.com/upstream/demo](https://github.com/example/demo-studio)"),
+    ("[v1.0/stable/builds](https://github.com/example/demo)", "[v1.0/stable/builds](https://github.com/example/demo-studio)"),
+    ("[~/notes](https://github.com/example/demo)", "[~/notes](https://github.com/example/demo-studio)"),
+    ("[./README](https://github.com/example/demo)", "[./README](https://github.com/example/demo-studio)"),
+    ("[github.com/example/demo](https://github.com/example/demo)", "[https://github.com/example/demo-studio](https://github.com/example/demo-studio)"),
 ])
 def test_a_moved_reviews_row_names_the_new_address_in_the_form_it_was_written_in(source, moved):
     from appkata_core import trustfile
