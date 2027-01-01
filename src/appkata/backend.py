@@ -1913,15 +1913,17 @@ class Backend(QObject):
         "review": the choices whose warning is a review's, which open the dialog where they move the start
         (_plan). A choice with a warning can still be picked: the installer is then asked for it, and what it
         does is learned."""
-        from appkata_core import wording
+        from appkata_core import windows as w, wording
         did, (said, by) = self._installer_did(url), self._installer_scope_told(url, version)
         other = {"me": "everyone", "everyone": "me"}
+        saw = {"me": w.DID_EVERYONE_FOR_ME, "everyone": w.DID_ME_FOR_EVERYONE}
+        own, trust = {"me": w.OWN_SAYS_NOT_ME, "everyone": w.OWN_SAYS_NOT_EVERYONE}, {"me": w.TRUST_SAYS_NOT_ME, "everyone": w.TRUST_SAYS_NOT_EVERYONE}
         notes, review = {}, []
         for choice in ("me", "everyone"):
             if did.get(choice) == other[choice]:
-                notes[choice] = wording.say("installer-did-" + other[choice])
+                notes[choice] = wording.say(saw[choice])
             elif said == other[choice] and did.get(choice) != choice:
-                notes[choice] = wording.say(f"installer-own-not-{choice}") if by == "you" else wording.say(f"installer-trust-not-{choice}", trust=by)
+                notes[choice] = wording.say(own[choice]) if by == "you" else wording.say(trust[choice], trust=by)
                 review.append(choice)
         return {"notes": notes, "start": other[next(iter(notes))] if len(notes) == 1 else "", "review": review}
 

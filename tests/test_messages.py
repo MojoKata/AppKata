@@ -16,7 +16,7 @@ import re
 import pytest
 
 import written
-from appkata_core import applog, desktop, gitsig, messages, wording
+from appkata_core import applog, desktop, gitsig, messages, windows, wording
 
 # (every file here is read as written, tests/written.py: in a mutation run the copy's file of a module is mutmut's)
 HERE = os.path.normpath(written.root())
@@ -91,9 +91,17 @@ def test_every_code_has_its_words_in_the_one_table_and_the_table_holds_nothing_n
     # (a line of the App log, which is no fault of a value: its words alone, with the level it names, R14.6)
     lines = _constants(applog, "app-log-")
     assert lines == {"LEVEL_SAID": "app-log-level"} and wording.MESSAGES.names("app-log-level") == {"level"}
+    # (the warnings of the install dialog's Install for row, R15.7.2: no fault of a value either, each its own sentence,
+    # a Trust's with the Trust's name as its one value)
+    warns = _constants(windows, "installer-")
+    assert len(warns) == len(set(warns.values())) == 6
+    for code in warns.values():
+        assert wording.MESSAGES.names(code) == ({"trust"} if code.startswith("installer-trust-") else set()), code
+    assert wording.say(windows.TRUST_SAYS_NOT_ME, trust="<b>Desk</b> {x}") == "<b>Desk</b> {x} says this installer doesn't install only for you"
+    assert len({wording.say(code, trust="Desk") for code in warns.values()}) == 6
     # each code a module names has its template, and the table has no other but the labels
-    assert sorted(table) == sorted([*said.values(), *labels, *lines.values()]) and wording.MESSAGES.codes() == sorted(table)
-    assert all(re.fullmatch(r"(address|link|label|app-log)(-[a-z]+)+", code) for code in table)
+    assert sorted(table) == sorted([*said.values(), *labels, *lines.values(), *warns.values()]) and wording.MESSAGES.codes() == sorted(table)
+    assert all(re.fullmatch(r"(address|link|label|app-log|installer)(-[a-z]+)+", code) for code in table)
     # a label is its words alone, and a fault's text is its label, given as a value, and then the fault's own words
     for code, words in labels.items():
         assert wording.MESSAGES.names(code) == set() and wording.say(code) == words == table[code]
@@ -104,7 +112,7 @@ def test_every_code_has_its_words_in_the_one_table_and_the_table_holds_nothing_n
     assert len({wording.say(code, label="X") for code in said.values() if code.startswith("link-")}) == 8
     # the order a value's faults are told in is the table's
     assert wording.codes("address-")[:2] == ("address-required", "address-no-form") and wording.codes("link-")[0] == "link-required"
-    assert wording.codes("address-") + wording.codes("link-") + wording.codes("label-") == tuple(c for c in table if c not in labels and c not in lines.values()) + tuple(labels)
+    assert wording.codes("address-") + wording.codes("link-") + wording.codes("installer-") + wording.codes("label-") == tuple(c for c in table if c not in labels and c not in lines.values()) + tuple(labels)
     # each fault a line, after its label by its code, and never only the first
     assert wording.faults(wording.TRUST_ADDRESS, ["address-required"]) == "Trust address is required"
     assert wording.faults(wording.ADDRESS, ["address-space", "address-query"]) == 'Address must have no space\nAddress must have no "?"'

@@ -163,6 +163,12 @@ SCOPE_ARGS = {      # exe kind → (just me, everyone); "" where the installer d
     "electron": ("/currentuser", "/allusers"),
 }
 ONLY_FOR_ME = {"squirrel", "msix"}
+# The codes of the warnings the install dialog's Install for row shows for an installer that can be asked for either
+# scope (R15.7.2; their words are wording.TABLE's): a review says the installer doesn't install for that choice
+# (a Trust's, with its name, or the user's own), or this computer saw it install for the other when asked for it.
+TRUST_SAYS_NOT_ME, TRUST_SAYS_NOT_EVERYONE = "installer-trust-not-me", "installer-trust-not-everyone"
+OWN_SAYS_NOT_ME, OWN_SAYS_NOT_EVERYONE = "installer-own-not-me", "installer-own-not-everyone"
+DID_EVERYONE_FOR_ME, DID_ME_FOR_EVERYONE = "installer-did-everyone", "installer-did-me"
 
 
 def scopes(kind: str, exe_kind: str = "") -> list[str]:
