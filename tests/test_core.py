@@ -2158,12 +2158,17 @@ def test_a_readme_image_needs_no_image_extension_and_a_badge_is_none_with_or_wit
           "![s](docs/screenshot-main.png) ![b](docs/beta.jpg) <img src=\"docs/preview.webp\"> ![vector](docs/screenshot.svg) ![g](docs/dependency-graph.png)")
     assert metadata.readme_images(md) == ["docs/screenshot-main.png", "docs/preview.webp", "docs/screenshot.svg", "art/alpha.png", "docs/beta.jpg", "pics/zeta.png"]
     assert metadata.readme_images(md, hero=False)[:4] == ["art/alpha.png", "art/logo.png", "assets/app-icon.svg", "docs/architecture-diagram.png"]
+    # P2-11 of #1096's review: the exception's words are the five, and `ui-` and `app-` are of the order alone, so an
+    # app's icon or logo is no hero for being named after the app (R3.3 read the other way, by its one definition)
+    assert metadata.readme_images("![a](assets/app-icon.png) ![b](app_logo.png) ![c](ui-logo.png) ![d](art/demo-logo.png) ![e](app-window.png)") == [
+        "art/demo-logo.png", "app-window.png"]
     said = " ".join(reqdocs.item("R3.3").split())
     for words in ("2. The first AppStream screenshot, or the one marked as the default.",
                   "Markdown images (`![…](…)`) come before HTML ones (`<img>`)",
                   "named like a logo, an icon, an avatar, a sponsor's, a diagram, a chart or a counter (the word is a whole word of the name) are left out",
                   "named like a screenshot", "Each is judged by its file's name, the last part of its address, and never by the project's name or a folder's",
-                  "unless named like a screenshot too", "or `ui` or `app` before a `-`, `_` or `.`) come first",
+                  "are left out, unless `screen`, `shot`, `preview`, `demo` or `showcase` is in the name too (`screenshot-with-icons.png`)",
+                  "those named like a screenshot (one of those five anywhere in the name, or `ui` or `app` before a `-`, `_` or `.`) come first",
                   "come first", "that is no badge, nor a chart or a counter a service draws",
                   "the first three are tried", "needs no image extension"):
         assert words in said, words

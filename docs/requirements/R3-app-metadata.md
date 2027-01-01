@@ -94,9 +94,10 @@ R3.3. **Hero image.** AppKata uses the first one it finds:
    (`<img>`), wherever each stands. Each is judged by its file's name, the last part of its
    address, and never by the project's name or a folder's: those named like a logo, an icon, an
    avatar, a sponsor's, a diagram, a chart or a counter (the word is a whole word of the name)
-   are left out, unless named like a screenshot too; those named like a screenshot (`screen`,
-   `shot`, `preview`, `demo`, `showcase` anywhere in the name, or `ui` or `app` before a `-`, `_`
-   or `.`) come first, a picture before a vector drawing; and the first three are tried. An
+   are left out, unless `screen`, `shot`, `preview`, `demo` or `showcase` is in the name too
+   (`screenshot-with-icons.png`); those named like a screenshot (one of those five anywhere in the
+   name, or `ui` or `app` before a `-`, `_` or `.`) come first, a picture before a vector drawing;
+   and the first three are tried. An
    address needs no image extension (the images GitHub hosts for a README have none): what it
    answers is an image by its bytes.
 6. A generated banner from the icon's colors.
