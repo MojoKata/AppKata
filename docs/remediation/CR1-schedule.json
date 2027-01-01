@@ -1430,6 +1430,7 @@
     "src/appkata_core/wording.py",
     "tests/conftest.py",
     "tests/qml/SourcesHarness.qml",
+    "tests/skips/windows.txt",
     "tests/test_backend.py",
     "tests/test_core.py",
     "tests/test_dialog_contract.py",
