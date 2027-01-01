@@ -340,7 +340,11 @@ def _signed(top: str, commit: str = "HEAD") -> bool:
 def amend_signed(path: str) -> SaveResult:
     """Re-sign the last commit (the "Amend with signing" action) of the repository the review file is in
     (:func:`repo_state`), and of no other: a file in none has no commit to sign. It waits for a commit step
-    that runs (`_GIT`)."""
+    that runs (`_GIT`).
+
+    The commit is signed as it is (`--only`, which with `--amend` and no path takes nothing from the index,
+    git-commit(1)): what the user has staged in that repository for a commit of their own stays staged, and is
+    no part of the review's commit (pass 4 of #1096's review, P4-25)."""
     res = SaveResult(True)
     try:
         st = repo_state(path)
@@ -351,7 +355,7 @@ def amend_signed(path: str) -> SaveResult:
         res.error = wording.say(NOT_SIGNED_NO_REPOSITORY, path=path)
         return res
     try:
-        gitsig.git(st.top, "commit", "--quiet", "--amend", "--no-edit", "-S", user_waits=True)
+        gitsig.git(st.top, "commit", "--quiet", "--amend", "--only", "--no-edit", "-S", user_waits=True)
         res.committed = gitsig.git(st.top, "rev-parse", "HEAD").strip()
         res.signed = _signed(st.top)
     except gitsig.GitError as e:

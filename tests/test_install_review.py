@@ -879,6 +879,42 @@ def test_a_linked_review_files_repository_is_the_files_own_for_the_state_the_com
     assert [a for _, a in ran] == ["rev-parse"]
 
 
+def test_amend_with_signing_signs_the_reviews_commit_as_it_is_and_what_else_is_staged_stays_staged(tmp_path, monkeypatch):
+    """Pass 4 of #1096's review, P4-25: the amend took the whole index, so a file the user had staged for a commit
+    of their own went into "Review <App>", and to the reviews' remote with the next push. The signing itself is
+    left out here (no key is needed to see what the commit holds): the amend is git's own otherwise."""
+    from appkata_core import gitsig
+    repo = tmp_path / "reviews"
+    subprocess.run(["git", "init", "-q", "-b", "main", str(repo)], check=True)
+
+    def git(*args):
+        return subprocess.run(["git", "-C", str(repo), *args], check=True, capture_output=True, text=True).stdout.rstrip("\n")
+    for k, v in (("user.name", "You"), ("user.email", "you@example.com"), ("commit.gpgsign", "false")):
+        git("config", k, v)
+    path = repo / "AppKata.md"
+    r = review.save(str(path), "Demo", "https://github.com/example/demo", ["foss"], 4, 5, "Good.", commit=True)
+    assert r.committed and not r.signed, r
+    (repo / "secret.env").write_text("TOKEN=mine\n")
+    (repo / "notes.txt").write_text("a note\n")
+    git("add", "secret.env")
+    # the review file itself, changed by hand since and staged: no part of the commit being signed either
+    text = path.read_text(encoding="utf-8")
+    path.write_text(text + "\nA line of my own.\n", encoding="utf-8")
+    git("add", "AppKata.md")
+    tree, ran, real = git("rev-parse", "HEAD^{tree}"), [], gitsig.git
+
+    def unsigned(at, *args, **kw):
+        ran.append(args)
+        return real(at, *(a for a in args if a != "-S"), **kw)
+    monkeypatch.setattr(gitsig, "git", unsigned)
+    r = review.amend_signed(str(path))
+    assert r.committed == git("rev-parse", "HEAD") and not r.error, r
+    assert [a for a in ran if a[0] == "commit"] == [("commit", "--quiet", "--amend", "--only", "--no-edit", "-S")]
+    assert git("show", "--name-only", "--format=", "HEAD") == "AppKata.md" and git("rev-parse", "HEAD^{tree}") == tree
+    assert git("log", "--format=%s") == "Review Demo"
+    assert git("status", "--porcelain").split("\n") == ["M  AppKata.md", "A  secret.env", "?? notes.txt"]
+
+
 def test_a_save_beside_a_moved_reviews_commit_waits_for_it_and_commits_its_own_review_alone(tmp_path, monkeypatch):
     """Pass 3 of #1096's review, P3-4: the moved review's commit runs on a thread of its own, and nothing ordered
     it with a save's. Here the move's commit is held where git would wait for a signing passphrase."""

@@ -101,7 +101,8 @@ R8.5. **Saving.**
    it, or, where git can't check one (an SSH signature with no `gpg.ssh.allowedSignersFile` set),
    by the signature in the commit itself.
 3. If the commit isn't signed, AppKata does **not** push. It says so, and offers **Amend with
-   signing** and **How to set up signing**.
+   signing** and **How to set up signing**. Amend with signing signs the last commit as it is: what
+   else is staged in that repository stays staged, and is no part of it.
 4. If the commit is signed and auto-push is on, AppKata pushes.
 
 Before Save, if auto-commit is on and git isn't set up to sign commits (`commit.gpgsign`),
