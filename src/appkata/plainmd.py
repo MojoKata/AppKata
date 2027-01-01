@@ -115,12 +115,17 @@ def _lines(text: str):
     return runs
 
 
-def _words(text: str, out: list) -> None:
+def _words(text: str, out: list, cut: bool = False) -> bool:
     """Append to `out` the pieces of a run of lines that is no code block, each (text, is code): the words and
     Markdown's plain forms as they are written, and the code spans; without the comments, the elements that hold
     no words, the tags of HTML's elements, the images and the badge links. A form that has no end (a comment,
     a tag) is text. Every search is one pass or a bounded one, so a long text of unclosed forms costs its
-    length (P3-5)."""
+    length (P3-5).
+
+    cut: the text read is the first CAP characters of a longer one. A comment with no end in it then has its
+    end past the cut, and is dropped to the end of what is read, with everything after it: the answer is True
+    where that happened. The cut was made before the reduction, so such a comment was "a form that has no
+    end", and the words its author hid in it were drawn (#1107's review, P4-8)."""
     text = _RST_IMAGE.sub("", _DEFINITION.sub("", text))
     ticks = {}                                  # a code span's closing run: the next run of backticks of the same length
     for run in _TICKS.finditer(text):
@@ -158,6 +163,9 @@ def _words(text: str, out: list) -> None:
                 at = _AUTOLINK.match(text, at).end()
             elif text.startswith("<!--", at):
                 end = -1 if "-->" in no_more else text.find("-->", at + 4)
+                if end < 0 and cut:
+                    drop(size)
+                    return True
                 if end < 0:
                     no_more.add("-->")
                     at += 1
@@ -196,6 +204,7 @@ def _words(text: str, out: list) -> None:
                 at += 1
     at = size
     drop(size)
+    return False
 
 
 def guard(text: str) -> str:
@@ -215,8 +224,9 @@ def guard(text: str) -> str:
     return "".join(out)
 
 
-def _once(text: str) -> str:
-    """One reduction of `text`: see the module's words. `reduce` is what the window's text goes through."""
+def _once(text: str, cut: bool = False) -> str:
+    """One reduction of `text`: see the module's words. `reduce` is what the window's text goes through. cut:
+    `text` is the start of a longer one (_words has what that changes)."""
     text = _LINE_ENDS.sub("\n", text)
     pieces = []
     for n, (is_code, lines) in enumerate(_lines(text)):
@@ -224,8 +234,8 @@ def _once(text: str) -> str:
             pieces.append(("\n", is_code))
         if is_code:
             pieces.append(("\n".join(lines), True))
-        else:
-            _words("\n".join(lines), pieces)
+        elif _words("\n".join(lines), pieces, cut):
+            break
     # A run of blank lines is drawn as one, but in a code block, which is kept character for character: the
     # squeeze ran over the whole text, and two blank lines between two functions of a fenced block came out as
     # one (P4-6). A line is a code block's where the line end before it is.
@@ -261,8 +271,8 @@ def reduce(md: str) -> str:
     are read and drawn. A text still changing after ROUNDS reductions (none is known) is drawn as plain words.
     Kept for the texts last asked for: a page asks for the same ones at every change of the catalog."""
     text = (md or "")[:CAP]
-    for _ in range(ROUNDS):
-        again = _once(text)[:CAP]
+    for n in range(ROUNDS):
+        again = _once(text, cut=n == 0 and len(md or "") > CAP)[:CAP]
         if again == text:
             return text
         text = again

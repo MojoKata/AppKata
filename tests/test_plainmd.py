@@ -125,7 +125,7 @@ def test_the_plain_words_a_text_falls_back_to_hold_the_rules_and_are_a_fixed_poi
     assert plainmd.as_words("# A *title*\n    code <b>") == "\\# A \\*title\\*\ncode \\<" + plainmd.WJ + "b\\>"
     # a text that still changes after ROUNDS reductions is drawn as those words, and is then a fixed point
     plainmd.reduce.cache_clear()
-    monkeypatch.setattr(plainmd, "_once", lambda text, once=plainmd._once: once(text) if text.count("\\") else text + "x")
+    monkeypatch.setattr(plainmd, "_once", lambda text, cut=False, once=plainmd._once: once(text) if text.count("\\") else text + "x")
     out = plainmd.reduce("grows <b>")
     monkeypatch.undo()
     plainmd.reduce.cache_clear()
@@ -197,13 +197,27 @@ def test_a_long_text_of_one_unclosed_form_is_reduced_in_the_time_its_length_take
     assert opens(out) == [] and plainmd.reduce(out) == out
 
 
+def test_a_comment_the_cut_falls_in_is_left_out_with_what_it_hides():
+    """P4-8: the text is cut to its first 60,000 characters before it is reduced, so a comment that opened before
+    the cut and closed after it had no end in what was read, was taken for text, and the words its author hid
+    were drawn. Where the text was cut, a comment with no end runs to the end of what is read; in a text that
+    wasn't cut, a `<!--` with no end is still the characters it is."""
+    words = "word " * 11998
+    assert len(words) == plainmd.CAP - 10
+    assert held(words + "<!-- a note the author hid, long enough to run past the cut -->\n\nAfter.") == words
+    assert held("Intro\n\n<!-- SECRET hidden words " + "x " * 40000 + " -->\n\nAfter.") == "Intro"
+    assert held("Intro\n\n```\ncode\n```\n\n<!-- hidden " + "x " * 40000 + " -->") == "Intro\n\n```\ncode\n```"
+    assert held("a <!-- gone --> b <!-- kept").replace(plainmd.WJ, "") == "a  b <!-- kept"
+    assert "SECRET" in held("<!-- SECRET " + "x " * 20 + "\n\nmore")                    # (not cut: no end, so text)
+
+
 def test_at_most_the_cap_is_read_and_drawn_and_a_text_asked_for_again_isnt_reduced_again(monkeypatch):
     long = ("word <b>bold</b> `a<b>` <x y> ![i](u)\n" * 4000)
     assert len(long) > 2 * plainmd.CAP
     out = held(long)
     assert 40000 < len(out) <= plainmd.CAP and out.startswith("word bold `a<{0}b>` <{0}x y> \n".format(plainmd.WJ))
     ran = []
-    monkeypatch.setattr(plainmd, "_once", lambda text, once=plainmd._once: ran.append(1) or once(text))
+    monkeypatch.setattr(plainmd, "_once", lambda text, cut=False, once=plainmd._once: ran.append(1) or once(text, cut))
     assert plainmd.reduce(long) == out and plainmd.reduce("a " + long) != out and ran
     del ran[:]
     assert plainmd.reduce(long) == out and plainmd.reduce("a " + long) and not ran
