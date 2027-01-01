@@ -1,8 +1,29 @@
 {
- "short": 0.016,
+ "short": 0.013,
  "tests": {
   "tests/test_core.py::test_a_slow_pattern_put_back_where_the_guard_didnt_look_is_counted_and_timed[beside_re2]": 1.2,
-  "tests/test_core.py::test_a_slow_pattern_put_back_where_the_guard_didnt_look_is_counted_and_timed[in_a_lambda]": 1.1,
-  "tests/test_core.py::test_every_pattern_run_on_a_files_name_ends_at_once_on_a_name_of_64_000_characters": 5.7
+  "tests/test_core.py::test_every_pattern_run_on_a_files_name_ends_at_once_on_a_name_of_64_000_characters": 3.9,
+  "tests/test_core.py::test_parsing_a_review_file_makes_nothing_per_line_but_the_line": 4.3,
+  "tests/test_core.py::test_tied_names_are_told_apart_at_once_however_many_and_however_long_they_are": 1.0,
+  "tests/test_forges.py::test_a_first_sync_that_cannot_list_the_repositorys_files_stores_what_the_forge_says": 4.5,
+  "tests/test_forges.py::test_a_manifests_image_that_fails_beside_an_unread_metainfo_gives_the_metainfos_and_nothing_further_down": 36.0,
+  "tests/test_forges.py::test_a_metainfo_that_cant_be_fetched_leaves_what_an_earlier_sync_took_from_it[forgejo]": 4.5,
+  "tests/test_forges.py::test_a_metainfo_that_cant_be_fetched_leaves_what_an_earlier_sync_took_from_it[github]": 4.5,
+  "tests/test_forges.py::test_a_metainfo_that_cant_be_fetched_leaves_what_an_earlier_sync_took_from_it[gitlab]": 4.5,
+  "tests/test_forges.py::test_a_metainfo_that_isnt_read_gives_what_it_gave_last_not_what_the_row_had": 9.0,
+  "tests/test_forges.py::test_a_sync_that_cannot_fetch_the_manifest_keeps_the_one_the_last_sync_read[503-forgejo]": 4.5,
+  "tests/test_forges.py::test_a_sync_that_cannot_fetch_the_manifest_keeps_the_one_the_last_sync_read[503-github]": 4.5,
+  "tests/test_forges.py::test_a_sync_that_cannot_fetch_the_manifest_keeps_the_one_the_last_sync_read[503-gitlab]": 4.5,
+  "tests/test_forges.py::test_a_sync_that_cannot_fetch_the_manifest_keeps_the_one_the_last_sync_read[timed-out-forgejo]": 4.5,
+  "tests/test_forges.py::test_a_sync_that_cannot_fetch_the_manifest_keeps_the_one_the_last_sync_read[timed-out-github]": 4.5,
+  "tests/test_forges.py::test_a_sync_that_cannot_fetch_the_manifest_keeps_the_one_the_last_sync_read[timed-out-gitlab]": 4.5,
+  "tests/test_forges.py::test_a_sync_that_cannot_list_the_repositorys_files_keeps_what_the_last_one_read[503-forgejo]": 4.5,
+  "tests/test_forges.py::test_a_sync_that_cannot_list_the_repositorys_files_keeps_what_the_last_one_read[503-github]": 4.5,
+  "tests/test_forges.py::test_a_sync_that_cannot_list_the_repositorys_files_keeps_what_the_last_one_read[503-gitlab]": 4.5,
+  "tests/test_forges.py::test_a_sync_that_cannot_list_the_repositorys_files_keeps_what_the_last_one_read[timed-out-forgejo]": 4.5,
+  "tests/test_forges.py::test_a_sync_that_cannot_list_the_repositorys_files_keeps_what_the_last_one_read[timed-out-github]": 4.5,
+  "tests/test_forges.py::test_a_sync_that_cannot_list_the_repositorys_files_keeps_what_the_last_one_read[timed-out-gitlab]": 4.5,
+  "tests/test_forges.py::test_the_host_rule_and_a_names_limits_have_one_home_under_http": 1.2,
+  "tests/test_forges.py::test_what_a_metainfo_gave_stands_in_for_that_file_alone": 13.5
  }
 }

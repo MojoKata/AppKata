@@ -1,6 +1,8 @@
 {
- "short": 0.089,
+ "short": 0.085,
  "tests": {
-  "tests/test_public_text.py::test_no_private_name_in_any_tracked_file": 3.6
+  "tests/test_public_text.py::test_no_private_name_in_any_tracked_file": 5.5,
+  "tests/test_spelling.py::test_no_british_form_in_any_tracked_file": 2.5,
+  "tests/test_spelling.py::test_run_as_a_script_it_checks_the_repository": 2.6
  }
 }
