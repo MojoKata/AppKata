@@ -4656,15 +4656,11 @@ class Backend(QObject):
         return self._launcher_bytes(url).decode("utf-8", "replace")
 
     @Slot(str, result=str)
-    def reviewShown(self, text: str) -> str:
-        """A review's Markdown as it is drawn (plain_review): the review dialog's preview of what is being typed."""
-        return plain_review(text)
-
-    @Slot(str, result=str)
     def markdownShown(self, text: str) -> str:
         """Markdown as the window draws it, for the one item that draws Markdown (MarkdownText.qml): reduced, and
         only what Qt's own reader reads no image and no HTML in (wall.shown; R5.2.3). What detail() hands the
-        page has been through it already and comes back as it is."""
+        page has been through it already and comes back as it is; the review dialog's preview gives it what is
+        being typed."""
         return wall.shown(text or "")
 
     @Slot(str, result=str)

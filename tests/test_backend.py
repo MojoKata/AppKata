@@ -7029,7 +7029,7 @@ _TOASTS = [
     ("showAppLog", 'App log not opened: {}'),
 ]
 # ...and how many each function says with a text made elsewhere
-_TOASTS_MADE_ELSEWHERE = {"setupStopped": 1, "_say_still_older": 1, "_say_cancelled": 1, "_taken": 2, "_say": 1, "_say_stopped": 1, "_say_setup_end": 3, "_tell": 1, "adopt": 1, "_install": 2, "_uninstall": 1, "openApp": 1, "_open_link": 1, "setPinned": 1, "addSourceWith": 1, "removeSource": 1, "updateSourceUrl": 2, "_move_own_review": 2, "_commit_moved_review": 3, "addTrustScored": 2, "_tell_sandboxed": 1, "openFolder": 1, "importFrom": 1}
+_TOASTS_MADE_ELSEWHERE = {"setupStopped": 1, "_say_still_older": 1, "_say_cancelled": 1, "_taken": 2, "_say": 1, "_say_stopped": 1, "_say_setup_end": 3, "_tell": 1, "adopt": 1, "_install": 2, "_uninstall": 2, "installMsvcrt": 1, "openApp": 1, "_open_link": 1, "setPinned": 1, "addSourceWith": 1, "removeSource": 1, "updateSourceUrl": 2, "_move_own_review": 2, "_commit_moved_review": 3, "addTrustScored": 2, "_tell_sandboxed": 1, "openFolder": 1, "importFrom": 1}
 
 
 def test_every_toast_the_backend_writes_is_held_to_its_words():
@@ -10850,8 +10850,8 @@ def test_a_reviews_text_is_drawn_without_an_image_or_html_that_names_an_address_
         # the words stay, and code as it is written (a word joiner after its `<`, which has no width)
         assert "Words before.  Words after." in text and "Use `vector<int>` and run `tool <file>`." in text.replace(plainmd.WJ, "")
         assert "A bold word." in text                       # (an element's tags go, its words stay)
-    assert be.reviewShown(fetching_forms(at, "typed")) == backend_module.plain_review(fetching_forms(at, "typed"))
-    assert opens(be.reviewShown(fetching_forms(at, "typed"))) == []
+    assert be.markdownShown(fetching_forms(at, "typed")) == backend_module.plain_review(fetching_forms(at, "typed"))
+    assert opens(be.markdownShown(fetching_forms(at, "typed"))) == []
     # P4-4: the generated texts named the host only as a bare address, so drawn unreduced they asked it for nothing
     # either, and the test passed whatever the reduction did. They are made of the forms that fetch now, a URL's
     # scheme and a backslash before some, and Qt's reader reads an image or HTML in most of them as they were made
