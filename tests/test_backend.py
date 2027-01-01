@@ -3322,6 +3322,18 @@ def test_the_setup_doesnt_take_a_list_of_programs_it_couldnt_read_for_no_appkata
     assert "not-listed" not in rule and "Windows didn't say" not in rule
 
 
+def test_the_setup_says_when_windows_runs_more_programs_than_its_list_holds():
+    """#1107's review, P1-10: ListedElsewhere read a full 8192-entry list as the whole, so an AppKata past it was
+    missed with nothing in the setup's log, where every other read that fell short is logged. (The script itself
+    runs in CI's Windows build and on the VM; here its text.)"""
+    with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "packaging", "windows", "appkata.iss"), encoding="utf-8") as f:
+        iss = f.read()
+    read = iss.index("else if not EnumProcesses(Ids, 32768, Needed) then")
+    said = iss.index("if Needed = 32768 then\n        Log('Could not read all the running programs: Windows runs more than 8192, and only the first "
+                     "8192 were looked at.');", read)
+    assert read < said < iss.index("for I := 0 to Count - 1 do", read) and "TProcessIds = array[0..8191] of DWORD;" in iss
+
+
 # The walk thru of Dec 31, item 44 (B), a cost of decision 45 above. Where Windows can't list the running programs
 # the setup goes on, and an AppKata open in another account stops it at appkata.exe: the update then said "setup
 # failed. Restart to try again", which names no cause, for a restart that can't help until the other account quits.
