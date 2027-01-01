@@ -74,7 +74,11 @@ def _is_badge(url: str) -> bool:
             return False
         if host and (_badge_host(host) or _BADGE_AT.search(host + unquote(parts.path))):
             return True
-        folders = {unquote(part).lower() for part in parts.path.split("/")[:-1]}
+        # a folder is read as a file's name is: a badge word is one as a whole word of it (`project_badges`,
+        # `status-badges`). Only a folder named by the word alone counted, so SonarQube's badges, which its
+        # servers route through `/api/project_badges/` and `/images/project_badges/`, were hero candidates
+        # (pass 4 of #1096's review, P4-13)
+        folders = {word for part in parts.path.split("/")[:-1] for word in re.split(r"[-_.]", unquote(part).lower())}
         if (host and folders & _BADGE_FOLDERS and host.lower() != "raw.githubusercontent.com"
                 and not _A_REPOSITORYS_FILE.search(parts.path) and not _A_SCREENSHOT.search(name.lower())):
             return True

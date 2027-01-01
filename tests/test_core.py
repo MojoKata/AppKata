@@ -2539,6 +2539,9 @@ def test_a_readme_image_is_a_badge_by_its_service_or_its_files_name_never_by_its
     # badge service under its two hosts, Microsoft's Deploy to Azure button, and Azure Pipelines' pipeline in a folder
     "https://dcbadge.vercel.app/api/server/abcDEF", "https://dcbadge.limes.pink/api/server/abcDEF?style=flat",
     "https://aka.ms/deploytoazurebutton", "https://dev.azure.com/azfunc/public/_apis/build/status%2Fazure%2Fcore-tools?branchName=main",
+    # a badge folder named with the word as one of its words: SonarQube's, on a server of one's own and on SonarCloud (P4-13)
+    "https://sonar.example.org/api/project_badges/measure?project=acme_app&metric=coverage",
+    "https://sonarcloud.io/images/project_badges/sonarcloud-white.svg", "https://ci.example.org/status-badges/main.svg",
 ])
 def test_a_badge_in_a_readme_is_none_of_its_images(address):
     assert metadata.readme_images(f"# W\n\n![x]({address})\n", hero=False) == []
@@ -2559,6 +2562,8 @@ def test_a_badge_in_a_readme_is_none_of_its_images(address):
     "https://gitlab.com/badges/app/-/raw/main/window.png", "https://github.com/acme/buttons/blob/main/window.png?raw=true",
     "https://codeberg.org/acme/badge/media/branch/main/window.png", "https://raw.githubusercontent.com/acme/app/main/docs/button/window.png",
     "https://dev.azure.com/org/project/_git/repo?path=/docs/window.png",
+    # a folder that only holds the letters of a badge word is none (P4-13's rule is a whole word of the folder's name)
+    "https://example.org/docs/buttonsmith/window.png", "https://example.org/badger/window.png",
 ])
 def test_a_readme_image_is_no_badge_for_its_hosts_first_label_on_a_pages_host_or_a_folder_of_a_repository(address):
     assert metadata.readme_images(f"# W\n\n![x]({address})\n") == [address]
