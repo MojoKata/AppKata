@@ -1931,7 +1931,16 @@ def _run_installer(app: dict, file: str, sha256: str, kind: str, exe_kind: str, 
             code = windows.run_elevated(file, sha256, windows.msi_arguments(scope) if kind == "msi" else args, msi=kind == "msi", log_file=msi_log)
         else:
             code = windows.run_held(file, sha256, prog, args)
-    except (OSError, TimeoutError) as e:
+    except TimeoutError:
+        # The installer was started and is still open at the limit of the wait (an hour: one nothing classifies
+        # runs with its wizard showing). It is not ended, being no program of AppKata's, and it may yet install the
+        # app: from here on the app counts as installed (`installed`), so a move whose old copy went first ends as
+        # "installed, not recorded" and never as "uninstalled: its install didn't run", which was said, and audited,
+        # with the wizard still open (pass 4 of #1096's review, P4-35).
+        if installed:
+            installed()
+        raise InstallError("its installer was still open after an hour") from None
+    except OSError as e:
         raise InstallError(f"couldn't run the installer: {e}") from None
     _elevated_refusal(code)
     meaning = windows.exit_meaning(code)
