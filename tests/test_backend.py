@@ -3334,6 +3334,15 @@ def test_the_setup_says_when_windows_runs_more_programs_than_its_list_holds():
     assert read < said < iss.index("for I := 0 to Count - 1 do", read) and "TProcessIds = array[0..8191] of DWORD;" in iss
 
 
+def test_the_comments_on_the_setups_reasons_say_what_a_reason_of_the_set_means():
+    """#1107's review, P1-11: one comment read as cut off, and the other said the waiting AppKata "is gone" for every
+    reason of SETUP_CLOSED_APPKATA, while with "held-by-another-account" it is most often still open."""
+    with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "src", "appkata_core", "install.py"), encoding="utf-8") as f:
+        code = " ".join(f.read().split())
+    assert 'The user is told what "other-account" tells # them, in the same words' in code
+    assert "# A reason here doesn't say AppKata was closed:" in code and "the AppKata that waited for it is gone, so the start" not in code
+
+
 # The walk thru of Dec 31, item 44 (B), a cost of decision 45 above. Where Windows can't list the running programs
 # the setup goes on, and an AppKata open in another account stops it at appkata.exe: the update then said "setup
 # failed. Restart to try again", which names no cause, for a restart that can't help until the other account quits.

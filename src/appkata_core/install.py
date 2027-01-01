@@ -2062,14 +2062,18 @@ SETUP_STOPPED = {
     # the same cause, found once the setup had stopped at appkata.exe: where Windows couldn't list the running programs
     # before anything was changed, the setup went on, and "setup failed" named no cause, for a restart that can't help
     # until the other account quits (the walk thru of Dec 31, item 44). The user is told what "other-account" tells
+    # them, in the same words: the cause and what to do are the same, and only when the setup found it differs
     "held-by-another-account": "Update not installed: open in another account. Quit it there, then Restart to try again",
 }
-# The reasons of a setup that stopped after it had closed AppKata (Restart Manager's pass comes before the first
-# file): the AppKata that waited for it is gone, so the start that brings such a reason is the one that opens
-# AppKata again, and says it, where every other reason's start opens nothing (app.one_at_a_time). The setup
-# started AppKata again only from [Run], which runs only when it installed: one that failed after the pass (a file
-# it can't replace, a full disk) left AppKata closed with nothing said (CR1, #869). "held-by-another-account" is such
-# a reason, and "other-account" isn't, which is why they are two: the one is found after the pass, the other before it.
+# The reasons of a setup that stopped after Restart Manager's pass, which comes before the first file and may have
+# closed AppKata. Where it did, the AppKata that waited for the setup is gone, so the start that brings such a
+# reason opens AppKata again where none is there, and says it; every other reason's start opens nothing
+# (app.one_at_a_time). The setup started AppKata again only from [Run], which runs only when it installed: one that
+# failed after the pass (a file it can't replace, a full disk) left AppKata closed with nothing said (CR1, #869).
+# A reason here doesn't say AppKata was closed: with "held-by-another-account" Restart Manager closes nobody (a
+# program of another session uses the files), so this account's AppKata is most often still open and takes the
+# reason by hand-over, and only with none there does the start open one. "other-account" is no such reason,
+# which is why they are two: the one is found after the pass, the other before it.
 SETUP_CLOSED_APPKATA = frozenset({"failed", "held-by-another-account"})
 
 
