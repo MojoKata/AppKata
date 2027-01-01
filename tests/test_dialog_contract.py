@@ -1901,6 +1901,41 @@ def test_a_plan_opened_over_an_open_sandbox_question_takes_the_question_away_wit
     dlg.close()
 
 
+def test_a_pick_after_the_kind_was_changed_leaves_an_untouched_sandbox_card_on_the_kind_the_dialog_then_shows(ui, be, monkeypatch):
+    """P3-12: a pick set the app's kind back to the plan's and put the card's template back over it. After
+    "A command-line tool" and a pick the kind read "As the download shows" while the card's select still said
+    Command-line tool, and Install sent the window app's default. An untouched card follows the kind the pick
+    leaves; a card with a choice on it keeps the choice."""
+    from PySide6.QtCore import QObject
+    alice, bob, dee, plan = _trusts_of_demo(be, monkeypatch, alice_says="- Command link: no\n", bob_says="- Stable name: no\n")
+    installs = []
+    monkeypatch.setattr(be, "_install", lambda *a, **k: installs.append(a))
+    dlg = _dialog(ui, "install")
+    ask = dlg.findChild(QObject, "sandboxQuestion")
+
+    def card():
+        return _prop(dlg, "appKindChoice"), _prop(dlg, "sandboxTpl"), bool(_prop(dlg, "sandboxTouched")), [list(c) for c in _prop(dlg, "sbxChips")]
+    _call(dlg, "openWith", plan(bob), False)
+    as_opened = card()
+    by_kind = plan(bob)["sandbox"]["byKind"]
+    assert as_opened[:3] == ("", by_kind["gui"]["template"], False) and by_kind["cli"]["template"] == "cli-tool" != by_kind["gui"]["template"]
+    _pick(dlg, "kindSelect", "cli")
+    assert card()[:3] == ("cli", "cli-tool", False)
+    _pick_trust(dlg, str(dee))
+    assert not ask.property("opened") and _prop(dlg, "plan")["reviewer"] == dee
+    assert card() == as_opened, "the card's template stayed a command-line tool's after the pick set the kind back"
+    _press(dlg, "save")
+    assert installs[-1][2].get("sandbox") is None and not installs[-1][2].get("cliKind")
+    # a template picked on the card is a choice: it stays across a pick, whatever the kind goes back to
+    _call(dlg, "openWith", plan(bob), False)
+    _pick(dlg, "kindSelect", "cli")
+    _pick(dlg, "sandboxSelect", "media-player")
+    _pick_trust(dlg, str(alice))
+    assert card()[:3] == ("", "media-player", True)
+    _press(dlg, "save")
+    assert installs[-1][2]["sandbox"] == {"template": "media-player", "overrides": {}} and installs[-1][2]["optionsFrom"] == alice
+
+
 # "Customize…" after an answered question (found by #1107's round 2): the Sandbox dialog opened from the card's
 # template alone, so a suggestion of "Standard, without the network, with ~/Notes" opened as plain Standard, and
 # its Save replaced the card's settings with that. It opens on what the card shows.

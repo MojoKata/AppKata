@@ -139,7 +139,12 @@ Dialog {
         const card = { tpl: sandboxTpl, touched: sandboxTouched, saved: savedSbx, put: sandboxPut, answered: sandboxAnswered }
         show(p, change)
         picked = !p.valuesOwn           // ("You" again: no pick, and what the app's options kept before stays kept)
-        sandboxTpl = card.tpl; sandboxTouched = card.touched; savedSbx = card.saved; sandboxPut = card.put; sandboxAnswered = card.answered
+        // the card as it was, where it holds a choice (a template picked on it, an answer's settings, what the Sandbox
+        // dialog saved). An untouched card is the plan's for the app's kind, which show() has just set: the pick set
+        // the kind back to the plan's, and the template put back over it left the select on "Command-line tool"
+        // while Install sent the window app's default (#1107's review, P3-12)
+        if (card.touched || card.put || card.saved) { sandboxTpl = card.tpl; sandboxTouched = card.touched; savedSbx = card.saved; sandboxPut = card.put }
+        sandboxAnswered = card.answered
         if (put) putOnCard(put)
         if (answered) sandboxAnswered = answered
     }
