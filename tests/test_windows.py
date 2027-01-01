@@ -8907,25 +8907,30 @@ def test_an_installer_still_open_at_the_waits_limit_is_not_a_move_that_didnt_run
             raise TimeoutError(f"{os.path.basename(program)} didn't finish")       # as shell_execute says at its limit
         return held(file, sha256, program, args, **how)
     monkeypatch.setattr(w, "run_held", still_open)
-    # its next release is an installer nothing classifies, which runs with its wizard showing: a move to the other type
-    with pytest.raises(install.NotRecorded) as e:
+    # its next release is an installer nothing classifies, which runs with its wizard showing: a move to the other type.
+    # Nothing knows whether the open installer will install: the app is uninstalled, and the message says what to do
+    # if it does (pass 5 of #1096's review, question 3: B; it was "installed, not recorded", with an install audited)
+    with pytest.raises(install.MovedOut) as e:
         install.install(env, {**APP, "installVersion": "2.0", "exeKind": "unknown"}, setup, "exe", [setup], portable=me)
-    assert str(e.value) == wording.say(install.NOT_RECORDED, cause="its installer was still open after an hour")
-    assert str(e.value) == ("installed, not recorded: its installer was still open after an hour "
-                            "(uninstall it from Windows Settings → Apps, then install it again)")
-    assert (e.value.version, e.value.file, e.value.new_version, e.value.new_file) == ("1.0", "setup.msi", "2.0", "setup.exe")
+    assert str(e.value) == wording.say(install.MOVED_OUT_STILL_OPEN, name="Demo Tool")
+    assert str(e.value) == ("Demo Tool uninstalled: its new installer was still open after an hour (if it installs the app, uninstall "
+                            "that copy from Windows Settings → Apps, then install it again)")
+    assert (e.value.version, e.value.file, e.value.why) == ("1.0", "setup.msi", "its move's new installer was still open after an hour")
     assert _installed_by(env) == {} and registry_road["entries"] == {}         # the `.msi`'s copy went first; no record says it is there
     # with no old copy removed it is the install's own error, and nothing is recorded or said of an uninstall
     with pytest.raises(install.InstallError) as e:
         install.install(env, {**APP, "installVersion": "2.0", "exeKind": "unknown"}, setup, "exe", [setup], portable=me)
-    assert type(e.value) is install.InstallError and str(e.value) == "its installer was still open after an hour"
+    assert type(e.value) is install.StillOpen and str(e.value) == "its installer was still open after an hour"
     assert _installed_by(env) == {}
     # ...and a start that never was (Windows refused it) is still "couldn't run the installer"
     monkeypatch.setattr(w, "run_held", lambda *a, **k: (_ for _ in ()).throw(OSError(5, "Access is denied")))
     with pytest.raises(install.InstallError, match="couldn't run the installer: .*Access is denied"):
         install.install(env, {**APP, "installVersion": "2.0", "exeKind": "unknown"}, setup, "exe", [setup], portable=me)
     import reqdocs
-    assert "its installer is still open after an hour, which AppKata never ends" in " ".join(reqdocs.item("R15.4.1").split())
+    assert ("Where the new installer is still open after an hour, which AppKata never ends, nothing knows whether it will install the app: "
+            "AppKata keeps no record of it, and says \"<App> uninstalled: its new installer was still open after an hour (if it installs "
+            "the app, uninstall that copy from Windows Settings → Apps, then install it again)\"; the Audit records the old copy's "
+            "uninstall.") in " ".join(reqdocs.item("R15.4.1").split())
 
 
 # Pass 4 of #1096's review, what held of P3-24. How it slipped past: the test below had one refusal of the folder for

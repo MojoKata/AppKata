@@ -2507,7 +2507,7 @@ class Backend(QObject):
                 # It is said first, and each entry is written where it can be: see NotRecorded's end below (P5-2).
                 self._toast.emit("error", str(e))
                 self._audit_after_saying("you", "app", "uninstalled", a["name"], url,
-                                         {"version": e.version, "file": e.file, "why": "its move's new install didn't run"})
+                                         {"version": e.version, "file": e.file, "why": e.why})
             except install.NotRecorded as e:
                 # a move whose new copy is installed and couldn't be recorded (R15.4.1): the old copy was uninstalled
                 # and a new one installed, and the Audit says both, each with why it is there (R13.3). It was a

@@ -59,6 +59,8 @@ class Cancelled(InstallError):
 # What a move (to the other of Just me and Everyone, or to the other type) says where it didn't end as a plain install (R15.4.1), each
 # by its code (wording.TABLE has the words)
 MOVED_OUT = "install-moved-out"
+# (...or its new installer was started and is still open at the limit of the wait: nothing knows whether it installs)
+MOVED_OUT_STILL_OPEN = "install-moved-out-still-open"
 # (a move's new copy is installed, its old one gone, and the record of it couldn't be stored)
 NOT_RECORDED = "install-not-recorded"
 EARLIER_NOT_UNINSTALLED = "install-earlier-copy-not-uninstalled"
@@ -70,9 +72,16 @@ class MovedOut(InstallError):
     (R15.4.1): its old copy, an installer's, went first, and the new install then didn't run. Its words are the
     whole of what the user reads, the app's name among them. `version` and `file` are the copy that was
     uninstalled, as its record had them, for the Audit (R13.3)."""
-    def __init__(self, message: str, version: str = "", file: str = ""):
+    def __init__(self, message: str, version: str = "", file: str = "", why: str = "its move's new install didn't run"):
         super().__init__(message)
         self.version, self.file = version, file
+        self.why = why              # why the old copy's uninstall is in the Audit, in the entry's words
+
+
+class StillOpen(InstallError):
+    """An installer that was started and is still open at the limit of the wait (an hour), most often a wizard
+    waiting on the user. It is never ended, being no program of AppKata's, and nothing knows whether it will
+    install the app."""
 
 
 class NotRecorded(InstallError):
@@ -1971,12 +1980,12 @@ def _run_installer(app: dict, file: str, sha256: str, kind: str, exe_kind: str, 
     except TimeoutError:
         # The installer was started and is still open at the limit of the wait (an hour: one nothing classifies
         # runs with its wizard showing). It is not ended, being no program of AppKata's, and it may yet install the
-        # app: from here on the app counts as installed (`installed`), so a move whose old copy went first ends as
-        # "installed, not recorded" and never as "uninstalled: its install didn't run", which was said, and audited,
-        # with the wizard still open (pass 4 of #1096's review, P4-35).
-        if installed:
-            installed()
-        raise InstallError("its installer was still open after an hour") from None
+        # app, or be cancelled: nothing knows which. That is an end of its own (StillOpen), which a move whose old
+        # copy went first says as it is: "uninstalled: its new installer was still open after an hour (if it
+        # installs the app, uninstall that copy ...)". It was first "uninstalled: its install didn't run", said and
+        # audited with the wizard still open (pass 4 of #1096's review, P4-35), and then "installed, not
+        # recorded", with an install in the Audit, of an app nothing knew to be installed (pass 5, question 3: B).
+        raise StillOpen("its installer was still open after an hour") from None
     except OSError as e:
         raise InstallError(f"couldn't run the installer: {e}") from None
     _elevated_refusal(code)
@@ -2727,8 +2736,7 @@ def install(db: DB, app: dict, asset: Asset, kind: str, assets: list[Asset], pro
                 # is asked once whether the package is there: another full name than the one installed before is
                 # the new package, placed and recorded; none, or the old one still, is an add that didn't run;
                 # and a lookup that fails too leaves it not known, which counts as installed (in a move,
-                # "installed, not recorded"), as an installer still open at its limit can't be said not to have
-                # installed. The time-out was taken for an add that didn't run: a move then deleted the record
+                # "installed, not recorded"). The time-out was taken for an add that didn't run: a move then deleted the record
                 # and said "uninstalled ... (install it again)", though nothing had asked whether the package
                 # was added, and the next Sync found it as one installed another way (pass 5, P5-1).
                 slow = _package_error("install the package", "add the package", e)
@@ -2820,6 +2828,8 @@ def install(db: DB, app: dict, asset: Asset, kind: str, assets: list[Asset], pro
             _moved_out(db, app, old_was, _scope_of_the_new_copy(app, kind, portable), "cancelled or declined")
         raise
     except Exception as e:      # noqa: BLE001
+        if gone and isinstance(e, StillOpen):
+            _moved_out(db, app, old_was, "", e, MOVED_OUT_STILL_OPEN)
         if gone and placed:
             # The old copy went and the new one is installed: what failed came after (the registry's read once
             # the installer had ended, the record's write: a locked database, a full disk). It was taken for a new
@@ -3589,13 +3599,17 @@ def _scope_of_the_new_copy(app: dict, kind: str, portable: "Portable") -> str:
     return portable.scope if portable.scope in asked else "me"
 
 
-def _moved_out(db: DB, app: dict, was: dict, scope: str, why: object) -> None:
+def _moved_out(db: DB, app: dict, was: dict, scope: str, why: object, code: str = MOVED_OUT) -> None:
     """End a move whose old copy was uninstalled and whose new install then didn't run (R15.4.1): nothing of the
     app is installed, so no record says it is, and the message says what is so, in place of the install's own
     error (`why`, which the log keeps). `scope` is the new install's (:func:`_scope_of_the_new_copy`), and `was`
-    the old copy's version and file as the install read them at its start."""
+    the old copy's version and file as the install read them at its start. `code` is the message's: the new
+    install didn't run, or (MOVED_OUT_STILL_OPEN) its installer is still open, and may yet install the app."""
     log.warning("%s is uninstalled: its old copy was removed for the move, and the new install didn't run: %s", app["name"], why)
     db.x("DELETE FROM installs WHERE url=?", (app["url"],))
+    if code == MOVED_OUT_STILL_OPEN:
+        raise MovedOut(wording.say(code, name=app["name"]), was["version"], was["asset"],
+                       "its move's new installer was still open after an hour") from None
     raise MovedOut(wording.say(MOVED_OUT, name=app["name"], scope=scope), was["version"], was["asset"]) from None
 
 

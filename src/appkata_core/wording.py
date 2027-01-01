@@ -135,6 +135,11 @@ TABLE = {
     # (`scope` is whom the new install was for, "" where nothing knows: an installer that decides its scope itself)
     "install-moved-out": ("{name} uninstalled: its install{scope, select, everyone { for everyone} me { for you alone} other {}} "
                           "didn't run (install it again)"),
+    # (...or the new installer was started and is still open at the wait's limit, most often a wizard waiting on
+    # the user: it may yet install the app or be cancelled, and the remedy says what to do if it installs.
+    # Pass 5 of #1096's review, question 3: B.)
+    "install-moved-out-still-open": ("{name} uninstalled: its new installer was still open after an hour (if it installs the app, "
+                                     "uninstall that copy from Windows Settings → Apps, then install it again)"),
     # (...or the new copy is installed and its record couldn't be stored: said after the app's name, as an install's error is)
     # (its remedy is the one that works: with no record the next Sync finds the copy as one installed another
     # way, which an install refuses until that copy is uninstalled, R4.5.3)

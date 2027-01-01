@@ -108,7 +108,10 @@ def test_every_code_has_its_words_in_the_one_table_and_the_table_holds_nothing_n
     # (what a move to the other of Just me and Everyone says where it left the app uninstalled, or its old copy in place, R15.4.1)
     scope_moves = _constants(install, "install-")
     assert sorted(scope_moves.values()) == ["install-earlier-copy-not-deleted", "install-earlier-copy-not-uninstalled", "install-moved-out",
-                                            "install-not-recorded"]
+                                            "install-moved-out-still-open", "install-not-recorded"]
+    assert wording.say(install.MOVED_OUT_STILL_OPEN, name="Widget") == (
+        "Widget uninstalled: its new installer was still open after an hour (if it installs the app, uninstall that copy from Windows "
+        "Settings → Apps, then install it again)")            # (pass 5 of #1096's review, question 3: B)
     assert wording.say(install.NOT_RECORDED, cause="database is locked") == (
         "installed, not recorded: database is locked (uninstall it from Windows Settings → Apps, then install it again)")      # (P4-5)
     assert [wording.say(install.MOVED_OUT, name="Widget", scope=scope) for scope in ("me", "everyone", "")] == [
