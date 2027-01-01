@@ -3194,6 +3194,25 @@ def test_a_setups_reason_that_finds_no_appkata_running_opens_no_window_and_is_ke
             ) in " ".join(req[req.index("R2.11.5. "):req.index("R2.11.6. ")].split())
 
 
+def test_a_start_with_a_setup_stopped_value_of_another_form_ends_at_its_argument_and_leaves_nothing_behind(be, pending, tmp_path, monkeypatch):
+    """P3-29: R2.11.5 says a `--setup-stopped` value of another form is no reason and the start ends at its
+    argument, which only the parser's own test held. The start as a process of its own, for each such value: it
+    ends with the code of a refused argument and names the option, and leaves no start file, no log, no lock,
+    no note in AppKata's record and no AppKata open."""
+    from appkata import single
+    did = pending("everyone")
+    monkeypatch.setenv("APPKATA_DATA", str(tmp_path))
+    for value in ("a.b", "", "two words", "x" * 65, "n\u00e9", "held-by-another-account:2"):
+        ran = _starts(tmp_path, f"--setup-stopped={value}")
+        assert ran is not None, f"{value!r}: the start was still running after 30 s"
+        assert ran.returncode == 2 and "--setup-stopped" in ran.stderr, (value, ran.returncode, ran.stderr)
+    assert glob.glob(str(tmp_path / "**" / "start-*.hung"), recursive=True) == [] and not (tmp_path / "logs").exists()
+    version, rec = own_install(be)
+    assert "setupNote" not in rec and (version, rec["pendingSetup"]) == ("9.9.9", did.file)
+    assert single.be_first() and single.let_go() is None        # no lock was left, and no AppKata is listening
+    assert single.hand_over({"link": "", "tray": True, "setupStopped": ""}, timeout_ms=200, answer_ms=1000) != single.TAKEN
+
+
 # CR1, #869 (read from the setup's script by #845's VM batch). How it slipped past: every end of the setup that
 # installs nothing was tested from the AppKata that waits for it, open, and the one end that has no such AppKata was
 # asked nowhere: the setup closes it (Restart Manager) and then fails. [Run] starts AppKata only for a setup that
