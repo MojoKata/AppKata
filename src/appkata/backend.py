@@ -2046,14 +2046,20 @@ class Backend(QObject):
     @staticmethod
     def _said_what_the_exe_is(c: dict) -> bool:
         """Whether an answer of the install dialog says what its `.exe` is as the user's own choice (R4.9.3): the
-        card was one AppKata couldn't classify, where the dialog asks "portable or installer?". Every other card's
-        `exeKind` is what AppKata worked out (the manifest, the probe), which the dialog sends back as it got it.
+        card was one AppKata couldn't classify, where the dialog asks "portable or installer?", which the dialog
+        says in a key of its own, `asked`. Every other card's `exeKind` is what AppKata worked out (the manifest,
+        the probe), which the dialog sends back as it got it.
+
+        It was read from the answer's `category` being "unknown", a value the dialog never sends: for the card it
+        asked about it sends what the answer made of it, "portable" or "system". So no answer was ever kept: the
+        next update worked the file out again, a manifest came before the user's answer, and a file nothing
+        classifies was run as an installer (pass 2 of #1096's review, P2-1).
 
         Only the user's choice is kept with the app. What was worked out was kept too, as if it were an answer,
         and then came before the manifest at every update: a project that changed its `.exe` from an installer to
         a portable program, and said so, had the program run with the installer's arguments from then on
         (PR #1096's review, question 1; the walk thru of Dec 31, item 57)."""
-        return bool(c.get("exeKind")) and c.get("category") == "unknown"
+        return bool(c.get("exeKind")) and c.get("asked") is True
 
     def _installed_as_portable_exe(self, url: str) -> bool:
         """Whether the app is installed from an `.exe` placed as a portable program."""

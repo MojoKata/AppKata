@@ -1165,10 +1165,19 @@ def handed(monkeypatch):
     return got
 
 
-def answer(card):
-    """What the install dialog sends for the card of a release's file (InstallDialog.qml's Install)."""
-    return {"kind": card["kind"], "label": card["label"], "category": card["category"], "file": card["name"],
-            "exeKind": card["exeKind"] if card["kind"] == "exe" else "", "appMenu": True, "commandLink": True, "stableName": True,
+def answer(card, exe_as=""):
+    """What the install dialog sends for the card of a release's file (InstallDialog.qml's Install), key for key:
+    `exe_as` is the answer to "portable or installer?", which it asks of an `.exe` card AppKata couldn't classify.
+    tests/test_dialog_contract.py holds the dialog to the same keys
+    (test_the_install_dialog_says_which_exe_it_asked_about_and_that_answer_is_kept). It sent the card's own
+    category, "unknown" for such a card, which the dialog never sends, so these tests kept an answer the
+    application didn't (pass 2 of #1096's review, P2-1)."""
+    asked = card["kind"] == "exe" and card["category"] == "unknown"
+    portable = card["category"] == "portable" or (asked and exe_as == "portable")
+    return {"kind": card["kind"], "label": card["label"], "file": card["name"],
+            "category": "portable" if portable else "peruser" if card["category"] == "peruser" else "system",
+            "exeKind": (exe_as if asked else card["exeKind"]) if card["kind"] == "exe" else "", "asked": asked,
+            "appMenu": True, "commandLink": True, "stableName": True,
             "autoUpdate": False, "scope": "me", "motw": False, "install": True}
 
 
@@ -1306,7 +1315,9 @@ def test_what_the_user_said_an_exe_is_is_kept_and_comes_before_the_manifest(be, 
     (card,) = plan["cards"]
     assert (card["exeKind"], card["category"]) == ("unknown", "unknown") and "exe" in plan["reasons"]
     handed.ends = True
-    be.installWith(URL, {**answer(card), "exeKind": "portable"})            # "portable or installer?": portable
+    sent = answer(card, "portable")                 # "portable or installer?": portable
+    assert (sent["category"], sent["exeKind"], sent["asked"]) == ("portable", "portable", True)
+    be.installWith(URL, sent)
     assert wait(lambda: handed and not be.busy)
     assert handed == [("tool-1.0.exe", "exe", "portable")] and be._install_settings(URL)["exeKind"] == "portable"
     be.db.x("INSERT INTO app_meta(url, manifest) VALUES(?,?)", (URL, json.dumps({"install": {"type": "installer"}})))

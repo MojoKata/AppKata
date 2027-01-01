@@ -465,6 +465,37 @@ def test_the_install_dialogs_choice_goes_into_the_install(ui, be, monkeypatch):
     assert be.sandboxInfo(URL)["reviewBadge"] is False           # chosen knowing the suggestion (R2)
 
 
+# How it slipped past (pass 2 of #1096's review, P2-1): the backend's tests answered for the dialog with a value
+# it never sends (the card's own category), and no test here pressed Save on a card the dialog asks about. So the
+# two sides each passed against a contract the other didn't keep. Here the real dialog's answer goes into the
+# real installWith, for each answer to "portable or installer?", and what is kept with the app is read.
+@pytest.mark.parametrize("exe_as", ["portable", "installer"])
+def test_the_install_dialog_says_which_exe_it_asked_about_and_that_answer_is_kept(ui, be, monkeypatch, exe_as):
+    monkeypatch.setattr(be, "_app", lambda url: {"url": URL, "name": "Demo", "installed": ""})
+    installs = []
+    monkeypatch.setattr(be, "_install", lambda *a, **k: installs.append(a))
+    card = {"channel": "release", "name": "tool-1.0.exe", "kind": "exe", "exeKind": "unknown", "category": "unknown", "label": ".exe",
+            "size": 1, "scopes": ["me", "everyone"], "admin": False, "manager": ""}
+    dlg = _dialog(ui, "install")
+    _call(dlg, "openWith", {"url": URL, "name": "Demo", "version": "1.0", "chosen": 0, "ask": True, "reasons": ["exe"],
+                            "cards": [card], "portable": {"appMenu": True, "commandLink": True, "stableName": True},
+                            "sandbox": {"applicable": False}}, False)
+    dlg.setProperty("exeAs", exe_as)
+    _press(dlg, "save")
+    assert len(installs) == 1
+    sent = installs[0][2]
+    assert (sent["exeKind"], sent["asked"], sent["category"]) == (exe_as, True, "portable" if exe_as == "portable" else "system")
+    assert be._install_settings(URL)["exeKind"] == exe_as               # the user's own answer, kept with the app (R4.9.3)
+    assert be._said_what_the_exe_is(sent)
+    # ...and a card AppKata classified itself sends its kind back as no answer of the user's: it isn't kept
+    _call(dlg, "openWith", {"url": URL, "name": "Demo", "version": "1.0", "chosen": 0, "ask": True, "reasons": [],
+                            "cards": [{**card, "name": "tool-1.0-setup.exe", "exeKind": "inno", "category": "system"}],
+                            "portable": {"appMenu": True, "commandLink": True, "stableName": True}, "sandbox": {"applicable": False}}, False)
+    _press(dlg, "save")
+    sent = installs[1][2]
+    assert (sent["exeKind"], sent["asked"]) == ("inno", False) and "exeKind" not in be._install_settings(URL)
+
+
 @pytest.mark.parametrize("picked", [0, 1, 2], ids=["the-portable-exe", "the-msi", "the-installer-exe"])
 def test_the_install_dialog_sends_the_file_of_the_card_that_is_chosen(ui, be, monkeypatch, picked):
     # CR1 #792: the dialog sent the card's kind, and a release's portable .exe and its installer

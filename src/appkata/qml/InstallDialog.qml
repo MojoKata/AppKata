@@ -447,6 +447,10 @@ Dialog {
                 // the first of a release's two .exe cards, the portable one's (CR1 #792)
                 backend.installWith(root.plan.url, { kind: c.kind, file: c.name, label: c.label, category: root.portableChoice ? "portable" : c.category === "peruser" ? "peruser" : "system",
                                                      exeKind: c.kind === "exe" ? (c.category === "unknown" ? root.exeAs : c.exeKind) : "",
+                                                     // `asked`: the .exe is one the user was asked about, so `exeKind` is their
+                                                     // own answer, the one kept with the app (R4.9.3). `category` can't say it:
+                                                     // it is what the answer made of the card, "portable" or "system"
+                                                     asked: c.kind === "exe" && c.category === "unknown",
                                                      appMenu: root.appMenu, commandLink: root.commandLink, stableName: root.stableName,
                                                      autoUpdate: root.autoUpdate,
                                                      scope: root.win ? (root.scopes.length > 1 ? root.scope : root.scopes.length === 1 ? root.scopes[0] : root.scope) : undefined,
