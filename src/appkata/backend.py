@@ -470,6 +470,10 @@ class Backend(QObject):
         def run():
             try:
                 work()
+            except Exception:       # noqa: BLE001
+                # whatever a held work didn't expect is in the log before its thread ends: a start with no console
+                # has nowhere else to say it, and the run-time's install ended so unheard (#1107's review, P3-2)
+                log.exception("%s ended by an error it didn't expect", what)
             finally:
                 with self._closing_lock:
                     self._work.remove(held)
@@ -2713,7 +2717,10 @@ class Backend(QObject):
                 self._toast.emit("info", "Visual C++ run-time: cancelled.")
             except install.InstallError as e:
                 self._toast.emit("error", f"Visual C++ run-time: {e}")
-            self._refresh.emit()
+            finally:
+                # whatever ended it, the window reads the run-time again: an error nothing here expects left the
+                # chip as it was before the install, with nothing said (P3-2; _start_held logs it)
+                self._refresh.emit()
         self._start_held("the Visual C++ run-time's install", "Microsoft Visual C++ Run-time (Installing…)", work)
 
     @Slot(str)

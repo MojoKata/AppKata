@@ -181,4 +181,4 @@ bad += [f"missing: {k}" for k in [(n, v) for n, _, _ in APPS for v, _ in VARIANT
 print("EXPECTED:", "ok" if not bad else "FAILED -- " + "; ".join(bad), flush=True)
 for p in procs:
     p.terminate()
-sys.exit(0 if ok else 1) if False else sys.exit(0 if not bad else 1)
+sys.exit(0 if not bad else 1)

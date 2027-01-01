@@ -9992,6 +9992,27 @@ NOT_REPLACED = ("error", "Visual C++ run-time still older than Tool needs: its i
 RESTART = ("info", "Microsoft Visual C++ Run-time installed. Restart Windows to finish.")
 
 
+def test_a_run_time_install_ended_by_an_error_nothing_expects_is_logged_and_the_window_reads_the_run_time_again(run_time, be, monkeypatch, caplog):
+    """P3-2: an error in the install's worker that is no InstallError (Windows' boot time read a name nothing
+    bound) ended its thread there: the window wasn't told to read the run-time again and nothing was logged, in
+    a start with no console nowhere at all. Whatever ends a held work is logged by what it is, the refresh
+    comes whatever ended the install, and the work no longer counts as running."""
+    from appkata_core import windows
+    w = run_time
+    w.runtime, w.ends, w.leaves = "14.29.30139.0", "restart", "14.29.30139.0"
+
+    def unbound():
+        raise NameError("name 'ctypes' is not defined")
+    monkeypatch.setattr(windows, "boot_time", unbound)
+    with caplog.at_level("ERROR"):
+        assert w.offered() == [RESTART]                   # (offered() waits for the refresh, which never came)
+        assert wait(lambda: not be._work, 60), "waited for the install to stop counting as work a quit waits for"
+    logged = [r for r in caplog.records if r.exc_info]
+    assert len(logged) == 1 and logged[0].getMessage() == "the Visual C++ run-time's install ended by an error it didn't expect"
+    assert logged[0].exc_info[0] is NameError
+    assert be.db.get("msvcrt_restart") in (None, "")          # no mark: the chip offers again, and the log says why
+
+
 def test_the_run_times_restart_state_ends_when_windows_has_restarted_and_the_dll_is_then_read_as_the_install_owed(run_time, be):
     """P2-10: the restart state ended only when the DLL read another version. A restart that left the DLL as it
     was kept "restart Windows to finish its install" for good, with no warning, no offer and no way back to one;

@@ -2965,7 +2965,7 @@ def boot_time() -> int:
     there is no Windows."""
     if not IS_WINDOWS:
         return 0
-    import time
+    import ctypes
     ticks = ctypes.windll.kernel32.GetTickCount64
     ticks.restype = ctypes.c_ulonglong
     return int(time.time() - ticks() / 1000)

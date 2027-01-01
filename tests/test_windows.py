@@ -2063,6 +2063,37 @@ def test_a_runtime_dll_that_is_no_whole_program_counts_as_missing_whatever_windo
     assert "    cut = pe_damage(*pe_head(path))\n    if cut:\n        raise OSError(193," in code
 
 
+def test_boot_time_reads_windows_own_uptime_and_its_windows_lines_run_on_any_system(monkeypatch):
+    """P3-2: `boot_time` read `ctypes`, which this module imports only inside its other functions, so on Windows
+    it raised NameError, in the thread of a run-time install that ended with a restart pending: no restart mark,
+    no refresh, nothing logged. Every test stood the function in. Its Windows lines run here with Windows' call
+    stood in, so a name they read and nothing binds fails on any system (tests/test_names_bound.py holds the
+    class)."""
+    import ctypes
+    import time
+    import types
+    asked = []
+
+    def ticks():
+        asked.append(ticks.restype)
+        return 5_000_000            # milliseconds: up for 5000 s
+    monkeypatch.setattr(ctypes, "windll", types.SimpleNamespace(kernel32=types.SimpleNamespace(GetTickCount64=ticks)), raising=False)
+    monkeypatch.setattr(w, "IS_WINDOWS", True)
+    before = int(time.time())
+    assert before - 5001 <= w.boot_time() <= int(time.time()) - 5000 and asked == [ctypes.c_ulonglong]
+    monkeypatch.setattr(w, "IS_WINDOWS", False)
+    assert w.boot_time() == 0 and len(asked) == 1
+
+
+@on_windows
+def test_on_windows_boot_time_is_a_moment_before_now_and_two_readings_are_one_start_of_windows():
+    """P3-2, P3-34: Windows' own reading, which no test or script had called."""
+    import time
+    one, two = w.boot_time(), w.boot_time()
+    assert isinstance(one, int) and 0 < one <= time.time() and time.time() - one < 20 * 365 * 86400, one
+    assert not w.started_since(one, two) and w.started_since(one, two + w.BOOT_SLACK + 1)
+
+
 # ---------------------------------------------------------------- an installer run with administrator rights (R15.7.5; CR1, #327)
 # How it slipped past: the installer tests stopped at the command's words (test_installer_arguments_by_scope),
 # and nothing asked which file Windows is handed with administrator rights. It was the download itself,
