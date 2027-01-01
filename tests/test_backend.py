@@ -6872,12 +6872,13 @@ def test_r5_5_2_cites_the_shared_rules_for_a_message_and_keeps_only_what_is_appk
     # owner's decision of Dec 30). When the gap closes, the sentence goes, and this line with it.
     assert ("Only the faults of a Trust's address (R7.6.1) and of a link (R1.3), the warnings of the install dialog's Install for row "
             "(R15.7.2), what is said of a run-time still older after its install (R15.18.3), the install dialog's questions about the "
-            "sandbox with their answers (R4.9.2), and the App log's line for its level (R14.6.3), "
+            "sandbox with their answers and its line of a pick whose values couldn't be shown (R4.9.2), and the App log's line for its "
+            "level (R14.6.3), "
             "are made from codes; every other message is a gap, "
             "[G#1071](https://github.com/MojoKata/AppKata/issues/1071).") in r
     from appkata_core import wording
     # (what the table holds is what the sentence names: a code's first word, or its family before the ".")
-    assert {re.split(r"[-.]", code)[0] for code in wording.TABLE} == {"address", "link", "label", "installer", "msvcrt", "app", "question", "answer"}
+    assert {re.split(r"[-.]", code)[0] for code in wording.TABLE} == {"address", "link", "label", "installer", "msvcrt", "app", "question", "answer", "pick"}
     # what the section leaves to the app: contractions, the owner's answer of Dec 29, and where the name stays
     assert 'AppKata\'s text uses contractions ("can\'t", "isn\'t", "doesn\'t").' in r
     assert "One exception is AppKata's own. The rule stops at the window:" in r and "(**Restart AppKata**, **Keep AppKata open**" in r

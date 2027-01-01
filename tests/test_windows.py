@@ -7865,7 +7865,7 @@ def test_the_data_folders_lock_is_one_processs_and_its_file_stays_readable_and_c
         assert platform.hold_lock(str(path)) == (False, -1)     # a second taker is refused while the first lives
         assert path.read_bytes() == holds                       # ...and the file is anyone's to read
         with open(path, "rb") as f:
-            assert f.readw.PE_HEADER_WITHIN == holds
+            assert f.read(1 << 20) == holds
         assert shutil.copyfile(path, tmp_path / "one") and (tmp_path / "one").read_bytes() == holds
         shutil.copytree(path.parent, tmp_path / "backup")       # ...and to copy, alone and with its folder
         assert sorted(os.listdir(tmp_path / "backup")) == ["appkata.db", "appkata.lock"] and (tmp_path / "backup" / "appkata.lock").read_bytes() == holds
