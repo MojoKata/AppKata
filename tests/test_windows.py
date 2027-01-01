@@ -9064,11 +9064,27 @@ def test_the_package_installed_now_is_asked_for_by_its_name_and_publisher(monkey
     monkeypatch.setattr(w, "powershell", lambda script, env=None, **k: asked.append((script, env)) or "Demo.Tool_1.1.0.0_x64__abc123\r\n")
     assert w.msix_installed("Demo.Tool_1.0.0.0_x64__abc123") == "Demo.Tool_1.1.0.0_x64__abc123"
     (script, by), = asked
-    assert by == {"AK_N": "Demo.Tool", "AK_P": "abc123"} and "Get-AppxPackage -Name $env:AK_N" in script and "$_.PublisherId -eq $env:AK_P" in script
+    assert by == {"AK_N": "Demo.Tool", "AK_A": "x64", "AK_P": "abc123"}
+    assert "Get-AppxPackage -Name $env:AK_N" in script and "$_.PublisherId -eq $env:AK_P" in script
+    # ...and by its architecture, as its full name has it, whatever its version: a package installed in two
+    # architectures is two of one name and publisher, and the other one was given (the owner's decision 7 of Dec 31)
+    assert "($_.PackageFullName -split '_')[2] -eq $env:AK_A" in script and "Version" not in script
     assert "Remove" not in script
     del asked[:]
     w.msix_installed("Demo.Tool_1")             # a name that isn't a full one: by its name alone
-    assert asked[0][1] == {"AK_N": "Demo.Tool", "AK_P": ""}
+    assert asked[0][1] == {"AK_N": "Demo.Tool", "AK_A": "", "AK_P": ""}
+    # the filter itself, as PowerShell would apply it, over a framework installed for two architectures
+    installed = ["Microsoft.VCLibs.140.00_14.0.33519.0_x86__8wekyb3d8bbwe", "Microsoft.VCLibs.140.00_14.0.33519.0_x64__8wekyb3d8bbwe"]
+
+    def get_appx_package(script, env=None, **k):
+        assert "$_.PublisherId -eq $env:AK_P" in script and "-split '_')[2] -eq $env:AK_A" in script
+        found = [full for full in installed if full.split("_")[0] == env["AK_N"]
+                 and (not env["AK_P"] or full.split("_")[-1] == env["AK_P"]) and (not env["AK_A"] or full.split("_")[2].lower() == env["AK_A"].lower())]
+        return (found[0] if found else "") + "\r\n"
+    monkeypatch.setattr(w, "powershell", get_appx_package)
+    assert w.msix_installed("Microsoft.VCLibs.140.00_14.0.30704.0_x64__8wekyb3d8bbwe") == installed[1]      # another version, its own architecture
+    assert w.msix_installed("Microsoft.VCLibs.140.00_14.0.30704.0_x86__8wekyb3d8bbwe") == installed[0]
+    assert w.msix_installed("Microsoft.VCLibs.140.00_14.0.30704.0_arm64__8wekyb3d8bbwe") == ""
 
 
 # ---------------------------------------------------------------- an app whose .exe became the other type (R4.9.3; the walk thru of Dec 31, item 57)

@@ -2515,12 +2515,19 @@ def msix_install(file: str) -> str:
 
 
 def msix_installed(full_name: str) -> str:
-    """The full name of the package that is installed now for this user under the name and the publisher of
-    `full_name` (`<Name>_<Version>_<Architecture>_<ResourceId>_<PublisherId>`): that very one, or another version
-    of it, updated outside AppKata; "" when none is. A record keeps the full name, which holds the version."""
+    """The full name of the package that is installed now for this user under the name, the architecture and the
+    publisher of `full_name` (`<Name>_<Version>_<Architecture>_<ResourceId>_<PublisherId>`): that very one, or
+    another version of it, updated outside AppKata; "" when none is. A record keeps the full name, which holds
+    the version.
+
+    The architecture is compared too, as the full names have it (their third part): a package installed in two
+    architectures (a framework, on the Windows VM) is two packages of one name and publisher, and the first of
+    them was given, whichever the record named (the owner's decision 7 of Dec 31)."""
     parts = full_name.split("_")
-    by = {"AK_N": parts[0], "AK_P": parts[-1] if len(parts) >= 5 else ""}
-    return powershell("(Get-AppxPackage -Name $env:AK_N | Where-Object { -not $env:AK_P -or $_.PublisherId -eq $env:AK_P } | "
+    whole = len(parts) >= 5
+    by = {"AK_N": parts[0], "AK_A": parts[2] if whole else "", "AK_P": parts[-1] if whole else ""}
+    return powershell("(Get-AppxPackage -Name $env:AK_N | Where-Object { (-not $env:AK_P -or $_.PublisherId -eq $env:AK_P) -and "
+                      "(-not $env:AK_A -or ($_.PackageFullName -split '_')[2] -eq $env:AK_A) } | "
                       "Select -First 1).PackageFullName", by).strip()
 
 
