@@ -104,6 +104,21 @@ Dialog {
     // said "Saving reinstalls it for everyone" of an installer that can't be asked (pass 5 of #1096's review, P5-4).
     readonly property string scopeAsked: !win ? "" : scopes.length > 1 ? scope : scopes.length === 1 ? scopes[0]
                                          : ((plan.windows || {}).scope || scope)
+    // The case the Install for row is in, for the card chosen (R15.7.2), worked out here once; the note under the
+    // row is the plan's words for it (`windows.notes`, from wording.py). The row's note was a ternary of its own
+    // beside the row's, and said "Only you can use it. No administrator rights are needed." of an installer that
+    // decides its scope itself, whatever it had installed for (CR1 #1127; #496, its second point).
+    //   a scope to choose            "me" / "everyone" of a portable program, "me-asked" / "everyone-asked" of an installer
+    //   one scope only               "me" / "everyone-asked" (or "everyone" of a portable program)
+    //   the installer decides        "installer-me" / "installer-everyone" where the installed app's record says
+    //                                which (`windows.installedFor`), else "installer-decides"
+    readonly property string scopeCase: {
+        if (!win || !hasCard || curCategory === "unknown") return ""       // (no card, or an .exe not answered for yet: no row)
+        const everyone = portableChoice ? "everyone" : "everyone-asked"
+        if (scopes.length > 1) return scope === "everyone" ? everyone : portableChoice ? "me" : "me-asked"
+        if (scopes.length === 1) return scopes[0] === "everyone" ? everyone : "me"
+        return win.installedFor === "everyone" ? "installer-everyone" : win.installedFor === "me" ? "installer-me" : "installer-decides"
+    }
     readonly property var cands: plan.cards || (plan.candidates || []).map(c => Object.assign({ channel: "release" }, c))
     readonly property bool chan: cur.channel === "flatpak" || cur.channel === "package"
     property string updates: "system"       // who updates a channel install (R16.5.3)
@@ -536,8 +551,9 @@ Dialog {
             }
         }
     }
-    Rectangle {     // who it's for, on Windows (R15.4): of the card chosen
-        visible: !!root.win && root.hasCard
+    Rectangle {     // who it's for, on Windows (R15.4): of the card chosen, once it is known what its file is
+        objectName: "installFor"
+        visible: root.scopeCase !== ""
         width: parent.width; height: scopeCol.height + 24; radius: 12; color: Theme.input; border.color: Theme.border
         Column {
             id: scopeCol
@@ -579,11 +595,8 @@ Dialog {
                                                                                         : "Just me: this installer installs only for you")
                                                       : "This installer decides who it's for" }
             }
-            Text { textFormat: Text.PlainText; width: parent.width; wrapMode: Text.WordWrap; color: Theme.muted; font.pixelSize: 12
-                   text: (root.scopes.length === 1 ? root.scopes[0] === "everyone" : root.scope === "everyone" && root.scopes.length > 1)
-                         ? "Every account on this computer can use it. Windows asks for administrator rights" + (root.portableChoice ? " once, for the Start-menu shortcut." : " when it installs.")
-                         : "Only you can use it. No administrator rights are needed."
-                           + (root.portableChoice || root.scopes.length <= 1 ? "" : " An installer that installs only for everyone still asks for them.") }
+            Text { objectName: "scopeSays"; textFormat: Text.PlainText; width: parent.width; wrapMode: Text.WordWrap; color: Theme.muted; font.pixelSize: 12
+                   text: (root.win && root.win.notes ? root.win.notes[root.scopeCase] : "") || "" }
         }
     }
     Rectangle {     // Mark of the Web, in Install options (R15.11.1)

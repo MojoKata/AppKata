@@ -2286,7 +2286,12 @@ class Backend(QObject):
         if OS == "windows":
             # "Installs to" for each scope the dialog offers: an installed app's own folder for its
             # scope, Settings' for a new install or a move to the other (R4.3.1, R15.4.1; CR1.8-36)
+            # `installedFor`: what the installed app's own installer installed for, where it is one that decides
+            # its scope itself; `notes`: the row's note for each case (R15.7.2; CR1 #1127, #496)
+            from appkata_core import windows as _win
             out["windows"] = {"scope": eff.scope, "motw": eff.motw,
+                              "installedFor": _win.installer_installed_for(self._install_record(url)) if a.get("installed") else "",
+                              "notes": _win.install_for_notes(),
                               "folderEveryone": dataclasses.replace(eff, scope="everyone").root,
                               "folderMe": dataclasses.replace(eff, scope="me").root}
         return out

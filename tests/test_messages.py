@@ -99,6 +99,19 @@ def test_every_code_has_its_words_in_the_one_table_and_the_table_holds_nothing_n
         assert wording.MESSAGES.names(code) == ({"trust"} if code.startswith("installer-trust-") else set()), code
     assert wording.say(windows.TRUST_SAYS_NOT_ME, trust="<b>Desk</b> {x}") == "<b>Desk</b> {x} says this installer doesn't install only for you"
     assert len({wording.say(code, trust="Desk") for code in warns.values()}) == 6
+    # (...and the note under that row, one for each case the row can be in, CR1 #1127: `note.<subject>`, and of an
+    # installer that decides its scope itself never that no administrator rights are needed)
+    notes = _constants(windows, "note.")
+    assert {code: wording.MESSAGES.names(code) for code in notes.values()} == {
+        "note.install-for-me": {"asked"}, "note.install-for-everyone": {"portable"}, "note.install-for-installer-me": set(),
+        "note.install-for-installer-everyone": set(), "note.install-for-installer-decides": set()}
+    assert windows.install_for_notes() == {
+        "me": "Only you can use it. No administrator rights are needed.",
+        "me-asked": "Only you can use it. No administrator rights are needed. An installer that installs only for everyone still asks for them.",
+        "everyone": "Every account on this computer can use it. Windows asks for administrator rights once, for the Start-menu shortcut.",
+        "everyone-asked": "Every account on this computer can use it. Windows asks for administrator rights when it installs.",
+        "installer-me": "Installed for you alone by its installer", "installer-everyone": "Installed for everyone by its installer",
+        "installer-decides": "The installer decides who can use it; it may ask for administrator rights"}
     # (what is said where the run-time is still older than an app needs after its install, R15.18.3: the apps, and
     # whether they are more than one)
     runtime = _constants(windows, "msvcrt-")
@@ -228,11 +241,11 @@ def test_every_code_has_its_words_in_the_one_table_and_the_table_holds_nothing_n
     assert wording.say(review.NOT_SIGNED_NO_REPOSITORY, path="/home/jo/AppKata.md") == "Commit not signed: /home/jo/AppKata.md is in no git repository"
     scope_moves = {**scope_moves, **reviews, **saves}
     # each code a module names has its template, and the table has no other but the labels
-    assert sorted(table) == sorted([*said.values(), *labels, *lines.values(), *warns.values(), *runtime.values(), *asked.values(),
+    assert sorted(table) == sorted([*said.values(), *labels, *lines.values(), *warns.values(), *notes.values(), *runtime.values(), *asked.values(),
                                     *answers.values(), *picks.values(), *moves.values(), *taken.values(),
                                     *scope_moves.values()]) and wording.MESSAGES.codes() == sorted(table)
     assert all(re.fullmatch(r"(address|link|label|app-log|installer|msvcrt|pick|app-taken|source-url|trust-add|install|review)(-[a-z]+)+"
-                            r"|(question|answer)\.[a-z]+(-[a-z]+)*", code) for code in table)
+                            r"|(question|answer|note)\.[a-z]+(-[a-z]+)*", code) for code in table)
     # a label is its words alone, and a fault's text is its label, given as a value, and then the fault's own words
     for code, words in labels.items():
         assert wording.MESSAGES.names(code) == set() and wording.say(code) == words == table[code]
@@ -243,7 +256,7 @@ def test_every_code_has_its_words_in_the_one_table_and_the_table_holds_nothing_n
     assert len({wording.say(code, label="X") for code in said.values() if code.startswith("link-")}) == 8
     # the order a value's faults are told in is the table's
     assert wording.codes("address-")[:2] == ("address-required", "address-no-form") and wording.codes("link-")[0] == "link-required"
-    assert wording.codes("address-") + wording.codes("link-") + wording.codes("installer-") + wording.codes("msvcrt-") + wording.codes("question.") + wording.codes("answer.") + wording.codes("pick-") + wording.codes("label-") == tuple(c for c in table if c not in labels and c not in lines.values() and c not in moves.values() and c not in taken.values() and c not in scope_moves.values()) + tuple(labels)
+    assert wording.codes("address-") + wording.codes("link-") + wording.codes("installer-") + wording.codes("note.") + wording.codes("msvcrt-") + wording.codes("question.") + wording.codes("answer.") + wording.codes("pick-") + wording.codes("label-") == tuple(c for c in table if c not in labels and c not in lines.values() and c not in moves.values() and c not in taken.values() and c not in scope_moves.values()) + tuple(labels)
     # each fault a line, after its label by its code, and never only the first
     assert wording.faults(wording.TRUST_ADDRESS, ["address-required"]) == "Trust address is required"
     assert wording.faults(wording.ADDRESS, ["address-space", "address-query"]) == 'Address must have no space\nAddress must have no "?"'

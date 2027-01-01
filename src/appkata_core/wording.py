@@ -11,7 +11,7 @@ What a template makes is text, never markup: a QML `Text` that shows it sets `te
 
 Here are the messages that have codes: each fault of a Trust's address (R7.6.1, `gitsig.address_faults`) and of a
 link's text (R1.3, `desktop.link_faults`), the labels they are told after, the warnings of the install dialog's
-Install for row (R15.7.2), what is said of a run-time still older after its install (R15.18.3), the dialog's questions
+Install for row and the note under it (R15.7.2), what is said of a run-time still older after its install (R15.18.3), the dialog's questions
 about the sandbox and their answers and the line of a pick that couldn't be shown (R4.9.2), the App log's line of the
 level it keeps (R14.6, `applog.set_level`), why a Source didn't take its project's new URL (R2.10.1), that the user's own
 review didn't follow one that did (`sync.REVIEW_NOT_MOVED`), and why Add trust added
@@ -95,6 +95,17 @@ TABLE = {
     "installer-own-not-me": "Your review says this installer doesn't install only for you",
     "installer-did-everyone": "This installer installed for everyone when asked for just you",
     "installer-did-me": "This installer installed for just you when asked for everyone",
+    # ...and the note under the row, which says who can use the app and whether Windows asks for administrator
+    # rights, for each case the row can be in (`windows.install_for_notes`, R15.7.2): a choice or the one scope an
+    # installer has, and, for an installer that decides its scope itself, what it installed for where that is
+    # recorded of the installed app, else that it decides. Never "no administrator rights" of such an installer.
+    "note.install-for-me": ("Only you can use it. No administrator rights are needed."
+                            "{asked, select, yes { An installer that installs only for everyone still asks for them.} other {}}"),
+    "note.install-for-everyone": ("Every account on this computer can use it. Windows asks for administrator rights"
+                                  "{portable, select, yes { once, for the Start-menu shortcut.} other { when it installs.}}"),
+    "note.install-for-installer-everyone": "Installed for everyone by its installer",
+    "note.install-for-installer-me": "Installed for you alone by its installer",
+    "note.install-for-installer-decides": "The installer decides who can use it; it may ask for administrator rights",
 
     # After the offered install of the Visual C++ run-time, where the DLL Windows loads is still older than an
     # app needs (R15.18.3): Microsoft's download is older than the app needs too, or the install didn't replace

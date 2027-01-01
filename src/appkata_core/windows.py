@@ -171,6 +171,33 @@ NOT_NSIS = {"inno", "wix", "installshield", "squirrel"}     # the kinds whose co
 TRUST_SAYS_NOT_ME, TRUST_SAYS_NOT_EVERYONE = "installer-trust-not-me", "installer-trust-not-everyone"
 OWN_SAYS_NOT_ME, OWN_SAYS_NOT_EVERYONE = "installer-own-not-me", "installer-own-not-everyone"
 DID_EVERYONE_FOR_ME, DID_ME_FOR_EVERYONE = "installer-did-everyone", "installer-did-me"
+# ...and of the note under the row (install_for_notes)
+FOR_ME, FOR_EVERYONE = "note.install-for-me", "note.install-for-everyone"
+FOR_INSTALLER_ME, FOR_INSTALLER_EVERYONE = "note.install-for-installer-me", "note.install-for-installer-everyone"
+FOR_INSTALLER_DECIDES = "note.install-for-installer-decides"
+
+
+def install_for_notes() -> dict:
+    """The note under the install dialog's Install for row, for each case the row can be in (R15.7.2), by the
+    case's name, which the dialog works out in one place (InstallDialog.qml's `scopeCase`) from the card chosen:
+    "me" and "everyone", of a portable program or of an installer with that scope alone; "me-asked" and
+    "everyone-asked", of an installer asked for the scope chosen; and of an installer that decides its scope
+    itself, "installer-me" and "installer-everyone" where what it installed for is recorded of the installed app
+    (installer_installed_for), else "installer-decides"."""
+    from . import wording
+    return {"me": wording.say(FOR_ME, asked="no"), "me-asked": wording.say(FOR_ME, asked="yes"),
+            "everyone": wording.say(FOR_EVERYONE, portable="yes"), "everyone-asked": wording.say(FOR_EVERYONE, portable="no"),
+            "installer-me": wording.say(FOR_INSTALLER_ME), "installer-everyone": wording.say(FOR_INSTALLER_EVERYONE),
+            "installer-decides": wording.say(FOR_INSTALLER_DECIDES)}
+
+
+def installer_installed_for(record: dict | None) -> str:
+    """"me" or "everyone" where an installed app's record is of an installer that decides its scope itself and
+    says which it installed for (R15.4.1: "what it installed for is recorded"); "" for any other record, and none."""
+    record = record or {}
+    kind = record.get("installer") or ""
+    decides = bool(kind) and kind != "msi" and scopes("exe", kind) == []
+    return record["scope"] if decides and record.get("scope") in ("me", "everyone") else ""
 
 
 def install_facts(asked: str, got: str) -> dict:

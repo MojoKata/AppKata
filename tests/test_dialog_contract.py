@@ -1272,6 +1272,106 @@ def test_the_install_dialog_opens_with_no_sentence_whatever_it_asks(ui, be, reas
         assert not _says_why([f.read()])
 
 
+# ---------------------------------------------------------------- the Install for row's note, in every scope case (CR1 #1127, #496)
+
+ME = "Only you can use it. No administrator rights are needed."
+ME_ASKED = ME + " An installer that installs only for everyone still asks for them."
+EVERYONE = "Every account on this computer can use it. Windows asks for administrator rights once, for the Start-menu shortcut."
+EVERYONE_ASKED = "Every account on this computer can use it. Windows asks for administrator rights when it installs."
+BY_INSTALLER_EVERYONE = "Installed for everyone by its installer"
+BY_INSTALLER_ME = "Installed for you alone by its installer"
+DECIDES = "The installer decides who can use it; it may ask for administrator rights"
+BOTH = ["me", "everyone"]
+# each case the row can be in: (the card's kind, category and scopes, what the installed app's record says its
+# installer installed for, the choice clicked, the answer to "This file is") and the one note it shows, "" for no row
+FOR_CASES = {
+    "a portable program, Just me": (("zip", "portable", BOTH), "", "", "", ME),
+    "a portable program, Everyone": (("zip", "portable", BOTH), "", "everyone", "", EVERYONE),
+    "an installer to ask, Just me": (("msi", "system", BOTH), "", "", "", ME_ASKED),
+    "an installer to ask, Everyone": (("msi", "system", BOTH), "", "everyone", "", EVERYONE_ASKED),
+    "only for you": (("msix", "system", ["me"]), "", "", "", ME),
+    "only for everyone": (("exe", "system", ["everyone"]), "", "", "", EVERYONE_ASKED),
+    "the installer decides, installed for everyone": (("exe", "system", []), "everyone", "", "", BY_INSTALLER_EVERYONE),
+    "the installer decides, installed for you": (("exe", "system", []), "me", "", "", BY_INSTALLER_ME),
+    "the installer decides, nothing recorded": (("exe", "system", []), "", "", "", DECIDES),
+    "an .exe not answered for": (("exe", "unknown", []), "", "", "", ""),
+    "an .exe answered An installer": (("exe", "unknown", []), "", "", "installer", DECIDES),
+    "an .exe answered A portable program": (("exe", "unknown", []), "", "", "portable", ME),
+}
+
+
+@pytest.mark.parametrize("case", list(FOR_CASES))
+@pytest.mark.parametrize("changing", [False, True], ids=["a first install", "Install options"])
+def test_the_install_for_rows_note_is_the_one_of_its_scope_case(ui, be, case, changing):
+    # CR1 #1127 and #496's second point. For an installer that decides its own scope (no scope to ask it for:
+    # other NSIS, WiX Burn, InstallShield) the row said "This installer decides who it's for" and the note under it
+    # "Only you can use it. No administrator rights are needed.", which such an installer may contradict on both
+    # counts; and after #1104 an NSIS app installed for everyone has that recorded, and Install options still said
+    # "Only you can use it". How it slipped past: the note was a ternary beside the row's own, with the installer
+    # that decides as its fall-through, and no test opened the dialog on a card with no scope to choose. The class
+    # is one fact (the row's case) worked out in two places. So the case is worked out once (`scopeCase`), its
+    # words come from wording.py by the plan, and each case is opened here and shows its one note and no other.
+    from PySide6.QtCore import QObject
+    from appkata_core import windows
+    from test_sandbox_ui_surfaces import _seen
+    (kind, category, scopes), installed_for, click, answer, says = FOR_CASES[case]
+    card = {"channel": "release", "name": "tool-1.0." + kind, "kind": kind, "exeKind": "nsis" if kind == "exe" and category == "system" else "",
+            "category": category, "label": "." + kind, "size": 1, "scopes": scopes, "admin": False, "manager": "its installer",
+            **({"scopesAs": {"portable": BOTH, "installer": []}} if category == "unknown" else {})}
+    plan = {"url": URL, "name": "Demo", "version": "1.0", "chosen": 0, "ask": True, "reasons": [], "cards": [card], "reviewers": [],
+            "portable": {"appMenu": True, "commandLink": True, "stableName": True}, "sandbox": {"applicable": False},
+            "windows": {"scope": installed_for or "me", "motw": False, "folderMe": "C:\\Users\\me\\Programs", "folderEveryone": "C:\\Program Files",
+                        "installedFor": installed_for, "notes": windows.install_for_notes()}}
+    notes = set(windows.install_for_notes().values())
+    assert notes == {ME, ME_ASKED, EVERYONE, EVERYONE_ASKED, BY_INSTALLER_EVERYONE, BY_INSTALLER_ME, DECIDES}
+    dlg = _dialog(ui, "install")
+    _call(dlg, "openWith", plan, changing)
+    if answer:
+        _call(dlg, "pickExe", answer)
+    if click:
+        dlg.setProperty("scopeTouched", True)
+        dlg.setProperty("scope", click)
+    seen = _seen(dlg)
+    assert [t for t in seen if t in notes] == [says] * bool(says), (case, seen)
+    assert ("Install for" in seen) is bool(says) and dlg.findChild(QObject, "installFor").property("visible") is bool(says)
+    if says in (DECIDES, BY_INSTALLER_EVERYONE, BY_INSTALLER_ME):           # an installer that decides: never a word of who alone can use it, or of no rights needed
+        assert "This installer decides who it's for" in seen and not any("No administrator rights" in t or "Only you" in t for t in seen)
+    _call(dlg, "close")
+
+
+def test_the_install_for_row_waits_for_a_card_and_its_note_is_in_the_requirements(ui, be):
+    # (a close call, #1156: no card is chosen, so there is no row yet; and R15.7.2 and R4.9.5 say the notes)
+    from PySide6.QtCore import QObject
+    from appkata_core import windows
+    card = {"channel": "release", "kind": "exe", "exeKind": "nsis", "category": "system", "label": ".exe", "size": 1, "scopes": [], "close": True}
+    plan = {"url": URL, "name": "Demo", "version": "1.0", "chosen": 0, "undecided": True, "ask": True, "reasons": ["close"], "reviewers": [],
+            "cards": [{**card, "name": "tool-1.0-setup.exe"}, {**card, "name": "tool-1.0-PDBs-setup.exe"}],
+            "portable": {"appMenu": True, "commandLink": True, "stableName": True}, "sandbox": {"applicable": False},
+            "windows": {"scope": "me", "motw": False, "folderMe": "C:\\P", "folderEveryone": "C:\\E", "installedFor": "", "notes": windows.install_for_notes()}}
+    dlg = _dialog(ui, "install")
+    _call(dlg, "openWith", plan, False)
+    row = dlg.findChild(QObject, "installFor")
+    assert _prop(dlg, "scopeCase") == "" and row.property("visible") is False
+    dlg.setProperty("sel", 1)
+    assert _prop(dlg, "scopeCase") == "installer-decides" and row.property("visible") is True
+    assert dlg.findChild(QObject, "scopeSays").property("text") == DECIDES
+    _call(dlg, "close")
+    import reqdocs
+    rule = " ".join(reqdocs.item("R15.7.2").split())
+    for words in (BY_INSTALLER_EVERYONE, BY_INSTALLER_ME, DECIDES, "This installer decides who it's for"):
+        assert '"' + words + '"' in rule, words
+    assert "never that no administrator rights are needed" in rule
+    assert "says what it is installed for (R15.7.2)" in " ".join(reqdocs.item("R4.9.5").split())
+    # the record that counts: an installer's own that decides its scope, with the scope it installed for
+    for record, says in (({"installer": "nsis", "scope": "everyone"}, "everyone"), ({"installer": "wix", "scope": "me"}, "me"),
+                         ({"installer": "installshield", "scope": "everyone"}, "everyone"), ({"installer": "unknown", "scope": "me"}, "me"),
+                         ({"installer": "nsis"}, ""), ({"installer": "nsis", "scope": "all"}, ""),
+                         ({"installer": "msi", "scope": "everyone"}, ""), ({"installer": "inno", "scope": "everyone"}, ""),
+                         ({"installer": "electron", "scope": "me"}, ""), ({"installer": "squirrel", "scope": "me"}, ""),
+                         ({"current": {"version": "1.0"}, "scope": "everyone"}, ""), ({}, ""), (None, "")):
+        assert windows.installer_installed_for(record) == says, record
+
+
 def _plain(v):
     return v.toVariant() if hasattr(v, "toVariant") else v
 

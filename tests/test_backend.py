@@ -7257,7 +7257,7 @@ def test_r5_5_2_cites_the_shared_rules_for_a_message_and_keeps_only_what_is_appk
     # far: the rest is a gap, cited where the claim is made, so the requirement says no more than is built (the
     # owner's decision of Dec 30). When the gap closes, the sentence goes, and this line with it.
     assert ("Only the faults of a Trust's address (R7.6.1) and of a link (R1.3), the warnings of the install dialog's Install for row "
-            "(R15.7.2), what is said of a run-time still older after its install (R15.18.3), the install dialog's questions about the "
+            "and the note under it (R15.7.2), what is said of a run-time still older after its install (R15.18.3), the install dialog's questions about the "
             "sandbox with their answers, the lines of what differs and the settings they name among them, and its line of a pick whose "
             "values couldn't be shown (R4.9.2), the App log's line for its level (R14.6.3), "
             "why a Source didn't take its project's new URL (R2.10) or its review didn't follow it there (R2.10.1), why Add trust added none (R7.6.2), that an app has an "
@@ -7266,7 +7266,7 @@ def test_r5_5_2_cites_the_shared_rules_for_a_message_and_keeps_only_what_is_appk
             "[G#1071](https://github.com/MojoKata/AppKata/issues/1071).") in r
     from appkata_core import wording
     # (what the table holds is what the sentence names: a code's first word, or its family before the ".")
-    assert {re.split(r"[-.]", code)[0] for code in wording.TABLE} == {"address", "link", "label", "installer", "msvcrt", "app", "question", "answer", "pick",
+    assert {re.split(r"[-.]", code)[0] for code in wording.TABLE} == {"address", "link", "label", "installer", "note", "msvcrt", "app", "question", "answer", "pick",
                                                                       "source", "trust", "install", "review"}
     # what the section leaves to the app: contractions, the owner's answer of Dec 29, and where the name stays
     assert 'AppKata\'s text uses contractions ("can\'t", "isn\'t", "doesn\'t").' in r
@@ -9091,6 +9091,28 @@ def test_an_installer_that_decides_its_scope_itself_sets_the_apps_option_to_what
     kept = be._install_settings(URL)
     assert scope_installs == [(APPIMAGE, "me")] and kept["scope"] == "everyone"
     assert "installerScope" not in kept and "installFor" not in kept and be._install_for_here(URL) == {}
+
+
+# CR1 #1127: ...and Install options then says so. The plan names what the installed app's own installer installed
+# for (`installedFor`), which the dialog's Install for row shows as "Installed for everyone by its installer" where
+# it said "Only you can use it. No administrator rights are needed." of every such installer (test_dialog_contract.py
+# opens the dialog on each case). Only an installer that decides is named: one that was asked has the row's choice.
+@linux_files
+@pytest.mark.parametrize("record, says", [({"installer": "nsis", "scope": "everyone"}, "everyone"), ({"installer": "nsis", "scope": "me"}, "me"),
+                                          ({"installer": "inno", "scope": "everyone"}, ""), ({"installer": "msi", "scope": "everyone"}, "")],
+                         ids=["decides, for everyone", "decides, for you", "asked (Inno Setup)", "asked (.msi)"])
+def test_the_plan_of_an_installed_app_names_what_an_installer_that_decides_installed_for(be, windows, record, says):
+    from appkata_core import windows as win
+    setup = win_files("1.0")[0]
+    source(be, release("1.0", setup))
+    assert be._plan(URL, "1.0")["windows"]["installedFor"] == ""            # not installed: nothing is recorded
+    assert be._plan(URL, "1.0")["windows"]["notes"] == win.install_for_notes()
+    be.db.x("INSERT INTO installs(url, name, version, kind, record, installed_at) VALUES(?,?,?,?,?,?)",
+            (URL, "Demo", "1.0", "msi" if record["installer"] == "msi" else "exe", json.dumps(record), now()))
+    be.reload()
+    assert be._app(URL)["installed"] and be._install_record(URL)["scope"] == record["scope"]
+    for plan in (be._plan(URL, "1.0"), be.planFor(URL)):                    # (Install options… opens on planFor's)
+        assert plan["windows"]["installedFor"] == says
 
 
 def test_one_run_of_an_installer_sets_the_facts_it_showed_by_the_four_rules():

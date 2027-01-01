@@ -5769,8 +5769,10 @@ def test_install_options_on_windows_show_the_folder_an_installed_app_is_in(tmp_p
     settings = {"me": str(tmp_path / "now" / "me"), "everyone": str(tmp_path / "now" / "everyone")}
     be._prefs["installDir"], be._prefs["installDirEveryone"] = settings["me"], settings["everyone"]
 
+    from appkata_core.windows import install_for_notes
     assert be.planFor(APP["url"])["windows"] == {"scope": "me", "motw": False, "folderMe": settings["me"],
-                                                 "folderEveryone": settings["everyone"]}        # not installed: Settings'
+                                                 "folderEveryone": settings["everyone"],        # not installed: Settings'
+                                                 "installedFor": "", "notes": install_for_notes()}
     was = str(tmp_path / "then" / scope)                                                        # Settings' when it was installed
     rec = {"current": {"version": "1.0", "path": os.path.join(was, "demo", "1.0"), "exec": "1.0\\Demo.exe"},
            "target": os.path.join(was, "demo"), "root": was, "scope": scope, "links": [], "files": []}
