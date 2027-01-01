@@ -14,6 +14,10 @@ from . import gitsig, trustfile, wording
 
 # (Amend with signing asked of a review file that is in no git repository: nothing is signed)
 NOT_SIGNED_NO_REPOSITORY = "review-commit-not-signed-no-repository"
+# (a save of a review into a file that is there and can't be read: nothing is written over it)
+NOT_SAVED_UNREADABLE = "review-not-saved-unreadable"
+# (a save that ended in an error nothing else names: the thread's answer, whatever went wrong)
+NOT_SAVED = "review-not-saved"
 
 
 @dataclass
@@ -48,14 +52,29 @@ def repo_state(path: str) -> RepoState:
                      cfg("commit.gpgsign").lower() == "true", cfg("gpg.format") or "openpgp", cfg("user.signingkey"))
 
 
+class Unreadable(OSError):
+    """The review file is there and can't be read: the account may not read it, or it isn't UTF-8 text. Its
+    `strerror` is the cause, in words for a message. Nothing is written over such a file (:func:`read`)."""
+
+
 def read(path: str) -> str:
-    """The review file's text as it is on the disk, its line endings as they are ("" for a file that isn't
-    there or can't be read): what :func:`write` is given back, changed only where a review was (R8.5)."""
+    """The review file's text as it is on the disk, its line endings as they are: what :func:`write` is given
+    back, changed only where a review was (R8.5). "" for a file that isn't there (a link that leads nowhere
+    too), and for that alone: a file that is there and can't be read is an :class:`Unreadable`.
+
+    Any OSError was read as "", so a file the account may write but not read (mode 0200) was taken for an empty
+    one, and a save wrote a file holding the new review alone over every other review in it; and a file that
+    isn't UTF-8 (an editor's ANSI or UTF-16 save) raised a `UnicodeDecodeError` no caller expected, which ended
+    the save's thread with no answer (pass 3 of #1096's review, P3-13)."""
     try:
         with open(path, encoding="utf-8", newline="") as f:
             return f.read()
-    except OSError:
+    except FileNotFoundError:
         return ""
+    except UnicodeDecodeError as e:
+        raise Unreadable(errno.EILSEQ, "it isn't UTF-8 text", path) from e
+    except OSError as e:
+        raise Unreadable(e.errno or errno.EIO, e.strerror or type(e).__name__, path) from e
 
 
 def write(path: str, text: str) -> None:
@@ -154,7 +173,11 @@ def commit_file(path: str, message: str, push: bool = False) -> SaveResult:
     that Update URL moved (sync.move_own_review; the walk thru of Dec 31, item 18). The file is the one the
     path names, through a link (:func:`write`)."""
     res = SaveResult(True)
-    st = repo_state(path)
+    try:                            # (git not installed, or a run of it out of time: no answer, and no state)
+        st = repo_state(path)
+    except gitsig.GitError as e:
+        res.error = f"Commit failed: {e}"
+        return res
     if not st.in_repo:
         res.error = "The file isn't in a git repository, so it wasn't committed."
         return res
@@ -187,8 +210,12 @@ def commit_file(path: str, message: str, push: bool = False) -> SaveResult:
 def amend_signed(path: str) -> SaveResult:
     """Re-sign the last commit (the "Amend with signing" action) of the repository the review file is in
     (:func:`repo_state`), and of no other: a file in none has no commit to sign."""
-    st = repo_state(path)
     res = SaveResult(True)
+    try:
+        st = repo_state(path)
+    except gitsig.GitError as e:
+        res.error = f"Signing failed: {e}"
+        return res
     if not st.in_repo:
         res.error = wording.say(NOT_SIGNED_NO_REPOSITORY, path=path)
         return res

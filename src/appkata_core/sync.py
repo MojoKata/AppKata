@@ -937,11 +937,17 @@ def sync_own(db: DB, tid: int) -> None:
     # by the review file's one reader (review.read), as the dialog, a save and Update URL's move read it: it was
     # read here with universal newlines, so the catalog and the dialog could disagree on which line is which
     # (pass 3 of #1096's review, P3-1)
-    content = review.read(t["path"])
+    # A file that is there and can't be read (no permission, not UTF-8) gives no review, and says why where a
+    # Trust's parse warnings are shown: it raised out of whatever had asked, a start among them (P3-13).
+    try:
+        content, unread = review.read(t["path"]), []
+    except review.Unreadable as e:
+        log.warning("the review file %s can't be read: %s", t["path"], e.strerror)
+        content, unread = "", [f"The file can't be read: {e.strerror}."]
     tf = trustfile.parse(content) if content else trustfile.TrustFile()
     with db.tx():
         _store_reviews(db, tid, tf)
-        db.x("UPDATE trusts SET synced_at=?, warnings=? WHERE id=?", (now(), json.dumps(tf.warnings if content else []), tid))
+        db.x("UPDATE trusts SET synced_at=?, warnings=? WHERE id=?", (now(), json.dumps(tf.warnings if content else unread), tid))
 
 
 def follow(http: Http, repo: str, tip: str, path: str, since: str, auths: list[gitsig.Authority],

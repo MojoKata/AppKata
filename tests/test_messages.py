@@ -123,7 +123,11 @@ def test_every_code_has_its_words_in_the_one_table_and_the_table_holds_nothing_n
         "Review not moved to the new URL: Permission denied (change its Source in /home/jo/AppKata.md)")
     # (what a review's save, its commit or Amend with signing says, R8.5)
     saves = _constants(review, "review-")
-    assert saves == {"NOT_SIGNED_NO_REPOSITORY": "review-commit-not-signed-no-repository"}
+    assert saves == {"NOT_SIGNED_NO_REPOSITORY": "review-commit-not-signed-no-repository", "NOT_SAVED_UNREADABLE": "review-not-saved-unreadable",
+                     "NOT_SAVED": "review-not-saved"}
+    assert wording.say(review.NOT_SAVED_UNREADABLE, path="/home/jo/AppKata.md", cause="Permission denied") == (
+        "Review not saved: /home/jo/AppKata.md can't be read (Permission denied)")
+    assert wording.say(review.NOT_SAVED, cause="git isn't installed") == "Review not saved: git isn't installed"
     assert wording.say(review.NOT_SIGNED_NO_REPOSITORY, path="/home/jo/AppKata.md") == "Commit not signed: /home/jo/AppKata.md is in no git repository"
     scope_moves = {**scope_moves, **reviews, **saves}
     # each code a module names has its template, and the table has no other but the labels

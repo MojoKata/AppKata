@@ -8327,6 +8327,73 @@ def test_amend_with_signing_runs_off_the_windows_thread_and_answers_however_it_e
     assert logged == ([("re-signed the last commit", "AppKata.md", {"commit": "c0ffee1", "signed": True})] if ends == "signed" else [])
 
 
+# Pass 3 of #1096's review, P3-13 (latent). How it slipped past: every review file a test gave a save could be read,
+# and the save's thread answered for an OSError alone, the one error its tests raised. The class is a thread that
+# answers only for the errors someone thought of, under a dialog that waits for an answer. The harness: the real
+# dialog's data and the real save over files that are there and can't be read, and a git that can't be run, each
+# held to one answer and to the file's bytes.
+UNREADABLE = {"no permission to read it": "Permission denied", "not UTF-8": "it isn't UTF-8 text"}
+
+
+@pytest.mark.parametrize("what", sorted(UNREADABLE))
+def test_a_review_file_that_cant_be_read_is_never_written_over_and_the_save_says_so(be, monkeypatch, tmp_path, what):
+    from appkata_core import review, sync
+    path = tmp_path / "reviews" / "AppKata.md"
+    path.parent.mkdir()
+    was = (b"# Mine\n\n| App | Source | Tags | Trust | Rating |\n|---|---|---|---|---|\n| Other | https://github.com/example/other | foss | 0 | |\n"
+           + (b"\n# Other\n\nAvoid: caf\xe9 au lait.\n" if what == "not UTF-8" else b"\n# Other\n\nAvoid.\n"))
+    path.write_bytes(was)
+    if what == "no permission to read it":
+        os.chmod(path, 0o200)
+        if os.access(path, os.R_OK):
+            pytest.skip("this account may read any file (root, or Windows)")
+    be._prefs["reviewPath"] = str(path)
+    monkeypatch.setattr(be, "_app", lambda url: {"url": url, "name": "Demo", "tags": []})
+    saved = []
+    be.reviewSaved.connect(lambda out: saved.append(dict(out)))
+    try:
+        assert review.read(str(tmp_path / "none.md")) == ""             # a file that isn't there is an empty one, and only that
+        with pytest.raises(review.Unreadable):
+            review.read(str(path))
+        data = be.reviewData(URL)                           # the dialog opens, on no review of the app
+        assert data["path"] == str(path) and not data["exists"]
+        be.saveReview(URL, ["foss"], 4, 5, "Good.", False, False)
+        assert wait(lambda: saved) and wait(lambda: be.finishing == [])
+        assert saved == [{"saved": False, "error": f"Review not saved: {path} can't be read ({UNREADABLE[what]})"}]
+        # the catalog's reading of it doesn't raise either, and says why it has no review of the file's
+        tid = sync.own_trust(be.db, str(path))
+        sync.sync_own(be.db, tid)
+        assert json.loads(be.db.one("SELECT warnings FROM trusts WHERE id=?", (tid,))["warnings"]) == [f"The file can't be read: {UNREADABLE[what]}."]
+    finally:
+        os.chmod(path, 0o644)
+    assert path.read_bytes() == was and os.listdir(path.parent) == ["AppKata.md"]
+
+
+def test_a_save_answers_when_git_cant_be_run_and_when_anything_else_goes_wrong(be, monkeypatch, tmp_path):
+    from appkata_core import gitsig, review
+    path = tmp_path / "reviews" / "AppKata.md"
+    be._prefs["reviewPath"] = str(path)
+    monkeypatch.setattr(be, "_app", lambda url: {"url": url, "name": "Demo", "tags": []})
+    saved = []
+    be.reviewSaved.connect(lambda out: saved.append(dict(out)))
+
+    def no_git(*a, **k):
+        raise gitsig.GitError("git isn't installed")
+    monkeypatch.setattr(gitsig, "git", no_git)
+    assert be.reviewData(URL)["inRepo"] is False             # the dialog opens, with no repository to commit to
+    be.saveReview(URL, ["foss"], 4, 5, "Good.", True, False)
+    assert wait(lambda: saved) and wait(lambda: be.finishing == [])
+    # the review is written, and its commit step says why there is none
+    assert saved == [{"saved": True, "committed": "", "signed": False, "pushed": False, "error": "Commit failed: git isn't installed"}]
+    assert "| Demo | " + URL in path.read_text(encoding="utf-8")
+    # ...and an error nobody expected is an answer too, as Amend with signing's is
+    del saved[:]
+    monkeypatch.setattr(review, "save", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("something nobody\nexpected")))
+    be.saveReview(URL, ["foss"], 4, 5, "Good.", False, False)
+    assert wait(lambda: saved) and wait(lambda: be.finishing == [])
+    assert saved == [{"saved": False, "error": "Review not saved: something nobody expected"}]
+
+
 def test_the_review_dialog_is_busy_as_for_a_save_while_amend_with_signing_runs(be, monkeypatch):
     from PySide6.QtCore import QCoreApplication, QEvent, QMetaObject, QObject, Qt, QUrl
     from PySide6.QtQml import QQmlApplicationEngine

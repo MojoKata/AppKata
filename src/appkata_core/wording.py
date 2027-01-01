@@ -97,6 +97,11 @@ TABLE = {
     # (Amend with signing, R8.5, of a review file that is in no git repository)
     "review-commit-not-signed-no-repository": "Commit not signed: {path} is in no git repository",
 
+    # (a save of a review, R8.5: its file is there and can't be read, so nothing is written over it; or the save
+    # ended in an error nothing else names)
+    "review-not-saved-unreadable": "Review not saved: {path} can't be read ({cause})",
+    "review-not-saved": "Review not saved: {cause}",
+
     # (Add trust, R7.6.2: the address handed over is one no Check previewed, or is a Trust already)
     "trust-add-not-checked": "Trust not added: address not checked (press Check)",
     "trust-add-already-added": "Trust not added: added already",

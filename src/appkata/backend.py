@@ -3124,8 +3124,20 @@ class Backend(QObject):
     def reviewData(self, url: str):
         a = self._app(url) or {}
         path = self._prefs.get("reviewPath") or ""
-        cur = review.current(path, a.get("name", ""), url) if path else {"exists": False, "tags": [], "trust": None, "rating": None, "section": ""}
-        st = review.repo_state(path) if path else review.RepoState()
+        from appkata_core import gitsig
+        none = {"exists": False, "tags": [], "trust": None, "rating": None, "section": ""}
+        try:
+            cur = review.current(path, a.get("name", ""), url) if path else none
+        except review.Unreadable as e:
+            # the dialog opens on no review of the app, and a save says why it can't be one: this raised, and the
+            # dialog never opened (pass 3 of #1096's review, P3-13)
+            log.warning("the review file %s can't be read: %s", path, e.strerror)
+            cur = none
+        try:
+            st = review.repo_state(path) if path else review.RepoState()
+        except gitsig.GitError as e:                # git isn't installed, or a run of it was out of time
+            log.warning("the review file's repository wasn't read: %s", e)
+            st = review.RepoState()
         known = list(dict.fromkeys(trustfile.PREDEFINED_TAGS + sorted({t for x in self._apps for t in x["tags"]})))
         opts = {}
         inst = self.db.one("SELECT record FROM installs WHERE url=?", (url,))
@@ -3248,6 +3260,7 @@ class Backend(QObject):
         def norm(v):
             return None if v is None or v == "" or (isinstance(v, (int, float)) and v < 0) else int(v)
         def work():
+            from appkata_core import wording
             try:
                 from appkata_core.platform import OS
                 rd = self.reviewData(url)
@@ -3267,9 +3280,19 @@ class Backend(QObject):
                 self._audit("you", "review", "reviewed", a.get("name", url), url,
                             {"version": version or None, "trust": norm(trust), "rating": norm(rating), "tags": list(tags or []),
                              "commit": res.committed[:7] or None, "signed": res.signed if res.committed else None, "pushed": res.pushed})
+            except review.Unreadable as e:          # the file is as it was: nothing is written over one that can't be read
+                out = {"saved": False, "error": wording.say(review.NOT_SAVED_UNREADABLE, path=path, cause=e.strerror)}
             except OSError as e:
                 out = {"saved": False, "error": f"Couldn't write {path}: {e}"}
-            sync.sync_own(self.db, sync.own_trust(self.db, path))
+            except Exception as e:       # noqa: BLE001
+                # Whatever else goes wrong is the answer's error, as Amend with signing's is: the thread has nobody
+                # else to pass one on to, and the dialog waits on "Saving…" for an answer (P3-13).
+                log.exception("the saving of the review of %s couldn't be finished", a.get("name", url))
+                out = {"saved": False, "error": wording.say(review.NOT_SAVED, cause=" ".join(str(e).split()) or type(e).__name__)}
+            try:
+                sync.sync_own(self.db, sync.own_trust(self.db, path))
+            except Exception:            # noqa: BLE001
+                log.exception("the reviews of %s weren't read again after the save", path)
             self.reviewSaved.emit(out)
             self._refresh.emit()
         # its file, its commit and its push are finished before a quit (R1.7.3; CR1, #863)
