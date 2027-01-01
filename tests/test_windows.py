@@ -2052,6 +2052,12 @@ def test_a_runtime_dll_that_is_no_whole_program_counts_as_missing_whatever_windo
     with pytest.raises(OSError) as e:
         w.file_version(str(tmp_path / "missing.dll"))
     assert e.value.errno == 2
+    # a file shorter than a program's first header, with its first two letters or without
+    for short in (b"MZ", b"MZ" + b"\0" * 61, b"M", b"\0" * 63):
+        assert w.pe_damage(short, len(short)) == "it has no program's header (MZ)", short
+        (tmp_path / "short.dll").write_bytes(short)
+        assert w.pe_head(str(tmp_path / "short.dll")) == (short, len(short))
+    assert w.pe_damage(b"MZ" + b"\0" * 62, 64) == "it has no program's header (PE)"
     with open(w.__file__, encoding="utf-8") as f:
         code = f.read()
     assert "    cut = pe_damage(*pe_head(path))\n    if cut:\n        raise OSError(193," in code

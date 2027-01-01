@@ -2831,9 +2831,12 @@ def pe_damage(data: bytes, size: int) -> str:
     sections does; what follows the last section (a signature) is not asked for. Pure, so every system's
     tests hold it (#1107's review, P2-13)."""
     import struct
-    if len(data) < 0x40 or data[:2] != b"MZ":
+    try:                                # (the first header says where the second is, in its last four bytes)
+        pe = struct.unpack_from("<I", data, 0x3C)[0] if data[:2] == b"MZ" else None
+    except struct.error:
+        pe = None
+    if pe is None:
         return "it has no program's header (MZ)"
-    pe = struct.unpack_from("<I", data, 0x3C)[0]
     if pe + 24 > len(data) or data[pe:pe + 4] != b"PE\0\0":
         return "it has no program's header (PE)"
     count, optional = struct.unpack_from("<H", data, pe + 6)[0], struct.unpack_from("<H", data, pe + 20)[0]
@@ -2856,8 +2859,11 @@ def pe_head(path: str) -> tuple[bytes, int]:
     size = os.path.getsize(path)
     with open(path, "rb") as f:
         data = f.read(4096)
-        if len(data) >= 0x40 and data[:2] == b"MZ":
-            pe = struct.unpack_from("<I", data, 0x3C)[0]
+        try:
+            pe = struct.unpack_from("<I", data, 0x3C)[0] if data[:2] == b"MZ" else None
+        except struct.error:            # (shorter than a program's first header)
+            pe = None
+        if pe is not None:
             if len(data) < pe + 24 <= size:
                 f.seek(0)
                 data = f.read(pe + 24)
