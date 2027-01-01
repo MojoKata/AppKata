@@ -901,7 +901,7 @@ def test_a_filter_that_names_another_cpus_or_platforms_file_gives_no_download(to
         assert assets.candidates(rel, os_name, cpu, family, override=picks) == []               # the plan has no card for it
         assert assets.offered(rel, os_name, cpu, family, picks) == ([], nothing[2])
         # your own filter is never set aside for it, and so the catalog has no file (R2.6.4)
-        yours = {"assetFilter": picks, "by": {"assetFilter": "you"}}
+        yours = {"assetFilter": picks, "by": {"assetFilter": "you"}, "ownFilter": True}
         assert catalog.choose_with(yours, rel, os_name, cpu, family).asset is None
         assert catalog.choose_with(yours, rel, os_name, cpu, family, picked=named).asset is None       # nor does a saved answer bring it in
     # without the filter, and with one that leaves both, the file this computer runs is the download
@@ -1395,7 +1395,7 @@ def _read_as_valid(pattern, tmp_path):
     answers = {
         "the check": assets.filter_fault(pattern) == "",
         "a file's choice": assets.choose(rel, "linux", "x86_64", override=pattern).reason != "the download filter isn't valid RE2 syntax",
-        "the catalog's choice": catalog.choose_with({"assetFilter": pattern, "by": {"assetFilter": "you"}}, rel, "linux", "x86_64", "").reason
+        "the catalog's choice": catalog.choose_with({"assetFilter": pattern, "by": {"assetFilter": "you"}, "ownFilter": True}, rel, "linux", "x86_64", "").reason
         != "the download filter isn't valid RE2 syntax",
         "a Trust's file": trustfile.parse_section("Zettlr", f"## Zettlr::Settings\n\n- Download filter: `{pattern}`\n")[0]["opts"] == {"assetFilter": pattern},
         "an import": transfer._valid_filters({"asset_filters": {"linux-x86_64": pattern}, "asset_filter": pattern}, "https://github.com/o/r", [])
@@ -1413,7 +1413,7 @@ def _kept_but_not_read(pattern):
     rel, why, problems = A("Tool-1.0-linux-x86_64.AppImage"), assets.NO_MEMORY, []
     section, warns = trustfile.parse_section("Zettlr", f"## Zettlr::Settings\n\n- Download filter: `{pattern}`\n")
     settings = {"asset_filters": {"linux-x86_64": pattern}, "asset_filter": pattern}
-    yours = catalog.choose_with({"assetFilter": pattern, "by": {"assetFilter": "you"}}, rel, "linux", "x86_64", "")
+    yours = catalog.choose_with({"assetFilter": pattern, "by": {"assetFilter": "you"}, "ownFilter": True}, rel, "linux", "x86_64", "")
     answers = {
         "the check": assets.filter_fault(pattern) == why,
         "a file's choice": assets.choose(rel, "linux", "x86_64", override=pattern).reason == assets.NOT_READ,
@@ -1848,9 +1848,9 @@ def test_choosing_a_file_with_a_filter_that_isnt_valid_chooses_none_and_raises_n
         got = assets.choose(rel, "linux", "x86_64", override=stored, invert=invert)
         assert (got.asset, got.kind, got.reason) == (None, "", "the download filter isn't valid RE2 syntax")
     # yours leaves the app with no file, as one that matches nothing does; a Trust's is passed over (R10.3.1)
-    eff = {"assetFilter": stored, "by": {"assetFilter": "you"}}
+    eff = {"assetFilter": stored, "by": {"assetFilter": "you"}, "ownFilter": True}
     assert catalog.choose_with(eff, rel, "linux", "x86_64", "").asset is None
-    eff["by"]["assetFilter"] = "foss-picks"
+    eff = {"assetFilter": stored, "by": {"assetFilter": "foss-picks"}}
     assert catalog.choose_with(eff, rel, "linux", "x86_64", "").asset.name == "Tool-1.0-linux-x86_64.AppImage"
 
 
@@ -2350,7 +2350,7 @@ def test_recommended_source_settings_apply_unless_set():
     # a recommended filter that matches nothing here is ignored; your own isn't
     a = [Asset("Tool-1.0-x86_64.AppImage", "")]
     assert catalog.choose_with(eff, a, "linux", "x86_64", "").asset.name == "Tool-1.0-x86_64.AppImage"
-    assert catalog.choose_with({**eff, "by": {"assetFilter": "you"}}, a, "linux", "x86_64", "").asset is None
+    assert catalog.choose_with({**eff, "by": {"assetFilter": "you"}, "ownFilter": True}, a, "linux", "x86_64", "").asset is None
 
 
 def test_the_download_filter_has_one_name_wherever_it_is_read():
@@ -2513,3 +2513,33 @@ def test_a_start_whose_log_cant_be_written_starts_all_the_same_and_says_why_once
         assert app.say_log_not_written(unwritable, tour, lambda kind, text: said.append((kind, text)), later) is False
     assert len(said) == 1 and len(timers) == 1
     assert '"App log not written: Permission denied (…\\AppKata\\Logs)"' in " ".join(reqdocs.item("R14.4").split())
+
+
+def test_a_reviews_download_filter_is_a_recommendation_whoever_the_review_is_by_and_only_source_settings_filter_is_held():
+    """P2-28, Q2-9: a recommended Download filter that matches no file here is ignored, and the filter set in
+    Source settings is not (R10.3.1). Which one a filter is was told by a name: "you" meant the user's own, so a
+    followed Trust named `you` (its file's title, where its address names no owner) had its filter held, and the
+    app had no download; and the user's own review's filter, a recommendation like any review's, was held too."""
+    import json
+    import reqdocs
+    from appkata_core import catalog
+    rel = [Asset("tool-1.0-x86_64.AppImage", "https://x/a", 1)]
+    kinds = {"a Trust named you": ({}, {"assetFilter": "nomatch"}, {"assetFilter": "you"}),
+             "the user's own review": ({}, {"assetFilter": "nomatch"}, {"assetFilter": "you"}),
+             "a Trust": ({}, {"assetFilter": "nomatch"}, {"assetFilter": "foss-picks"})}
+    for kind, (ss, rec, by) in kinds.items():
+        eff = catalog.effective_source(ss, rec, by, "linux", "x86_64", False)
+        assert eff["assetFilter"] == "nomatch" and eff["ownFilter"] is False and eff["by"]["assetFilter"] == by["assetFilter"], kind
+        assert catalog.choose_with(eff, rel, "linux", "x86_64", "").asset.name == rel[0].name, kind
+        assert [c.asset.name for c in catalog.candidates_with(eff, rel, "linux", "x86_64", "")] == [rel[0].name], kind
+    for ss in ({"asset_filter": "nomatch"}, {"asset_filters": {"linux-x86_64": "nomatch"}}):
+        eff = catalog.effective_source(ss, {"assetFilter": "AppImage"}, {"assetFilter": "foss-picks"}, "linux", "x86_64", False)
+        assert eff["assetFilter"] == "nomatch" and eff["ownFilter"] is True and eff["by"]["assetFilter"] == "you"
+        assert catalog.choose_with(eff, rel, "linux", "x86_64", "").asset is None and catalog.candidates_with(eff, rel, "linux", "x86_64", "") == []
+    # the rows as the database has them: a followed Trust named "you" is a Trust
+    rows = [(json.dumps({"assetFilter": "nomatch"}), {"id": 7, "name": "you", "own": 0, "enabled": 1, "score": 3})]
+    rec, by = catalog.pick_recommended(rows, "linux")
+    assert by == {"assetFilter": "you"} and catalog.reviewers(rows, "linux")[0]["own"] is False
+    assert catalog.choose_with(catalog.effective_source({}, rec, by, "linux", "x86_64", False), rel, "linux", "x86_64", "").asset.name == rel[0].name
+    assert "A recommended Download filter that matches no file here is ignored; your own Source settings' filter isn't." in " ".join(reqdocs.item("R10.3.1").split())
+

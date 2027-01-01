@@ -549,7 +549,11 @@ def source_at(db: DB, url: str, version: str, os_name: str = OS, cpu: str | None
 
 def effective_source(ss: dict, rec: dict, rec_by: dict, os_name: str, cpu: str, pre_default: bool) -> dict:
     """A Source's settings as they apply (R2.6, R10.3.1): yours, else a Trust's
-    recommendation, else the default. `by` says where each came from ("you", a Trust's name, "")."""
+    recommendation, else the default. `by` says where each came from ("you", a Trust's name, ""), for showing;
+    "ownFilter" says the download filter is the one set in Source settings, which is the one that is held
+    where it matches no file (offered_with). That is told by where the filter came from, never by a name: a
+    review's filter is a recommendation, the user's own review's too, and a followed Trust may be named "you"
+    (#1107's review, P2-28 and question Q2-9)."""
     own_filter = (ss.get("asset_filters") or {}).get(f"{os_name}-{cpu}") or ss.get("asset_filter", "")
     def pick(own_key, rec_key, default):
         if own_key in ss:
@@ -561,7 +565,7 @@ def effective_source(ss: dict, rec: dict, rec_by: dict, os_name: str, cpu: str, 
     pre, pre_by = (bool(ss["prereleases"]), "you") if "prereleases" in ss else (pre_default, "")
     forge, forge_by = pick("forge", "forge", "")
     filt, filt_by = (own_filter, "you") if own_filter else (rec.get("assetFilter", ""), rec_by.get("assetFilter", ""))
-    return {"trackOnly": bool(track), "prereleases": bool(pre), "forge": forge or "", "assetFilter": filt or "",
+    return {"trackOnly": bool(track), "prereleases": bool(pre), "forge": forge or "", "assetFilter": filt or "", "ownFilter": bool(own_filter),
             "by": {"trackOnly": track_by, "prereleases": pre_by, "forge": forge_by, "assetFilter": filt_by if filt else ""},
             "recommended": {k: rec[k] for k in ("forge", "assetFilter") if k in rec},
             "recommendedBy": {k: rec_by[k] for k in ("forge", "assetFilter") if k in rec_by}}
@@ -569,11 +573,12 @@ def effective_source(ss: dict, rec: dict, rec_by: dict, os_name: str, cpu: str, 
 
 def offered_with(eff: dict, assets: list, os_name: str, cpu: str, family: str) -> tuple[list, str]:
     """assets.offered() with the Source's download filter: the files this computer can install, or
-    none and why. A Trust's recommended filter that leaves no file here is ignored; your own filter
-    is not (R2.6.4, R10.3.1). The catalog, the install plan and the install all choose from this
-    one list (:func:`choose_with`, :func:`candidates_with`; CR1 #788)."""
+    none and why. A review's recommended filter that leaves no file here is ignored, a Trust's or the user's own
+    review's; the filter set in Source settings is not (R2.6.4, R4.2, R10.3.1; effective_source's "ownFilter").
+    The catalog, the install plan and the install all choose from this one list (:func:`choose_with`,
+    :func:`candidates_with`; CR1 #788)."""
     got = offered(assets, os_name, cpu, family, eff.get("assetFilter", ""))
-    if not got[0] and eff.get("assetFilter") and eff.get("by", {}).get("assetFilter") not in ("you", ""):
+    if not got[0] and eff.get("assetFilter") and not eff.get("ownFilter"):
         got = offered(assets, os_name, cpu, family)
     return got
 
