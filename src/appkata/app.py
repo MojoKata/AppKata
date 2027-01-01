@@ -94,14 +94,21 @@ def brought(msg: dict) -> str:
     or a word it doesn't, which an update that didn't install is then diagnosed by. A value of another
     form is no reason (R2.11.5), and is said to be that."""
     from appkata_core.install import SETUP_STOPPED, setup_reason_named
-    why = msg.get("setupStopped")
-    if why:
-        named = setup_reason_named(why)
+    if setup_handed_over(msg):
+        named = setup_reason_named(msg["setupStopped"])
         return f"the setup's reason ({named})" if named in SETUP_STOPPED else \
             f"a setup's reason this version doesn't know ({named})" if named else "a value that is no setup's reason"
     if msg.get("link"):
         return "a link"
     return "a start in the tray" if msg.get("tray") else "a start"
+
+
+def setup_handed_over(msg: dict) -> bool:
+    """Whether a hand-over is one of AppKata's own setup: it has a value for `setupStopped` that isn't none. A
+    start of the user's has "" there (one_at_a_time), or no such key. It was asked by the value's truth, so `0`,
+    `False`, `[]` and `{}` were a plain start, with the window shown, while `7` and `["x"]` were a value that is
+    no setup's reason: one rule's two sides for values of one kind (#1107's review, P4-24)."""
+    return msg.get("setupStopped") not in ("", None)
 
 
 def from_other(msg: dict, backend, show_window, open_link) -> None:
@@ -143,12 +150,14 @@ def from_other(msg: dict, backend, show_window, open_link) -> None:
     reason. It is in the log by its kind, and nothing is told and no wait for the setup's exit code
     ends by it. It was taken as a reason this version doesn't know, told as one, and the two log
     lines named a number differently, one "(7)" and one not (#1107's review, P3-28; the owner's
-    question Q3-1, A)."""
+    question Q3-1, A). Such a hand-over brings no reason of its own, so what an earlier start left to
+    say is still said in a window that is open: the words are that start's, not this value's (the
+    owner's question Q4-5, A). They waited for the window's next opening behind any `setupStopped`."""
     from appkata_core.install import setup_reason_named
     logging.getLogger("appkata").info("a start was handed over: %s", brought(msg))
     starts_that_never_ended(backend.db)
-    if msg.get("setupStopped"):
-        why = setup_reason_named(msg["setupStopped"])
+    why = setup_reason_named(msg.get("setupStopped")) if setup_handed_over(msg) else ""
+    if setup_handed_over(msg):
         if why:
             backend.setupStopped(why)
     elif backend.says_quitting():
@@ -158,7 +167,7 @@ def from_other(msg: dict, backend, show_window, open_link) -> None:
         open_link(msg["link"])
     elif not msg.get("tray"):
         show_window()
-    if not msg.get("setupStopped"):         # its own reason is the later one, and is said by itself
+    if not why:         # a reason of its own is the later one, and is said by itself
         backend.say_kept()
 
 

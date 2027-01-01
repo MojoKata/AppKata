@@ -3676,7 +3676,7 @@ def test_a_setups_reason_this_version_doesnt_know_is_taken_and_said_and_its_star
     rule = " ".join(reqdocs.item("R2.11.5").split())
     assert ("The option takes any one word as its reason, and the word's form is fixed for every later version's setup: ASCII letters (A to Z, a to z), digits (0 to 9), `-` and `_`, "
             "1 to 64 characters (a value of another form is no reason: the start ends at its argument, and an open AppKata handed such a "
-            "value logs its kind and says nothing): "
+            "value logs its kind and says nothing of it): "
             "the setup is the new version's and the AppKata it starts the installed one, so a "
             "reason that AppKata doesn't know is said as \"Update not installed: setup ended without installing. Restart to try again\", "
             "and counts as one of a setup that may have closed AppKata: with no AppKata open its start opens AppKata.") in rule
@@ -5932,7 +5932,10 @@ def test_a_package_install_taken_out_of_the_queue_isnt_run_when_its_turn_comes(b
     ({"setupStopped": "held-by-a-thing-of-2028"}, "a start was handed over: a setup's reason this version doesn't know (held-by-a-thing-of-2028)"),
     ({"setupStopped": "https://example.org/private/repo"}, "a start was handed over: a value that is no setup's reason"),
     ({"setupStopped": ["other-account"]}, "a start was handed over: a value that is no setup's reason"),
-], ids=["a link", "the tray", "the window", "nothing", "the setup's reason", "a reason unknown", "a value of another form", "a value that is no text"])
+    ({"setupStopped": []}, "a start was handed over: a value that is no setup's reason"),
+    ({"setupStopped": None}, "a start was handed over: a start"),
+], ids=["a link", "the tray", "the window", "nothing", "the setup's reason", "a reason unknown", "a value of another form", "a value that is no text",
+        "an empty list", "none"])
 def test_a_start_the_running_appkata_takes_is_a_line_in_the_app_log_that_says_what_it_brought(be, caplog, msg, line):
     import logging
     import reqdocs
@@ -5954,22 +5957,31 @@ def test_a_start_the_running_appkata_takes_is_a_line_in_the_app_log_that_says_wh
 # is #955's, someone else's text written into a line-based record as it came, so every line the App log gets from a
 # hand-over is read here, for reasons that are long, of several lines, and no text at all.
 @pytest.mark.parametrize("why", ["x\n2026-12-28 10:00:00 INFO    appkata: the update was installed", "other-account\r\nsecond line",
-                                 "a" * 100_000, "\u2028a line separator", "https://example.org/private/repo", ["other-account"], {"a": "\n"}, 7],
-                         ids=["a line of its own", "a known reason and a line", "long", "a line separator", "a link", "a list", "an object", "a number"])
-def test_a_setups_reason_this_version_doesnt_know_is_in_the_app_log_by_its_kind_and_never_as_it_came(be, caplog, why):
+                                 "a" * 100_000, "\u2028a line separator", "https://example.org/private/repo", ["other-account"], {"a": "\n"}, 7,
+                                 0, False, [], {}],
+                         ids=["a line of its own", "a known reason and a line", "long", "a line separator", "a link", "a list", "an object", "a number",
+                              "zero", "false", "an empty list", "an empty object"])
+def test_a_setups_reason_this_version_doesnt_know_is_in_the_app_log_by_its_kind_and_never_as_it_came(be, caplog, monkeypatch, why):
     """...and, since P3-28 and the owner's question Q3-1 (A): a value of another form is no reason for the
     hand-over either, as for the option and a start file. One line says its kind, the backend is told nothing
     (it was told "a reason this version doesn't know", and a number was "(7)" in one line and unnamed in the
-    other), and the wait for the setup's exit code goes on."""
+    other), and the wait for the setup's exit code goes on.
+
+    P4-24: the hand-over was told from a start by its value's truth, so `0`, `False`, `[]` and `{}` were a plain
+    start (the window shown, "a start" logged) where `7` and `["x"]` were no reason. Each is a value of another
+    form, by the key's having one: no window. And, by the owner's question Q4-5 (A), what an earlier start left
+    to say is still said in the open window, since such a value brings no reason of its own."""
     import logging
     from appkata import app
     from appkata_core import install
-    told = []
+    told, shown, kept = [], [], []
     be.toast.connect(lambda kind, text: told.append(text))
+    monkeypatch.setattr(be, "say_kept", lambda: kept.append(1))
     with caplog.at_level(logging.DEBUG):
-        app.from_other({"setupStopped": why}, be, lambda view="": None, lambda link: None)
+        app.from_other({"setupStopped": why}, be, lambda view="": shown.append(view), lambda link: None)
     said = [r.getMessage() for r in caplog.records]
-    assert "a start was handed over: a value that is no setup's reason" in said
+    assert "a start was handed over: a value that is no setup's reason" in said and app.setup_handed_over({"setupStopped": why})
+    assert shown == [] and kept == [1]
     assert not [line for line in said if line.startswith("AppKata's setup installed nothing")] and told == []
     assert not be._setup_reason.is_set() and install.setup_reason_named(why) == ""
     for line in said:               # nothing of the reason is in any line, and no line is more than one
@@ -5982,6 +5994,22 @@ def test_a_setups_reason_this_version_knows_is_in_the_app_log_by_its_name(be, ca
     with caplog.at_level(logging.DEBUG):
         be.setupStopped("other-account")
     assert "AppKata's setup installed nothing: other-account" in [r.getMessage() for r in caplog.records]
+
+
+def test_a_hand_over_with_a_reason_of_its_own_says_that_one_and_a_start_of_the_users_says_what_was_kept(be, monkeypatch):
+    """The other side of Q4-5: a reason with the form is said by itself, the later one, and what was kept isn't said
+    over it; a start of the user's ("" or no key, as AppKata's own start sends) says what was kept, as before."""
+    from appkata import app
+    kept, reasons = [], []
+    monkeypatch.setattr(be, "say_kept", lambda: kept.append(1))
+    monkeypatch.setattr(be, "setupStopped", reasons.append)
+    app.from_other({"setupStopped": "other-account"}, be, lambda view="": None, lambda link: None)
+    app.from_other({"setupStopped": "held-by-a-thing-of-2028"}, be, lambda view="": None, lambda link: None)
+    assert reasons == ["other-account", "held-by-a-thing-of-2028"] and kept == []
+    for plain in ({"setupStopped": ""}, {"setupStopped": None}, {}):
+        assert not app.setup_handed_over(plain)
+        app.from_other(dict(plain, tray=True), be, lambda view="": None, lambda link: None)
+    assert kept == [1, 1, 1] and len(reasons) == 2
 
 
 @pytest.mark.parametrize("waits_for", ["an install", "AppKata's own setup"])
