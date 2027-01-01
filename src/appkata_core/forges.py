@@ -74,6 +74,34 @@ class RepoInfo:
     topics: list[str] = field(default_factory=list)
 
 
+class Files(list):
+    """A repository's files, by their paths from its root (`Forge.tree`). `cut` says the forge gave only part of
+    the list: a very large repository's, which GitHub marks `truncated`, Gitea and Forgejo give a page at a time,
+    and GitLab gives in pages that are read up to a limit. A path that isn't in a cut list isn't known to be
+    gone: a reader that needs to know asks for the file by its name (sync.sync_app). The part was returned as
+    the whole, so a manifest past the cut was "no longer listed", and dropped with its pattern, type, arguments
+    and IDs (pass 2 of #1096's review, P2-13)."""
+    cut = False
+
+
+def _part(paths: list[str]) -> Files:
+    out = Files(paths)
+    out.cut = True
+    return out
+
+
+# git's name for a tree with no files, in a SHA-1 and in a SHA-256 repository
+_EMPTY_TREES = frozenset({"4b825dc642cb6eb9a060e54bf8d69288fbee4904",
+                          "6ef19b41225c5369f1c104d45d8d85efa9b057b53b14b4b9b939dd74decc5321"})
+# The README's usual names, which a list that was cut short is asked for, and which come first of a list's own; and
+# what a root file is named to be one: `readme` in any case, alone or as Markdown, reStructuredText or text, as
+# GitHub and GitLab show it. Only the seven names counted, so a `ReadMe.md`, a `README.MD` or a `readme.rst` was
+# no README (pass 4 of #1096's review, question 9: B).
+README_NAMES = ("README.md", "readme.md", "Readme.md", "README.markdown", "README.rst", "README.txt", "README")
+_A_README = _re.compile(r"readme(\.(md|markdown|rst|txt))?", _re.I)
+TREE_PAGES = 10         # of a list that comes in pages (GitLab's of 100 entries, Gitea's and Forgejo's of up to 1,000)
+
+
 class Forge:
     kind = "?"
     label = "?"
@@ -90,17 +118,25 @@ class Forge:
     def tree(self, ref: str) -> list[str]: raise NotImplementedError
     def raw_url(self, path: str, ref: str) -> str: raise NotImplementedError
 
-    def raw(self, path: str, ref: str) -> bytes:
-        return self.http.bytes(self.raw_url(path, ref), token_host=self.repo.host)
+    def raw(self, path: str, ref: str, max_bytes: int | None = None) -> bytes:
+        """A file of the repository. `max_bytes` is the most its reader takes: a longer answer is
+        read no further than that, and is http.TooLong (Http's own limit with none given)."""
+        limit = {} if max_bytes is None else {"max_bytes": max_bytes}
+        return self.http.bytes(self.raw_url(path, ref), token_host=self.repo.host, **limit)
 
     def readme(self, ref: str, paths: list[str]) -> tuple[str, str]:
-        """(markdown, path) of the README at the repository root, or ("", "")."""
-        for name in ("README.md", "readme.md", "Readme.md", "README.markdown", "README.rst", "README.txt", "README"):
-            if name in paths:
-                try:
-                    return self.raw(name, ref).decode("utf-8", "replace"), name
-                except NotFound:
-                    continue
+        """(markdown, path) of the README at the repository root, or ("", ""): a root file named as one
+        (`_A_README`), the usual names first. With a list that was cut short (`Files.cut`), each usual name is
+        asked for too, whether or not the part lists it."""
+        usual = {name: n for n, name in enumerate(README_NAMES)}
+        names = sorted((p for p in paths if "/" not in p and _A_README.fullmatch(p)), key=lambda p: (usual.get(p, len(usual)), p))
+        if getattr(paths, "cut", False):
+            names += [name for name in README_NAMES if name not in names]
+        for name in names:
+            try:
+                return self.raw(name, ref).decode("utf-8", "replace"), name
+            except NotFound:
+                continue
         return "", ""
 
 
@@ -221,11 +257,13 @@ class GitHub(Forge):
         desc = re.sub(r"\s+-\s+" + re.escape(self.repo.path) + r"$", "", desc, flags=re.I)
         if desc.lower().startswith("contribute to " + self.repo.path.lower()):
             desc = ""
-        branch = "main"
+        # The default branch is git's to say. Where git gave no answer at all (it isn't installed, it timed out,
+        # the network failed: `_git_out` gives "" for each), the branch isn't known, and "" says so: it was taken
+        # for `main`, and a Sync then read another branch's files, or none, as the project's (pass 2 of #1096's
+        # review, P2-9). An answer that names no branch is still taken for `main`.
         out = _git_out(["ls-remote", "--symref", self._page(), "HEAD"])
         m = re.search(r"ref: refs/heads/(\S+)\s+HEAD", out)
-        if m:
-            branch = m.group(1)
+        branch = m.group(1) if m else "main" if out.strip() else ""
         return RepoInfo(name=self.repo.name, description=desc, default_branch=branch,
                         avatar_url=f"https://github.com/{self.repo.owner}.png?size=256", html_url=f"https://github.com/{self.repo.path}",
                         archived="This repository has been archived" in page)
@@ -339,13 +377,39 @@ class GitHub(Forge):
         return rels[:limit]
 
     def _tree_web(self, ref: str) -> list[str]:
+        """The repository's files, from a clone of it without its files' contents. Unreachable where git couldn't
+        give the list: `_git_out` gives "" for every failure (git isn't installed, the clone timed out, the
+        network failed), and a clone prints nothing when it goes well either, so the clone is asked what its
+        HEAD is, which only a clone that was made can say. The "" was taken for a repository with no files: a
+        Sync by this road, the usual one for a user with no token and a few GitHub Sources, then dropped the
+        manifest, the AppStream ID, the name, the README and the hero an earlier Sync had read, with no error
+        on the row (pass 2 of #1096's review, P2-9; P1-3's part that still held).
+
+        The clone is asked by its own folder (`--git-dir`), never by a search from it: where the temporary folder
+        is inside a git work tree (a home kept as a dotfiles repository, with its temporary files under it), a
+        clone that failed left an empty folder, git answered for the repository around it, and the list was again
+        one of no files (pass 3: what still held of P2-9).
+
+        And a list that comes back empty is one of no files only where the clone's commit has none: its tree is
+        git's empty tree, which the clone is asked. `ls-tree`'s own failure after a good clone (its time limit on
+        a very large tree, a pack file another program holds, a full disk) is "" too, and was a whole list of no
+        files, with the same loss (pass 4, P4-19)."""
+        import os
         import tempfile
         project = self._page()
+        if not ref:
+            raise Unreachable("the repository's default branch couldn't be read, so its files couldn't be listed")
         d = tempfile.mkdtemp(prefix="appkata-tree-")
         try:
             _git_out(["clone", "--quiet", "--depth", "1", "--filter=blob:none", "--no-checkout", "--branch", ref,
                       project, d])
-            return _git_out(["-C", d, "ls-tree", "-r", "--name-only", "HEAD"]).splitlines()
+            its = ["--git-dir", os.path.join(d, ".git")]
+            if not _git_out([*its, "rev-parse", "--verify", "HEAD"]).strip():
+                raise Unreachable("git couldn't list the repository's files")
+            listed = _git_out([*its, "ls-tree", "-r", "--name-only", "HEAD"])
+            if not listed and _git_out([*its, "rev-parse", "--verify", "HEAD^{tree}"]).strip() not in _EMPTY_TREES:
+                raise Unreachable("git couldn't list the repository's files")
+            return listed.splitlines()
         finally:
             remove_tree(d)      # a clone's objects are read-only: the plain removal left each one behind on Windows
 
@@ -380,7 +444,8 @@ class GitHub(Forge):
 
     def _tree_api(self, ref: str) -> list[str]:
         d = self._get(f"{self.base}/git/trees/{quote(ref, safe='')}?recursive=1")
-        return [t["path"] for t in d.get("tree", []) if t.get("type") == "blob"]
+        paths = [t["path"] for t in d.get("tree", []) if t.get("type") == "blob"]
+        return _part(paths) if d.get("truncated") else paths
 
     def _release_assets_api(self, tag: str) -> list[Asset]:
         d = self._get(f"{self.base}/releases/tags/{quote(tag, safe='')}")
@@ -407,8 +472,17 @@ class GitLab(Forge):
         full = d.get("path_with_namespace", "")
         if full and full.lower() != self.repo.path.lower():
             raise Renamed(d.get("web_url") or f"https://{self.repo.host}/{full}")
+        # The owner's avatar (R3.2): the project's own, and where it has none its namespace's, its
+        # group's or its user's, which a GitLab gives as a path on itself or as a whole address.
+        # A project with no avatar had no owner's avatar at all (CR1 #281).
+        namespace = d.get("namespace")
+        avatar = d.get("avatar_url") or (namespace.get("avatar_url") if isinstance(namespace, dict) else "") or ""
+        if not isinstance(avatar, str):
+            avatar = ""
+        elif avatar.startswith("/") and not avatar.startswith("//"):
+            avatar = f"https://{self.repo.host}{avatar}"
         return RepoInfo(name=d.get("name", self.repo.name), description=d.get("description") or "",
-                        default_branch=d.get("default_branch") or "main", avatar_url=d.get("avatar_url") or "",
+                        default_branch=d.get("default_branch") or "main", avatar_url=avatar,
                         html_url=d.get("web_url", ""), archived=bool(d.get("archived")), topics=d.get("topics") or [])
 
     def releases(self, limit: int = 30) -> list[Release]:
@@ -434,14 +508,13 @@ class GitLab(Forge):
                 for t in self._get(f"{self.base}/repository/tags?per_page={min(limit, 100)}")]
 
     def tree(self, ref: str) -> list[str]:
-        out, page = [], 1
-        while page <= 10:
+        out: list[str] = []
+        for page in range(1, TREE_PAGES + 1):
             items = self._get(f"{self.base}/repository/tree?recursive=true&per_page=100&page={page}&ref={quote(ref)}")
             out += [t["path"] for t in items if t.get("type") == "blob"]
             if len(items) < 100:
-                break
-            page += 1
-        return out
+                return out
+        return _part(out)       # the last page read was full: there may be more
 
     def raw_url(self, path: str, ref: str) -> str:
         return f"https://{self.repo.host}/{self.repo.path}/-/raw/{quote(ref)}/{quote(path)}"
@@ -489,8 +562,18 @@ class Gitea(Forge):
                 for t in self._get(f"{self.base}/tags?limit={min(limit, 50)}")]
 
     def tree(self, ref: str) -> list[str]:
-        d = self._get(f"{self.base}/git/trees/{quote(ref, safe='')}?recursive=true&per_page=10000")
-        return [t["path"] for t in d.get("tree", []) if t.get("type") == "blob"]
+        # The server gives a page of at most its own limit (1,000 entries by default), whatever is asked for, and
+        # marks a list that goes on `truncated`: the next page is asked for then.
+        out: list[str] = []
+        for page in range(1, TREE_PAGES + 1):
+            d = self._get(f"{self.base}/git/trees/{quote(ref, safe='')}?recursive=true&per_page=10000" + (f"&page={page}" if page > 1 else ""))
+            items = d.get("tree") or []
+            out += [t["path"] for t in items if t.get("type") == "blob"]
+            if not d.get("truncated"):
+                return out
+            if not items:
+                break
+        return _part(out)
 
     def raw_url(self, path: str, ref: str) -> str:
         return f"https://{self.repo.host}/{self.repo.path}/raw/branch/{quote(ref)}/{quote(path)}"

@@ -349,6 +349,19 @@ def exe_kind_saved(saved: dict, name: str) -> str:
     return saved.get("exeKind") or ""
 
 
+def exe_kind_installed(exe_kind: str, record: dict) -> str:
+    """What an `.exe` is taken for, given what was worked out of it (`exe_kind`) and the record of the app's
+    install ({} for an app that isn't installed): where nothing says what it is, the file of an app installed
+    as a portable program is taken for one (R4.9.3), and never run as an installer for want of a name that says
+    so. "Installed as a portable program" is a record with a current version that is no installer's and no
+    package's, whatever file it was placed from: an `.exe` or a `.zip`. Only an `.exe`'s app counted, so a
+    `.zip`'s app whose next release had only an unclassified `.exe` had that file run as an installer, and its
+    own folder then removed as the old copy of a move (pass 2 of #1096's review, P2-2). The catalog's card,
+    the dialog's and the install all ask here, so they agree."""
+    portable = bool(record.get("current")) and not record.get("installer") and not record.get("msix")
+    return "portable" if portable and category("exe", exe_kind) == "unknown" else exe_kind
+
+
 # What installing a native package runs (install.install): the command that reads the package's
 # name from the file, and the package manager that installs it.
 PACKAGE_TOOLS = {"deb": ("dpkg-deb", "apt-get"), "rpm": ("rpm", "dnf")}

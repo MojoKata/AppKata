@@ -29,7 +29,8 @@ Dialog {
     function openFor(u) {
         url = u
         r = backend.reviewData(u)
-        result = null; saving = false
+        // (the commit a moved review's commit step left unsigned, R2.10.1: the dialog opens on it as on a save's answer)
+        result = r.result || null; saving = false
         if (!r.path) { pathDialog.open(); return }
         load()
         open()
@@ -311,7 +312,8 @@ Dialog {
         FButton { text: "Cancel"; onClicked: root.close() },
         FButton {
             primary: true
-            readonly property bool amend: !!root.result && !!root.result.committed && !root.result.signed
+            // (a commit known to be unsigned: one whose signature couldn't be read, `signed` null, is not offered a rewrite)
+            readonly property bool amend: !!root.result && !!root.result.committed && root.result.signed === false
             text: root.saving ? "Saving…" : amend ? "Amend with signing" : "Save"
             enabledButton: !root.saving
             onClicked: {

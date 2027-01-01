@@ -666,6 +666,553 @@ def test_review_commit_and_push_rules(tmp_path):
         assert _agents_of(home) == []
 
 
+# Pass 3 of #1096's review, P3-2. How it slipped past: round 2 made the writer and the commit step follow a review
+# file's link, and its tests wrote through a link but never committed through one, and every repository a test made
+# held the file itself. The class is "which repository is the file in" answered in more than one place. The
+# harness: a link in one repository to the file in another, through every asker of that question (the dialog's
+# state, a save's commit, Update URL's, Amend with signing), each git run's repository recorded.
+# Pass 4 of #1096's review, P4-20. How it slipped past: round 3's test of the two steps side by side held the order
+# the lock's comment names (a commit step that ran meanwhile), and the save's commit read the file again after its
+# `git add`, so the other order was open: a write of the file inside a save's own step. The class is P3-4's, two
+# writers of one file with a commit between. The harness: the move's write at each point of a save's step where
+# another thread could run (as the window's thread does), with what each commit holds and what the move's step
+# then answers.
+@pytest.mark.parametrize("lands", ["before the save's add", "before the save's commit", "before the save's write"])
+def test_a_saves_commit_holds_what_the_save_wrote_and_a_move_beside_it_has_a_commit_to_name(tmp_path, monkeypatch, lands):
+    import threading
+    from appkata_core import gitsig, sync
+    repo = tmp_path / "reviews"
+    repo.mkdir()
+
+    def git(*args):
+        return subprocess.run(["git", "-C", str(repo), *args], check=True, capture_output=True, text=True).stdout
+    subprocess.run(["git", "init", "-q", "-b", "main", str(repo)], check=True)
+    for k, v in (("user.name", "You"), ("user.email", "you@example.com"), ("commit.gpgsign", "false")):
+        git("config", k, v)
+    path = repo / "AppKata.md"
+    old, new = "https://github.com/example/demo", "https://github.com/example/demo-studio"
+    path.write_text("# Mine\n\n| App | Source | Tags | Trust | Rating |\n|---|---|---|---|---|\n"
+                    f"| Demo | {old} | foss | 4 | |\n", encoding="utf-8")
+    (repo / "notes.txt").write_text("mine\n")
+    git("add", "AppKata.md")
+    git("commit", "-q", "-m", "Reviews")
+    git("add", "notes.txt")                 # something of the user's own, staged for a commit of theirs
+    real, moved = gitsig.git, []
+
+    def the_move():                         # as the window's thread does: the write, which takes the file's lock alone
+        moved.append(sync.move_own_review(str(path), old, new))
+
+    def with_a_move(top, *args, **how):
+        if not moved and ((lands == "before the save's add" and args[0] == "add")
+                          or (lands == "before the save's commit" and args[0] == "commit")):
+            other = threading.Thread(target=the_move)
+            other.start()
+            other.join(1 if args[0] == "add" else 30)       # (held out until the save's text is staged: it waits for the file's lock)
+            assert other.is_alive() == (args[0] == "add")
+            out = real(top, *args, **how)
+            return out
+        return real(top, *args, **how)
+    monkeypatch.setattr(gitsig, "git", with_a_move)
+    if lands == "before the save's write":
+        the_move()
+    saved = review.save(str(path), "Other", "https://github.com/example/other", ["foss"], 3, None, "Fine.", commit=True)
+    for thread in [t for t in threading.enumerate() if t is not threading.current_thread() and t.name.startswith("Thread-")]:
+        thread.join(30)
+    assert saved.committed and not saved.error and moved and moved[0].apps == ["Demo"]
+    text = path.read_text(encoding="utf-8")
+    assert f"| Demo | {new} |" in text and "| Other |" in text                  # the file has both, whatever the order
+    in_save = git("show", "HEAD:AppKata.md")
+    assert git("log", "-1", "--format=%s").strip() == "Review Other" and "| Other |" in in_save
+    assert git("show", "--name-only", "--format=", "HEAD").split() == ["AppKata.md"]        # the review file alone
+    assert "A  notes.txt" in git("status", "--porcelain").split("\n")                        # the user's own is staged still
+    if lands == "before the save's write":
+        # the save wrote over the moved file, and its commit is of the whole file: the moved row is in it
+        assert f"| Demo | {new} |" in in_save
+    else:
+        # the move's write came inside the save's step: the save's commit holds what the save wrote, and no more
+        assert f"| Demo | {old} |" in in_save and new not in in_save
+    # the move's own commit step, in its turn: a commit of its own, or the commit that holds its row already
+    res = sync.commit_moved_review(str(path), ["Demo"])
+    subjects = git("log", "--format=%s").split("\n")[:-1]
+    if lands == "before the save's write":
+        assert subjects == ["Review Other", "Reviews"] and res.committed == git("rev-parse", "HEAD").strip() and not res.error
+    else:
+        assert subjects == ["Review Demo", "Review Other", "Reviews"] and res.committed == git("rev-parse", "HEAD").strip()
+        assert f"| Demo | {new} |" in git("show", "HEAD:AppKata.md")
+    assert git("status", "--porcelain").strip() == "A  notes.txt"
+
+
+# Pass 4 of #1096's review, P4-11. How it slipped past: every git run of the commit step was inside its `try` but the
+# last, the read of the signature, which a test only ever answered; a run out of time raises with `check=False`
+# too. The class: a step's later failure reported as the step's failure. The harness: that one run raising, through
+# the step itself, a save and the move's step, with what was committed and what is answered.
+@pytest.mark.parametrize("push", [False, True])
+def test_a_commit_whose_signature_read_fails_is_answered_as_committed(tmp_path, monkeypatch, push):
+    from appkata_core import gitsig, sync
+    repo = tmp_path / "reviews"
+    repo.mkdir()
+    subprocess.run(["git", "init", "-q", "-b", "main", str(repo)], check=True)
+    for k, v in (("user.name", "You"), ("user.email", "you@example.com"), ("commit.gpgsign", "false")):
+        subprocess.run(["git", "-C", str(repo), "config", k, v], check=True)
+    path = repo / "AppKata.md"
+    real, pushes = gitsig.git, []
+
+    def git(top, *args, **how):
+        # (neither reading of the signature answers: git's own, which runs the signature's check, and the commit's
+        # header, which is read where that one fails)
+        if args[0] == "log" and "--format=%G?" in args:
+            raise gitsig.GitError("git log timed out")
+        if args[0] == "cat-file":
+            raise gitsig.GitError("git cat-file timed out")
+        if args[0] == "push":
+            pushes.append(args)
+        return real(top, *args, **how)
+    monkeypatch.setattr(gitsig, "git", git)
+    res = review.save(str(path), "Demo", "https://github.com/example/demo", ["foss"], 4, None, "Good.", commit=True, push=push)
+    head = subprocess.run(["git", "-C", str(repo), "log", "-1", "--format=%H %s"], check=True, capture_output=True, text=True).stdout.split(None, 1)
+    # not known, which is None: never False, which the Audit would keep as "not signed" for good (pass 5, P5-15)
+    assert head[1].strip() == "Review Demo" and res.saved and res.committed == head[0] and res.signed is None and not res.pushed and pushes == []
+    assert (res.why, res.cause) == ("signature", "git cat-file timed out")
+    assert res.error == f"Commit {head[0][:7]}'s signature couldn't be read (git cat-file timed out)" + (", so it wasn't pushed." if push else ".")
+    # the move's step answers the same way, of its own commit
+    assert sync.move_own_review(str(path), "https://github.com/example/demo", "https://github.com/example/demo-studio").apps == ["Demo"]
+    res = sync.commit_moved_review(str(path), ["Demo"], push)
+    assert res.committed and res.committed != head[0] and res.why == "signature" and res.signed is None and pushes == []
+    # Amend with signing, whose signing went through, says the same of its commit and never "Signing failed": that
+    # offered the amend again, another rewrite of the last commit (P5-28). (The signing itself is left out: no key.)
+    monkeypatch.setattr(gitsig, "git", lambda top, *args, **how: git(top, *(a for a in args if a != "-S"), **how))
+    res = review.amend_signed(str(path))
+    now = subprocess.run(["git", "-C", str(repo), "rev-parse", "HEAD"], check=True, capture_output=True, text=True).stdout.strip()
+    assert (res.committed, res.signed, res.why) == (now, None, "signature")
+    assert res.error == f"Commit {now[:7]}'s signature couldn't be read (git cat-file timed out)."
+
+
+def test_a_commit_whose_signature_git_cant_check_in_time_is_read_from_the_commit_itself(tmp_path, monkeypatch):
+    """Pass 5 of #1096's review, P5-15: git runs the signature's check only for a commit that carries one, so a
+    check out of time is of a signed commit, which the commit's own header says with no program run."""
+    from appkata_core import gitsig
+    repo = tmp_path / "reviews"
+    repo.mkdir()
+
+    def git(*args, **how):
+        return subprocess.run(["git", "-C", str(repo), *args], check=True, capture_output=True, text=True, **how).stdout
+    subprocess.run(["git", "init", "-q", "-b", "main", str(repo)], check=True)
+    for k, v in (("user.name", "You"), ("user.email", "you@example.com"), ("commit.gpgsign", "false")):
+        git("config", k, v)
+    path = repo / "AppKata.md"
+    path.write_text("# Mine\n", encoding="utf-8")
+    git("add", "AppKata.md")
+    git("commit", "-q", "-m", "Reviews")
+    plain = git("rev-parse", "HEAD").strip()
+    head, message = git("cat-file", "commit", "HEAD").split("\n\n", 1)
+    signature = "gpgsig -----BEGIN PGP SIGNATURE-----\n \n iQEzBAABCAAdFiEE\n -----END PGP SIGNATURE-----"
+    signed = git("hash-object", "-t", "commit", "-w", "--stdin", input=f"{head}\n{signature}\n\n{message}").strip()
+    real = gitsig.git
+
+    def slow_check(top, *args, **how):
+        if args[0] == "log" and "--format=%G?" in args:
+            raise gitsig.GitError("git log timed out")
+        return real(top, *args, **how)
+    monkeypatch.setattr(gitsig, "git", slow_check)
+    assert review._signed(str(repo), signed) is True and review._signed(str(repo), plain) is False
+    git("update-ref", "HEAD", signed)
+    last = review.last_commit_of(str(path))
+    assert (last.committed, last.signed, last.why) == (signed, True, "")
+
+
+# Pass 5 of #1096's review, P5-18 and P5-19. How they slipped past: round 4 made the step's commit from an index of
+# its own for P4-20, and held what that commit holds in a repository with nothing going on; `git commit -- <file>`,
+# which it replaced, was refused by git in a merge, and no test had asked for that refusal. The class: a git
+# command swapped for another whose preconditions git checked for us. The harness: each operation a user can be in
+# the middle of, stopped on a conflict by real git, through a save's step and the move's, with the repository's
+# state read before and after.
+@pytest.mark.parametrize("doing", ["a merge", "a cherry-pick", "a revert", "a rebase"])
+def test_the_commit_step_makes_no_commit_inside_what_the_user_has_in_progress(tmp_path, doing):
+    from appkata_core import sync, wording
+    repo = tmp_path / "reviews"
+    repo.mkdir()
+
+    def git(*args, check=True):
+        return subprocess.run(["git", "-C", str(repo), *args], check=check, capture_output=True, text=True).stdout
+    subprocess.run(["git", "init", "-q", "-b", "main", str(repo)], check=True)
+    for k, v in (("user.name", "You"), ("user.email", "you@example.com"), ("commit.gpgsign", "false")):
+        git("config", k, v)
+    path = repo / "AppKata.md"
+    old, new = "https://github.com/example/demo", "https://github.com/example/demo-studio"
+    assert review.save(str(path), "Demo", old, ["foss"], 4, None, "Good.", commit=True).committed
+    (repo / "notes.txt").write_text("first\n")
+    git("add", "notes.txt")
+    git("commit", "-q", "-m", "Notes")
+    git("checkout", "-q", "-b", "other")
+    (repo / "notes.txt").write_text("theirs\n")
+    (repo / "other.txt").write_text("the other side's\n")
+    git("add", "notes.txt", "other.txt")
+    git("commit", "-q", "-m", "Theirs")
+    git("checkout", "-q", "main")
+    (repo / "notes.txt").write_text("mine\n")
+    git("commit", "-q", "-am", "Mine")
+    if doing == "a revert":
+        (repo / "notes.txt").write_text("mine, again\n")
+        git("commit", "-q", "-am", "Mine again")
+    stopped = {"a merge": ("merge", "other"), "a cherry-pick": ("cherry-pick", "other"), "a revert": ("revert", "--no-edit", "HEAD~1"),
+               "a rebase": ("rebase", "other")}[doing]
+    assert subprocess.run(["git", "-C", str(repo), *stopped], capture_output=True).returncode != 0          # stopped on the conflict
+    state = lambda: (git("rev-parse", "HEAD"), sorted(git("status", "--porcelain").splitlines()), sorted(os.listdir(repo / ".git")))
+    head, status, kept = state()
+    assert "UU notes.txt" in status and not any("AppKata.md" in line for line in status)
+    # a save's step: the review is written, and nothing is staged or committed
+    res = review.save(str(path), "Other", "https://github.com/example/other", ["foss"], 3, None, "Fine.", commit=True, push=True)
+    says = f"Review not committed: {doing} is in progress in {review.repo_state(str(path)).top} (finish it, then save again)"
+    assert (res.saved, res.committed, res.error, res.why) == (True, "", says, "in-progress") and res.cause == says[22:].split(" (")[0]
+    assert "| Other |" in path.read_text(encoding="utf-8")
+    assert state() == (head, sorted([*status, " M AppKata.md"]), kept)          # written, not staged; the operation as it was
+    # ...and the move's, in its own words
+    assert sync.move_own_review(str(path), old, new).apps == ["Demo"]
+    res = sync.commit_moved_review(str(path), ["Demo"], push=True)
+    assert (res.committed, res.why, res.error) == ("", "in-progress", says)
+    assert wording.say(sync.REVIEW_MOVED_IN_PROGRESS, cause=res.cause, path=str(path)) == (
+        f"Review moved, not committed: {res.cause} (finish it, then commit {path} yourself)")
+    assert state() == (head, sorted([*status, " M AppKata.md"]), kept)
+    said = " ".join(reqdocs.item("R8.5").split())
+    assert ("Where you have a merge, a cherry-pick, a revert or a rebase in progress in that repository, AppKata makes no commit, which "
+            "would end it or land inside it, and stages nothing: the review is saved, and the dialog says \"Review not committed: a merge "
+            "is in progress in <repository> (finish it, then save again)\", naming which it is.") in said
+    assert wording.MESSAGES.names(review.NOT_COMMITTED_IN_PROGRESS) == {"what", "repository"}
+
+
+# Pass 5 of #1096's review, P5-24. How it slipped past: the own index was held to what its commit holds, never to
+# what making it costs, and every test's repository had two or three files. The class: a git command whose cost
+# grows with the repository, not with the change. The harness: a clean filter that counts its runs, over a
+# repository of many files, around one save's commit.
+def test_a_saves_commit_reads_the_review_file_and_no_other_file_of_the_repository(tmp_path):
+    if os.name == "nt":
+        pytest.skip("the counting filter is a POSIX shell command")
+    repo, runs = tmp_path / "reviews", tmp_path / "runs"
+    repo.mkdir()
+
+    def git(*args):
+        return subprocess.run(["git", "-C", str(repo), *args], check=True, capture_output=True, text=True).stdout
+    subprocess.run(["git", "init", "-q", "-b", "main", str(repo)], check=True)
+    for k, v in (("user.name", "You"), ("user.email", "you@example.com"), ("commit.gpgsign", "false")):
+        git("config", k, v)
+    for n in range(40):
+        (repo / f"file{n}.txt").write_text(f"{n}\n")
+    (repo / ".gitattributes").write_text("* filter=counting\n")
+    path = repo / "AppKata.md"
+    assert review.save(str(path), "Demo", "https://github.com/example/demo", ["foss"], 4, None, "Good.").saved
+    (repo / "staged.txt").write_text("the user's own, staged\n")
+    for name in os.listdir(repo):           # (files older than the index: git reads again one as new as its index, whoever asks)
+        if name != ".git":
+            os.utime(repo / name, (time.time() - 3600,) * 2)
+    git("add", ".")
+    git("reset", "-q", "--", "staged.txt")
+    git("commit", "-q", "-m", "Files")
+    git("add", "staged.txt")
+    git("config", "filter.counting.clean", f"sh -c 'echo run >> {shlex.quote(str(runs))}; cat'")
+    res = review.save(str(path), "Demo", "https://github.com/example/demo", ["foss"], 5, None, "Better.", commit=True)
+    assert res.committed == git("rev-parse", "HEAD").strip() and not res.error, res
+    assert git("show", "--name-only", "--format=", "HEAD").split() == ["AppKata.md"] and "Better." in git("show", "HEAD:AppKata.md")
+    # the review file is read to stage it, and the commit may read it once more: nothing else is read at all
+    assert len(runs.read_text().split()) <= 2, runs.read_text().count("run")
+    assert git("status", "--porcelain").strip() == "A  staged.txt"
+    assert [n for n in os.listdir(repo / ".git") if n.startswith("appkata-index-")] == []         # its own index is gone
+
+
+# Pass 5 of #1096's review, P5-25. How it slipped past: every review file a test made was named `AppKata.md`, whose
+# name is the same as a pattern and as a path. The class: a value handed to a program that reads it as a pattern.
+# The harness: a review file whose name is a pattern of another tracked file's, both changed, through each of the
+# step's git runs that names the file (the add, the staged entry, the commit, the last commit of the file).
+@pytest.mark.parametrize("name", ["Reviews[1].md", "Reviews*.md", ":(top)Reviews1.md"])
+def test_the_commit_step_names_the_review_file_to_git_as_the_one_file_it_is(tmp_path, name):
+    if os.name == "nt" and not name.startswith("Reviews["):
+        pytest.skip("no file of this name on Windows")
+    from appkata_core import sync
+    repo = tmp_path / "reviews"
+    repo.mkdir()
+
+    def git(*args):
+        return subprocess.run(["git", "--literal-pathspecs", "-C", str(repo), *args], check=True, capture_output=True, text=True).stdout
+    subprocess.run(["git", "init", "-q", "-b", "main", str(repo)], check=True)
+    for k, v in (("user.name", "You"), ("user.email", "you@example.com"), ("commit.gpgsign", "false")):
+        git("config", k, v)
+    path, sibling = repo / name, repo / "Reviews1.md"
+    old, new = "https://github.com/example/demo", "https://github.com/example/demo-studio"
+    assert review.save(str(path), "Demo", old, ["foss"], 4, None, "Good.").saved
+    sibling.write_text("the sibling's own text\n", encoding="utf-8")
+    git("add", ".")
+    git("commit", "-q", "-m", "Files")
+    first = git("rev-parse", "HEAD").strip()
+    sibling.write_text("the sibling's own text, changed\n", encoding="utf-8")
+    res = review.save(str(path), "Demo", old, ["foss"], 5, None, "Better.", commit=True)
+    assert res.committed == git("rev-parse", "HEAD").strip() != first and not res.error, res
+    assert git("show", "--name-only", "--format=", "HEAD").strip() == name           # the review file alone
+    assert "Better." in git("show", f"HEAD:{name}") and git("show", "HEAD:Reviews1.md") == "the sibling's own text\n"
+    assert git("status", "--porcelain").strip() == "M Reviews1.md"                  # the sibling changed, and not staged
+    # the last commit of the file is the review's, whatever was committed of the sibling since
+    git("commit", "-q", "-m", "The sibling", "--", "Reviews1.md")
+    assert review.last_commit_of(str(path)).committed == res.committed
+    assert sync.move_own_review(str(path), old, new).apps == ["Demo"]
+    moved = sync.commit_moved_review(str(path), ["Demo"])
+    assert moved.committed == git("rev-parse", "HEAD").strip() and git("show", "--name-only", "--format=", "HEAD").strip() == name
+
+
+# Pass 5 of #1096's review, P5-14 and P5-16. How they slipped past: P4-20's test held that the move has a commit to
+# name, and nothing of what else the answer says of it: its `pushed` was the answer's default, and its id came out
+# of one `try` with the signature's read. The class: an answer put together from another step's commit, each fact
+# of which has to be read of that commit. The harness: the save's commit the move borrows, pushed or not, its
+# signature read or not, with the whole answer and the Audit's entry of it.
+@pytest.mark.parametrize("push", [False, True], ids=["the save didn't push", "the save pushed"])
+@pytest.mark.parametrize("read", [True, False], ids=["its signature read", "its signature not read"])
+def test_the_commit_a_move_borrows_is_named_whatever_its_signatures_read_and_says_whether_it_is_pushed(tmp_path, monkeypatch, push, read):
+    from appkata_core import gitsig, sync
+    repo, bare = tmp_path / "reviews", tmp_path / "origin.git"
+    subprocess.run(["git", "init", "-q", "--bare", str(bare)], check=True)
+    subprocess.run(["git", "init", "-q", "-b", "main", str(repo)], check=True)
+
+    def git(*args):
+        return subprocess.run(["git", "-C", str(repo), *args], check=True, capture_output=True, text=True).stdout.strip()
+    for k, v in (("user.name", "You"), ("user.email", "you@example.com"), ("commit.gpgsign", "false")):
+        git("config", k, v)
+    git("remote", "add", "origin", str(bare))
+    path = repo / "AppKata.md"
+    old, new = "https://github.com/example/demo", "https://github.com/example/demo-studio"
+    assert review.save(str(path), "Demo", old, ["foss"], 4, None, "Good.", commit=True).committed
+    # Update URL's write, then a save of another app's review, which commits the whole file (and pushes it, its
+    # commit taken for signed here: no key is needed to see what the move then answers)
+    assert sync.move_own_review(str(path), old, new).apps == ["Demo"]
+    monkeypatch.setattr(review, "_signed", lambda top, commit="HEAD": True)
+    saved = review.save(str(path), "Other", "https://github.com/example/other", [], 3, None, "Fine.", commit=True, push=push)
+    assert saved.committed == git("rev-parse", "HEAD") and saved.pushed is push, saved
+    if not read:
+        def not_read(top, commit="HEAD"):
+            raise gitsig.GitError("git cat-file timed out")
+        monkeypatch.setattr(review, "_signed", not_read)
+    res = sync.commit_moved_review(str(path), ["Demo"], push=True)
+    assert res.committed == saved.committed == git("rev-parse", "HEAD") and not res.error        # no commit of its own: the save's
+    assert res.signed is (True if read else None) and res.pushed is push
+    # not read and not pushed is the step's own end, which the move says; pushed already, there is nothing to say
+    assert (res.why, res.cause) == (("signature", "git cat-file timed out") if not read and not push else ("nothing", ""))
+    subprocess.run(["git", "--git-dir", str(bare), "rev-parse", "--verify", "-q", "main"], capture_output=True)
+    on_remote = subprocess.run(["git", "--git-dir", str(bare), "rev-parse", "--verify", "-q", "main"], capture_output=True, text=True).stdout.strip()
+    assert (on_remote == saved.committed) is push
+
+
+# Pass 4 of #1096's review, question 5 (A). How it slipped past: every signed commit a test made was signed with
+# OpenPGP, whose signature git names even where it can't check it; an SSH signature with no allowed-signers file
+# set is "N" to git, the very letter of a commit with none. The class: another program's verdict taken for a fact
+# about the commit. The harness: a commit that carries a signature git answers N for, through each reader.
+def test_a_commit_that_carries_a_signature_git_cant_check_is_signed(tmp_path, monkeypatch):
+    from appkata_core import gitsig, sync
+    repo = tmp_path / "reviews"
+    repo.mkdir()
+
+    def git(*args, **how):
+        return subprocess.run(["git", "-C", str(repo), *args], check=True, capture_output=True, text=True, **how).stdout
+    subprocess.run(["git", "init", "-q", "-b", "main", str(repo)], check=True)
+    for k, v in (("user.name", "You"), ("user.email", "you@example.com"), ("commit.gpgsign", "false"), ("gpg.format", "ssh")):
+        git("config", k, v)
+    path = repo / "AppKata.md"
+    path.write_text("# Mine\n", encoding="utf-8")
+    git("add", "AppKata.md")
+    git("commit", "-q", "-m", "Reviews")
+    last = review.last_commit_of(str(path))
+    assert review._signed(str(repo)) is False and (last.committed, last.signed, last.pushed) == (git("rev-parse", "HEAD").strip(), False, False)
+    # the same commit with an SSH signature in it, as `git commit -S` writes one: git has no allowed-signers file to
+    # check it with, and answers N
+    plain = git("cat-file", "commit", "HEAD")
+    head, message = plain.split("\n\n", 1)
+    signature = "gpgsig -----BEGIN SSH SIGNATURE-----\n U1NIU0lHAAAAAQAAADMAAAALc3NoLWVkMjU1MTkAAAAg\n -----END SSH SIGNATURE-----"
+    signed = git("hash-object", "-t", "commit", "-w", "--stdin", input=f"{head}\n{signature}\n\n{message}").strip()
+    git("update-ref", "HEAD", signed)
+    real = gitsig.git
+    monkeypatch.setattr(gitsig, "git", lambda top, *args, **how: "N\n" if "--format=%G?" in args else real(top, *args, **how))
+    last = review.last_commit_of(str(path))
+    assert review._signed(str(repo)) is True and (last.committed, last.signed, last.why) == (signed, True, "")
+    # a commit step's own commit is read the same way (here, one with no signature)
+    res = review.save(str(path), "Demo", "https://github.com/example/demo", ["foss"], 4, None, "Good.", commit=True, push=True)
+    assert res.committed and res.signed is False and res.why == "unsigned"
+    import reqdocs
+    assert ("reads whether the commit is signed, which is whether it carries a signature: by git's own reading of it, or, where git can't "
+            "check one (an SSH signature with no `gpg.ssh.allowedSignersFile` set), by the signature in the commit itself."
+            ) in " ".join(reqdocs.item("R8.5").split())
+
+
+def test_a_linked_review_files_repository_is_the_files_own_for_the_state_the_commit_and_the_amend(tmp_path, monkeypatch):
+    from appkata_core import gitsig, sync
+    home, repo = tmp_path / "home", tmp_path / "reviews"
+
+    def git(at, *args):
+        return subprocess.run(["git", "-C", str(at), *args], check=True, capture_output=True, text=True).stdout.strip()
+    for place in (home, repo):
+        subprocess.run(["git", "init", "-q", "-b", "main", str(place)], check=True)
+        for k, v in (("user.name", "You"), ("user.email", "you@example.com"), ("commit.gpgsign", "false")):
+            git(place, "config", k, v)
+    (home / "dotfile").write_text("mine\n")
+    git(home, "add", "dotfile")
+    git(home, "commit", "-q", "-m", "Dotfiles")
+    (home / "notes.txt").write_text("staged, and no part of any review\n")
+    git(home, "add", "notes.txt")
+    link = home / "AppKata.md"
+    try:
+        os.symlink(repo / "AppKata.md", link)
+    except OSError:
+        pytest.skip("this account may not make a link")
+    homes_head = git(home, "rev-parse", "HEAD")
+    ran, real = [], gitsig.git
+    monkeypatch.setattr(gitsig, "git", lambda at, *args, **kw: ran.append((os.path.realpath(at), args[0])) or real(at, *args, **kw))
+    # the dialog's state is the file's repository's, a link that leads nowhere yet included (the first save makes the file)
+    assert review.repo_state(str(link)).top == git(repo, "rev-parse", "--show-toplevel")
+    # a save's commit, and Update URL's, are in it
+    r = review.save(str(link), "Demo", "https://github.com/example/demo", ["foss"], 4, 5, "Good.", commit=True)
+    assert r.committed == git(repo, "rev-parse", "HEAD") and not r.signed and git(repo, "log", "--format=%s") == "Review Demo"
+    moved = sync.move_own_review(str(link), "https://github.com/example/demo", "https://github.com/example/demo-studio", commit=True)
+    assert moved.saved.committed == git(repo, "rev-parse", "HEAD") and git(repo, "log", "--format=%s").split("\n") == ["Review Demo", "Review Demo"]
+    # Amend with signing is of the review's commit: signed where a key is at hand, and refused by git where none is
+    home_gpg = str(tmp_path / "gnupg")
+    if shutil.which("gpg"):
+        fpr, _ = devtools.gpg_keygen(home_gpg, "You <you@example.com>")
+        monkeypatch.setenv("GNUPGHOME", home_gpg)
+        git(repo, "config", "user.signingkey", fpr)
+        git(home, "config", "user.signingkey", fpr)
+    try:
+        before = git(repo, "rev-parse", "HEAD")
+        r = review.amend_signed(str(link))
+        if shutil.which("gpg"):
+            assert r.signed and r.committed == git(repo, "rev-parse", "HEAD") != before, r.error
+            assert git(repo, "log", "-1", "--format=%G?") != "N"
+    finally:
+        if shutil.which("gpgconf") and shutil.which("gpg"):
+            subprocess.run(["gpgconf", "--kill", "all"], env={**os.environ, "GNUPGHOME": home_gpg}, capture_output=True)
+    # no git run was in the other repository, whose last commit and staged file are as they were
+    assert {at for at, _ in ran} == {os.path.realpath(repo)}, ran
+    assert git(home, "rev-parse", "HEAD") == homes_head and git(home, "status", "--porcelain").split("\n") == ["A  notes.txt", "?? AppKata.md"]
+    # a review file in no repository has no commit to sign: nothing is run
+    alone = tmp_path / "alone" / "AppKata.md"
+    alone.parent.mkdir()
+    alone.write_text("", encoding="utf-8")
+    # The amend below is the real one, so the folder is made to be in no repository here, and held to be, before it
+    # is called: git looks no higher than this test's own folder, whatever is above it. The test took that from
+    # where the run keeps its folders, and a run told `--basetemp` inside a checkout has them in that checkout's
+    # repository: the amend then ran on the checkout's own last commit (pass 4 of #1096's review, P4-21).
+    monkeypatch.setenv("GIT_CEILING_DIRECTORIES", os.pathsep.join(filter(None, [os.path.realpath(tmp_path), os.environ.get("GIT_CEILING_DIRECTORIES")])))
+    found = subprocess.run(["git", "-C", str(alone.parent), "rev-parse", "--show-toplevel"], capture_output=True, text=True)
+    assert found.returncode != 0, f"{alone.parent} is in the repository {found.stdout.strip()}: the amend would run there"
+    del ran[:]
+    r = review.amend_signed(str(alone))
+    assert r.error == f"Commit not signed: {alone} is in no git repository" and not r.committed
+    assert [a for _, a in ran] == ["rev-parse"]
+
+
+def test_amend_with_signing_signs_the_reviews_commit_as_it_is_and_what_else_is_staged_stays_staged(tmp_path, monkeypatch):
+    """Pass 4 of #1096's review, P4-25: the amend took the whole index, so a file the user had staged for a commit
+    of their own went into "Review <App>", and to the reviews' remote with the next push. The signing itself is
+    left out here (no key is needed to see what the commit holds): the amend is git's own otherwise."""
+    from appkata_core import gitsig
+    repo = tmp_path / "reviews"
+    subprocess.run(["git", "init", "-q", "-b", "main", str(repo)], check=True)
+
+    def git(*args):
+        return subprocess.run(["git", "-C", str(repo), *args], check=True, capture_output=True, text=True).stdout.rstrip("\n")
+    for k, v in (("user.name", "You"), ("user.email", "you@example.com"), ("commit.gpgsign", "false")):
+        git("config", k, v)
+    path = repo / "AppKata.md"
+    r = review.save(str(path), "Demo", "https://github.com/example/demo", ["foss"], 4, 5, "Good.", commit=True)
+    assert r.committed and not r.signed, r
+    (repo / "secret.env").write_text("TOKEN=mine\n")
+    (repo / "notes.txt").write_text("a note\n")
+    git("add", "secret.env")
+    # the review file itself, changed by hand since and staged: no part of the commit being signed either
+    text = path.read_text(encoding="utf-8")
+    path.write_text(text + "\nA line of my own.\n", encoding="utf-8")
+    git("add", "AppKata.md")
+    tree, ran, real = git("rev-parse", "HEAD^{tree}"), [], gitsig.git
+
+    def unsigned(at, *args, **kw):
+        ran.append(args)
+        return real(at, *(a for a in args if a != "-S"), **kw)
+    monkeypatch.setattr(gitsig, "git", unsigned)
+    r = review.amend_signed(str(path))
+    assert r.committed == git("rev-parse", "HEAD") and not r.error, r
+    assert [a for a in ran if a[0] == "commit"] == [("commit", "--quiet", "--amend", "--only", "--no-edit", "-S")]
+    assert git("show", "--name-only", "--format=", "HEAD") == "AppKata.md" and git("rev-parse", "HEAD^{tree}") == tree
+    assert git("log", "--format=%s") == "Review Demo"
+    assert git("status", "--porcelain").split("\n") == ["M  AppKata.md", "A  secret.env", "?? notes.txt"]
+
+
+def test_a_save_beside_a_moved_reviews_commit_waits_for_it_and_commits_its_own_review_alone(tmp_path, monkeypatch):
+    """Pass 3 of #1096's review, P3-4: the moved review's commit runs on a thread of its own, and nothing ordered
+    it with a save's. Here the move's commit is held where git would wait for a signing passphrase."""
+    import threading
+    from appkata_core import gitsig, sync
+    repo = tmp_path / "reviews"
+    subprocess.run(["git", "init", "-q", "-b", "main", str(repo)], check=True)
+
+    def git(*args):
+        return subprocess.run(["git", "-C", str(repo), *args], check=True, capture_output=True, text=True).stdout
+    for k, v in (("user.name", "You"), ("user.email", "you@example.com"), ("commit.gpgsign", "false")):
+        git("config", k, v)
+    path = repo / "AppKata.md"
+    old, new = "https://github.com/example/demo", "https://github.com/example/demo-studio"
+    assert review.save(str(path), "Demo", old, ["foss"], 4, 5, "Good.").saved
+    assert review.save(str(path), "Other", "https://github.com/example/other", [], 2, None, "So-so.", commit=True).committed
+    held, go, real, runs = threading.Event(), threading.Event(), gitsig.git, []
+
+    def slow(at, *args, **kw):
+        runs.append((threading.current_thread().name, args[0]))
+        if args[0] == "commit" and threading.current_thread().name == "the move":
+            held.set()
+            assert go.wait(60), "the test never let the move's commit go on"
+        return real(at, *args, **kw)
+    monkeypatch.setattr(gitsig, "git", slow)
+    ends = {}
+    moving = threading.Thread(name="the move", target=lambda: ends.update(move=sync.move_own_review(str(path), old, new, commit=True)))
+    saving = threading.Thread(name="the save", target=lambda: ends.update(save=review.save(
+        str(path), "Other", "https://github.com/example/other", [], 5, None, "Better.", commit=True)))
+    moving.start()
+    assert held.wait(60), "the move's commit never started"
+    saving.start()
+    # (a wait for what must not happen: the save writes nothing and runs no git while the move's commit is held, so
+    # a length of time)
+    saving.join(0.5)
+    assert saving.is_alive() and [what for who, what in runs if who == "the save"] == []
+    assert "Better." not in path.read_text(encoding="utf-8")
+    # ...while a change of the file that asks for no commit, as the move's own write on the window's thread is,
+    # waits for no git run
+    assert sync.move_own_review(str(path), "https://github.com/example/none", new).apps == []
+    go.set()
+    moving.join(60), saving.join(60)
+    assert not moving.is_alive() and not saving.is_alive()
+    assert ends["move"].saved.committed and not ends["move"].saved.error and ends["save"].committed and not ends["save"].error
+    assert git("log", "--format=%s").split("\n")[:2] == ["Review Other", "Review Demo"]
+    changed = lambda rev: sorted(l for l in git("show", "--format=", rev).split("\n") if l[:1] in ("+", "-") and l[:3] not in ("+++", "---"))
+    # each commit holds its own review alone
+    assert all("demo" in l for l in changed("HEAD~1")) and len(changed("HEAD~1")) == 2, changed("HEAD~1")
+    assert not any("demo" in l for l in changed("HEAD")) and any("Better." in l for l in changed("HEAD"))
+    assert git("status", "--porcelain") == ""
+
+
+def test_a_new_review_file_has_the_mode_any_new_file_has_and_the_umask_is_never_set(tmp_path, monkeypatch):
+    """Pass 3 of #1096's review, P3-9: the writer set the process's umask to 0 to read it, and a file another
+    thread made in that moment was writable by every account. The umask is the whole process's: nothing here
+    may set it, so the test fails any call of `os.umask` while the file is written."""
+    if os.name == "nt":
+        pytest.skip("a file's mode is POSIX's")
+    was = os.umask(0o027)
+    try:
+        monkeypatch.setattr(os, "umask", lambda mask: pytest.fail(f"the umask was set to {mask:o}"))
+        path = tmp_path / "reviews" / "AppKata.md"
+        review.write(str(path), "# Mine\n")
+        assert path.read_text() == "# Mine\n" and os.stat(path).st_mode & 0o777 == 0o666 & ~0o027 == 0o640
+        assert os.listdir(path.parent) == ["AppKata.md"]
+        # a file that is there keeps the mode it has, whatever the umask
+        os.chmod(path, 0o600)
+        review.write(str(path), "# Mine, again\n")
+        assert path.read_text() == "# Mine, again\n" and os.stat(path).st_mode & 0o777 == 0o600
+    finally:
+        monkeypatch.undo()
+        os.umask(was)
+
+
 @linux_only
 def test_portable_options(env, server, tmp_path):
     """Install folder, stable name, app-menu entry and command link (R4.3.1)."""
@@ -4131,6 +4678,84 @@ def test_what_an_option_made_goes_when_it_is_turned_off_and_nothing_outlasts_uni
     assert rec == json.loads(env.one("SELECT record FROM installs")["record"])
     install.uninstall(env, APP["url"])
     assert _changed(nothing, _left(tmp_path, env)) == {}
+
+
+# Pass 4 of #1096's review, P4-12 and P4-33. How it slipped past: every install of the tests had no icon (APP's is
+# ""), so no test held the entry's `Icon=` to a file at all, and the entry named a file of the cache, which is the
+# Sync's to remove. The class: a file with two holders and one owner. The harness: the entry's icon through an
+# install's life (a Sync that changes the image's kind, an update, a sandbox change, a failed first install, the
+# uninstall), held each time to a file that is there, the install's own, and to nothing left after.
+@linux_only
+def test_an_apps_menu_entry_has_an_icon_file_of_its_own_written_and_removed_with_it(env, server, tmp_path, monkeypatch):
+    import reqdocs
+    from appkata_core import sync
+    cache, menu = tmp_path / "cache" / "0a1b", tmp_path / "data" / "menu"
+    cache.mkdir(parents=True)
+    (cache / "icon.png").write_bytes(b"PNG one")
+    entry = tmp_path / "xdg" / "applications" / "appkata-demo-tool.desktop"
+    p = install.Portable(folder=str(tmp_path / "apps"))
+
+    def icon_named():
+        return [line[len("Icon="):] for line in entry.read_text(encoding="utf-8").split("\n") if line.startswith("Icon=")]
+    # a first install that fails once its menu files are written leaves no icon either
+    a = _appimage(server, "Tool-1.0-x86_64.AppImage", b"1.0")
+    with monkeypatch.context() as m:
+        m.setattr(install, "_desktop_entry", lambda *args, **k: (_ for _ in ()).throw(OSError(28, "No space left on device")))
+        with pytest.raises(OSError):
+            install.install(env, {**APP, "installVersion": "1.0", "icon": str(cache / "icon.png")}, a, "appimage", [a], portable=p)
+    assert not entry.exists() and (not menu.exists() or os.listdir(menu) == [])
+    rec = install.install(env, {**APP, "installVersion": "1.0", "icon": str(cache / "icon.png")}, a, "appimage", [a], portable=p)
+    own = menu / "demo-tool.png"
+    assert icon_named() == [str(own)] and own.read_bytes() == b"PNG one" and str(own) in rec["files"]
+    assert sorted(os.listdir(menu)) == ["demo-tool", "demo-tool.png"]
+    # a Sync whose icon comes back as another kind drops the cache's earlier file (P4-33): the entry's is there
+    (cache / "icon.svg").write_bytes(b"<svg/>")
+    sync._drop_older(str(cache / "icon.svg"), str(cache), "icon")
+    assert os.listdir(cache) == ["icon.svg"] and os.path.isfile(icon_named()[0])
+    # the next update writes the entry again, with the icon the row names now: the earlier copy goes
+    a = _appimage(server, "Tool-2.0-x86_64.AppImage", b"2.0")
+    rec = install.install(env, {**APP, "installVersion": "2.0", "icon": str(cache / "icon.svg")}, a, "appimage", [a], portable=p)
+    own = menu / "demo-tool.svg"
+    assert icon_named() == [str(own)] and own.read_bytes() == b"<svg/>" and str(own) in rec["files"]
+    assert sorted(os.listdir(menu)) == ["demo-tool", "demo-tool.svg"] and not any(f.endswith(".png") for f in rec["files"])
+    # a launcher's rewrite (a sandbox change) that fails puts back the entry and its icon, and leaves no other
+    (cache / "icon.png").write_bytes(b"PNG two")
+    with monkeypatch.context() as m:
+        m.setattr(install, "_desktop_entry", lambda *args, **k: (_ for _ in ()).throw(OSError(28, "No space left on device")))
+        with pytest.raises(OSError):
+            install.rewrite_launcher(env, {**APP, "icon": str(cache / "icon.png")}, p)
+    assert icon_named() == [str(own)] and own.read_bytes() == b"<svg/>" and sorted(os.listdir(menu)) == ["demo-tool", "demo-tool.svg"]
+    # ...and one for a row that names no icon that is there writes an entry with none, and the copy goes
+    rec = install.rewrite_launcher(env, {**APP, "icon": str(cache / "gone.png")}, p)
+    assert icon_named() == [] and os.listdir(menu) == ["demo-tool"] and not any(f.endswith(".svg") for f in rec["files"])
+    rec = install.rewrite_launcher(env, {**APP, "icon": str(cache / "icon.png")}, p)
+    assert icon_named() == [str(menu / "demo-tool.png")] and rec == json.loads(env.one("SELECT record FROM installs")["record"])
+    # Pass 5 of #1096's review, P5-17 (its question 6: B). How it slipped past: each install above is handed the icon
+    # its row names at that moment, and a real update is handed the catalog's snapshot from the click, used after
+    # the download and the wait for its turn. The class: a value read early and used late. Here a Sync in between
+    # brought the icon as another kind and dropped the snapshot's file: the entry's copy is of the row's icon as
+    # it is when the entry is written, by an update, a kept version and a sandbox change.
+    env.x("INSERT INTO apps(url, name, icon) VALUES(?,?,?)", (APP["url"], APP["name"], str(cache / "icon.svg")))
+    snapshot = {**APP, "icon": str(cache / "icon.png")}
+    os.remove(cache / "icon.png")
+    a = _appimage(server, "Tool-3.0-x86_64.AppImage", b"3.0")
+    rec = install.install(env, {**snapshot, "installVersion": "3.0"}, a, "appimage", [a], portable=p)
+    own = menu / "demo-tool.svg"
+    assert icon_named() == [str(own)] and own.read_bytes() == b"<svg/>" and sorted(os.listdir(menu)) == ["demo-tool", "demo-tool.svg"]
+    rec = install.switch_to(env, snapshot, "2.0", p)
+    assert icon_named() == [str(own)] and str(own) in rec["files"]
+    rec = install.rewrite_launcher(env, snapshot, p)
+    assert icon_named() == [str(own)] and str(own) in rec["files"] and sorted(os.listdir(menu)) == ["demo-tool", "demo-tool.svg"]
+    # ...and a row that names a file that is really gone ends as before: an entry with no icon
+    env.x("UPDATE apps SET icon=? WHERE url=?", (str(cache / "gone.png"), APP["url"]))
+    rec = install.rewrite_launcher(env, {**APP, "icon": str(cache / "icon.svg")}, p)
+    assert icon_named() == [] and os.listdir(menu) == ["demo-tool"]
+    (cache / "icon.png").write_bytes(b"PNG two")
+    # the uninstall removes it with the entry
+    install.uninstall(env, APP["url"])
+    assert not entry.exists() and os.listdir(menu) == [] and sorted(os.listdir(cache)) == ["icon.png", "icon.svg"]
+    assert ("and so does the entry's icon: a file of its own beside the script, copied from the app's icon (R3.2) when the entry is "
+            "written, so a Sync or Update URL (R2.10.1) takes nothing from the menu.") in " ".join(reqdocs.item("R4.3.1.1").split())
 
 
 @linux_only

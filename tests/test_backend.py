@@ -821,6 +821,19 @@ def test_source_settings_refuse_a_filter_that_isnt_valid_re2_and_save_stays_off(
     assert "enabledButton: !root.preview.bad" in save           # Save follows the preview's `bad`
 
 
+def test_an_empty_download_filter_previews_the_manifests_choice_as_the_install_takes_it(be):
+    """R2.6.7, R4.2 (CR1 #271): with no filter typed, the preview is the file the catalog and the
+    install choose, which the project's manifest (R2.7) names before AppKata's own choice does."""
+    tarball = "demo-1.0-linux-x86_64.tar.gz"
+    source(be, release("1.0", APPIMAGE, tarball))
+    assert be.previewAssetFilter(URL, "") == {"file": APPIMAGE, "note": "", "kind": "appimage"}
+    be.db.x("INSERT INTO app_meta(url, manifest) VALUES(?,?)", (URL, json.dumps({"assets": {"linux": r"\.tar\.gz$"}})))
+    be.reload()
+    assert be.previewAssetFilter(URL, "") == {"file": tarball, "note": "", "kind": "tarball"}
+    assert next(a for a in be._apps if a["url"] == URL)["asset"]["name"] == tarball
+    assert be.previewAssetFilter(URL, "AppImage") == {"file": APPIMAGE, "note": "", "kind": "appimage"}       # what is typed comes first
+
+
 # ---------------------------------------------------------------- no filter that isn't valid is kept, and one that is stops nothing (R2.6.4, R2.6.7; CR1, #479)
 # How it slipped past: a filter that isn't valid was only ever shown to the preview, of a Source that
 # has release files. No test saved one, typed one for a Source with no release yet, or built the
@@ -1152,10 +1165,20 @@ def handed(monkeypatch):
     return got
 
 
-def answer(card):
-    """What the install dialog sends for the card of a release's file (InstallDialog.qml's Install)."""
-    return {"kind": card["kind"], "label": card["label"], "category": card["category"], "file": card["name"],
-            "exeKind": card["exeKind"] if card["kind"] == "exe" else "", "appMenu": True, "commandLink": True, "stableName": True,
+def answer(card, exe_as=""):
+    """What the install dialog sends for the card of a release's file (InstallDialog.qml's Install), key for key:
+    `exe_as` is the answer to "portable or installer?", which it asks of an `.exe` card AppKata couldn't classify.
+    tests/test_dialog_contract.py holds the dialog to the same keys
+    (test_the_install_dialog_says_which_exe_it_asked_about_and_that_answer_is_kept). It sent the card's own
+    category, "unknown" for such a card, which the dialog never sends, so these tests kept an answer the
+    application didn't (pass 2 of #1096's review, P2-1)."""
+    asked = card["kind"] == "exe" and card["category"] == "unknown"
+    portable = card["category"] == "portable" or (asked and exe_as == "portable")
+    return {"kind": card["kind"], "label": card["label"], "file": card["name"],
+            "category": "portable" if portable else "peruser" if card["category"] == "peruser" else "system",
+            "exeKind": (exe_as if asked else card["exeKind"]) if card["kind"] == "exe" else "",
+            "asked": asked or (card["kind"] == "exe" and bool(card.get("answered"))),       # (a card that shows the answer kept: P3-19)
+            "appMenu": True, "commandLink": True, "stableName": True,
             "autoUpdate": False, "scope": "me", "motw": False, "install": True}
 
 
@@ -1179,9 +1202,11 @@ def test_installing_a_card_of_the_plan_downloads_that_cards_file_and_the_update_
     assert wait(lambda: handed and toasts and not be.busy), "the install never got to its file"
     assert handed == [card] and toasts == ["Demo 1.0 installed."]                  # the finding: the portable file, as an installer
     saved = be._install_settings(URL)
-    assert (saved["file"], saved["kind"], saved.get("exeKind", "")) == card         # R4.9.3: saved with the app
+    # R4.9.3: saved with the app, but for what AppKata found an .exe to be, which each install finds again
+    assert (saved["file"], saved["kind"]) == card[:2] and "exeKind" not in saved
     for apps in ({a["url"]: a for a in be._apps}, next_start_on_windows(be)):       # the catalog's file, at the next start too
-        assert (apps[URL]["asset"]["name"], apps[URL]["asset"]["kind"], apps[URL]["asset"]["exeKind"]) == card
+        assert (apps[URL]["asset"]["name"], apps[URL]["asset"]["kind"]) == card[:2]
+        assert apps[URL]["asset"]["category"] == ("portable" if card[2] == "portable" else "system")
     for again in (be._plan(URL, "1.0"), be.planFor(URL)):                           # Install options… opens on that card
         assert cards_of(again)[again["chosen"]] == card
     # the next release: the same card's file there, taken with no dialog and as what the answer said it is
@@ -1194,6 +1219,41 @@ def test_installing_a_card_of_the_plan_downloads_that_cards_file_and_the_update_
     assert wait(lambda: handed and len(toasts) == 2 and not be.busy)
     assert handed == [later] and be._install_settings(URL)["file"] == later[0]
     assert cards_of(be.planFor(URL))[be.planFor(URL)["chosen"]] == later
+
+
+@linux_files
+@pytest.mark.parametrize("declared, files, read, cards", [
+    # no manifest: every .exe is looked at
+    ({}, TWO_EXES, ["tool-1.0-portable.exe", "tool-1.0-setup.exe"], None),
+    # "portable", of the file its pattern picks: nothing of it is read
+    ({"assets": {"windows": r"-portable\.exe$"}, "install": {"type": "portable"}}, TWO_EXES, [], [("tool-1.0-portable.exe", "exe", "portable")]),
+    # ...and of a release's only .exe, though its name says installer
+    ({"install": {"type": "portable"}}, ("tool-1.0-setup.exe", "tool-1.0-x64.msi"), [], [("tool-1.0-x64.msi", "msi", ""), ("tool-1.0-setup.exe", "exe", "portable")]),
+    # "installer" doesn't say which one: the file is read for it
+    ({"install": {"type": "installer"}}, ("tool-1.0-setup.exe", "tool-1.0-x64.msi"), ["tool-1.0-setup.exe"],
+     [("tool-1.0-x64.msi", "msi", ""), ("tool-1.0-setup.exe", "exe", "inno")]),
+    # "portable" said of another file than these: each is read
+    ({"install": {"type": "portable"}}, TWO_EXES, ["tool-1.0-portable.exe", "tool-1.0-setup.exe"], None),
+], ids=["no-manifest", "portable-by-its-pattern", "portable-the-only-exe", "installer", "portable-of-neither"])
+def test_an_exe_the_manifest_says_is_portable_is_not_downloaded_to_see_what_it_is(be, windows, handed, monkeypatch, declared, files, read, cards):
+    """R4.2.1 (PR #1096's review, P1-10): "What the project's manifest says it is. With none, probed." The megabyte was
+    asked for before the manifest was looked at, in the dialog's plan and in the install."""
+    from appkata_core import install
+    asked = []
+    monkeypatch.setattr(install, "head_bytes", lambda url: asked.append(url.rsplit("/", 1)[-1]) or (b"MZ Inno Setup" if "setup" in url else b"MZ"))
+    source(be, release("1.0", *files))
+    if declared:
+        be.db.x("INSERT INTO app_meta(url, manifest) VALUES(?,?)", (URL, json.dumps(declared)))
+        be.reload()
+    plan = be._plan(URL, "1.0")
+    assert sorted(asked) == read
+    if cards:
+        assert cards_of(plan) == cards
+    del asked[:]
+    exe = next(c for c in plan["cards"] if c["kind"] == "exe")
+    be.installWith(URL, {**answer(exe), "exeKind": ""})            # an answer that doesn't say what the file is: the install finds out
+    assert wait(lambda: handed and not be.busy)
+    assert handed == [(exe["name"], "exe", exe["exeKind"])] and asked == [n for n in read if n == exe["name"]]
 
 
 def next_start_on_windows(be):
@@ -1218,6 +1278,222 @@ def test_an_update_whose_release_lacks_the_installed_cards_file_takes_the_prefer
     be.install(URL)
     assert wait(lambda: handed and not be.busy)
     assert handed == [("tool-1.1-portable.exe", "exe", "portable")]                 # it was handed over as "inno"
+
+
+@linux_files
+def test_what_appkata_found_an_exe_to_be_is_not_kept_and_the_manifest_counts_at_the_next_update(be, windows, handed):
+    """R4.9.3 (PR #1096's review, question 1; the walk thru of Dec 31, item 57): what an install worked out was
+    saved as if the user had answered it, and then came before the manifest at every update. How it slipped past:
+    the tests of the saved answer (the one above this section's) held that every card's kind comes back at the
+    update, whoever said it, and none changed what the project says between an install and its update."""
+    source(be, release("1.0", "tool-1.0-setup.exe"))
+    plan = be._plan(URL, "1.0")
+    assert cards_of(plan) == [("tool-1.0-setup.exe", "exe", "inno")]
+    handed.ends = True
+    be.installWith(URL, answer(plan["cards"][0]))
+    assert wait(lambda: handed and not be.busy)
+    saved = be._install_settings(URL)
+    assert handed == [("tool-1.0-setup.exe", "exe", "inno")] and "exeKind" not in saved and saved["file"] == "tool-1.0-setup.exe"
+    # Install options… saved with nothing changed keeps none either
+    be.installWith(URL, {**answer(plan["cards"][0]), "install": False})
+    assert "exeKind" not in be._install_settings(URL)
+    # the project says since that its .exe is a portable program: the update takes it as one
+    be.db.x("INSERT INTO app_meta(url, manifest) VALUES(?,?)", (URL, json.dumps({"install": {"type": "portable"}})))
+    synced(be.db, release("1.1", "tool-1.1-setup.exe"), release("1.0", "tool-1.0-setup.exe"))
+    be.reload()
+    del handed[:]
+    be.install(URL)
+    assert wait(lambda: handed and not be.busy)
+    assert handed == [("tool-1.1-setup.exe", "exe", "portable")] and "exeKind" not in be._install_settings(URL)
+
+
+@linux_files
+def test_what_the_user_said_an_exe_is_is_kept_and_comes_before_the_manifest(be, windows, handed):
+    """R4.9.3, R2.7: the one answer about an .exe that is kept is the user's, to the dialog's question about a
+    file AppKata couldn't classify."""
+    source(be, release("1.0", "tool-1.0.exe"))
+    plan = be._plan(URL, "1.0")
+    (card,) = plan["cards"]
+    assert (card["exeKind"], card["category"]) == ("unknown", "unknown") and "exe" in plan["reasons"]
+    handed.ends = True
+    sent = answer(card, "portable")                 # "portable or installer?": portable
+    assert (sent["category"], sent["exeKind"], sent["asked"]) == ("portable", "portable", True)
+    be.installWith(URL, sent)
+    assert wait(lambda: handed and not be.busy)
+    assert handed == [("tool-1.0.exe", "exe", "portable")] and be._install_settings(URL)["exeKind"] == "portable"
+    be.db.x("INSERT INTO app_meta(url, manifest) VALUES(?,?)", (URL, json.dumps({"install": {"type": "installer"}})))
+    synced(be.db, release("1.1", "tool-1.1.exe"), release("1.0", "tool-1.0.exe"))
+    be.reload()
+    del handed[:]
+    be.install(URL)
+    assert wait(lambda: handed and not be.busy)
+    assert handed == [("tool-1.1.exe", "exe", "portable")] and be._install_settings(URL)["exeKind"] == "portable"
+    # (pass 3's question 2, A: the catalog's card judges an .exe by its name and the record, and R4.9.3 says so)
+    import reqdocs
+    assert ("The Catalog's card works an `.exe` out from its name, the manifest and the installed record alone, while the install dialog and "
+            "the install also read the downloaded file's first megabyte (R4.2.1), so the card may say otherwise than the download then shows"
+            ) in " ".join(reqdocs.item("R4.9.3").split())
+    # Pass 3 of #1096's review, P3-19: Install options opens on the answer that is kept, not on what the manifest
+    # says since, and a Save with nothing changed keeps it: it was dropped, and the next update moved the app
+    (card,) = be._plan(URL, "1.1")["cards"]
+    assert (card["exeKind"], card["category"], card.get("answered")) == ("portable", "portable", True)
+    # ...and is one the dialog asks about again, with what each answer can be installed for (P4-2)
+    assert set(card["scopesAs"]) == {"portable", "installer"}
+    sent = answer(card)
+    assert (sent["exeKind"], sent["asked"]) == ("portable", True)
+    be.installWith(URL, {**sent, "install": False})
+    assert be._install_settings(URL)["exeKind"] == "portable"
+    synced(be.db, release("1.2", "tool-1.2.exe"), release("1.1", "tool-1.1.exe"))
+    be.reload()
+    del handed[:]
+    be.install(URL)
+    assert wait(lambda: handed and not be.busy)
+    assert handed == [("tool-1.2.exe", "exe", "portable")] and be._install_settings(URL)["exeKind"] == "portable"
+
+
+@linux_files
+@pytest.mark.parametrize("kind, file, record, taken_as", [
+    ("exe", "tool-1.0-portable.exe", {"current": {"path": "1.0", "version": "1.0"}, "target": "demo", "kept": []}, "portable"),
+    ("zip", "tool-1.0-win-x64.zip", {"current": {"path": "1.0", "version": "1.0"}, "target": "demo", "kept": []}, "portable"),
+    ("exe", "tool-1.0-setup.exe", {"installer": "inno", "entry": None}, "unknown"),
+    ("msix", "tool-1.0.msix", {"msix": "Demo.Tool", "scope": "me"}, "unknown")],
+    ids=["installed-from-a-portable-exe", "installed-from-a-zip", "installed-by-its-installer", "installed-as-a-package"])
+def test_an_update_whose_exe_nothing_classifies_stays_portable_for_an_app_installed_as_a_portable_program(be, windows, handed, kind, file,
+                                                                                                         record, taken_as):
+    """R4.9.3: an app installed from `tool-1.0-portable.exe`, whose name said what it is, or from a `.zip`, and a
+    next release whose `tool-1.1.exe` says nothing: with the kind no longer kept, it would be run as an
+    installer (and, for the `.zip`'s app, the move then removed its folder: pass 2 of #1096's review, P2-2).
+    The catalog's card and the dialog's say what the install takes it for."""
+    source(be, release("1.0", file))
+    installed_from(be, kind, file, record)
+    synced(be.db, release("1.1", "tool-1.1.exe"), release("1.0", file))
+    be.reload()
+    asset = be._app(URL)["asset"]
+    assert (asset["name"], asset["exeKind"]) == ("tool-1.1.exe", taken_as)
+    assert asset["category"] == ("portable" if taken_as == "portable" else "unknown")
+    assert cards_of(be._plan(URL, "1.1")) == [("tool-1.1.exe", "exe", taken_as)]
+    handed.ends = True
+    be.install(URL)
+    assert wait(lambda: handed and not be.busy)
+    assert handed == [("tool-1.1.exe", "exe", taken_as)] and "exeKind" not in be._install_settings(URL)
+
+
+@linux_files
+def test_an_install_options_move_says_installed_and_not_pinned_and_an_older_versions_install_says_both(be, windows, handed):
+    """R15.4.1: "<App> <version> installed.", with what the move has to say after it. The move passes the installed
+    version and pins nothing, and the toast said "installed and pinned." for any install that named a version
+    (pass 2 of #1096's review, P2-19). How it slipped past: no test read the toast of an Install options move."""
+    source(be, release("1.1", "tool-1.1-setup.exe"), release("1.0", "tool-1.0-setup.exe"))
+    installed_from(be, "exe", "tool-1.1-setup.exe", {"installer": "inno", "entry": None, "scope": "me"}, version="1.1")
+    toasts = []
+    be.toast.connect(lambda kind, text: toasts.append((kind, text)))
+    handed.ends, handed.rec = True, {"note": "Earlier copy not removed: cancelled (uninstall it from Windows Settings → Apps)"}
+    (card,) = be._plan(URL, "1.1")["cards"]
+    be.installWith(URL, {**answer(card), "install": False, "scope": "everyone"})           # Install options, Save: for everyone now
+    assert wait(lambda: handed and toasts and not be.busy)
+    assert toasts == [("info", "Demo 1.1 installed. Earlier copy not removed: cancelled (uninstall it from Windows Settings → Apps).")]
+    assert be.db.one("SELECT pinned FROM app_settings WHERE url=?", (URL,))["pinned"] in (None, "")
+    # ...and an older version the user asks for is pinned, and said to be
+    del toasts[:]
+    handed.rec = {}
+    be.installVersion(URL, "1.0")
+    assert wait(lambda: toasts and not be.busy)
+    assert toasts == [("info", "Demo 1.0 installed and pinned.")] and be.db.one("SELECT pinned FROM app_settings WHERE url=?", (URL,))["pinned"] == "1.0"
+
+
+def test_a_move_that_left_the_app_uninstalled_is_in_the_audit_as_an_uninstall(be, monkeypatch):
+    """R13.3, R15.4.1 (pass 2 of #1096's review, P2-7): the old copy was uninstalled and the record deleted, and
+    the toast said so, but the Audit's last word on the app was its install. The install that failed is no entry;
+    the uninstall didn't fail."""
+    from appkata_core import install, wording
+    source(be, release("1.0", "tool-1.0.AppImage"))
+    words = wording.say(install.MOVED_OUT, name="Demo", scope="everyone")
+
+    def moved_out(db, app, asset, kind, *a, **k):
+        raise install.MovedOut(words, "1.0", "tool-1.0-setup.exe")
+    monkeypatch.setattr(install, "install", moved_out)
+    toasts = []
+    be.toast.connect(lambda kind, text: toasts.append((kind, text)))
+    before = be.db.one("SELECT COALESCE(MAX(id), 0) AS n FROM audit")["n"]
+    be.install(URL)
+    assert wait(lambda: toasts and not be.busy)
+    assert toasts == [("error", "Demo uninstalled: its install for everyone didn't run (install it again)")]
+    entries = be.db.all("SELECT actor, kind, action, subject, url, detail FROM audit WHERE id > ?", (before,))
+    assert [(x["actor"], x["kind"], x["action"], x["subject"], x["url"]) for x in entries] == [("you", "app", "uninstalled", "Demo", URL)]
+    assert json.loads(entries[0]["detail"]) == {"version": "1.0", "file": "tool-1.0-setup.exe", "why": "its move's new install didn't run"}
+    # ...and one whose new installer was still open after an hour is the uninstall alone, with that for its why: nothing
+    # knows whether the installer installs (pass 5 of #1096's review, question 3: B)
+    words = wording.say(install.MOVED_OUT_STILL_OPEN, name="Demo")
+    monkeypatch.setattr(install, "install", lambda *a, **k: (_ for _ in ()).throw(
+        install.MovedOut(words, "1.0", "tool-1.0-setup.exe", "its move's new installer was still open after an hour")))
+    del toasts[:]
+    before = be.db.one("SELECT COALESCE(MAX(id), 0) AS n FROM audit")["n"]
+    be.install(URL)
+    assert wait(lambda: toasts and not be.busy)
+    assert toasts == [("error", "Demo uninstalled: its new installer was still open after an hour (if it installs the app, uninstall that "
+                                "copy from Windows Settings → Apps, then install it again)")]
+    entries = be.db.all("SELECT action, detail FROM audit WHERE id > ?", (before,))
+    assert [(x["action"], json.loads(x["detail"])) for x in entries] == [
+        ("uninstalled", {"version": "1.0", "file": "tool-1.0-setup.exe", "why": "its move's new installer was still open after an hour"})]
+    # ...and a move whose new copy is installed and couldn't be recorded is both, the uninstall and the install, each
+    # saying so (pass 4 of #1096's review, P4-5: it was a plain error, and no entry)
+    words = wording.say(install.NOT_RECORDED, cause="database is locked")
+    monkeypatch.setattr(install, "install", lambda *a, **k: (_ for _ in ()).throw(
+        install.NotRecorded(words, "1.0", "tool-1.0-setup.exe", "1.1", "tool-1.1.msi")))
+    del toasts[:]
+    before = be.db.one("SELECT COALESCE(MAX(id), 0) AS n FROM audit")["n"]
+    be.install(URL)
+    assert wait(lambda: toasts and not be.busy)
+    assert toasts == [("error", "Demo: installed, not recorded: database is locked (uninstall it from Windows Settings → Apps, then install it again)")]
+    entries = be.db.all("SELECT actor, kind, action, subject, url, detail FROM audit WHERE id > ? ORDER BY id", (before,))
+    assert [(x["actor"], x["kind"], x["action"], x["subject"], x["url"]) for x in entries] == [
+        ("you", "app", "uninstalled", "Demo", URL), ("you", "app", "installed", "Demo", URL)]
+    assert [json.loads(x["detail"]) for x in entries] == [
+        {"version": "1.0", "file": "tool-1.0-setup.exe", "why": "its move's new install was not recorded"},
+        {"version": "1.1", "from": "1.0", "file": "tool-1.1.msi", "why": "by a move, and not recorded"}]
+    import reqdocs
+    assert ("a move whose new copy is installed and couldn't be recorded is an uninstall and an install, each of which says so"
+            ) in " ".join(reqdocs.item("R13.3").split())
+    del toasts[:]
+    before = be.db.one("SELECT COALESCE(MAX(id), 0) AS n FROM audit")["n"]
+    # ...and a failed install that uninstalled nothing is no entry
+    monkeypatch.setattr(install, "install", lambda *a, **k: (_ for _ in ()).throw(install.InstallError("the installer exited with code 5")))
+    be.install(URL)
+    assert wait(lambda: len(toasts) == 1 and not be.busy)
+    assert toasts == [("error", "Demo: the installer exited with code 5")]
+    assert be.db.one("SELECT COALESCE(MAX(id), 0) AS n FROM audit")["n"] == before
+
+
+# Pass 5 of #1096's review, P5-2. How it slipped past: the test above raised each end with a database that works,
+# and "installed, not recorded" is the end a database that doesn't work gives. The class: a handler of a failure
+# that uses what failed before it says so. The harness: each end of a move that has Audit entries, with the
+# Audit's write failing as the record's did, and what the user is told.
+@pytest.mark.parametrize("ends", ["installed, not recorded", "uninstalled"])
+def test_a_moves_end_is_said_though_the_audit_cant_be_written(be, monkeypatch, caplog, ends):
+    import sqlite3
+    from appkata_core import audit, install, wording
+    source(be, release("1.0", "tool-1.0.AppImage"))
+    end = (install.NotRecorded(wording.say(install.NOT_RECORDED, cause="database or disk is full"), "1.0", "tool-1.0-setup.exe", "1.1", "tool-1.1.msi")
+           if ends == "installed, not recorded" else install.MovedOut(wording.say(install.MOVED_OUT, name="Demo", scope="me"), "1.0", "tool-1.0-setup.exe"))
+    monkeypatch.setattr(install, "install", lambda *a, **k: (_ for _ in ()).throw(end))
+    tried = []
+
+    def full(db, actor, kind, action, subject, url="", detail=None):
+        tried.append(action)
+        raise sqlite3.OperationalError("database or disk is full")
+    monkeypatch.setattr(audit, "record", full)
+    toasts = []
+    be.toast.connect(lambda kind, text: toasts.append((kind, text)))
+    with caplog.at_level("ERROR"):
+        be.install(URL)
+        assert wait(lambda: toasts and not be.busy)
+    assert toasts == [("error", "Demo: installed, not recorded: database or disk is full (uninstall it from Windows Settings → Apps, then "
+                                "install it again)" if ends == "installed, not recorded" else
+                       "Demo uninstalled: its install for you alone didn't run (install it again)")]
+    # each entry was tried, and each that couldn't be written is a line in the log
+    assert tried == (["uninstalled", "installed"] if ends == "installed, not recorded" else ["uninstalled"])
+    assert [r.getMessage().split(" couldn't")[0] for r in caplog.records if "Audit entry" in r.getMessage()] == [
+        f'the Audit entry "{action} Demo"' for action in tried]
 
 
 @linux_files
@@ -6420,8 +6696,6 @@ def _toasts_written_in(src):
 
 _TOASTS = [
     ("_install_self", 'AppKata not installed: {}'),
-    ("_taken", '{} is being uninstalled.'),
-    ("_taken", '{} has an install running or waiting: cancel it, or wait for it to end.'),
     ("quitConfirmed", 'Restarting as soon as {} has finished.'),
     ("_restart_self", 'Update starting: the app closes while it installs, and opens again.'),
     ("_restart_self", 'Restart failed: new version not found'),
@@ -6447,6 +6721,7 @@ _TOASTS = [
     ("_install", '{}: {}'),
     ("_install", '{}: {}'),
     ("_install", '{}: {}'),
+    ("_install", '{}: {}'),             # (a move whose new copy is installed and not recorded: P4-5)
     ("installMsvcrt", 'Microsoft Visual C++ Run-time installed.{ Restart Windows to finish.|}'),
     ("installMsvcrt", "Visual C++ run-time still older than {} {}: Microsoft's download has no newer one"),
     ("installMsvcrt", 'Visual C++ run-time: cancelled.'),
@@ -6461,7 +6736,6 @@ _TOASTS = [
     ("setSourceSettings", 'Not saved: {}.'),
     ("removeSource", 'Source not removed: built in'),
     ("removeSource", '{} uninstalled.{}'),
-    ("addTrustScored", 'That Trust is already added.'),
     ("removeTrust", '{} removed.{}'),
     ("setSandbox", "That sandbox choice can't be applied: {}."),
     ("setSandbox", 'Not shared: {}. No app is ever given these folders.'),
@@ -6481,7 +6755,7 @@ _TOASTS = [
     ("showAppLog", 'App log not opened: {}'),
 ]
 # ...and how many each function says with a text made elsewhere
-_TOASTS_MADE_ELSEWHERE = {"_say_cancelled": 1, "_say": 1, "_say_stopped": 1, "_say_setup_end": 3, "_tell": 1, "adopt": 1, "_install": 1, "_uninstall": 1, "openApp": 1, "_open_link": 1, "setPinned": 1, "addSourceWith": 1, "removeSource": 1, "_tell_sandboxed": 1, "openFolder": 1, "importFrom": 1}
+_TOASTS_MADE_ELSEWHERE = {"_say_cancelled": 1, "_taken": 2, "_say": 1, "_say_stopped": 1, "_say_setup_end": 3, "_tell": 1, "adopt": 1, "_install": 2, "_uninstall": 1, "openApp": 1, "_open_link": 1, "setPinned": 1, "addSourceWith": 1, "removeSource": 1, "updateSourceUrl": 2, "_move_own_review": 2, "_commit_moved_review": 3, "addTrustScored": 2, "_tell_sandboxed": 1, "openFolder": 1, "importFrom": 1}
 
 
 def test_every_toast_the_backend_writes_is_held_to_its_words():
@@ -6665,6 +6939,28 @@ def test_no_text_of_the_code_names_the_app_but_where_it_is_kept():
     assert "and the app never named as the speaker" in " ".join(reqdocs.item("R5.5.2").split())
 
 
+# PR #1096's review, P1-14: R5.5.2's sentence says why Add trust added none and why a Source didn't take its new
+# URL are made from codes, and three of those messages were written where they were said: "That Trust is already
+# added." and the two an app that is taken says (Update URL asks it of both addresses). How it slipped past: the
+# test beside the sentence looked at the table's prefixes, which a message written in place doesn't change. The
+# class is a sentence about every message of a kind held by the ones that were coded: this reads the functions
+# the sentence names and holds every toast they say to the table.
+def test_every_message_add_trust_and_update_url_say_is_made_from_a_code():
+    from appkata_core import sync, wording
+    here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    with open(os.path.join(here, "src", "appkata", "backend.py"), encoding="utf-8") as f:
+        tree = ast.parse(f.read())
+    said = {}
+    for f in (n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name in ("addTrustScored", "updateSourceUrl", "_taken")):
+        for call in (n for n in ast.walk(f) if isinstance(n, ast.Call) and ast.unparse(n.func) in ("self._toast.emit", "self.toast.emit", "self._tell", "self._say")):
+            said.setdefault(f.name, []).append(ast.unparse(call.args[-1]))
+    assert {name: len(texts) for name, texts in said.items()} == {"addTrustScored": 2, "updateSourceUrl": 2, "_taken": 2}
+    assert all(text.startswith("wording.say(") for texts in said.values() for text in texts), said
+    assert wording.say(sync.TRUST_ALREADY_ADDED) == "Trust not added: added already"
+    assert wording.say(wording.APP_UNINSTALLING, name="Demo") == "Demo is being uninstalled."
+    assert wording.say(wording.APP_INSTALLING, name="{x} <b>'Demo'") == "{x} <b>'Demo' has an install running or waiting: cancel it, or wait for it to end."
+
+
 # The rule for a message is the owner's shared one since agents#49 ("Messages an app shows", agents/CLAUDE.md), and by
 # that file's "Rules that belong here" a project's own copy of a rule goes once its pin includes it. R5.5.2 held the
 # copy: the reason, the action's form with examples in an older one ("... missing. Update again", where the rule has
@@ -6682,11 +6978,13 @@ def test_r5_5_2_cites_the_shared_rules_for_a_message_and_keeps_only_what_is_appk
     # The requirement said every message follows those rules, and only three kinds of message are made from codes so
     # far: the rest is a gap, cited where the claim is made, so the requirement says no more than is built (the
     # owner's decision of Dec 30). When the gap closes, the sentence goes, and this line with it.
-    assert ("Only the faults of a Trust's address (R7.6.1) and of a link (R1.3), and the App log's line for its level (R14.6.3), "
-            "are made from codes; every other message is a gap, "
+    assert ("Only the faults of a Trust's address (R7.6.1) and of a link (R1.3), the App log's line for its level (R14.6.3), "
+            "why a Source didn't take its project's new URL (R2.10) or its review didn't follow it there (R2.10.1), why Add trust added none (R7.6.2), that an app has an "
+            "install or an uninstall running, and what a move to the other of Just me and Everyone left (R15.4.1), are made from codes; "
+            "every other message is a gap, "
             "[G#1071](https://github.com/MojoKata/AppKata/issues/1071).") in r
     from appkata_core import wording
-    assert {code.split("-")[0] for code in wording.TABLE} == {"address", "link", "label", "app"}       # (what the table holds is what the sentence names)
+    assert {code.split("-")[0] for code in wording.TABLE} == {"address", "link", "label", "app", "source", "trust", "install", "review"}       # (what the table holds is what the sentence names)
     # what the section leaves to the app: contractions, the owner's answer of Dec 29, and where the name stays
     assert 'AppKata\'s text uses contractions ("can\'t", "isn\'t", "doesn\'t").' in r
     assert "One exception is AppKata's own. The rule stops at the window:" in r and "(**Restart AppKata**, **Keep AppKata open**" in r
@@ -7904,7 +8202,7 @@ def test_a_check_another_takes_the_place_of_is_dropped_and_the_one_added_leaves_
     be.previewTrust(TRUST)
     assert wait(lambda: len(checks.shown) == 3) and len(checks.left()) == 1
     be.addTrustScored(TRUST, 4)
-    assert toasts == [("error", "That Trust is already added.")] and checks.left() == [] and be._previews == {}
+    assert toasts == [("error", "Trust not added: added already")] and checks.left() == [] and be._previews == {}
     assert os.path.isdir(os.path.join(clone, ".git"))        # the Trust's own clone is as it was
 
 
@@ -8120,6 +8418,104 @@ def test_amend_with_signing_runs_off_the_windows_thread_and_answers_however_it_e
     assert logged == ([("re-signed the last commit", "AppKata.md", {"commit": "c0ffee1", "signed": True})] if ends == "signed" else [])
 
 
+# Pass 3 of #1096's review, P3-13 (latent). How it slipped past: every review file a test gave a save could be read,
+# and the save's thread answered for an OSError alone, the one error its tests raised. The class is a thread that
+# answers only for the errors someone thought of, under a dialog that waits for an answer. The harness: the real
+# dialog's data and the real save over files that are there and can't be read, and a git that can't be run, each
+# held to one answer and to the file's bytes.
+UNREADABLE = {"no permission to read it": "Permission denied", "not UTF-8": "it isn't UTF-8 text"}
+
+
+@pytest.mark.parametrize("what", sorted(UNREADABLE))
+def test_a_review_file_that_cant_be_read_is_never_written_over_and_the_save_says_so(be, monkeypatch, tmp_path, what):
+    from appkata_core import review, sync
+    path = tmp_path / "reviews" / "AppKata.md"
+    path.parent.mkdir()
+    was = (b"# Mine\n\n| App | Source | Tags | Trust | Rating |\n|---|---|---|---|---|\n| Other | https://github.com/example/other | foss | 0 | |\n"
+           + (b"\n# Other\n\nAvoid: caf\xe9 au lait.\n" if what == "not UTF-8" else b"\n# Other\n\nAvoid.\n"))
+    path.write_bytes(was)
+    if what == "no permission to read it":
+        os.chmod(path, 0o200)
+        if os.access(path, os.R_OK):
+            pytest.skip("this account may read any file (root, or Windows)")
+    be._prefs["reviewPath"] = str(path)
+    monkeypatch.setattr(be, "_app", lambda url: {"url": url, "name": "Demo", "tags": []})
+    saved = []
+    be.reviewSaved.connect(lambda out: saved.append(dict(out)))
+    try:
+        assert review.read(str(tmp_path / "none.md")) == ""             # a file that isn't there is an empty one, and only that
+        with pytest.raises(review.Unreadable):
+            review.read(str(path))
+        data = be.reviewData(URL)                           # the dialog opens, on no review of the app
+        assert data["path"] == str(path) and not data["exists"]
+        be.saveReview(URL, ["foss"], 4, 5, "Good.", False, False)
+        assert wait(lambda: saved) and wait(lambda: be.finishing == [])
+        assert saved == [{"saved": False, "error": f"Review not saved: {path} can't be read ({UNREADABLE[what]})"}]
+        # the catalog's reading of it doesn't raise either, and says why it has no review of the file's
+        tid = sync.own_trust(be.db, str(path))
+        sync.sync_own(be.db, tid)
+        assert json.loads(be.db.one("SELECT warnings FROM trusts WHERE id=?", (tid,))["warnings"]) == [f"The file can't be read: {UNREADABLE[what]}."]
+    finally:
+        os.chmod(path, 0o644)
+    assert path.read_bytes() == was and os.listdir(path.parent) == ["AppKata.md"]
+
+
+def test_a_save_answers_when_git_cant_be_run_and_when_anything_else_goes_wrong(be, monkeypatch, tmp_path):
+    from appkata_core import gitsig, review
+    path = tmp_path / "reviews" / "AppKata.md"
+    be._prefs["reviewPath"] = str(path)
+    monkeypatch.setattr(be, "_app", lambda url: {"url": url, "name": "Demo", "tags": []})
+    saved = []
+    be.reviewSaved.connect(lambda out: saved.append(dict(out)))
+
+    def no_git(*a, **k):
+        raise gitsig.GitError("git isn't installed")
+    monkeypatch.setattr(gitsig, "git", no_git)
+    assert be.reviewData(URL)["inRepo"] is False             # the dialog opens, with no repository to commit to
+    be.saveReview(URL, ["foss"], 4, 5, "Good.", True, False)
+    assert wait(lambda: saved) and wait(lambda: be.finishing == [])
+    # the review is written, and its commit step says why there is none
+    assert saved == [{"saved": True, "committed": "", "signed": False, "pushed": False, "error": "Commit failed: git isn't installed"}]
+    assert "| Demo | " + URL in path.read_text(encoding="utf-8")
+    # ...and an error nobody expected is an answer too, as Amend with signing's is
+    del saved[:]
+    monkeypatch.setattr(review, "save", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("something nobody\nexpected")))
+    be.saveReview(URL, ["foss"], 4, 5, "Good.", False, False)
+    assert wait(lambda: saved) and wait(lambda: be.finishing == [])
+    assert saved == [{"saved": False, "error": "Review not saved: something nobody expected"}]
+    # ...and a text the file would read as a section of its own is refused with its line, and nothing is written
+    # (pass 5 of #1096's review, P5-30; its question 9: A)
+    del saved[:]
+    monkeypatch.undo()
+    be._prefs["reviewPath"] = str(path)
+    monkeypatch.setattr(be, "_app", lambda url: {"url": url, "name": "Demo", "tags": []})
+    was = path.read_bytes()
+    audited = be.db.one("SELECT count(*) n FROM audit WHERE kind='review'")["n"]
+    for text, says in (("Bad.\n\n# Why\n\nIt phones home.", "Review not saved: line 3 is a first-level heading, which starts a section of its own (make it ## or lower)"),
+                       ("## Demo::Settings", "Review not saved: line 1 is one of the app's own headings, which starts another part of its review (reword it)")):
+        be.saveReview(URL, ["malware"], 0, None, text, False, False)
+        assert wait(lambda: saved) and wait(lambda: be.finishing == [])
+        assert saved == [{"saved": False, "error": says}] and path.read_bytes() == was
+        del saved[:]
+    assert be.db.one("SELECT count(*) n FROM audit WHERE kind='review'")["n"] == audited
+    assert ('A text with a line the file would read as a first-level heading, or as one of the app\'s own headings (R10.3), is not saved: '
+            '"Review not saved: line <n> is a first-level heading, which starts a section of its own (make it ## or lower)"'
+            ) in " ".join(__import__("reqdocs").item("R8.5").split())
+    # ...and a commit whose signature couldn't be read is answered, and recorded, as not known: the Audit can't be
+    # corrected, and said "signed": false of a commit that in practice is signed (pass 5 of #1096's review, P5-15)
+    del saved[:]
+    not_read = "Commit c0ffee1's signature couldn't be read (git cat-file timed out), so it wasn't pushed."
+    monkeypatch.setattr(review, "save", lambda *a, **k: review.SaveResult(True, committed="c0ffee1234", signed=None, why="signature",
+                                                                         cause="git cat-file timed out", error=not_read))
+    be.saveReview(URL, ["foss"], 4, 5, "Good.", True, True)
+    assert wait(lambda: saved) and wait(lambda: be.finishing == [])
+    assert saved == [{"saved": True, "committed": "c0ffee1", "signed": None, "pushed": False, "error": not_read}]
+    entry = json.loads(be.db.one("SELECT detail FROM audit WHERE kind='review' AND action='reviewed' ORDER BY id DESC LIMIT 1")["detail"])
+    assert (entry["commit"], entry["signed"], entry["pushed"]) == ("c0ffee1", None, False)
+    import reqdocs
+    assert "Where a commit's signature couldn't be read, signed is recorded as not known, never as not signed." in " ".join(reqdocs.item("R13.3").split())
+
+
 def test_the_review_dialog_is_busy_as_for_a_save_while_amend_with_signing_runs(be, monkeypatch):
     from PySide6.QtCore import QCoreApplication, QEvent, QMetaObject, QObject, Qt, QUrl
     from PySide6.QtQml import QQmlApplicationEngine
@@ -8151,6 +8547,12 @@ def test_the_review_dialog_is_busy_as_for_a_save_while_amend_with_signing_runs(b
                          and o.property("primary") is True]
             return button
         assert (primary().property("text"), primary().property("enabledButton")) == ("Save", True)
+        # a save whose commit's signature couldn't be read: not known to be unsigned, so no rewrite of it is offered
+        # (pass 5 of #1096's review, P5-15, P5-28)
+        be.reviewSaved.emit({"saved": True, "committed": "c0ffee1", "signed": None, "pushed": False,
+                             "error": "Commit c0ffee1's signature couldn't be read (git log timed out)."})
+        QCoreApplication.processEvents()
+        assert dlg.property("result")["signed"] is None and primary().property("text") == "Save"
         # a save that committed and couldn't sign, as the backend answers it: the button is the amend
         be.reviewSaved.emit({"saved": True, "committed": "c0ffee1", "signed": False, "pushed": False,
                              "error": "Commit c0ffee1 isn't signed, so it wasn't pushed."})
@@ -8164,6 +8566,53 @@ def test_the_review_dialog_is_busy_as_for_a_save_while_amend_with_signing_runs(b
         assert dlg.property("saving") is False and toasts == [("info", "Review saved and committed (c0ffee1).")]
     finally:
         gate.set()
+        root.deleteLater()
+        engine.deleteLater()
+        QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)      # before the backend goes
+
+
+def test_the_review_dialog_opens_on_the_commit_a_moved_reviews_commit_step_left_unsigned(be, monkeypatch, tmp_path):
+    """R2.10.1, R8.5 item 3 (pass 3 of #1096's review, P3-7): the move's message for an unsigned commit sends the
+    user to the app's review, which must then have the save's two offers: Amend with signing, and How to set up
+    signing beside the error."""
+    import subprocess
+    from PySide6.QtCore import QCoreApplication, QEvent, QMetaObject, QObject, Q_ARG, Qt, QUrl
+    from PySide6.QtQml import QQmlApplicationEngine
+    from appkata_core import review
+    from test_sandbox_ui_surfaces import _items
+    repo = tmp_path / "reviews"
+    subprocess.run(["git", "init", "-q", "-b", "main", str(repo)], check=True)
+    for k, v in (("user.name", "You"), ("user.email", "you@example.com"), ("commit.gpgsign", "false")):
+        subprocess.run(["git", "-C", str(repo), "config", k, v], check=True)
+    path = repo / "AppKata.md"
+    be._prefs["reviewPath"] = str(path)
+    made = review.save(str(path), "Demo", URL, ["foss"], 4, 5, "Good.", commit=True, push=True)
+    assert made.committed and made.why == "unsigned"
+    assert be._moved_review_says(made, str(path), True, URL) == (        # (the moved app's address: its review is the one that opens so, P4-10)
+        f"Review moved, not pushed: commit {made.committed[:7]} isn't signed (open the app's review for Amend with signing)")
+    monkeypatch.setattr(be, "_app", lambda url: {"url": url, "name": "Demo", "tags": []})
+    signed = []
+    monkeypatch.setattr(review, "amend_signed", lambda p: signed.append(p) or review.SaveResult(True, committed="5167ed1234", signed=True))
+    engine = QQmlApplicationEngine()
+    for name, value in (("backend", be), ("appVersion", "test"), ("themeOverride", ""), ("tourMode", False), ("platformOs", "linux")):
+        engine.rootContext().setContextProperty(name, value)
+    engine.loadData(b'import QtQuick\nimport QtQuick.Controls.Basic\nimport "../src/appkata/qml"\n'
+                    b'ApplicationWindow { width: 1920; height: 1040; visible: true; ReviewDialog { objectName: "review" } }',
+                    QUrl.fromLocalFile(os.path.join(os.path.dirname(os.path.abspath(__file__)), "review-moved.qml")))
+    assert engine.rootObjects(), "the review dialog did not load"
+    root = engine.rootObjects()[0]
+    try:
+        dlg = root.findChild(QObject, "review")
+        QMetaObject.invokeMethod(dlg, "openFor", Qt.ConnectionType.DirectConnection, Q_ARG("QVariant", URL))
+        assert wait(lambda: dlg.property("opened"))
+        shown = [o for o in _items(dlg) if o.property("visible") is True and o.metaObject().className().startswith("FButton")]
+        assert [b.property("text") for b in shown if b.property("primary") is True] == ["Amend with signing"]
+        assert "How to set up signing" in [b.property("text") for b in shown]
+        (primary,) = [b for b in shown if b.property("primary") is True]
+        primary.clicked.emit()
+        assert wait(lambda: signed == [str(path)]) and wait(lambda: be.finishing == [])
+        assert be._unsigned_review == ""                    # signed: the next opening is on no commit
+    finally:
         root.deleteLater()
         engine.deleteLater()
         QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)      # before the backend goes
@@ -8247,6 +8696,14 @@ def test_what_is_learned_of_an_installer_that_installs_for_everyone_outlives_an_
         assert wait(lambda: not be.busy and not be._install_lock.locked() and toasts), toasts
         toasts.clear()
     assert told == ["", "everyone"] and be._install_settings(URL)["installerScope"] == "everyone"
+    # #1104 (pass 3 of #1096's review, question 1: A): an installer that decides its scope itself, which can't be asked,
+    # is recorded as what it installed for, and the app's option follows it, so the next install asks for what is installed
+    be.db.x("DELETE FROM app_settings WHERE url=?", (URL,))
+    handed["rec"] = {"installer": "nsis", "scope": "everyone"}
+    assert be.portable().scope == "me"
+    be.installWith(URL, answer(be._plan(URL, "1.0")["cards"][0]))
+    assert wait(lambda: not be.busy and not be._install_lock.locked() and toasts), toasts
+    assert be._install_settings(URL)["scope"] == "everyone" and "installerScope" not in be._install_settings(URL)
 
 
 # PR #1085's review, P1-18 (the owner's away decision 44). The offered install downloads Microsoft's newest run-time of

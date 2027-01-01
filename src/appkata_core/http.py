@@ -44,6 +44,11 @@ class NotFound(SourceError): code = "NotFound"
 class Unsupported(SourceError): code = "Unsupported"
 
 
+class TooLong(Unreachable):
+    """An answer longer than its reader takes (`max_bytes`): unreachable to all who don't ask, and
+    to one who does, an answer that was given and is too long, not one that couldn't be fetched."""
+
+
 LIMIT_STATUSES = (403, 429)      # the answers that are a forge's rate limit, which a token raises
 
 
@@ -1109,7 +1114,7 @@ class Http:
                 # after one: it was the host alone, as written, so a forge on its own port was `(git.lan)` and an
                 # escaped host was said with its escapes, beside refusals that say `(git.lan:3000)`: #1042's review, P1-105)
                 named = _named(clock.asked["url"])
-                raise Unreachable(f"Response unsupported: must be at most {_size(max_bytes)}" + (f" ({named})" if named else ""))
+                raise TooLong(f"Response unsupported: must be at most {_size(max_bytes)}" + (f" ({named})" if named else ""))
 
     def _request(self, url: str, *, token_host: str | None = None, accept: str = "application/json",
                  headers: dict | None = None, method: str = "GET", max_bytes: int = 64 << 20,

@@ -226,8 +226,87 @@ def _parse_block(lines: list[str], where: str = "", room: _FilterRoom | None = N
     return out, verdict, warns
 
 
-def _is_heading(line: str) -> bool:
-    return bool(re.match(r"^#{1,6}\s+\S", line))
+# The file's block rules, which are CommonMark's and so GitHub's (R10.1): one function for a heading and one for
+# code fences, for every reader and writer of the file. Each of seven places had a rule of its own: a fence was
+# any line that starts with three backticks after any whitespace, and a heading `#` at the line's very start
+# with any whitespace after it. So a paragraph line such as "```x``` note" (no fence: a backtick fence's info
+# string holds no backtick) hid the Trust table or swallowed the next app's section, " # Bar" (a heading) was
+# text of the section before it, and "#\u00a0Bar" (a paragraph) started a section: a version was then given the
+# Trust's table value where its own review says Avoid, with no warning (pass 4 of #1096's review, P4-26).
+_HEADING = re.compile(r" {0,3}(#{1,6})(?:[ \t]+(.*))?")
+_FENCE = re.compile(r" {0,3}(`{3,}|~{3,})(.*)")
+
+
+def _heading(line: str) -> tuple[int, str] | None:
+    """(level, text) of an ATX heading, or None: up to three spaces, one to six `#`, then a space or a tab or the
+    line's end. The text is without the spaces and tabs around it and without a closing run of `#` that a space
+    or tab comes before ("# C#" is the heading "C#")."""
+    m = _HEADING.fullmatch(line)
+    if not m:
+        return None
+    text = (m.group(2) or "").strip(" \t")
+    text = re.sub(r"(?:^|[ \t]+)#+$", "", text)
+    return len(m.group(1)), text
+
+
+def _app_heading(line: str) -> str | None:
+    """The app a `# <App>` line names (R10.3), or None: a first-level heading with a text."""
+    h = _heading(line)
+    return h[1] if h and h[0] == 1 and h[1] else None
+
+
+def _fence_open(line: str) -> tuple[str, int] | None:
+    """(the fence's character, its length) where the line opens a fenced code block: up to three spaces, three or
+    more backticks with no backtick after them in the line, or three or more tildes."""
+    m = _FENCE.fullmatch(line)
+    if not m or (m.group(1)[0] == "`" and "`" in m.group(2)):
+        return None
+    return m.group(1)[0], len(m.group(1))
+
+
+def _fenced(lines: list[str]) -> bytearray:
+    """For each of these lines, whether it is code: a fence's own line or a line inside one. A fence is closed by
+    a line of its own character alone, at least as long as the one that opened it, and one never closed runs to
+    the end."""
+    out, fence, inside = bytearray(len(lines)), None, 0      # (a byte a line: a Trust's file has no bound, see `_lines`)
+    for n, line in enumerate(lines):
+        if fence is not None and inside and line.strip(" \t") and len(line) - len(line.lstrip(" ")) < inside:
+            fence, inside = None, 0         # the list item ended, and its fence with it: this line is read afresh
+        if fence is None:
+            inside, rest = _in_list_items(line)
+            fence = _fence_open(rest)
+            if fence is None:
+                inside = 0
+            out[n] = fence is not None
+            continue
+        out[n] = True
+        m = _FENCE.fullmatch(line[inside:])
+        if m and m.group(1)[0] == fence[0] and len(m.group(1)) >= fence[1] and not m.group(2).strip(" \t"):
+            fence, inside = None, 0
+    return out
+
+
+# A list item's marker and the spaces after it (CommonMark 5.2): the item's content starts after them, and its
+# lines are indented by their width.
+_LIST_MARKER = re.compile(r" {0,3}(?:[-+*]|[0-9]{1,9}[.)]) {1,4}(?! )")
+
+
+def _in_list_items(line: str) -> tuple[int, str]:
+    """(the width of the list markers a line starts with, the line after them): (0, the line) for one that starts
+    no list item. A fence opened right after a marker ("- ```") is a fence of that item: its lines are the ones
+    indented by the markers' width, to the line that closes it there or to the item's end, which is the first
+    line with text that is indented less (:func:`_fenced`).
+
+    The fence rule read a line at the file's top level alone, so a fence on a marker's line was none, and its
+    code lines, indented by two, were read as the file's own: since a heading may be indented up to three
+    spaces (P4-26), "  # Bar" and "  ### Bar[1.0]::Settings" with "  - Trust: 0" in an example inside such a
+    fence were an app's section and a version's verdict, which GitHub shows as code; and the fence's closing
+    line, indented, opened a fence that ran on over the sections after it (pass 5 of #1096's review, P5-20,
+    P5-21). Other containers (a block quote's, a fence on a later line of an item) are read as before."""
+    width = 0
+    while (m := _LIST_MARKER.match(line, width)) and m.end() < len(line):
+        width = m.end()
+    return width, line[width:]
 
 
 def _section_blocks(app: str, lines: list[str]) -> list[tuple[str, str, int, int]]:
@@ -236,23 +315,23 @@ def _section_blocks(app: str, lines: list[str]) -> list[tuple[str, str, int, int
     (from its `## <App>[<version>]` heading), "details", "vsettings", and "text": other text after a
     Settings or Details list, which belongs to the review before it (its version, or "" for the app)."""
     a = re.escape(app)
-    rx_set = re.compile(rf"^##\s+{a}\s*::\s*Settings\s*#*\s*$", re.I)
-    rx_ver = re.compile(rf"^##\s+{a}\s*\[([^\]]*)\]\s*#*\s*$", re.I)
-    rx_sub = re.compile(rf"^###\s+{a}\s*\[([^\]]*)\]\s*::\s*(Details|Settings)\s*#*\s*$", re.I)
+    rx_set = re.compile(rf"{a}\s*::\s*Settings", re.I)
+    rx_ver = re.compile(rf"{a}\s*\[([^\]]*)\]", re.I)
+    rx_sub = re.compile(rf"{a}\s*\[([^\]]*)\]\s*::\s*(Details|Settings)", re.I)
     blocks: list[tuple[str, str, int, int]] = []
-    kind, ver, start, owner, in_code = "app", "", 0, "", False
+    kind, ver, start, owner = "app", "", 0, ""
+    code = _fenced(lines)
     for i, line in enumerate(lines):
-        if line.lstrip().startswith("```"):
-            in_code = not in_code
-        if in_code:
+        if code[i]:
             continue
-        if rx_set.match(line):
+        level, text = _heading(line) or (0, "")
+        if level == 2 and rx_set.fullmatch(text):
             new = ("appsettings", "")
-        elif (m := rx_ver.match(line)):
+        elif level == 2 and (m := rx_ver.fullmatch(text)):
             new = ("version", m.group(1).strip())
-        elif (m := rx_sub.match(line)):
+        elif level == 3 and (m := rx_sub.fullmatch(text)):
             new = ("details" if m.group(2).lower() == "details" else "vsettings", m.group(1).strip())
-        elif kind in ("appsettings", "details", "vsettings") and _is_heading(line):
+        elif kind in ("appsettings", "details", "vsettings") and level and text:
             new = ("text", owner)
         else:
             continue
@@ -281,7 +360,7 @@ def parse_section(app: str, section: str, room: _FilterRoom | None = None) -> tu
     parse warnings). Version reviews are in file order. room: its file's room for Download filters;
     a section read alone has a file's."""
     room = _FilterRoom() if room is None else room
-    lines = (section or "").splitlines()
+    lines = _lines(section)
     out = {"text": [], "opts": {}, "verdict": {}, "versions": []}
     vers: dict[str, dict] = {}
     warns: list[str] = []
@@ -558,21 +637,176 @@ def _cells(line: str) -> list[str]:
     return out
 
 
+_SEP_CELL = r"[ \t\v\f]*:?-+:?[ \t\v\f]*"
+_SEP_ROW = re.compile(rf"[ \t\v\f]*\|?({_SEP_CELL}(?:\|{_SEP_CELL})*)\|?[ \t\v\f]*")
+
+
+def _sep_cells(line: str) -> int:
+    """How many cells a table's delimiter row has, as GitHub reads one (R10.1), or 0 for a line that is none:
+    dashes, colons and bars, with spaces and tabs among them (and a vertical tab or a form feed, which cmark-gfm
+    takes too). Python's `\\s` was allowed there, which is also a no-break space, U+0085, U+2028 and the like: a
+    row padded with one made a table here that GitHub shows as text (pass 3 of #1096's review, P3-30). A cell is
+    one dash or more (cmark-gfm's `table_marker`, `[:]?[-]+[:]?`): three were asked for, so a file whose
+    delimiter row is `|-|-|-|-|-|`, a table on GitHub, had no table here and a Trust of it no verdict (pass 4,
+    P4-3)."""
+    m = _SEP_ROW.fullmatch(line)
+    return m.group(1).count("|") + 1 if m else 0
+
+
 def _is_sep(line: str) -> bool:
-    return bool(re.fullmatch(r"\s*\|?\s*:?-{3,}:?\s*(\|\s*:?-{3,}:?\s*)*\|?\s*", line))
+    return _sep_cells(line) > 0
+
+
+_HTML_NAMES = ("address|article|aside|base|basefont|blockquote|body|caption|center|col|colgroup|dd|details|dialog|dir|div|dl|dt|"
+               "fieldset|figcaption|figure|footer|form|frame|frameset|h1|h2|h3|h4|h5|h6|head|header|hr|html|iframe|legend|li|link|"
+               "main|menu|menuitem|nav|noframes|ol|optgroup|option|p|param|search|section|summary|table|tbody|td|tfoot|th|thead|"
+               "title|tr|track|ul")
+_ATTRIBUTE = r"""[ \t]+[A-Za-z_:][A-Za-z0-9_.:-]*(?:[ \t]*=[ \t]*(?:[^ \t"'=<>`]+|'[^']*'|"[^"]*"))?"""
+_OTHER_BLOCK = re.compile(
+    r" {0,3}(?:"
+    r">"                                                    # a block quote
+    r"|(?:[-+*]|[0-9]{1,9}[.)])(?:[ \t]|$)"                 # a list item
+    r"|([-*_])(?:[ \t]*\1){2,}[ \t]*$"                     # a thematic break
+    r"|<(?:script|pre|style|textarea)(?:[ \t>]|$)|<!--|<\?|<![A-Za-z]|<!\[CDATA\["           # HTML, CommonMark's kinds 1 to 5
+    rf"|</?(?:{_HTML_NAMES})(?:[ \t]|/?>|$)"                                                   # ...6
+    rf"|(?:<[A-Za-z][A-Za-z0-9-]*(?:{_ATTRIBUTE})*[ \t]*/?>|</[A-Za-z][A-Za-z0-9-]*[ \t]*>)[ \t]*$"      # ...and 7
+    r")", re.I)
+
+
+def _ends_table(line: str) -> bool:
+    """Whether a line after a table's delimiter row ends the table, by GitHub-flavored Markdown's rule: a blank
+    line, or one that starts another block (a block quote, a heading, a fence, a list item, a thematic break,
+    HTML, or code indented four columns). Every other line is a row of the table, one with no `|` too, which is
+    a row of one cell (the spec's example 202)."""
+    if not line.strip(" \t") or line.startswith("\t") or line[:4] in ("    ", "   \t", "  \t", " \t"):
+        return True
+    return bool(_heading(line) or _fence_open(line) or _OTHER_BLOCK.match(line))
+
+
+# Where a line of the file ends: the one rule, for every reader and writer of it (:func:`_lines`, :func:`_kept`).
+_LINE_END = r"\r\n|\n|\r"
+_MARK = "\ufeff"           # a byte-order mark, which a file may start with
+
+
+def _lines(text: str) -> list[str]:
+    """A file's lines, as plain strings: the one reader of the file's lines, for what reads it (:func:`parse`, of
+    the user's own file and of a Trust's alike) and, with each line's ending beside it, for what writes it
+    (:func:`_kept`: :func:`set_review`, :func:`move_review`, and the review a save is given, :func:`_written`),
+    so all agree on which line is which.
+
+    A line ends where CommonMark, and so GitHub-flavored Markdown (R10.1), ends one: at a line feed, at a
+    carriage return, or at the two together, and nowhere else. `str.splitlines` also ends one at a form feed,
+    a vertical tab, U+0085, U+2028, U+2029 and U+001C to U+001E, so a save turned such a character inside
+    another review's paragraph into a line break (pass 2 of #1096's review, P2-21). That fix then took a line
+    feed alone, and a file whose lines end in a lone carriage return (as GitHub shows it, a table) was one line
+    with no table: a Trust of that file lost every verdict, and the user's own had two readers that disagreed
+    (pass 3, P3-1).
+
+    Nothing is made per line but the string itself: a Trust's file is parsed at Add trust's Check and at each
+    Sync, and a line that was an object with its ending (:class:`_Line`) cost about twenty times the memory, 650
+    MB for a file of four million blank lines where it had been 33 (pass 3, P3-10). Only a writer, which works
+    on the user's own file, keeps the endings.
+
+    A byte-order mark is not this function's: it splits what it is given and nothing else. The mark is the
+    file's, passed over at the file's own start alone, as GitHub does (:func:`_unmarked`, for a reader;
+    :func:`_kept`, for a writer). It was taken off here, and so off every text split here: an app's section
+    (:func:`parse_section`) and the text a save writes (:func:`_written`). A mark before `## <App>::Settings`
+    in the middle of a file, which GitHub shows as a paragraph, made those lines the app review's Settings, and
+    a Trust's verdict of a version changed with them (pass 4, P4-1)."""
+    lines = re.split(_LINE_END, text or "")
+    if not lines[-1]:               # what follows the last line ending, where nothing does
+        lines.pop()
+    return lines
+
+
+def _unmarked(text: str) -> str:
+    """A file's text without the byte-order mark it starts with, which is no part of its first line, as GitHub
+    passes it over: a file saved with one (Windows' Notepad wrote one in UTF-8 before 2019) whose table comes
+    first had a first cell of U+FEFF and so no table, a Trust of it gave none of its verdicts, and a save of the
+    user's own put a second table before the first (pass 3 of #1096's review, P3-31). Only at the file's start:
+    a mark anywhere else is a character of its line (pass 4, P4-1). A writer keeps it as the file's first bytes
+    (:func:`_kept`)."""
+    return (text or "").removeprefix(_MARK)
+
+
+def title(text: str) -> str:
+    """The file's title, its first first-level heading, or "": read by the file's own rules for a line, the mark it
+    may start with, a heading and a fence, as every other reader of it. Add trust's default name was taken with
+    a rule of its own (`^#\\s+(.+)$` over the whole text, whose `^` and `$` know the line feed alone): a file of
+    lone carriage returns, which :func:`parse` reads, was named by its whole text, and one that starts with a
+    byte-order mark by its first app's section (pass 4 of #1096's review, P4-30)."""
+    lines = _lines(_unmarked(text))
+    code = _fenced(lines)
+    return next((named for n, line in enumerate(lines) if not code[n] and (named := _app_heading(line))), "")
+
+
+def text_lines(text: str) -> list[str]:
+    """The lines of a text read from the file (a review's text), by the file's one rule (:func:`_lines`)."""
+    return _lines(text)
+
+
+class _Line(str):
+    """A line of the user's own file as a writer read it (:func:`_kept`): its text, and in `end` the line ending
+    it had there ("\\n", "\\r\\n", "\\r", or "" for a last line with none). A line a change writes is a plain
+    `str`, which has none of its own."""
+    end = ""
+
+
+def _kept(text: str) -> tuple[str, list[str]]:
+    """(the byte-order mark a file starts with, or "", and its lines for a writer of it, each with the ending it
+    had: :class:`_Line`), split by the readers' one rule (:func:`_lines`): what :func:`_text` makes the file of
+    again, the mark first whatever lines a change put before the first."""
+    text = text or ""
+    mark = _MARK if text.startswith(_MARK) else ""
+    parts = re.split(f"({_LINE_END})", text[len(mark):])
+    out = []
+    for i in range(0, len(parts), 2):
+        line = _Line(parts[i])
+        line.end = parts[i + 1] if i + 1 < len(parts) else ""
+        out.append(line)
+    if out and not out[-1] and not out[-1].end:
+        out.pop()
+    return mark, out
+
+
+def _written(text: str) -> list[str]:
+    """The lines of a text a save writes (the review's own words, its Settings), by the file's one rule for
+    where a line ends (:func:`_lines`), each to take the file's own ending (:func:`_text`). They were split
+    with `str.splitlines`, so a U+2028 or a form feed the reader had kept inside a paragraph or a Download
+    filter became a line break at every save (pass 3 of #1096's review, P3-32)."""
+    return _lines(text)
+
+
+def _text(lines: list[str], mark: str = "") -> str:
+    """The file of these lines (R8.5), after the byte-order mark it started with (:func:`_kept`): each line read
+    from it with the ending it had, and each line written with
+    the file's own, its first line's (a line feed for a file that had none). The file always ends in a line
+    ending: a last line that had none gets the file's. A save and a move wrote every line with a line feed and
+    the file with one final newline, so a file with Windows' line endings came back changed in every line, and
+    one with blank lines at its end without them (pass 2 of #1096's review, question 6: A, and the owner's
+    change to it of Dec 31: a final newline is added where it is missing)."""
+    own = next((l.end for l in lines if getattr(l, "end", "")), "\n")
+    return mark + "".join(str(l) + (getattr(l, "end", "") or own) for l in lines)
 
 
 def _find_table(lines: list[str]) -> tuple[int, int] | None:
-    """(header line, first line after the table) of the trust table, or None."""
-    in_code = False
+    """(header line, first line after the table) of the trust table, or None: the one finder of it, for the
+    reader (:func:`parse`) and the writers (:func:`set_review`, and :func:`move_review` through the reader).
+
+    The table is found as GitHub finds one (R10.1): its header is followed by a delimiter row
+    (:func:`_sep_cells`) of as many cells as the header has, and it goes on to the first line that ends it
+    (:func:`_ends_table`). No cells were counted, so a five-cell header over `|---|---|`, two paragraphs on
+    GitHub, was a table here; and the table ended at the first line with no `|`, a row on GitHub, so a note
+    between two rows dropped every row after it, an Avoid among them, with nothing said: such a line is now a
+    row of the wrong number of columns, which a parse warning names (R10.2), and the rows after it are read
+    (pass 4 of #1096's review, P4-3)."""
+    code = _fenced(lines)
     for i, line in enumerate(lines):
-        if line.lstrip().startswith("```"):
-            in_code = not in_code
-        if in_code or "|" not in line or i + 1 >= len(lines):
+        if code[i] or "|" not in line or i + 1 >= len(lines):
             continue
-        if [c.lower() for c in _cells(line)] == COLUMNS and _is_sep(lines[i + 1]):
+        if [c.lower() for c in _cells(line)] == COLUMNS and _sep_cells(lines[i + 1]) == len(COLUMNS):
             j = i + 2
-            while j < len(lines) and lines[j].strip().startswith("|") or (j < len(lines) and "|" in lines[j] and lines[j].strip()):
+            while j < len(lines) and not _ends_table(lines[j]):
                 j += 1
             return i, j
     return None
@@ -580,7 +814,7 @@ def _find_table(lines: list[str]) -> tuple[int, int] | None:
 
 def parse(text: str) -> TrustFile:
     tf = TrustFile()
-    lines = (text or "").splitlines()
+    lines = _lines(_unmarked(text))
     span = _find_table(lines)
     if not span:
         tf.warnings.append("No trust table found (expected the columns App | Source | Tags | Trust | Rating).")
@@ -647,16 +881,14 @@ def parse(text: str) -> TrustFile:
                                        " from the table row; the table row is used.")
             else:
                 tf.warnings.append(f"Section “# {cur}” has no row in the table; it's ignored.")
-    in_code = False
+    code = _fenced(lines)
     for n, line in enumerate(lines):
-        if line.lstrip().startswith("```"):
-            in_code = not in_code
         if n < span[1]:          # a title above the table isn't a review section
             continue
-        m = None if in_code else re.match(r"^#\s+(.+?)\s*#*\s*$", line)
-        if m:
+        named = None if code[n] else _app_heading(line)
+        if named:
             flush()
-            cur, buf = m.group(1), []
+            cur, buf = named, []
         elif cur is not None:
             buf.append(line)
     flush()
@@ -677,38 +909,121 @@ def format_row(app: str, source: str, tags: list[str], trust: int | None, rating
     return f"| {_cell(app)} | {_cell(source)} | {', '.join(tags)} | {v(trust)} | {v(rating)} |"
 
 
-def _section_span(lines: list[str], app: str) -> tuple[int | None, int]:
-    """(the `# <App>` heading line, the line after its section), or (None, len)."""
-    start, in_code = None, False
-    for n, line in enumerate(lines):
-        if line.lstrip().startswith("```"):
-            in_code = not in_code
-        if not in_code and re.match(rf"^#\s+{re.escape(app)}\s*#*\s*$", line):
-            start = n
-            break
+def _source_at(cell: str, old: str, new: str) -> str:
+    """A row's Source cell, naming `new` where it named `old`, in the form it was written in: a link keeps its
+    text unless the text was the old address itself, an address in angle brackets keeps them, and any other is
+    the address alone. The text was replaced whenever it read as any address at all, and much reads as one
+    (`urls.try_normalize`: a dot before the first `/`, or a start of `/`, `~`, `./`): "fork of
+    github.com/upstream/demo", which names another project, became this one's new address (pass 2 of #1096's
+    review, P2-17)."""
+    s = cell.strip()
+    m = re.fullmatch(r"\[([^\]]*)\]\(([^)]+)\)", s)
+    if m:
+        return f"[{new if try_normalize(m.group(1)) == old else m.group(1)}]({new})"
+    return f"<{new}>" if re.fullmatch(r"<[^>]+>", s) else new
+
+
+class ReviewAtBoth(Exception):
+    """The file has a review at the address a review was to move to (:func:`move_review`): neither is changed.
+    `at_old` and `at_new` are the two rows' addresses as the file writes them (a link's, its address), which is
+    what a search of the file finds: the message named the normalized addresses, and a row written another way
+    (`git@github.com:acme/old.git`) wasn't found by the one it named (pass 4 of #1096's review, question 4: B)."""
+    def __init__(self, new: str, at_old: str = "", at_new: str = ""):
+        super().__init__(new)
+        self.at_old, self.at_new = at_old, at_new
+
+
+def move_review(text: str, old: str, new: str) -> str | None:
+    """The file with the review of the app at `old` moved to `new` (R2.10.1's Update URL): its row's Source names
+    the new address, and nothing else of the file changes, in that line or any other: its sections, which
+    go by the app's name, are its own still. None where there is nothing to move: no row
+    names `old`. A ReviewAtBoth where one names `old` and another `new` already: that one is the user's own
+    review of the app at the new address, which is not written over, so both stay, and the caller says so (it
+    was None, and nothing told the user their review hadn't followed: the walk thru of Dec 31, item 19).
+    Both are normalized addresses (R2.3), as a row's Source is read.
+
+    A review is a row :func:`parse` keeps (R10.2): one it skips (an App listed twice, a bad tag, a Trust or
+    Rating outside 0 to 5, an empty App cell) is no review, at either address. Every five-cell row counted: a
+    skipped row that named the new address kept the user's review at the old one with nothing said, and a
+    skipped row at the old address was moved, and audited as a review that moved (pass 2 of #1096's review,
+    P2-18)."""
+    mark, lines = _kept(text)
+    rows = parse(text or "").rows
+    mine = [r.line - 1 for r in rows if r.url == old]
+    if not mine:
+        return None
+    there = next((r for r in rows if r.url == new), None)
+    if there:
+        raise ReviewAtBoth(new, _unlink(next(r for r in rows if r.url == old).source), _unlink(there.source))
+    for n in mine:
+        # the Source cell alone, where it stands in the line: between the line's second and third `|` that is
+        # no part of a cell (`\\|`), or its first and second where the row starts with none
+        bars = [i for i, ch in enumerate(lines[n]) if ch == "|" and (i == 0 or lines[n][i - 1] != "\\")]
+        a, b = bars[1:3] if lines[n].lstrip().startswith("|") else bars[0:2]
+        cell = lines[n][a + 1:b]
+        moved = _Line(lines[n][:a + 1] + cell.replace(cell.strip(), _cell(_source_at(_cells(lines[n])[1], old, new)), 1) + lines[n][b:])
+        moved.end = lines[n].end        # the line is the one it was, but for its Source
+        lines[n] = moved
+    return _text(lines, mark)
+
+
+def _section_span(lines: list[str], app: str, after: int) -> tuple[int | None, int]:
+    """(the `# <App>` heading line, the line after its section), or (None, len): of the sections the reader
+    reads (:func:`parse`), which come after the table, whose end is `after`. A title above the table is no
+    section to the reader, and was one to this: a file titled `# <App>` lost its title, its introduction and
+    its whole table, every other app's row with it, at a save of that app's review, which was written in their
+    place (pass 4 of #1096's review, P4-4)."""
+    code = _fenced(lines)
+    named = [n for n, line in enumerate(lines) if n >= after and not code[n] and _app_heading(line)]
+    start = next((n for n in named if _app_heading(lines[n]) == app), None)
     if start is None:
         return None, len(lines)
-    in_code = False
-    for n in range(start + 1, len(lines)):
-        if lines[n].lstrip().startswith("```"):
-            in_code = not in_code
-        if not in_code and re.match(r"^#\s+\S", lines[n]):
-            return start, n
-    return start, len(lines)
+    return start, next((n for n in named if n > start), len(lines))
+
+
+def _joined(before: list[str], after: list[str]) -> list[str]:
+    """Two runs of a section's lines, with one blank line between them where neither has one there."""
+    return before + ([""] if before and after and before[-1].strip() and after[0].strip() else []) + after
 
 
 def _tidy(lines: list[str]) -> list[str]:
-    """No blank lines at either end, and no runs of them (outside code blocks)."""
-    out, in_code = [], False
-    for l in lines:
-        if l.lstrip().startswith("```"):
-            in_code = not in_code
-        if not in_code and not l.strip() and (not out or not out[-1].strip()):
+    """No blank lines at either end, and no runs of them (outside code blocks): of the lines a save writes."""
+    out, code = [], _fenced(lines)
+    for n, l in enumerate(lines):
+        if not code[n] and not l.strip() and (not out or not out[-1].strip()):
             continue
         out.append(l)
     while out and not out[-1].strip():
         out.pop()
     return out
+
+
+class ReviewText(ValueError):
+    """A review's text that can't be written as it is typed (:func:`set_review`): its line `line`, counted from 1
+    as the dialog's editor shows them, is one the file would read as part of its own structure, a first-level
+    heading (`own` false), which starts a section of its own, or one of the app's own headings (`own` true:
+    `## <App>::Settings`, `## <App>[<version>]` and the two under it), which starts another part of its review."""
+    def __init__(self, line: int, own: bool):
+        super().__init__(f"line {line} is {'one of the app' + chr(39) + 's own headings' if own else 'a first-level heading'}")
+        self.line, self.own = line, own
+
+
+def _check_review_text(app: str, section: str) -> None:
+    """Refuse a review's text that holds a heading of the file's structure (a ReviewText): a line in a fenced code
+    block is text, as everywhere (:func:`_fenced`).
+
+    The writer put the text in the file as typed, and a line `# Notes` in it is a first-level heading: the
+    review's Settings, written after the text, then fell under a section "Notes" that has no row and is ignored,
+    so the user's own Avoid for a version read as the Trust's value after the next save (pass 5 of #1096's
+    review, P5-30; its question 9: A, refuse and keep the text as typed)."""
+    lines = _written(section or "")
+    code = _fenced(lines)
+    for n, line in enumerate(lines):
+        if not code[n] and _app_heading(line) is not None:
+            raise ReviewText(n + 1, False)
+    blocks = _section_blocks(app, lines)
+    if len(blocks) > 1:
+        raise ReviewText(blocks[1][2] + 1, True)
 
 
 def set_review(text: str, app: str, source: str, tags: list[str], trust: int | None, rating: int | None,
@@ -720,14 +1035,27 @@ def set_review(text: str, app: str, source: str, tags: list[str], trust: int | N
     Settings always hold the review's Trust, Rating and Tags (R8.4.7); `settings` are its options.
     The table row is updated when the review is the app's newest; adding the first version review
     first writes the table row's values into `## <App>::Settings` when it has none of its own.
-    details: [[line, value]]; None keeps the review's Details."""
-    lines = (text or "").splitlines()
+    details: [[line, value]]; None keeps the review's Details.
+
+    "As it was" is byte for byte (:func:`_kept`, :func:`_text`): every line the review isn't keeps its text and
+    its line ending, blank lines at the file's end and another app's heading as it is written among them.
+    That holds inside the app's own section too: only the lines of the review being saved are written (and
+    tidied: no runs of blank lines, none at either end). The section's other reviews, and the blank lines it
+    ends with, before the next app's heading or at the file's end, stay as they were read. The whole section
+    was rebuilt and tidied, so a save of the file's last review took the blank lines at the file's end, runs of
+    blank lines in the app's other version reviews became one, and a review with no text and no verdict got a
+    blank line after its heading (pass 3 of #1096's review, P3-12).
+
+    A ReviewText, and nothing made, for a text with a line the file would read as a heading of its own structure
+    (:func:`_check_review_text`)."""
+    _check_review_text(app, section)
+    mark, lines = _kept(text)
     url = try_normalize(source)
     tags = [t.lower() for t in tags]
     span = _find_table(lines)
     if not span:
         intro = ["# AppKata reviews", ""] if not any(l.strip() for l in lines) else []
-        lines = intro + HEADER.splitlines() + [""] + lines
+        lines = intro + _written(HEADER) + [""] + lines
         span = _find_table(lines)
     hit = None
     for n in range(span[0] + 2, span[1]):
@@ -743,20 +1071,20 @@ def set_review(text: str, app: str, source: str, tags: list[str], trust: int | N
                        "tags": [t.strip().lower() for t in c[2].split(",") if t.strip()]}
         except ValueError:
             old_row = None
-    start, end = _section_span(lines, app)
+    start, end = _section_span(lines, app, span[1])
     sec = lines[start + 1:end] if start is not None else []
+    tail: list[str] = []            # the blank lines the section ends with: kept, whatever is written before them
+    while sec and not sec[-1].strip():
+        tail.insert(0, sec.pop())
     blocks = _section_blocks(app, sec)
     have = [v for k, v, _, _ in blocks if k == "version" and v]
     verdict = verdict_lines(trust, rating, tags)
-    body = (section or "").strip("\n").splitlines()
+    body = _tidy(_written((section or "").strip("\r\n")))
     if not version:
         mine = [b for b in blocks if b[0] in ("app", "appsettings") or (b[0] == "text" and b[1] == "")]
         keep = [l for i, l in enumerate(sec) if not any(s0 <= i < e0 for _, _, s0, e0 in mine)]
-        head = body + [""]
         st = format_settings(app, settings or {}, verdict)
-        if st:
-            head += st.splitlines() + [""]
-        sec = head + keep
+        sec = _joined(_joined(body, _tidy(_written(st)) if st else []), keep)
         newest = not have
     else:
         mine = [b for b in blocks if b[1] == version and b[0] in ("version", "text", "details", "vsettings")]
@@ -776,9 +1104,8 @@ def set_review(text: str, app: str, source: str, tags: list[str], trust: int | N
             group += [f"### {app}[{version}]::Details"] + old_details + [""]
         st = format_settings(app, settings or {}, verdict, version)
         if st:
-            group += st.splitlines() + [""]
-        rest[at:at] = [""] + group
-        sec = rest
+            group += _written(st) + [""]
+        sec = _joined(_joined(rest[:at], _tidy(group)), rest[at:])
         if not have and old_row:          # the first version review: the app review keeps its values (R8.5)
             sb = _section_blocks(app, sec)
             aset = next((b for b in sb if b[0] == "appsettings"), None)
@@ -786,19 +1113,25 @@ def set_review(text: str, app: str, source: str, tags: list[str], trust: int | N
             add = [l for l in verdict_lines(old_row["trust"], old_row["rating"], old_row["tags"])
                    if l.split(":")[0][2:].lower() not in own]
             if add:
-                if aset:
-                    sec[aset[2] + 1:aset[2] + 1] = [""] + add
+                if aset:            # after the heading and a blank line, before the lines the block has
+                    first = aset[2] + 1
+                    while first < aset[3] and not sec[first].strip():
+                        first += 1
+                    more = first < aset[3]
+                    sec[aset[2] + 1:first] = [""] + add + ([] if more or aset[3] == len(sec) else [""])
                 else:
                     first = next((b[2] for b in sb if b[0] == "version"), len(sec))
-                    sec[first:first] = [settings_heading(app), ""] + add + [""]
+                    sec[first:first] = ([""] if first and sec[first - 1].strip() else []) + [settings_heading(app), ""] + add + [""]
         newest = all((_cmp(v, version, dates) or 0) <= 0 for v in have if v != version)
-    sec = _tidy(sec)
+    gap = [""] if sec and sec[0].strip() else []        # a blank line after the app's heading, where the section has none
     if start is None:
-        while lines and not lines[-1].strip():
-            lines.pop()
-        lines += ["", f"# {app}", ""] + sec
+        if lines and lines[-1].strip():         # a blank line before the new section, where the file ends in none
+            lines.append("")
+        lines += [f"# {app}"] + gap + sec
     else:
-        lines[start:end] = [f"# {app}", ""] + sec + ([""] if end < len(lines) else [])
+        if not tail and end < len(lines):       # a blank line before the next app's heading, where there was none
+            tail = [""]
+        lines[start:end] = [lines[start]] + gap + sec + tail
     row = format_row(app, source, tags, trust, rating) if newest or old_row is None else None
     if row:
         if hit is None:
@@ -806,4 +1139,4 @@ def set_review(text: str, app: str, source: str, tags: list[str], trust: int | N
             lines.insert(span[1], row)
         else:
             lines[hit] = row
-    return "\n".join(lines).rstrip("\n") + "\n"
+    return _text(lines, mark)

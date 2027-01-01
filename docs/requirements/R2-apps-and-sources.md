@@ -174,7 +174,83 @@ repository root. It may declare:
 - The install type, and silent-install arguments.
 
 When present, its values take priority over heuristics. Source settings (R2.6) take priority
-over the manifest.
+over the manifest, and so does the answer the install dialog keeps for the app (R4.9.3): the
+file you picked, and what you said an `.exe` is where AppKata asked.
+
+R2.7.1. **What the file says.** The manifest is a TOML file. Each key is optional:
+
+| Key | Value | Used for |
+|---|---|---|
+| `name` | Text, at most 100 characters | The project's own name for the app (R3.5) |
+| `icon`, `hero` | A file of the repository, by its path from the root (`data/widget.svg`) | Item 1 of R3.2 and of R3.3 |
+| `ids` | A list of at most 8 names an install of the app is known by on a computer: its AppStream or Flatpak ID, its package's name, its name in Windows' list of installed apps | Finding a foreign install (R4.5) |
+| `[assets]` | For a platform, a pattern in a download filter's syntax (R2.6.4) that a release's file name matches. A platform is an OS (`linux`, `windows`, `macos`), or an OS and an architecture (`linux-x86_64`, `windows-arm64`: `x86_64` or `arm64`), which comes first | Step 2 of choosing a file (R4.2) |
+| `[install]` `type` | `"portable"` or `"installer"`: what the project's Windows `.exe` is | In place of the probe (R4.2.1), for the one file `[install]` is said of, at each install and update: what it says is never kept with the app, so an installed app whose `type` changed moves to the other type at its next update (R4.9.3) |
+| `[install]` `silent` | A list of at most 16 arguments that make the project's `.exe` installer run silently | In place of the arguments AppKata knows for the installer's kind, and for an installer it doesn't recognize (R15.7.2), for the one file `[install]` is said of |
+
+```toml
+name = "Widget"
+icon = "data/widget.svg"
+hero = "docs/window.png"
+ids = ["org.acme.Widget", "widget"]
+
+[assets]
+linux-x86_64 = 'widget-.*-x86_64\.AppImage$'
+windows = 'widget-.*-setup\.exe$'
+
+[install]
+type = "installer"
+silent = ["/S"]
+```
+
+The file is the project's own text, as its metainfo is, and is read at each Sync. A Sync that
+couldn't fetch it keeps what the last one read: only a file that is gone (the repository no
+longer lists it, or it answers "not found") or that is no manifest is one no longer. A list of
+files that the forge cut short (a very large repository's) is not the whole repository: the
+manifest and the README are then asked for by their names, and only "not found" says one is gone;
+a metainfo it doesn't name is not known to be gone either, and what the last Sync took from it
+stays (R3.2.1). A Sync that
+couldn't list the repository's files likewise keeps all that the last one read from them: the
+manifest, the AppStream ID (R3.2.1), the icon, the hero image, the README, and the project's own
+name and summary. A file that
+isn't TOML, or is longer than 64 KB, is no manifest: TOML is UTF-8, so a file in another
+encoding is none, and a byte-order mark at its start is passed over. The manifest read is the default
+branch's, and it speaks for every release, older and pinned ones too: its `[assets]` pattern
+chooses each release's file, and its `[install]` is said of the one file it describes in each. A value of another type or form than the
+table gives is left out alone, and the rest of the file still counts: text with a line break or
+a control character in it, an image that is an address, that leaves the repository (`..`) or
+that the repository doesn't have, a platform that is none of these. Of `ids`, the first 8 count
+and an entry that isn't text is passed over; a `silent` list of more than 16, or with an entry
+that isn't one argument, is left out whole, since an installer run with some of its arguments
+isn't the silent run. So is one with more than one `/D=` argument: NSIS would read the second as
+part of the first one's folder. An image is a path and never
+an address, so a manifest sends no request anywhere but the Source's own repository.
+
+A manifest's ID matches any install known by it (R4.5), whatever that install's name: a project
+that lists another program's ID shows that program's install as its app's install made outside,
+and adopts nothing by it.
+
+`[install]` is said of one file of a release, the project's Windows `.exe`: the one `.exe` of
+the release the manifest's own `[assets]` pattern for Windows matches, or, where it gives no such
+pattern, the release's only `.exe`. A pattern that matches two or more of a release's `.exe` files
+(`\.exe$`) describes none of them in that release. Every other `.exe` is probed (R4.2.1) and run as if the manifest had no
+`[install]`: a release may hold a portable `.exe` beside an installer (R4.9.1), and the portable
+one is never run as an installer, nor the installer placed as a portable program. So a project
+whose releases hold more than one `.exe` gives a pattern that matches the one it describes alone. A manifest's
+`"installer"` keeps the kind of an installer AppKata recognizes, which gives the scopes it can be
+asked for (R15.7.2). Each silent argument is one argument of the installer's own command line:
+none of them is read by a shell. The scope's argument (R15.7.2) follows them. An NSIS installer
+reads `/D=`, the folder to install to, to the end of its line: for one (electron-builder's too,
+and an installer AppKata doesn't recognize) a `/D=` argument is written last, after the scope's
+argument, and as it stands, with no quotes though its path has a space. An `.msi`, which
+Windows' own msiexec installs, takes none. The arguments are for installing only: the manifest
+has none for an uninstall, so an installer that isn't recognized opens its own windows when its
+app is uninstalled (R15.8). An installer that AppKata itself starts with
+administrator rights (R15.7.5) takes the manifest's arguments only where each of them is a bare
+switch, one with no value (`/SILENT`, `--silent`): an argument with a value could name a file or
+a folder for the installer to write as an administrator (`/LOG=`, `/DIR=`, `/D=`), at a path
+another account can change. With such an argument in the list, that installer runs with the
+arguments AppKata knows for its kind.
 
 R2.9. **Origins.** Every app records where it comes from.
 
@@ -207,6 +283,44 @@ R2.10. **Errors.** Each Source records its last error, which is shown on its row
 | `RateLimited` | "Rate limited until 14:32" (the reset time) |
 | `Renamed` | "Moved to …", with an **Update URL** button |
 | `Unreachable` | "Couldn't reach the host" |
+
+R2.10.1. **Update URL.** A project that moved is found by its forge's answer, which names it at
+another address. **Update URL** gives the Source that address: the Source keeps its settings
+(R2.6), the app its pins and the install dialog's answer (R4.9.3), and its icon and hero image
+(R3.2, R3.3) until the next Sync, and an installed app stays
+installed and is updated from the new address. The change is recorded in the Audit, with both
+addresses, and the Source is synced again. The built-in Source (R2.11.1) has no such button.
+Your own review of the app (R8.5) goes with the Source: its row in your review file names the new
+address, so the app keeps the name, Trust, Rating and recommended settings you gave it, and the
+old address is no app of the catalog any more. The file is written as a review's save writes it,
+and then follows your Auto-commit and Auto-push settings exactly as a save does (R8.5): it is
+committed as `Review <App>` (`Review <App>, <App>` where your file has several reviews at the
+address, which all move) with auto-commit on, pushed only if that commit is signed and auto-push
+is on, and left written otherwise; nothing else of it changes, its line endings included, but that a file
+with no newline at its end gets one (R8.5). A commit step that doesn't end so says it: "Review
+moved, not committed: <cause> (commit <file> yourself)", as while AppKata is closing; "Review moved,
+not pushed: <cause> (push <file>'s commit yourself)"; where a merge or the like is in progress in
+the file's repository (R8.5) "Review moved, not committed: a merge is in progress in <repository>
+(finish it, then commit <file> yourself)"; and for a commit that isn't signed "Review
+moved, not pushed: commit <id> isn't signed (open the app's review for Amend with signing)", and
+the app's review dialog then opens on that commit, with **Amend with signing** and **How to set up
+signing**, as after a save (R8.5); it opens so once, and for that app's review alone. A commit that was made, and whose signature then couldn't be
+read, isn't pushed either: "Review moved, not pushed: commit <id>'s signature not read: <cause>
+(push <file>'s commit yourself)". Where it can't be written (a file you made
+read-only is one), the Source has moved
+all the same, the review stays at the old address, and a message says "Review not moved to the
+new URL: <cause> (change its Source in <file>)". Where your file has a review at the new address
+already, both reviews stay as they are, and a message says "Review not moved to the new URL: <new
+URL> has one already (remove the one at <old URL> in <file>)", each address as your file writes it.
+The button is offered only for a move a forge's rename makes: to a forge's address (R2.2) on the
+Source's own host, with a path of URL characters alone. For any other address the forge answers
+(a file of this computer, a `nostr:` address, another host, one that holds a space or `<`), the
+row says "Moved to …" alone, and the Source stays where it is.
+Nothing is changed where a Source or an install would be lost, and a message says why: "Source URL
+not updated: <new URL> is a Source already (remove this one)", and, where the app at the new
+address (one a Trust lists) and this one are both installed, "Source URL not updated: the app at
+<new URL> is installed too (uninstall one of them)". Where only the app at the new address is
+installed, it stays as it is, and the Source becomes its Source.
 
 R2.11. **AppKata itself.** AppKata updates itself like any other app.
 

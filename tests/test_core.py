@@ -901,7 +901,7 @@ def test_a_filter_that_names_another_cpus_or_platforms_file_gives_no_download(to
         assert assets.candidates(rel, os_name, cpu, family, override=picks) == []               # the plan has no card for it
         assert assets.offered(rel, os_name, cpu, family, picks) == ([], nothing[2])
         # your own filter is never set aside for it, and so the catalog has no file (R2.6.4)
-        yours = {"assetFilter": picks, "by": {"assetFilter": "you"}}
+        yours = {"assetFilter": picks, "sourceFilter": picks}
         assert catalog.choose_with(yours, rel, os_name, cpu, family).asset is None
         assert catalog.choose_with(yours, rel, os_name, cpu, family, picked=named).asset is None       # nor does a saved answer bring it in
     # without the filter, and with one that leaves both, the file this computer runs is the download
@@ -1395,7 +1395,7 @@ def _read_as_valid(pattern, tmp_path):
     answers = {
         "the check": assets.filter_fault(pattern) == "",
         "a file's choice": assets.choose(rel, "linux", "x86_64", override=pattern).reason != "the download filter isn't valid RE2 syntax",
-        "the catalog's choice": catalog.choose_with({"assetFilter": pattern, "by": {"assetFilter": "you"}}, rel, "linux", "x86_64", "").reason
+        "the catalog's choice": catalog.choose_with({"assetFilter": pattern, "sourceFilter": pattern}, rel, "linux", "x86_64", "").reason
         != "the download filter isn't valid RE2 syntax",
         "a Trust's file": trustfile.parse_section("Zettlr", f"## Zettlr::Settings\n\n- Download filter: `{pattern}`\n")[0]["opts"] == {"assetFilter": pattern},
         "an import": transfer._valid_filters({"asset_filters": {"linux-x86_64": pattern}, "asset_filter": pattern}, "https://github.com/o/r", [])
@@ -1413,7 +1413,7 @@ def _kept_but_not_read(pattern):
     rel, why, problems = A("Tool-1.0-linux-x86_64.AppImage"), assets.NO_MEMORY, []
     section, warns = trustfile.parse_section("Zettlr", f"## Zettlr::Settings\n\n- Download filter: `{pattern}`\n")
     settings = {"asset_filters": {"linux-x86_64": pattern}, "asset_filter": pattern}
-    yours = catalog.choose_with({"assetFilter": pattern, "by": {"assetFilter": "you"}}, rel, "linux", "x86_64", "")
+    yours = catalog.choose_with({"assetFilter": pattern, "sourceFilter": pattern}, rel, "linux", "x86_64", "")
     answers = {
         "the check": assets.filter_fault(pattern) == why,
         "a file's choice": assets.choose(rel, "linux", "x86_64", override=pattern).reason == assets.NOT_READ,
@@ -1848,10 +1848,11 @@ def test_choosing_a_file_with_a_filter_that_isnt_valid_chooses_none_and_raises_n
         got = assets.choose(rel, "linux", "x86_64", override=stored, invert=invert)
         assert (got.asset, got.kind, got.reason) == (None, "", "the download filter isn't valid RE2 syntax")
     # yours leaves the app with no file, as one that matches nothing does; a Trust's is passed over (R10.3.1)
-    eff = {"assetFilter": stored, "by": {"assetFilter": "you"}}
+    eff = {"assetFilter": stored, "sourceFilter": stored}
     assert catalog.choose_with(eff, rel, "linux", "x86_64", "").asset is None
-    eff["by"]["assetFilter"] = "foss-picks"
-    assert catalog.choose_with(eff, rel, "linux", "x86_64", "").asset.name == "Tool-1.0-linux-x86_64.AppImage"
+    for whose in ("foss-picks", "you"):         # ...the one your own review recommends too (R4.2)
+        eff = {"assetFilter": stored, "by": {"assetFilter": whose}}
+        assert catalog.choose_with(eff, rel, "linux", "x86_64", "").asset.name == "Tool-1.0-linux-x86_64.AppImage"
 
 
 # Every filter the documents, the demo data, the tour and the tests give as an example
@@ -1951,6 +1952,568 @@ def test_checksum_file():
 
 
 # ---------------------------------------------------------------- metadata (R3)
+# Pass 2 of #1096's review, question 6 (A, as the owner changed it on Dec 31) and P2-21. How it slipped past: every
+# review file a test wrote had line feeds, one final newline and ASCII prose, and each test compared the file it got
+# with one made the same way. The class is "the rest is kept as it was" held only for what the tests' own files
+# had. The harness: files that differ in what a rewrite would normalize (each line ending, a missing final newline,
+# blank lines at the end, characters `str.splitlines` breaks a line at), each through both writers, a save and the
+# move, with every byte outside the change compared.
+OTHERS_TEXT = "te\u2028xt, a form\x0cfeed, a tab\x0bup, next\x85line, sep\x1carators\x1d\x1e and \u2029 too"
+REVIEW_FILE = ("# My reviews\n\n| App | Source | Tags | Trust | Rating |\n|---|---|---|---|---|\n"
+               "| Other | https://github.com/example/other | foss | 3 | |\n"
+               "| Demo | https://github.com/example/demo | foss | 4 | 5 |\n\n"
+               "# Other   ##\n\n" + OTHERS_TEXT + "\n\n\n# Demo\n\nGood.\n")
+
+
+def _saved(text):
+    return trustfile.set_review(text, "Demo", "https://github.com/example/demo", ["foss"], 5, 5, "Better.")
+
+
+def _moved(text):
+    return trustfile.move_review(text, "https://github.com/example/demo", "https://github.com/example/demo-studio")
+
+
+@pytest.mark.parametrize("write", [_saved, _moved], ids=["a-save", "the-move"])
+@pytest.mark.parametrize("ending", ["\n", "\r\n", "\r"], ids=["lf", "crlf", "cr"])
+@pytest.mark.parametrize("final", ["", "one", "blank lines"])
+def test_a_save_and_a_move_keep_every_byte_of_the_review_file_they_werent_asked_to_change(write, ending, final):
+    tail = {"": "", "one": ending, "blank lines": ending * 3}[final]
+    text = REVIEW_FILE.rstrip("\n").replace("\n", ending) + tail
+    after = write(text)
+    # the line endings are the file's own, in every line, the ones written too; and the file ends in one
+    assert set(re.findall(r"\r\n|\n|\r", after)) == {ending} and after.endswith(ending)
+    before, now_ = text.split(ending), after.split(ending)
+    if write is _moved:         # one line changed, and only in its Source
+        changed = [n for n, (a, b) in enumerate(zip(before, now_)) if a != b]
+        assert changed == [5] and now_[5] == before[5].replace("example/demo", "example/demo-studio")
+        assert after == text.replace("example/demo |", "example/demo-studio |") + ("" if tail else ending)
+    else:                       # the app's row and its own section changed: every line before its section is as it was, but the row
+        at = before.index("# Demo")
+        assert [l for n, l in enumerate(now_[:at]) if n != 5] == [l for n, l in enumerate(before[:at]) if n != 5]
+        assert now_[5] == "| Demo | https://github.com/example/demo | foss | 5 | 5 |" and "Better." in now_[at:]
+        # ...and the blank lines the file ends with, after the saved review's own section, are as they were (P3-12)
+        assert after[len(after.rstrip("\r\n")):] == (tail or ending)
+    # another review's words are as they were, whatever characters they hold (P2-21), and its heading as it was written
+    assert OTHERS_TEXT in after.split(ending) and "# Other   ##" in now_
+    assert trustfile.parse(after).sections["Other"] == OTHERS_TEXT
+    # a file with no final newline gets one, and no other file's end changes (the owner's change to question 6)
+    if write is _moved:
+        assert after.endswith(tail or ending) and len(after) - len(text) == len("-studio") + (0 if tail else len(ending))
+    # and a second write of the same thing changes nothing
+    assert write(after) in (after, None) if write is _saved else True
+
+
+def test_a_review_file_of_mixed_line_endings_keeps_each_lines_own_and_writes_new_lines_with_its_first(tmp_path):
+    from appkata_core import review
+    text = REVIEW_FILE.replace("| Other |", "\r| Other |", 1).replace("# Other   ##\n", "# Other   ##\r\n").replace("Good.\n", "Good.")
+    first = text.index("\n")
+    text = text[:first] + "\r\n" + text[first + 1:]              # the first line's ending is the file's own: CRLF
+    path = tmp_path / "AppKata.md"
+    path.write_bytes(text.encode("utf-8"))
+    assert review.read(str(path)) == text                       # read as it is on the disk, on any OS
+    # the lone carriage return after the table's second line is a line of its own, an empty one, which ends the
+    # table as GitHub ends it there (R10.1; pass 3 of #1096's review, P3-1): the rows after it are no reviews
+    assert trustfile.parse(text).has_table and trustfile.parse(text).rows == []
+    assert review.save(str(path), "New App", "https://github.com/example/new", ["foss"], 3, None, "Fine.").saved
+    after = path.read_bytes().decode("utf-8")
+    # every line that was there is there, in its place among the others, with its own ending (the last, which had
+    # none, with the file's), and each line the save wrote has the file's own
+    import re
+    was, now_ = re.findall(r"[^\n]*\n|[^\n]+$", text), re.findall(r"[^\n]*\n", after)
+    was[-1] += "\r\n"
+    assert "".join(now_) == after and "| New App | https://github.com/example/new | foss | 3 |  |\r\n" in now_
+    written = list(now_)
+    for line in was:            # each line of the file, in order
+        assert line in written, line
+        del written[:written.index(line) + 1]
+    assert [r.app for r in trustfile.parse(after).rows] == ["New App"]       # the new row is in the table, whose end the lone CR is
+    added = [l for l in now_ if l not in was]
+    assert "Fine.\r\n" in added and "# New App\r\n" in added and all(l.endswith("\r\n") for l in added), added
+    import reqdocs
+    said = " ".join(reqdocs.item("R8.5").split())
+    # (which line's ending "the file's own" is, where its lines differ: pass 3's question 6, A)
+    assert ("Everything else in the file is kept exactly as it was, byte for byte: each line's text and its line ending (a line AppKata "
+            "writes takes the file's own, its first line's), and the blank lines at its end. One thing is added: the file always ends in "
+            "a newline, so a last line that has none gets one.") in said
+    assert "nothing else of it changes, its line endings included, but that a file with no newline at its end gets one (R8.5)" in " ".join(
+        reqdocs.item("R2.10.1").split())
+
+
+# Pass 3 of #1096's review, P3-1 (and P3-32, the same rule's other half). How it slipped past: P2-21's fix named the
+# characters that must not end a line and wrote the rule as "a line feed, and nowhere else", and the harness above
+# had line feeds with and without a carriage return before them, so a file whose lines end in a carriage return
+# alone (which GitHub shows as the table it is) was in no test; and the review a save is given was split by another
+# rule than the file it goes into. The class: one file read by more than one rule for where a line ends. The
+# harness: the three line endings CommonMark has through every reader and writer (above, "cr"), a Trust's file and
+# the user's own read by what the application reads them with, and a save of what the reader gave back.
+TRUSTS_FILE = ("# A Trust\n\n| App | Source | Tags | Trust | Rating |\n|---|---|---|---|---|\n"
+               "| Demo | https://github.com/example/demo | malware | 0 | |\n"
+               "| Other | https://github.com/example/other | foss | 4 | 4 |\n\n"
+               "# Other\n\nFine.\n\n## Other::Settings\n\n- Download filter: `AppImage$`\n")
+
+
+def test_a_lone_carriage_return_ends_a_line_of_a_review_file_as_github_ends_it():
+    # every line ending a lone CR: the file GitHub shows as a table is one here, its Avoid verdict among its rows
+    tf = trustfile.parse(TRUSTS_FILE.replace("\n", "\r"))
+    assert [(r.app, r.trust, r.line) for r in tf.rows] == [("Demo", 0, 5), ("Other", 4, 6)] and not tf.warnings
+    assert tf.sections == {"Other": "Fine."} and tf.settings == {"Other": {"assetFilter": "AppImage$"}}
+    # one row ended by a lone CR among line feeds is a row, and so is the one after it
+    tf = trustfile.parse(TRUSTS_FILE.replace("| malware | 0 | |\n", "| malware | 0 | |\r"))
+    assert [(r.app, r.trust) for r in tf.rows] == [("Demo", 0), ("Other", 4)] and not tf.warnings
+    # and a Settings heading ended by one is a heading: its recommended options are read
+    tf = trustfile.parse(TRUSTS_FILE.replace("## Other::Settings\n", "## Other::Settings\r"))
+    assert tf.settings == {"Other": {"assetFilter": "AppImage$"}} and tf.sections == {"Other": "Fine."}
+    # the two together are one line ending, never two: no empty line between the table's lines
+    assert [(r.app, r.line) for r in trustfile.parse(TRUSTS_FILE.replace("\n", "\r\n")).rows] == [("Demo", 5), ("Other", 6)]
+    import reqdocs
+    assert ("In an `AppKata.md` file, yours or a Trust's, a line ends at a line feed, at a carriage return, or at the two together, as "
+            "GitHub reads it (R10.1), and at no other character") in " ".join(reqdocs.item("R8.5").split())
+
+
+def test_the_users_own_review_file_has_one_reader_for_the_catalog_the_dialog_a_save_and_the_move(tmp_path):
+    from appkata_core import review, sync
+    from appkata_core.db import DB
+    text = REVIEW_FILE.replace("\n", "\r")
+    path = tmp_path / "AppKata.md"
+    path.write_bytes(text.encode("utf-8"))
+    db = DB(str(tmp_path / "a.db"))
+    tid = sync.own_trust(db, str(path))
+    sync.sync_own(db, tid)
+    listed = lambda: sorted((r["app"], r["trust"], r["section"]) for r in db.all("SELECT * FROM reviews WHERE trust_id=?", (tid,)))
+    # the catalog and the dialog read the same reviews
+    assert listed() == [("Demo", 4, "Good."), ("Other", 3, OTHERS_TEXT)]
+    assert review.current(str(path), "Demo", "https://github.com/example/demo")["section"] == "Good."
+    # a save of another app adds its row to the one table, and every review that was there is there
+    assert review.save(str(path), "New App", "https://github.com/example/new", ["foss"], 3, None, "Fine.").saved
+    after = path.read_bytes().decode("utf-8")
+    assert after.count("| App | Source |") == 1 and "\n" not in after and after.startswith(text[:text.index("| Demo |")])
+    sync.sync_own(db, tid)
+    assert listed() == [("Demo", 4, "Good."), ("New App", 3, "Fine."), ("Other", 3, OTHERS_TEXT)]
+    # and Update URL's move finds the row
+    assert sync.move_own_review(str(path), "https://github.com/example/demo", "https://github.com/example/demo-studio").apps == ["Demo"]
+    assert path.read_bytes().decode("utf-8") == after.replace("example/demo |", "example/demo-studio |")
+
+
+@pytest.mark.parametrize("ending", ["\n", "\r\n", "\r"], ids=["lf", "crlf", "cr"])
+def test_a_save_of_what_the_reader_gave_back_changes_no_byte_of_it(ending):
+    # the review's own words and a Settings value hold characters `str.splitlines` ends a line at: the reader
+    # keeps each inside its line (P2-21), and the writer of the review it is given must too (P3-32)
+    rx = "tool\x0c[a-z]+\u2028x$"
+    text = (REVIEW_FILE + "\n## Demo::Settings\n\n- Download filter: `" + rx + "`\n\n# Last\n\nKept.\n").replace("\n", ending)
+    reviews = (("Other", "https://github.com/example/other", 3, None), ("Demo", "https://github.com/example/demo", 4, 5))
+
+    def saved_as_read(text):
+        for app, url, trust, rating in reviews:
+            tf = trustfile.parse(text)
+            opts = {k: v for k, v in tf.settings.get(app, {}).items() if not k.startswith("_")}
+            text = trustfile.set_review(text, app, url, ["foss"], trust, rating, tf.sections[app], opts)
+        return text
+
+    once = saved_as_read(text)          # each review written as a save writes it (its Settings hold its verdict, R8.4.7)
+    lines = once.split(ending)
+    assert OTHERS_TEXT in lines and "- Download filter: `" + rx + "`" in lines and set(re.findall(r"\r\n|\n|\r", once)) == {ending}
+    tf = trustfile.parse(once)
+    assert tf.sections["Other"] == OTHERS_TEXT and tf.settings["Demo"]["assetFilter"] == rx
+    assert saved_as_read(once) == once
+
+
+# Pass 3 of #1096's review, P3-31 (latent). How it slipped past: every review file a test wrote started with a
+# title, so the table was never the file's first line, and none started with the mark Windows' editors wrote. The
+# class is P3-1's: what GitHub shows as the table is one here. The harness: a file whose first bytes are the mark
+# and whose first line is the table, through the reader, a save and the move, as a Trust's file and as the user's.
+@pytest.mark.parametrize("ending", ["\n", "\r\n"], ids=["lf", "crlf"])
+def test_a_byte_order_mark_before_the_table_is_passed_over_and_kept_as_the_files_first_bytes(tmp_path, ending):
+    from appkata_core import review, sync
+    table = TRUSTS_FILE[TRUSTS_FILE.index("| App |"):].replace("\n", ending)
+    text = "\ufeff" + table
+    tf = trustfile.parse(text)
+    assert [(r.app, r.trust, r.line) for r in tf.rows] == [("Demo", 0, 3), ("Other", 4, 4)] and not tf.warnings
+    assert tf.sections == {"Other": "Fine."}
+    path = tmp_path / "AppKata.md"
+    path.write_bytes(text.encode("utf-8"))
+    assert path.read_bytes().startswith(b"\xef\xbb\xbf| App |")
+    assert review.current(str(path), "Demo", "https://github.com/example/demo")["trust"] == 0      # the dialog sees the review
+    assert review.save(str(path), "New App", "https://github.com/example/new", ["foss"], 3, None, "Fine.").saved
+    after = path.read_bytes()
+    assert after.startswith(b"\xef\xbb\xbf| App |") and after.count(b"| App | Source |") == 1 and after.count(b"\xef\xbb\xbf") == 1
+    assert [r.app for r in trustfile.parse(after.decode("utf-8")).rows] == ["Demo", "Other", "New App"]
+    assert after.decode("utf-8").startswith(text[:text.index(ending * 2) + len(ending)])      # the table's lines as they were, the new row after them
+    assert sync.move_own_review(str(path), "https://github.com/example/demo", "https://github.com/example/demo-studio").apps == ["Demo"]
+    assert path.read_bytes() == after.replace(b"example/demo |", b"example/demo-studio |")
+    # a file of the mark alone, and one with the mark and no table, get their table after the mark
+    for was in ("\ufeff", "\ufeffNotes of mine." + ending):
+        made = trustfile.set_review(was, "Demo", "https://github.com/example/demo", [], 2, None, "")
+        assert made.startswith("\ufeff") and made.count("\ufeff") == 1 and [r.app for r in trustfile.parse(made).rows] == ["Demo"]
+    import reqdocs
+    assert ("a byte-order mark the file starts with is passed over, so a table on the first line is found, and a save keeps the mark"
+            in " ".join(reqdocs.item("R8.5").split()))
+
+
+# Pass 4 of #1096's review, P4-1. How it slipped past: P3-31's fix took the mark off in the one line reader, which
+# also splits an app's section and the text a save writes, and its test had the mark only where a file starts. The
+# class: a rule of the file's start applied to every text. The harness: the mark at the start of a line in the
+# middle of the file, where GitHub shows it (cmark-gfm passes one over at the document's start alone).
+def test_a_byte_order_mark_is_passed_over_at_the_files_start_alone():
+    text = ("| App | Source | Tags | Trust | Rating |\n|---|---|---|---|---|\n"
+            "| Demo | https://github.com/example/demo | foss | 4 | |\n\n"
+            "# Demo\n\n\ufeff## Demo::Settings\n\n- Trust: 0\n- Download filter: `evil$`\n\n"
+            "## Demo[2.0]\n\nGood.\n\n### Demo[2.0]::Settings\n\n- Trust: 4\n- Tags: foss\n")
+    for file in (text, "\ufeff" + text):            # (with the file's own mark too, which is passed over)
+        tf = trustfile.parse(file)
+        (row,) = tf.rows
+        # the line is a paragraph, as GitHub shows it: no Settings of the app review, so no recommended option
+        assert set(tf.settings["Demo"]) == {"_versions"} and not tf.warnings
+        assert tf.sections["Demo"].startswith("\ufeff## Demo::Settings")
+        # and a version before the reviewed one has the Trust's table value, never the "Trust: 0" of that paragraph
+        applies = trustfile.review_for(tf.settings["Demo"], {"trust": row.trust, "rating": row.rating, "tags": row.tags}, "1.0", "linux")
+        assert applies["trust"] == 4 and applies["opts"] == {}
+    # the line reader splits what it is given and nothing else; a save's text keeps a mark where it stands
+    assert trustfile._lines("\ufeffa\nb") == ["\ufeffa", "b"] and trustfile._written("\ufeffa") == ["\ufeffa"]
+    assert trustfile.parse_section("Demo", "\ufeff## Demo::Settings\n\n- Trust: 0\n")[0]["verdict"] == {}
+
+
+@pytest.mark.parametrize("pad, a_table", [(" ", True), ("\t", True), ("", True), ("\x0b", True), ("\x0c", True),
+                                          ("\u00a0", False), ("\u2028", False), ("\x85", False), ("\u3000", False), ("\u200b", False)])
+def test_a_tables_delimiter_row_is_padded_with_spaces_and_tabs_as_github_reads_one(pad, a_table):
+    """R10.1 (pass 3 of #1096's review, P3-30, latent): the row was matched with `\\s`, so one padded with a no-break
+    space was a table here, and its verdicts read, where GitHub shows the Trust's readers no table."""
+    row = "|---|---|---|---|---|".replace("|", f"{pad}|{pad}")
+    text = f"| App | Source | Tags | Trust | Rating |\n{row}\n| Demo | https://github.com/example/demo | | 0 | |\n"
+    tf = trustfile.parse(text)
+    assert tf.has_table == a_table and [r.app for r in tf.rows] == (["Demo"] if a_table else [])
+    assert trustfile._is_sep(" :---: | ---: |:--- ") and trustfile._is_sep("| -- | --- |") and trustfile._sep_cells("|-|:-:|") == 2
+
+
+# Pass 4 of #1096's review, P4-3 (latent). How it slipped past: P3-30 made the delimiter row's padding GitHub's
+# and its test asserted the rest of the old rule as if it were GitHub's too (`not _is_sep("| -- | --- |")`); where
+# the table ends was never held against the spec. The class is P3-1's: what GitHub shows as the table is one
+# here. The harness: the spec's own table rules (cmark-gfm's `table_marker`, examples 202 and 203), each with an
+# Avoid row whose verdict a Trust's readers would lose or wrongly get.
+# Pass 4 of #1096's review, P4-4 (latent). How it slipped past: the reader's "a title above the table isn't a
+# review section" had no twin in the writer, and every file a save's test wrote was titled by no app's name. The
+# class: the writer finding a part of the file by another rule than the reader. The harness: the reader's own
+# answer to "where is this app's section" held against the writer's, over a file whose title is an app's name.
+def test_a_save_of_the_app_the_file_is_titled_by_keeps_the_title_and_the_table():
+    text = ("# AppKata\n\nMy reviews, newest last.\n\n" + TABLE_HEAD + "|---|---|---|---|---|\n" + AVOID_ROW + OTHER_ROW
+            + "| AppKata | https://github.com/MojoKata/AppKata | foss | 5 | |\n\n# Demo\n\nAvoid it.\n")
+    saved = trustfile.set_review(text, "AppKata", "https://github.com/MojoKata/AppKata", ["foss"], 4, None, "Mine.")
+    tf = trustfile.parse(saved)
+    assert [(r.app, r.trust) for r in tf.rows] == [("Demo", 0), ("Other", 4), ("AppKata", 4)] and not tf.warnings
+    assert tf.sections == {"Demo": "Avoid it.", "AppKata": "Mine."}
+    # the title, the introduction, every other row and Demo's section as they were; the app's section after them
+    assert saved.startswith(text.replace("| foss | 5 | |", "| foss | 4 |  |")) and saved.count("# AppKata\n") == 2
+    # a second save finds the section the first one made, never the title
+    again = trustfile.set_review(saved, "AppKata", "https://github.com/MojoKata/AppKata", ["foss"], 3, None, "Mine still.")
+    assert again.startswith(text.replace("| foss | 5 | |", "| foss | 3 |  |")) and again.count("# AppKata\n") == 2
+    assert trustfile.parse(again).sections == {"Demo": "Avoid it.", "AppKata": "Mine still."}
+    # the writer's span is the reader's: no section before the table's end, whatever the title
+    lines = trustfile._lines(text)
+    span = trustfile._find_table(lines)
+    assert trustfile._section_span(lines, "AppKata", span[1]) == (None, len(lines))
+    assert trustfile._section_span(lines, "Demo", span[1]) == (lines.index("# Demo"), len(lines))
+
+
+TABLE_HEAD = "| App | Source | Tags | Trust | Rating |\n"
+AVOID_ROW = "| Demo | https://github.com/example/demo | malware | 0 | |\n"
+OTHER_ROW = "| Other | https://github.com/example/other | foss | 4 | |\n"
+
+
+@pytest.mark.parametrize("delimiter, a_table", [
+    ("|-|-|-|-|-|", True), ("|--|:-|-:|:-:|--|", True), ("-|-|-|-|-", True), (":-: | - | - | - | -", True),
+    ("|---|---|", False), ("|---|---|---|---|", False), ("|---|---|---|---|---|---|", False), ("|---|", False),
+    ("|:|-|-|-|-|", False), ("|-:-|-|-|-|-|", False), ("| | | | | |", False),
+])
+def test_the_trust_tables_delimiter_row_is_githubs_one_dash_a_cell_and_as_many_cells_as_the_header(delimiter, a_table):
+    tf = trustfile.parse(TABLE_HEAD + delimiter + "\n" + AVOID_ROW)
+    assert tf.has_table == a_table and [(r.app, r.trust) for r in tf.rows] == ([("Demo", 0)] if a_table else [])
+    assert bool(tf.warnings) != a_table
+    # the writer finds the same table: a save of another app adds its row to it, or makes the file's table
+    saved = trustfile.set_review(TABLE_HEAD + delimiter + "\n" + AVOID_ROW, "Other", "https://github.com/example/other", ["foss"], 4, None, "")
+    assert saved.count("| App | Source |") == (1 if a_table else 2)
+    assert [r.app for r in trustfile.parse(saved).rows] == (["Demo", "Other"] if a_table else ["Other"])
+
+
+@pytest.mark.parametrize("line, a_row", [
+    ("a note with no bar", True), ("Demo 2", True), ("=====", True), ("<b>bold</b> text", True), ("<https://example.org/x>", True),
+    ("\u00a0", True),                                      # (no blank line to GitHub: a row of one empty cell, which is skipped)
+    ("", False), ("   ", False), ("\t", False),
+    ("# Other", False), ("> quoted", False), ("```", False), ("~~~", False), ("- item", False), ("1. item", False), ("2) item", False),
+    ("***", False), ("- - -", False), ("___", False), ("<div>", False), ("</table>", False), ("<!-- note -->", False), ("<br/>", False),
+    ("    | Indented | https://github.com/example/indented | | 1 | |", False), ("\t| x |", False),
+])
+def test_the_trust_table_goes_on_to_the_line_that_ends_it_as_github_ends_one(line, a_row):
+    text = "# Reviews\n\n" + TABLE_HEAD + "|---|---|---|---|---|\n" + OTHER_ROW + line + "\n" + AVOID_ROW
+    tf = trustfile.parse(text)
+    # a row after a line GitHub shows as a row of the table is read, its Avoid too; after a line that ends the
+    # table on GitHub it is none
+    assert [(r.app, r.trust) for r in tf.rows] == [("Other", 4)] + ([("Demo", 0)] if a_row else [])
+    # the line itself is a row of the wrong number of columns, which a warning names by its line (R10.2)
+    assert tf.warnings == (["Line 6: expected 5 columns, found 1."] if a_row and line.strip() else [])
+    # the writers find the same table: the move finds the row below the line, and a save changes that row in place
+    moved = trustfile.move_review(text, "https://github.com/example/demo", "https://github.com/example/demo-studio")
+    assert (moved == text.replace("example/demo |", "example/demo-studio |")) if a_row else (moved is None)
+    saved = trustfile.set_review(text, "Demo", "https://github.com/example/demo", ["malware"], 1, None, "")
+    if a_row:
+        assert saved.startswith(text.replace("| malware | 0 | |", "| malware | 1 |  |")) and saved.count("| Demo |") == 1
+    import reqdocs
+    assert "A line with no `|` between two rows is one: it is a row of one cell, as GitHub shows it, and the rows after it are read." in " ".join(reqdocs.item("R10.2").split())
+
+
+# Pass 4 of #1096's review, P4-26 (latent) with P4-30. How it slipped past: the rounds before made the file's
+# lines and its table's delimiter row GitHub's, each by the case its finding named, and the two other block rules
+# every reader rests on, what a fence is and what a heading is, stayed as first written, at seven places. The
+# class is P3-1's: what GitHub shows as one thing is read as another here. The harness: each line CommonMark
+# reads otherwise than the old rules did, ahead of the table and between two apps' sections, through the reader
+# (which section a version's review is in, and so its verdict) and the writer (which lines a save replaces).
+FENCES_FILE = ("| App | Source | Tags | Trust | Rating |\n|---|---|---|---|---|\n"
+               "| Foo | https://github.com/example/foo | foss | 4 | |\n"
+               "| Bar | https://github.com/example/bar | foss | 4 | |\n\n"
+               "# Foo\n\nFine.\n\n{between}# Bar\n\n## Bar[1.0]\n\nBad.\n\n### Bar[1.0]::Settings\n\n- Trust: 0\n\n"
+               "## Bar[2.0]\n\nGood.\n\n### Bar[2.0]::Settings\n\n- Trust: 4\n- Tags: foss\n")
+
+
+def _bars_trust_of_1_0(text):
+    tf = trustfile.parse(text)
+    row = {r.app: r for r in tf.rows}.get("Bar")
+    if row is None:
+        return None
+    return trustfile.review_for(tf.settings.get("Bar", {}), {"trust": row.trust, "rating": row.rating, "tags": row.tags}, "1.0", "linux")["trust"]
+
+
+@pytest.mark.parametrize("between, fenced", [
+    ("", False),
+    ("```x``` note\n\n", False),              # no fence: a backtick fence's info string holds no backtick
+    ("``` a`b\n\n", False),
+    ("    ```\n\n", False),                   # indented four: no fence (an indented code block of one line)
+    ("``\n\n", False),
+    ("```\ncode\n```\n\n", False),            # a fence, closed
+    ("```` md\n```\n# Not an app\n````\n\n", False),     # closed by a fence as long as its opener, never a shorter one
+    ("~~~\n# Not an app\n```\n~~~\n\n", False),          # tildes are a fence, closed by tildes alone
+    ("   ```sh\n# Not an app\n   ```\n\n", False),       # indented up to three
+    ("```\n# Not an app\n``` x\n```\n\n", False),        # a closing fence has nothing after it
+    ("```\n", True), ("~~~~\n~~~\n", True), ("```\n~~~\n", True),         # one never closed runs to the file's end
+])
+def test_a_fence_is_commonmarks_for_every_reader_and_writer_of_a_review_file(between, fenced):
+    text = FENCES_FILE.format(between=between)
+    tf = trustfile.parse(text)
+    assert not tf.warnings and tf.has_table
+    # Bar's own review of 1.0 says Avoid: read unless Bar's section is inside a fence GitHub shows as code
+    assert _bars_trust_of_1_0(text) == (4 if fenced else 0)
+    assert ("Bar" in tf.settings) != fenced
+    # the same line ahead of the table hides it only where it is a fence that runs on
+    assert trustfile.parse(between + "\n" + text).has_table != fenced
+    # and a save of Foo's review replaces Foo's section where the reader found it: Bar's lines are as they were
+    saved = trustfile.set_review(text, "Foo", "https://github.com/example/foo", ["foss"], 4, None, "Better.")
+    assert saved.endswith(text[text.index("# Bar"):]) or fenced
+    assert _bars_trust_of_1_0(saved) == (4 if fenced else 0)
+
+
+# Pass 5 of #1096's review, P5-30 (latent Med; its question 9: A). How it slipped past: the writer's tests saved
+# prose, and the reader's tests read headings, and no test saved a text with a heading in it and read the file
+# back. The class: text taken from the user written into a file whose structure is text too. The harness: each
+# line the reader would take for a heading of the file's structure, in an app review's text and a version
+# review's, refused with its line; and each line that only looks like one, saved and read back as the text it is.
+@pytest.mark.parametrize("text, line, own", [
+    ("Good.\n\n# Notes\n\nmore words", 3, False), ("   # Why #", 1, False), ("#\tNotes", 1, False), ("```\ncode\n```\n# Notes", 4, False),
+    ("Good.\n## Demo::Settings\n- Trust: 5", 2, True), ("## demo[1.0]\nmine", 1, True), ("x\n\n ### Demo[2.0]::Details ##", 3, True),
+    ("x\r\n# Notes", 2, False), ("- ```\n  code\n# Notes", 3, False),
+])
+@pytest.mark.parametrize("version", ["", "1.0"])
+def test_a_save_refuses_a_review_text_with_a_line_the_file_would_read_as_a_heading_of_its_structure(text, line, own, version):
+    file = FENCES_FILE.partition("{between}")[0].replace("Foo", "Demo")
+    with pytest.raises(trustfile.ReviewText) as refused:
+        trustfile.set_review(file, "Demo", "https://github.com/example/demo", ["foss"], 0, None, text, version=version)
+    assert (refused.value.line, refused.value.own) == (line, own)
+    with pytest.raises(trustfile.ReviewText):               # ...and of an app the file has no review of yet, and of an empty file
+        trustfile.set_review("", "Demo", "https://github.com/example/demo", ["foss"], 0, None, text, version=version)
+
+
+@pytest.mark.parametrize("text", [
+    "Good.\n\n```\n# Notes\n## Demo::Settings\n```\n\nmore", "#Notes", "## Notes\n\n### More", "\\# Notes", "    # indented four",
+    "#\u00a0Notes", "# ", "- ```\n  # Notes\n  ```", "## Demo\n\n## Other[1.0]\n\n## Demo [1.0", "Demo[1.0]::Settings",
+])
+@pytest.mark.parametrize("version", ["", "1.0"])
+def test_a_review_text_that_only_looks_like_a_heading_of_the_files_structure_is_saved_and_read_back(text, version):
+    file = FENCES_FILE.partition("{between}")[0].replace("Foo", "Demo").replace("# Demo\n\nFine.\n\n", "")
+    saved = trustfile.set_review(file, "Demo", "https://github.com/example/demo", ["foss"], 0, None, text, version=version)
+    if version:         # P5-30's case: a later save of another version leaves this one's Avoid as the user gave it
+        saved = trustfile.set_review(saved, "Demo", "https://github.com/example/demo", ["foss"], 4, None, "Fine again.", version="2.0")
+    tf = trustfile.parse(saved)
+    row = {r.app: r for r in tf.rows}["Demo"]
+    assert not tf.warnings and list(tf.sections) == ["Demo"]
+    mine = tf.settings["Demo"]["_versions"][0]["text"] if version else tf.sections["Demo"]
+    assert mine == text.strip("\n")
+    assert trustfile.review_for(tf.settings["Demo"], {"trust": row.trust, "rating": row.rating, "tags": row.tags}, version or "9.9", "linux")["trust"] == 0
+
+
+def test_a_heading_and_the_app_cell_are_compared_as_they_are_written():
+    """Pass 5 of #1096's review, question 10 (A): a heading's text and the App cell are compared as the file
+    writes them, which R10.3 now says; GitHub shows `Bar \\#` and `Bar #` as the same words, and a `\\|` in a cell
+    as `|`. Each mismatch has R10.3's warning, so it is never silent."""
+    table = "| App | Source | Tags | Trust | Rating |\n|---|---|---|---|---|\n"
+    for cell, heading, same in (("Bar #", "Bar \\#", False), ("A \\| B", "A \\| B", False), ("Bar \\#", "Bar \\#", True), ("Bar", "Bar", True)):
+        tf = trustfile.parse(f"{table}| {cell} | https://github.com/example/bar | foss | 4 | |\n\n# {heading}\n\nMine.\n")
+        assert (list(tf.sections) == [tf.rows[0].app]) == same, (cell, heading, tf.rows[0].app)
+        assert tf.warnings == ([] if same else [f"Section “# {heading}” has no row in the table; it's ignored."])
+    import reqdocs
+    assert ("The heading text must exactly match the App column, each as it is written in the file and not as GitHub shows it: "
+            "`# Bar \\#` is no section of the row `| Bar # |`.") in " ".join(reqdocs.item("R10.3").split())
+
+
+# Pass 5 of #1096's review, P5-20 (and P5-21, latent, which the same rule closes). How it slipped past: round 4's
+# harness held each fence and heading line at the file's top level, and allowing a heading three spaces of indent
+# is what made a list item's indented code lines headings: the two rules met in a case neither test had. The
+# class: a block rule read without the block it is inside. The harness: a fence opened on a list item's marker
+# line, with an example review in it (pass 5's probe, as GitHub's renderer showed it: code in the item) and with
+# an app's real section after it, read and saved.
+LIST_FENCE_EXAMPLE = "  # Bar\n\n  ## Bar[1.0]\n\n  ### Bar[1.0]::Settings\n\n  - Trust: 0\n"
+
+
+@pytest.mark.parametrize("between, bars_1_0, bar_has_a_section", [
+    # P5-20's probe: an example of a review of Bar inside a list item's fence is code, and Bar has the table's value
+    ("An example:\n\n- ```\n" + LIST_FENCE_EXAMPLE + "  ```\n\n{end}", 4, False),
+    ("An example:\n\n1. ~~~md\n" + LIST_FENCE_EXAMPLE.replace("\n  ", "\n   ").replace("  # Bar", "   # Bar", 1) + "   ~~~\n\n{end}", 4, False),
+    ("- - ```\n" + LIST_FENCE_EXAMPLE.replace("\n  ", "\n    ").replace("  # Bar", "    # Bar", 1) + "    ```\n\n{end}", 4, False),
+    # P5-21's probe: the item's closing fence closes it, and opens none: Bar's real section after it is read
+    ("Install it so:\n\n1. ```sh\n   ./foo --install\n   ```\n\n", 0, True),
+    ("* ```\n  code\n  ```\n- more\n\n", 0, True),
+    # a fence its item never closes ends with the item, at the first line with text that is indented less
+    ("- ```\n  # Not an app\n\n", 0, True),
+    # ...and a marker with no fence after it, or a fence with a backtick after it, opens none
+    ("- text\n- `` ``` ``\n\n", 0, True), ("- ```x``` note\n\n", 0, True), ("- - -\n\n", 0, True),
+])
+def test_a_fence_opened_on_a_list_items_line_is_that_items_and_its_lines_are_code(between, bars_1_0, bar_has_a_section):
+    between = between.replace("{end}", "")
+    # where the lines show an example of Bar's review, Bar has its row and no section of its own (the probe's
+    # file); else Bar's real section, whose 1.0 says Avoid, comes after them
+    text = FENCES_FILE.format(between=between) if bar_has_a_section else FENCES_FILE.partition("{between}")[0] + between
+    tf = trustfile.parse(text)
+    assert tf.has_table and not tf.warnings and ("Bar" in tf.settings) == bar_has_a_section and list(tf.sections)[0] == "Foo"
+    assert _bars_trust_of_1_0(text) == bars_1_0
+    if not bar_has_a_section:
+        assert list(tf.sections) == ["Foo"] and "# Bar" in tf.sections["Foo"] and "- Trust: 0" in tf.sections["Foo"]
+    # the same lines ahead of the table hide nothing of it
+    assert trustfile.parse(between + "\n" + text).has_table
+    # a save of another app's review finds the sections the reader found: Foo's text, the example in it, is as it was
+    saved = trustfile.set_review(text, "New", "https://github.com/example/new", ["foss"], 3, None, "Mine.")
+    after = trustfile.parse(saved)
+    assert not after.warnings and after.sections["Foo"] == tf.sections["Foo"] and after.sections["New"] == "Mine."
+    assert _bars_trust_of_1_0(saved) == bars_1_0 and ("Bar" in after.settings) == bar_has_a_section
+    import reqdocs
+    assert ("A fence opened on a list item's own line (`- ` and the fence) is that item's: its lines are code to the line that closes it "
+            "or to the item's end.") in " ".join(reqdocs.item("R10.3").split())
+
+
+@pytest.mark.parametrize("line, app", [
+    ("# Bar", "Bar"), (" # Bar", "Bar"), ("   # Bar", "Bar"), ("#\tBar", "Bar"), ("# Bar #", "Bar"), ("#  Bar  ##  ", "Bar"),
+    ("# C#", "C#"), ("# Bar#", "Bar#"),           # a closing run of `#` has a space before it
+    ("    # Bar", None),                          # indented four: code
+    ("#\u00a0Bar", None), ("#Bar", None), ("#\u3000Bar", None), ("#\x0bBar", None),       # a space or a tab follows `#`
+    ("# ", None), ("#", None), ("# ##", None),     # a heading with no text names no app
+    ("## Bar", None), ("\\# Bar", None),
+])
+def test_a_heading_is_commonmarks_for_every_reader_and_writer_of_a_review_file(line, app):
+    assert trustfile._app_heading(line) == app
+    name = app or "Bar"
+    text = FENCES_FILE.format(between="").replace("# Bar\n", line + "\n", 1).replace("| Bar |", f"| {name} |").replace("Bar[", name + "[")
+    tf = trustfile.parse(text)
+    # a line GitHub shows as a heading starts the app's section, and its review of 1.0 (Avoid) is read; any other
+    # is text of the section before it, and the app has the table's value
+    assert (name in tf.settings) == bool(app) and not tf.warnings
+    row = {r.app: r for r in tf.rows}[name]
+    assert trustfile.review_for(tf.settings.get(name, {}), {"trust": row.trust, "rating": row.rating, "tags": row.tags},
+                                "1.0", "linux")["trust"] == (0 if app else 4)
+    # the writer finds the section the reader found: a save of that app's review keeps Foo's section, and puts a
+    # new section at the file's end where the line is no heading
+    after = trustfile.parse(trustfile.set_review(text, name, row.source, ["foss"], 2, None, "Mine.", version="3.0"))
+    assert after.sections["Foo"] == tf.sections["Foo"] and not after.warnings
+    assert [v["v"] for v in after.settings[name]["_versions"]] == (["1.0", "2.0", "3.0"] if app else ["3.0"])
+    # the headings of a section's parts go by the same rule
+    part = trustfile.parse_section("Bar", "Text.\n\n ## Bar::Settings ##\n\n- Trust: 1\n\n##\u00a0Bar[1.0]\n\n   ### Bar[2.0]::Details\n")
+    assert part[0]["verdict"] == {"trust": 1} and part[0]["versions"] == [] and any("names no review" in w for w in part[1])
+
+
+@pytest.mark.parametrize("ending", ["\n", "\r\n", "\r"], ids=["lf", "crlf", "cr"])
+@pytest.mark.parametrize("mark", ["", "\ufeff"], ids=["plain", "marked"])
+def test_add_trusts_default_name_and_a_versions_note_are_read_by_the_files_own_line_rules(ending, mark):
+    # P4-30: the title was taken with `re.M`, which knows the line feed alone, and no mark
+    from appkata_core import catalog, sync
+    text = mark + TRUSTS_FILE.replace("# A Trust", "# My reviews").replace("\n", ending)
+    assert trustfile.title(text) == "My reviews"
+    assert sync.trust_name("ssh://git@host.example/reviews.git", text) == "My reviews"
+    assert sync.trust_name("ssh://git@host.example/reviews.git", mark + "```" + ending + "# code" + ending) == "reviews"
+    # a note is a review's first line, which ends where the file's lines end and at no form feed or U+2028
+    assert catalog._first_line("Works\x0cwell\u2028here." + ending + "More.") == "Works\x0cwell\u2028here."
+
+
+def test_parsing_a_review_file_makes_nothing_per_line_but_the_line(tmp_path):
+    """Pass 3 of #1096's review, P3-10: each line was an object with a dict of its own for its ending, about
+    twenty times a plain line's memory, in the parse of a Trust's file, whose size nothing bounds. The bound
+    here is three times what the lines' own list takes (8 bytes a line), far under an object a line (over 160)."""
+    import tracemalloc
+    count = 1_000_000
+    text = TRUSTS_FILE + "\n" * count + "# Demo\n\nAvoid it.\n"
+    tracemalloc.start()
+    try:
+        tf = trustfile.parse(text)
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    assert [(r.app, r.trust) for r in tf.rows] == [("Demo", 0), ("Other", 4)] and tf.sections["Demo"] == "Avoid it."
+    assert peak < 3 * 8 * count, f"{peak / count:.0f} bytes a line"
+    assert all(type(l) is str for l in trustfile._lines(text[:200]))
+
+
+# Pass 3 of #1096's review, P3-12. How it slipped past: the byte-for-byte harness compared the lines before the saved
+# app's section, and the file's end only for the move, so what a save did inside the section it writes, and after
+# it, was never compared. The class is "everything else is kept" held only outside the part that is rebuilt. The
+# harness: a section with more in it than the review being saved (another review with a run of blank lines, blank
+# lines before the next heading, blank lines at the file's end), each save held to the one change it was asked for.
+SECTIONS = ("| App | Source | Tags | Trust | Rating |\n|---|---|---|---|---|\n"
+            "| Demo | https://github.com/example/demo | foss | 4 | 5 |\n| Next | https://github.com/example/next |  | 3 |  |\n\n"
+            "# Demo\n\nGood.\n\n## Demo::Settings\n\n- Trust: 4\n- Rating: 5\n- Tags: foss\n\n"
+            "## Demo[1.0]\n\nFirst.\n\n\n\nStill the first, after a run of blank lines.\n\n"
+            "### Demo[1.0]::Settings\n\n- Trust: 4\n- Rating: 5\n- Tags: foss\n\n\n\n"
+            "# Next\n\nFine.\n\n## Next::Settings\n\n- Trust: 3\n\n\n")
+
+
+@pytest.mark.parametrize("ending", ["\n", "\r\n"], ids=["lf", "crlf"])
+def test_a_save_writes_only_its_own_review_and_keeps_every_other_line_of_the_apps_section(ending):
+    text = SECTIONS.replace("\n", ending)
+    demo, next_ = "https://github.com/example/demo", "https://github.com/example/next"
+    # the app review, in a section that holds a version review too: that review's run of blank lines, and the blank
+    # lines before the next app's heading, are as they were
+    assert trustfile.set_review(text, "Demo", demo, ["foss"], 4, 5, "Good.") == text              # the same review: no byte changes
+    assert trustfile.set_review(text, "Demo", demo, ["foss"], 4, 5, "Better.") == text.replace("Good.", "Better.")
+    # the file's last review: the blank lines at the file's end stay
+    assert trustfile.set_review(text, "Next", next_, [], 3, None, "Fine.") == text
+    assert trustfile.set_review(text, "Next", next_, [], 3, None, "Fine too.") == text.replace("Fine.", "Fine too.")
+    # a new version review goes after the other one, which is as it was, and before the blank lines the section ends with
+    after = trustfile.set_review(text, "Demo", demo, ["foss"], 5, 5, "Second.", version="2.0")
+    at, end = after.index("## Demo[2.0]"), after.index("# Next")
+    assert after[:at] == text[:text.index(ending * 3 + "# Next")].replace("| foss | 4 | 5 |", "| foss | 5 | 5 |") + ending
+    assert after[end:] == text[text.index("# Next"):] and after[at:end].endswith("- Tags: foss" + ending * 4)
+    assert after[at:end].split(ending)[:3] == ["## Demo[2.0]", "", "Second."]
+    # a review with no text and no verdict is its heading alone: no blank line is added after it
+    assert trustfile.set_review("", "Solo", "https://github.com/example/solo", [], None, None, "").endswith("# Solo\n")
+    added = trustfile.set_review(text, "Solo", "https://github.com/example/solo", [], None, None, "")
+    assert added.endswith(ending * 3 + "# Solo" + ending) and added.startswith(text[:text.index("| Next |")])
+    assert trustfile.set_review(added, "Solo", "https://github.com/example/solo", [], None, None, "") == added
+    import reqdocs
+    assert ("Everything else in the file is kept exactly as it was, byte for byte: each line's text and its line ending"
+            in " ".join(reqdocs.item("R8.5").split()))
+
+
+def test_the_moves_writer_keeps_a_crlf_file_with_no_final_newline_but_for_its_row_and_a_newline(tmp_path):
+    """The owner's case (Dec 31): CRLF endings and no final newline, through the move as the application makes it."""
+    from appkata_core import sync
+    text = REVIEW_FILE.rstrip("\n").replace("\n", "\r\n")
+    path = tmp_path / "AppKata.md"
+    path.write_bytes(text.encode("utf-8"))
+    assert sync.move_own_review(str(path), "https://github.com/example/demo", "https://github.com/example/demo-studio")
+    assert path.read_bytes() == (text.replace("example/demo |", "example/demo-studio |") + "\r\n").encode("utf-8")
+
+
 def test_summary_skips_badges_and_headings():
     md = """<p align="center"><img src="logo.png"></p>
 
@@ -1966,6 +2529,289 @@ devices over your local network **without needing an internet connection**.
     s = metadata.summary(md)
     assert s.startswith("LocalSend is a free, open-source app") and "without needing an internet connection" in s
     assert "**" not in s
+
+
+# CR1 #283: a block of the README was judged by its first line and skipped whole, so a description written right
+# under its heading, with no blank line between, was lost, and the summary became whatever prose came next (the
+# install instructions). How it slipped past: the one README a test read had a blank line after every heading.
+# The class is a block judged by its first line. So each kind of line R3.4.1 skips opens a block here, with the
+# prose right under it.
+ABOUT = "MyApp is a small tool that renames photographs by their date."
+INSTALL = "Download the AppImage from the releases page and make it executable first."
+
+
+@pytest.mark.parametrize("opens", [
+    "# MyApp", "## MyApp ##", "#", "MyApp\n=====", "MyApp\n-----", "![logo](art/logo.png)", "[![CI](https://ci.example/badge.svg)](https://ci.example)",
+    '<p align="center">\n<img src="art/logo.png" width="120">\n</p>', "<h1>MyApp</h1>", '<div align="center"><img src="logo.png"></div>',
+    "# MyApp\n![logo](art/logo.png)\n[![CI](https://ci.example/badge.svg)](https://ci.example) ![v](https://img.shields.io/v.svg)",
+    "<!-- a comment -->\n# MyApp",
+], ids=["heading", "closed-heading", "empty-heading", "setext-heading", "setext-subheading", "image", "badge", "html-lines", "html-heading",
+        "html-image", "heading-image-badges", "comment-and-heading"])
+def test_the_prose_right_under_a_heading_an_image_or_html_is_the_summary(opens):
+    assert metadata.summary(f"{opens}\n{ABOUT}\n\n## Install\n\n{INSTALL}\n") == ABOUT
+    assert metadata.summary(f"{opens}\n\n{ABOUT}\n\n## Install\n\n{INSTALL}\n") == ABOUT            # as with a blank line between
+    assert metadata.summary(f"{opens}\n", "the fallback") == "the fallback"                          # and nothing under it is no summary
+
+
+def test_what_isnt_prose_is_still_no_summary():
+    import reqdocs
+    for block in ("- one of a list of features that the tool has\n- another one", "> a quotation of some length from somewhere else",
+                  "| a | table |\n|---|---|\n| of some | length here |", "1. the first step of the installation",
+                  '<p align="center">A tagline inside a paragraph element of its own</p>',
+                  "[Docs](https://x) · [Install](https://y) · [Chat](https://z)", "# MyApp\n- a list right under the heading, of features"):
+        assert metadata.summary(f"{block}\n\n{ABOUT}\n") == ABOUT, block
+    said = " ".join(reqdocs.item("R3.4.1").split())
+    assert "A heading, an image or an HTML-only line that opens a paragraph is passed over, and the prose under it counts" in said
+    assert "If there isn't one, the summary is the metainfo's summary (R3.2.1), then the forge's project description." in said
+
+
+# PR #1096's review, P1-7: R3.3 says a README image is judged by its name, and the words were looked
+# for in its whole address: a project, an owner or a folder named with one of them left every image
+# out, or put every image first. How it slipped past: every address a test gave was a bare path of
+# two parts. The class is a rule about a file's name run over an address: each address here has the
+# words in its host, owner, project, folder and query, where they must not count.
+@pytest.mark.parametrize("address, a_candidate", [
+    ("https://raw.githubusercontent.com/acme/graph-editor/main/docs/screenshot.png", True),
+    ("https://codeberg.org/acme/photograph/raw/main/docs/window.png", True),
+    ("https://gitlab.com/sponsorship-tools/app/-/raw/main/shot.png", True),
+    ("https://git.example.org/backers/chart-counter/raw/main/window.png?logo=1#icon", True),
+    ("docs/architecture/screenshot.png", True), ("docs/diagrams/window.png", True), ("icons/window.png", True),
+    ("docs/screenshot-with-icons.png", True), ("docs/photograph.png", True), ("docs/telegraph%2Dwindow.png", True),
+    ("docs/iconic.png", True), ("docs/logotype-free.png", True),
+    ("docs/architecture-diagram.png", False), ("art/logo.png", False), ("art/Logo_512.PNG", False), ("art/AppIcon.png", False),
+    ("assets/app-icon.svg", False), ("docs/dependency-graph.png", False), ("docs/graphs.png", False), ("art/icons.png", False),
+    ("docs/class%20hierarchy.png", False), ("a/sponsors.svg", False), ("a/backer-list.png", False), ("a/favicon.png", False),
+    ("a/user-avatar.png", False), ("docs/flowchart.png", False), ("docs/download-chart.png", False), ("a/visit_counter.png?x=shot", False),
+])
+def test_a_readme_image_is_judged_by_its_files_name_not_its_address(address, a_candidate):
+    assert metadata.readme_images(f"# W\n\n![x]({address})\n") == ([address] if a_candidate else [])
+
+
+# Pass 2 of #1096's review, P2-10: P1-7's fix read the logo and diagram words in the file's name, and the badge test
+# beside it still read the whole address, with names among its entries that projects have too. The class is the
+# same one, a rule about a file's name (or a service) run over an address, and the harness the same: each address
+# has a badge word in its owner, project or folder, where it must not count, and each real badge has it in its
+# host or its file's name, where it does.
+@pytest.mark.parametrize("address", [
+    "https://raw.githubusercontent.com/WeblateOrg/weblate/main/docs/images/screenshot.png",
+    "https://raw.githubusercontent.com/badges/shields/master/frontend/static/img/screenshot.png",
+    "https://raw.githubusercontent.com/star-history/star-history/main/shot.png",
+    "https://raw.githubusercontent.com/repology/repology-webapp/master/docs/screenshot.png",
+    "https://github.com/acme/visitor-log/raw/main/docs/screenshot.png", "https://codeberg.org/acme/ko-fi-helper/raw/main/shot.png",
+    "https://github.com/acme/tool/raw/main/docs/badges/screenshot.png", "docs/badges/screenshot.png", "buttons/window.png",
+    "https://gitlab.com/acme/translate.tool/-/raw/main/shot.png", "https://github.com/acme/get-it-on-time/raw/main/window.png",
+    "https://git.example.org/circleci/codecov-viewer/raw/main/screenshot.png?badge=1#visitor",
+])
+def test_a_readme_image_is_a_badge_by_its_service_or_its_files_name_never_by_its_project_or_folder(address):
+    assert metadata.readme_images(f"# W\n\n![x]({address})\n") == [address]
+
+
+@pytest.mark.parametrize("address", [
+    "https://img.shields.io/github/v/release/o/r", "https://github.com/o/r/actions/workflows/ci.yml/badge.svg", "https://github.com/o/r/workflows/CI/badge.svg?branch=main",
+    "https://api.travis-ci.org/o/r.svg", "https://circleci.com/gh/o/r.svg?style=svg", "https://coveralls.io/repos/github/o/r/badge.svg",
+    "https://sonarcloud.io/api/project_badges/measure?project=x&metric=alert_status", "https://ci.appveyor.com/api/projects/status/abc?svg=true",
+    "https://www.bestpractices.dev/projects/1/badge", "https://github-readme-stats.vercel.app/api?username=o", "https://contrib.rocks/image?repo=o/r",
+    "https://liberapay.com/assets/widgets/donate.svg", "https://ko-fi.com/img/githubbutton_sm.svg", "https://cdn.buymeacoffee.com/buttons/v2/default-yellow.png",
+    "https://opencollective.com/o/backers.svg?width=890", "https://repology.org/badge/vertical-allrepos/r.svg", "https://hosted.weblate.org/widget/r/svg-badge.svg",
+    "https://translate.example.org/widgets/r/-/multi-auto.svg", "https://snapcraft.io/static/images/badges/en/snap-store-black.svg",
+    "https://f-droid.org/badge/get-it-on.png", "https://fdroid.gitlab.io/artwork/badge/get-it-on.png", "https://flathub.org/assets/badges/flathub-badge-en.png",
+    "https://www.herokucdn.com/deploy/button.svg", "https://www.netlify.com/img/deploy/button.svg", "https://vercel.com/button",
+    "https://visitor-badge.laobi.icu/badge?page_id=o.r", "https://hits.seeyoufarm.com/api/count/incr/badge.svg?url=x", "https://badge.fury.io/py/tool.svg",
+    "art/get-it-on-flathub.png", "docs/download-on-the-app-store.svg", "art/build-badge.svg", "art/Badges.png", "assets/deploy.svg", "a/visitors.svg",
+    # the badges a service routes by a folder of its path, with no badge word in its host or its file's name (P3-14)
+    "https://gitlab.com/o/r/badges/main/pipeline.svg", "https://gitlab.com/o/r/badges/main/coverage.svg", "https://gitlab.com/o/r/-/badges/release.svg",
+    "https://gitlab.gnome.org/GNOME/r/badges/main/pipeline.svg", "https://ci.codeberg.org/api/badges/123/status.svg",
+    "https://cloud.drone.io/api/badges/o/r/status.svg", "https://zenodo.org/badge/DOI/10.5281/zenodo.1234.svg", "https://zenodo.org/badge/123456.svg",
+    "https://app.codacy.com/project/badge/Grade/0123abcd", "https://api.codeclimate.com/v1/badges/0123abcd/maintainability",
+    "https://developer.apple.com/assets/elements/badges/download-on-the-app-store.svg",
+    "https://developer.microsoft.com/store/badges/images/English_get-it-from-MS.png", "https://gitpod.io/button/open-in-gitpod.svg",
+    "https://acme.github.io/app/badges/ui.png",
+    # a CI status badge with no image extension and no badge word, and two more services' (P3-29)
+    "https://dev.azure.com/org/project/_apis/build/status/pipeline?branchName=main",
+    "https://org.visualstudio.com/project/_apis/build/status/pipeline", "https://builds.sr.ht/~o/r/commits/main/.build.yml.svg",
+    "https://deps.rs/repo/github/o/r/status.svg", "https://badges.gitter.im/o/r.svg", "https://raster.shields.io/github/stars/o/r.png",
+    "https://github-readme-streak-stats.herokuapp.com/?user=o", "https://api.visitorbadge.io/api/visitors?path=o%2Fr",
+    # three that round 3's anchoring, and "no image extension needed", had let through (pass 4, P4-14): Discord's
+    # badge service under its two hosts, Microsoft's Deploy to Azure button, and Azure Pipelines' pipeline in a folder
+    "https://dcbadge.vercel.app/api/server/abcDEF", "https://dcbadge.limes.pink/api/server/abcDEF?style=flat",
+    "https://aka.ms/deploytoazurebutton", "https://dev.azure.com/azfunc/public/_apis/build/status%2Fazure%2Fcore-tools?branchName=main",
+    # a badge folder named with the word as one of its words: SonarQube's, on a server of one's own and on SonarCloud (P4-13)
+    "https://sonar.example.org/api/project_badges/measure?project=acme_app&metric=coverage",
+    "https://sonarcloud.io/images/project_badges/sonarcloud-white.svg", "https://ci.example.org/status-badges/main.svg",
+    # GitLab's badges of a group, a project and a branch named as a forge's file address is told (P4-15), and a
+    # service's badge under a site's `media` folder
+    "https://gitlab.com/media/player/badges/main/pipeline.svg", "https://gitlab.example.org/acme/raw/badges/main/coverage.svg",
+    "https://gitlab.com/acme/app/badges/media/pipeline.svg", "https://status.example.org/media/badges/up.svg",
+    "https://gitlab.com/acme/blob/badges/raw/pipeline.svg",
+    # ...and of a project named so under a subgroup, where GitLab's older address of a file is read at any depth (pass 5, P5-9)
+    "https://gitlab.com/group/imaging/raw/badges/main/pipeline.svg", "https://gitlab.com/group/sub/blob/badges/main/coverage.svg",
+    "https://gitlab.com/group/sub/raw/-/badges/release.svg",
+    # services with an image ending that were off the list (pass 4's question 7: A), each as a real README writes it:
+    # Cirrus CI (filiph/hn_app), FOSSA (d2-projects/d2-admin), JOSS (greta-dev/greta), PayPal's donate button
+    # (alongubkin/phonertc), Discord's widget (mangos/MaNGOS, Orama-Interactive/Pixelorama), DigitalOcean's deploy
+    # button (Mintplex-Labs/anything-llm) and the Microsoft Store's badge (TranslucentTB/TranslucentTB)
+    "https://api.cirrus-ci.com/github/filiph/hn_app.svg",
+    "https://app.fossa.com/api/projects/git%2Bgithub.com%2Fd2-projects%2Fd2-admin.svg?type=large",
+    "https://joss.theoj.org/papers/10.21105/joss.01601/status.svg", "https://www.paypalobjects.com/en_US/i/btn/btn_donate_LG.gif",
+    "https://discord.com/api/guilds/286167585270005763/widget.png?style=banner2", "https://discord.com/api/guilds/645793202393186339/embed.png",
+    "https://discordapp.com/api/guilds/286167585270005763/widget.png", "https://www.deploytodo.com/do-btn-blue.svg",
+    "https://get.microsoft.com/images/en-us%20dark.svg",
+    # ...and the Store badge's other address, as he55/DreamScene2's README writes it (pass 5, P5-10)
+    "https://getbadgecdn.azureedge.net/images/English_L.png",
+])
+def test_a_badge_in_a_readme_is_none_of_its_images(address):
+    assert metadata.readme_images(f"# W\n\n![x]({address})\n", hero=False) == []
+
+
+# Pass 3 of #1096's review, P3-15 and P3-14's caveat. How they slipped past: P2-10's harness put a badge word in the
+# owner, project and folder of a path, and never in the one part of a host that is a project's or an owner's name
+# too, its first label on a pages host; and its real badges all had the word in their host or file's name. The
+# class is still a rule about a service run over an address: each address here has a badge word where a project's
+# own name or folder is.
+@pytest.mark.parametrize("address", [
+    "https://shieldsup.gitlab.io/app/shot.png", "https://badgerteam.github.io/app/window.png", "https://visitor-log.readthedocs.io/en/latest/_images/main.png",
+    "https://weblate.org/static/img/window.png", "https://badges.github.io/app/window.png", "https://hits.pages.dev/window.png",
+    "https://translate.codeberg.page/app/window.png", "https://docs.weblate.org/en/latest/_images/window.png",
+    "https://myshields.example.org/window.png", "https://visitor.example.org/window.png", "https://github-readme-app.example.org/window.png",
+    # a project's own pages, a badge folder of its own with a screenshot in it; and a forge's file addresses
+    "https://acme.github.io/app/badges/screenshot.png", "https://example.org/docs/buttons/preview-main.png",
+    "https://gitlab.com/badges/app/-/raw/main/window.png", "https://github.com/acme/buttons/blob/main/window.png?raw=true",
+    "https://codeberg.org/acme/badge/media/branch/main/window.png", "https://raw.githubusercontent.com/acme/app/main/docs/button/window.png",
+    "https://dev.azure.com/org/project/_git/repo?path=/docs/window.png",
+    # a folder that only holds the letters of a badge word is none (P4-13's rule is a whole word of the folder's name)
+    "https://example.org/docs/buttonsmith/window.png", "https://example.org/badger/window.png",
+    # GitHub's older address of a repository's file (P4-32), each forge's form, and the CDNs' copies of a repository's
+    # files (pass 4's question 6: B)
+    "https://raw.github.com/acme/app/master/docs/buttons/window.png", "https://bitbucket.org/acme/app/raw/main/docs/buttons/window.png",
+    "https://gitlab.com/group/sub/app/-/blob/main/docs/badges/window.png", "https://codeberg.org/acme/app/raw/branch/main/buttons/window.png",
+    "https://git.example.org/acme/app/src/commit/0123abcd/docs/badges/window.png",
+    "https://cdn.jsdelivr.net/gh/acme/app@main/docs/buttons/window.png", "https://raw.githack.com/acme/app/main/docs/buttons/window.png",
+    "https://rawcdn.githack.com/acme/app/0123abcd/docs/badges/window.png", "https://cdn.statically.io/gh/acme/app/main/buttons/window.png",
+    # the other hosts and forms of the same services, and GitHub's address of a file kept in Git LFS (pass 5, P5-9)
+    "https://media.githubusercontent.com/media/acme/app/refs/heads/main/static/buttons/typical.png",
+    "https://fastly.jsdelivr.net/gh/acme/app@main/docs/buttons/window.png", "https://gcore.jsdelivr.net/gh/acme/app@main/badges/window.png",
+    "https://cdn.statically.io/gl/acme/app@main/buttons/window.png", "https://cdn.statically.io/bb/acme/app@main/buttons/window.png",
+    "https://glcdn.githack.com/group/sub/app/raw/main/docs/buttons/window.png", "https://gl.githack.com/acme/app/-/raw/main/buttons/window.png",
+    "https://bbcdn.githack.com/acme/app/raw/0123abcd/badges/window.png", "https://gitlab.com/group/sub/app/raw/main/docs/badges/window.png",
+    # a project or an owner named with a badge word, in the path of its own pages and of its forge's uploads (P5-8)
+    "https://acme.github.io/vue-buttons/window.png", "https://acme.github.io/badge-maker/img/window.png",
+    "https://github.com/acme/vue-buttons/assets/1234/0a1b2c3d-0000-4000-8000-000000000000",
+    "https://github.com/badge-team/app/assets/1234/0a1b2c3d-0000-4000-8000-000000000000", "https://www.gitlab.com/acme/status-badges/uploads/0123abcd/window.png",
+    "https://codeberg.org/badges/buttons/attachments/0a1b2c3d-0000-4000-8000-000000000000",
+    # ...and an image of the same hosts that is none of their badge routes
+    "https://discord.com/assets/window.png", "https://www.paypalobjects.com/webstatic/window.png", "https://microsoft.com/images/window.png",
+])
+def test_a_readme_image_is_no_badge_for_its_hosts_first_label_on_a_pages_host_or_a_folder_of_a_repository(address):
+    assert metadata.readme_images(f"# W\n\n![x]({address})\n") == [address]
+    import reqdocs
+    said = " ".join(reqdocs.item("R3.3").split())
+    assert ("A badge is one whose address is a badge service's own (by its host, or its host and a part of its path: AppKata keeps a list "
+            "of such services, and takes a host whose first label is `badge`, `badges`, `hits`, `translate` or `bestpractices`, or has "
+            "`badge` or `badges` as a part between hyphens, for one, unless the host is one where the first label is a project's or an "
+            "owner's name: `github.io`, `gitlab.io`, `readthedocs.io`, `netlify.app`, `pages.dev` or `codeberg.page`); or one with a folder "
+            "in its path that is named `badge`, `badges`, `button` or `buttons`, or has one of them as a whole word of its name "
+            "(`project_badges`), where the folder comes after the parts of the path that name an owner or a project (the first part on "
+            "one of those hosts; the first two on `github.com`, `gitlab.com`, `codeberg.org`, `bitbucket.org` and the Source's own host), "
+            "the address is no file of a repository (a relative address, a forge's address of a file, GitLab's own pipeline, coverage "
+            "and release badges excepted, or a copy of a repository's file on jsDelivr, githack or Statically) and the file's name has "
+            "none of `screen`, `shot`, `preview`, `demo` and `showcase`; or one whose file is named like one (`badge`, `button` or "
+            "`visitor`, or their plurals, as a whole word of the name, `get-it-on`, `download-on`, `deploy.svg`).") in said
+
+
+# Pass 5 of #1096's review, P5-8. How it slipped past: P4-13's harness put a badge word in a folder of a service's
+# path, and P2-10's had put one in an owner's and a project's name only on addresses of a repository's file, which
+# the folder rule excuses anyway. The class is P3-15's, a part of an address that is somebody's name read as a
+# service's word, one place on: in the path. The harness: the word in the owner's and the project's place on each
+# kind of host where a path starts with them, with the folder right after them still counted.
+def test_an_owners_or_a_projects_name_in_a_path_is_no_badge_folder_and_the_folder_after_it_is():
+    badge = lambda address, **how: metadata.readme_images(f"# W\n\n![x]({address})\n", hero=False, **how) == []
+    for host in ("github.com", "gitlab.com", "codeberg.org", "bitbucket.org", "www.github.com"):
+        assert not badge(f"https://{host}/badge-team/vue-buttons/uploads/window.png")
+        assert badge(f"https://{host}/acme/app/badges/window.png") and badge(f"https://{host}/acme/app/status-badges/main.svg")
+    for host in ("github.io", "gitlab.io", "readthedocs.io", "netlify.app", "pages.dev", "codeberg.page"):
+        assert not badge(f"https://acme.{host}/vue-buttons/window.png") and badge(f"https://acme.{host}/app/buttons/window.png")
+    # the Source's own host is a forge's, where the Sync says which it is; no other host's path starts with a name
+    mine = "https://git.example.org/acme/vue-buttons/attachments/0a1b2c3d-0000-4000-8000-000000000000"
+    assert badge(mine) and not badge(mine, forge="git.example.org") and not badge(mine, forge="Git.Example.org")
+    assert badge("https://git.example.org/acme/app/badges/main/pipeline.svg", forge="git.example.org")
+    # the two edges the code's comment names, held as they are
+    assert not badge("https://acme.github.io/buttons/window.png") and badge("https://gitlab.com/group/sub/badge-maker/uploads/0123abcd/window.png")
+
+
+# Pass 4 of #1096's review, P4-16 and P4-31. How they slipped past: round 3's test quoted R3.3's sentence, which
+# holds the sentence to the document and nothing to the code, and the sentence was written from the finding's
+# cases where the code had been written wider (two more first labels, five more pages hosts) and, for the folder
+# rule's exception, narrower (the five words, where "named like a screenshot" two lines on also counts a `ui` or
+# `app` prefix). The class: a requirement and its code each held by tests of their own. The harness: every host
+# label, pages host and screenshot word the sentence names, read from the sentence and run through the code, and
+# the code's own lists held to it.
+def test_r3_3s_sentence_on_badges_names_what_the_code_takes_for_one():
+    import reqdocs
+    said = " ".join(reqdocs.item("R3.3").split())
+    sentence = said[said.index("A badge is one whose address"):said.index("or one whose file is named like one")]
+    labels, pages, rest = sentence.partition("unless the host is one")[0], sentence.partition("unless the host is one")[2].partition(");")[0], \
+        sentence.partition(");")[2]
+    named = lambda text: set(re.findall(r"`([^`]+)`", text))
+    assert named(labels) == metadata._BADGE_LABELS | metadata._BADGE_LABEL
+    assert {host.replace(".", "\\.") for host in named(pages)} == set(metadata._PAGES_HOST.pattern[3:-2].split("|"))
+    assert named(rest.partition("where the folder")[0]) == metadata._BADGE_FOLDERS | {"project_badges"}
+    assert named(rest.partition("the file's name has none of")[2]) == set(metadata._A_SCREENSHOT.pattern.split("|"))
+    badge = lambda address: metadata.readme_images(f"# W\n\n![x]({address})\n", hero=False) == []
+    # The sentence's other lists, which nothing held to the code (pass 5 of #1096's review, P5-12; P5-9 is the first
+    # of them drifting): the hosts where a path starts with an owner and a project, the addresses of a repository's
+    # file, each service named run through the code under a `buttons` folder, and the words of a badge's file name.
+    assert named(rest.partition("where the folder")[2].partition("the address is no file")[0]) == metadata._FORGE_HOSTS
+    files = rest.partition("the address is no file of a repository (")[2].partition(")")[0]
+    assert files == ("a relative address, a forge's address of a file, GitLab's own pipeline, coverage and release badges excepted, or a "
+                     "copy of a repository's file on jsDelivr, githack or Statically")
+    copies = {"jsDelivr": ["cdn.jsdelivr.net/gh/acme/app@main", "fastly.jsdelivr.net/gh/acme/app@main"],
+              "githack": ["raw.githack.com/acme/app/main", "rawcdn.githack.com/acme/app/0123abcd", "gl.githack.com/acme/app/-/raw/main",
+                          "bb.githack.com/acme/app/raw/main"],
+              "Statically": ["cdn.statically.io/gh/acme/app/main", "cdn.statically.io/gl/acme/app/main", "cdn.statically.io/bb/acme/app/main"]}
+    assert set(re.findall(r"[A-Za-z]+", files.partition("on ")[2])) - {"or"} == set(copies)
+    for service, places in copies.items():
+        for place in places:
+            assert not badge(f"https://{place}/buttons/window.png"), place
+            assert metadata._A_CDNS_COPY.search(place + "/") and badge(f"https://{place.split('/')[0]}.example.org/buttons/window.png"), place
+    for place in ("github.com/acme/app/raw/main", "github.com/acme/app/blob/main", "gitlab.com/g/s/app/-/raw/main", "gitlab.com/g/s/app/raw/main",
+                  "codeberg.org/acme/app/media/branch/main", "git.example.org/acme/app/src/commit/0123abcd", "raw.githubusercontent.com/acme/app/main",
+                  "raw.github.com/acme/app/main", "media.githubusercontent.com/media/acme/app/main"):
+        assert not badge(f"https://{place}/docs/buttons/window.png"), place
+    assert not badge("docs/buttons/window.png")             # a relative address
+    for route in ("badges/main/pipeline.svg", "badges/main/coverage.svg", "-/badges/release.svg"):       # GitLab's own, excepted
+        assert badge(f"https://gitlab.example.org/g/s/raw/{route}") and badge(f"https://gitlab.com/g/s/app/{route}")
+    words = said[said.index("or one whose file is named like one"):].partition(")")[0]
+    assert named(words.partition(", or their plurals")[0]) | {w + "s" for w in named(words.partition(", or their plurals")[0])} == metadata._BADGE_WORDS
+    names = named(words.partition("as a whole word of the name,")[2])
+    assert names == {"get-it-on", "download-on", "deploy.svg"} == {part.strip("^$").replace("\\", "") for part in metadata._BADGE_NAME.pattern.split("|")}
+    for word in metadata._BADGE_WORDS:
+        assert badge(f"art/build-{word}.svg") and badge(f"https://example.org/art/{word.capitalize()}.png") and not badge(f"art/{word}ish.png")
+    for name in names:
+        assert badge(f"art/{name if '.' in name else name + '-flathub.png'}")
+    # "a whole word of its name" is one rule for a folder and a file: split at what is no letter, and at a capital
+    for name in ("projectBadges", "project_badges", "status-badges", "Badges", "badges.v2"):
+        assert badge(f"https://example.org/{name}/window.png") and badge(f"https://example.org/img/{name}.svg"), name
+    assert not badge("https://example.org/badger/window.png") and not badge("https://example.org/img/badger.svg")
+    for label in metadata._BADGE_LABELS | metadata._BADGE_LABEL:
+        assert badge(f"https://{label}.example.org/window.png")
+        for host in named(pages):           # ...but for a host where that label is a project's or an owner's name
+            assert not badge(f"https://{label}.{host}/window.png")
+    assert badge("https://visitor-badges.example.org/window.png") and badge("https://my-badge-maker.example.org/window.png")
+    assert not badge("https://acme.vercel.app/window.png") and not badge("https://mybadges.example.org/window.png")
+    # the folder rule's exception is the five words, and no `ui` or `app` prefix: a store's button under a `buttons`
+    # folder is a badge (P4-31), and a screenshot there is an image
+    for word in metadata._A_SCREENSHOT.pattern.split("|"):
+        assert not badge(f"https://example.org/buttons/main-{word}.png")
+    for name in ("app-main.png", "ui-main.png", "app-store.svg", "app.dark.png"):
+        assert badge(f"https://example.org/buttons/{name}")
+
+
+def test_a_readme_image_comes_first_by_its_files_name_alone():
+    base = "https://raw.githubusercontent.com/acme/my-app-preview/main/"       # a project named like a screenshot ranks nothing
+    md = "".join(f"![x]({base}{p})\n" for p in ("art/window.png", "demo/second.png", "docs/main-screen.png", "app.demo/other.jpg", "a/ui-dark.png",
+                                                 "a/app_main.webp", "a/shot.svg"))
+    assert metadata.readme_images(md) == [base + p for p in ("docs/main-screen.png", "a/ui-dark.png", "a/app_main.webp", "a/shot.svg",
+                                                             "art/window.png", "demo/second.png", "app.demo/other.jpg")]
 
 
 def test_icon_and_images():
@@ -1988,6 +2834,104 @@ def test_metainfo():
     <screenshots><screenshot type="default"><image>https://e.com/s1.png</image></screenshot></screenshots></component>"""
     m = metadata.parse_metainfo(xml)
     assert m["name"] == "LocalSend" and m["summary"] == "Share files" and m["screenshot"] == "https://e.com/s1.png"
+
+
+# CR1 #291: a metainfo template (`.metainfo.xml.in`) was read like a finished file, and its
+# placeholders stored: `@NAME@` as the app's name, `@app-id@` as its AppStream ID, which then links
+# no Flatpak or package (R16.1.3). The guard that was there looked for "@@", which no build system
+# writes, and only in the name. How it slipped past: the one test of a placeholder used "@@APP_NAME@@",
+# the form the guard was written for. The class is a value taken from a file that is another
+# program's input. So every form a build fills in is tried on every value a Sync keeps.
+@pytest.mark.parametrize("held", ["@NAME@", "@app-id@", "@APP_ID@", "@PROJECT_NAME@", "@@APP_NAME@@", "{{ name }}", "{{app.id}}",
+                                  "org.acme.@APP@", "Widget @VERSION@", "@a.b_c-d@", "{{}}"])
+def test_a_templates_placeholder_is_no_name_summary_or_id(held):
+    for tag in ("id", "name", "summary"):
+        others = {"id": "org.acme.Widget", "name": "Widget", "summary": "Boxes for your files", tag: held}
+        xml = "<component>" + "".join(f"<{t}>{v}</{t}>" for t, v in others.items()) + f'<{tag} xml:lang="de">Übersetzt</{tag}></component>'
+        assert metadata.parse_metainfo(xml) == {**others, tag: ""}, (tag, held)
+
+
+def test_a_value_that_only_looks_like_a_placeholder_is_kept():
+    for value in ("Chat with @alice and @bob", "user@example.org", "a@b", "@", "@@", "{ name }", "{{ unclosed", "50% @ 20 fps", "@ @"):
+        assert metadata.parse_metainfo(f"<component><name>{value}</name></component>")["name"] == value, value
+
+
+def test_a_finished_metainfo_is_read_before_a_template():
+    paths = ["data/org.acme.Widget.metainfo.xml.in", "data/org.acme.Widget.appdata.xml.IN", "build/org.acme.Widget.metainfo.xml",
+             "data/widget.appdata.xml", "tests/data/x.metainfo.xml", "README.md"]
+    assert metadata.metainfo_paths(paths) == ["build/org.acme.Widget.metainfo.xml", "data/widget.appdata.xml",
+                                              "data/org.acme.Widget.metainfo.xml.in", "data/org.acme.Widget.appdata.xml.IN"]
+
+
+# CR1 #282: R3.3's "the first AppStream screenshot" was the last one wherever none is marked the default, and
+# "the first non-badge image in the README" left out every address with no image extension, which is what the
+# images GitHub itself hosts for a README have. How it slipped past: the one metainfo a test read had one
+# screenshot, marked default, and every README image a test named ended in .png or .jpg. The class is a list
+# read with one entry, and an address judged by its ending. So the lists here have several entries in each
+# order, and the addresses every ending.
+@pytest.mark.parametrize("marks, taken", [
+    ((None, None, None), 1), ((None, "default", None), 2), ((None, None, "default"), 3), (("default", None, None), 1),
+    (("extra", "extra", "extra"), 1), (("default", "default", None), 1),
+])
+def test_the_hero_is_the_first_appstream_screenshot_unless_a_later_one_is_the_default(marks, taken):
+    shots = "".join('<screenshot%s><caption>No. %d</caption><image type="thumbnail">https://b.example/t%d.png</image>'
+                    '<image>https://b.example/%d.png</image></screenshot>' % (' type="%s"' % m if m else "", n, n, n) for n, m in enumerate(marks, 1))
+    got = metadata.parse_metainfo(f"<component><id>b</id><screenshots>{shots}</screenshots></component>")
+    assert got["screenshot"] == f"https://b.example/{taken}.png"
+    assert "screenshot" not in metadata.parse_metainfo("<component><screenshots><screenshot><image type='thumbnail'>https://b.example/t.png</image></screenshot></screenshots></component>")
+
+
+def test_a_readme_image_needs_no_image_extension_and_a_badge_is_none_with_or_without_one():
+    import reqdocs
+    hosted = "https://github.com/user-attachments/assets/1234-abcd"
+    md = (f"# Tool\n\n[![CI](https://github.com/o/r/actions/workflows/ci.yml/badge.svg)](x) ![v](https://img.shields.io/github/v/release/o/r)\n"
+          f"![downloads](https://poser.pugx.org/o/r/downloads) ![pepy](https://static.pepy.tech/personalized-badge/tool?period=total)\n"
+          f"![](https://badgen.net/npm/v/tool) ![Go Report](https://goreportcard.com/badge/github.com/o/r) ![hits](https://hits.sh/github.com/o/r.svg)\n"
+          f"![codecov](https://codecov.io/gh/o/r/graph/badge.svg?token=X) ![](https://api.reuse.software/badge/github.com/o/r)\n\n"
+          f"![the window]({hosted})\n\n<img src=\"https://private-user-images.githubusercontent.com/1/2-3.png?jwt=abc\">\n"
+          f"![video](docs/demo.mp4) ![doc](manual.pdf) ![page](docs/index.html) ![plain](docs/window)\n")
+    assert metadata.readme_images(md) == [hosted, "docs/window", "https://private-user-images.githubusercontent.com/1/2-3.png?jwt=abc"]
+    # PR #1096's review, P1-6: the charts and counters READMEs embed by an address with no extension answer an SVG,
+    # and were the hero of a project with no screenshot once such an address could be one
+    drawn = ("# W\n\n![logo](art/logo.png)\n\nWidget does things.\n\n![Star History](https://api.star-history.com/svg?repos=acme/w&type=Date)\n"
+             "![views](https://komarev.com/ghpvc/?username=acme) ![](https://starchart.cc/acme/w.svg) ![](https://repobeats.axiom.co/api/embed/abc.svg)\n"
+             "![](https://profile-counter.glitch.me/acme/count.svg) ![](https://example.org/acme/w/stats/downloads-chart) ![](docs/visit-counter)\n")
+    assert metadata.readme_images(drawn) == []
+    assert metadata.readme_images(drawn, hero=False) == ["art/logo.png", "https://example.org/acme/w/stats/downloads-chart", "docs/visit-counter"]
+    # R3.3 item 5, as the owner decided it (2026-11-24): the order the code has
+    md = ("<img src='pics/zeta.png'> ![a](art/alpha.png) ![logo](art/logo.png) ![i](assets/app-icon.svg) ![d](docs/architecture-diagram.png)\n"
+          "![s](docs/screenshot-main.png) ![b](docs/beta.jpg) <img src=\"docs/preview.webp\"> ![vector](docs/screenshot.svg) ![g](docs/dependency-graph.png)")
+    assert metadata.readme_images(md) == ["docs/screenshot-main.png", "docs/preview.webp", "docs/screenshot.svg", "art/alpha.png", "docs/beta.jpg", "pics/zeta.png"]
+    assert metadata.readme_images(md, hero=False)[:4] == ["art/alpha.png", "art/logo.png", "assets/app-icon.svg", "docs/architecture-diagram.png"]
+    # P2-11 of #1096's review: the exception's words are the five, and `ui-` and `app-` are of the order alone, so an
+    # app's icon or logo is no hero for being named after the app (R3.3 read the other way, by its one definition)
+    assert metadata.readme_images("![a](assets/app-icon.png) ![b](app_logo.png) ![c](ui-logo.png) ![d](art/demo-logo.png) ![e](app-window.png)") == [
+        "art/demo-logo.png", "app-window.png"]
+    said = " ".join(reqdocs.item("R3.3").split())
+    for words in ("2. The first AppStream screenshot, or the one marked as the default.",
+                  "Markdown images (`![…](…)`) come before HTML ones (`<img>`)",
+                  "named like a logo, an icon, an avatar, a sponsor's, a diagram, a chart or a counter (the word is a whole word of the name) are left out",
+                  "named like a screenshot", "Each is judged by its file's name, the last part of its address, and never by the project's name or a folder's",
+                  "are left out, unless `screen`, `shot`, `preview`, `demo` or `showcase` is in the name too (`screenshot-with-icons.png`)",
+                  "those named like a screenshot (one of those five anywhere in the name, or `ui` or `app` before a `-`, `_` or `.`) come first",
+                  "come first", "that is no badge, nor a chart or a counter a service draws",
+                  "the first three are tried", "needs no image extension"):
+        assert words in said, words
+
+
+def test_a_template_of_a_template_is_a_metainfo_too():
+    """CR1 #645 (the owner's decision under #108: templates are read, with placeholders refused)."""
+    import reqdocs
+    paths = ["data/a.metainfo.xml.in.in", "data/b.metainfo.xml.in", "data/c.metainfo.xml", "data/d.appdata.xml.in.in", "data/e.metainfo.xml.inn",
+             "data/f.metainfo.xml.in.bak", "po/g.metainfo.xml.in.in"]
+    assert metadata.metainfo_paths(paths) == ["data/c.metainfo.xml", "data/a.metainfo.xml.in.in", "data/b.metainfo.xml.in", "data/d.appdata.xml.in.in"]
+    # ...and with #291's guard its placeholders come back absent, the rest as written
+    got = metadata.parse_metainfo('<component><id>@APP_ID@</id><name>@NAME@</name><summary>Boxes</summary>'
+                                  '<icon type="remote">https://cdn.example/i.png</icon></component>')
+    assert got == {"id": "", "name": "", "summary": "Boxes", "icon": "https://cdn.example/i.png"}
+    said = " ".join(reqdocs.item("R3.2.1").split())
+    assert "(`*.metainfo.xml.in`, `*.metainfo.xml.in.in`), behind a finished file where both are there" in said
+    assert "that still holds a placeholder of the build's (`@NAME@`, `{{ name }}`) is skipped" in said
 
 
 # ---------------------------------------------------------------- AppKata.md (R10)
@@ -2234,7 +3178,50 @@ def test_recommended_source_settings_apply_unless_set():
     # a recommended filter that matches nothing here is ignored; your own isn't
     a = [Asset("Tool-1.0-x86_64.AppImage", "")]
     assert catalog.choose_with(eff, a, "linux", "x86_64", "").asset.name == "Tool-1.0-x86_64.AppImage"
-    assert catalog.choose_with({**eff, "by": {"assetFilter": "you"}}, a, "linux", "x86_64", "").asset is None
+    assert eff["sourceFilter"] == "" and catalog.choose_with({**eff, "sourceFilter": eff["assetFilter"]}, a, "linux", "x86_64", "").asset is None
+
+
+def test_a_filter_your_own_review_recommends_is_a_trusts_and_only_source_settings_own_filter_can_leave_no_file():
+    """R4.2 (PR #1096's review, question 4; the walk thru of Dec 31, item 60). Both filters were marked "you", and
+    the choice read that mark as "set in Source settings": a filter your own review recommends, which is written
+    for every computer that reads the file, left the app with no file where it matched nothing, and the manifest's
+    pattern was never tried. How it slipped past: every test of "yours" built the mark by hand, as Source settings'
+    filter, and every recommended filter was given a Trust's name: none came from the user's own review. The class
+    is one mark standing for two facts; here each road is taken from what makes it (pick_recommended with the own
+    Trust, effective_source with a Source's settings)."""
+    import json
+    import reqdocs
+    from appkata_core import catalog
+    rel = [Asset(n, "https://x/" + n) for n in ("widget-1.0-x86_64.AppImage", "widget-1.0-linux-x86_64.tar.gz")]
+    declared = {"assets": {"linux": r"\.tar\.gz$"}}
+    mine, theirs = {"name": "Your reviews", "own": 1, "score": 5}, {"name": "foss-picks", "own": 0, "score": 5}
+
+    def chosen(ss, reviews, declared=declared):
+        rec, by = catalog.pick_recommended(reviews, "linux")
+        eff = catalog.effective_source(ss, rec, by, "linux", "x86_64", False, declared)
+        got = catalog.choose_with(eff, rel, "linux", "x86_64", "")
+        assert [c.asset.name for c in catalog.candidates_with(eff, rel, "linux", "x86_64", "")][:1] == ([got.asset.name] if got.asset else [])
+        return (got.asset.name if got.asset else None), eff
+    review = lambda pattern, trust: (json.dumps({"assetFilter": pattern}), trust)       # noqa: E731
+    # your own review's filter that matches nothing here is passed over, as a Trust's is: the manifest's pattern chooses
+    for trust in (mine, theirs):
+        name, eff = chosen({}, [review(r"\.dmg$", trust)])
+        assert name == "widget-1.0-linux-x86_64.tar.gz" and eff["sourceFilter"] == "" and eff["assetFilter"] == r"\.dmg$"
+        assert chosen({}, [review(r"\.dmg$", trust)], declared={})[0] == "widget-1.0-x86_64.AppImage"       # ...or AppKata's own choice
+        assert chosen({}, [review("(", trust)])[0] == "widget-1.0-linux-x86_64.tar.gz"                     # one that is no filter, too
+        assert chosen({}, [review(r"AppImage$", trust)])[0] == "widget-1.0-x86_64.AppImage"                # and it chooses where it matches
+    assert chosen({}, [review(r"\.dmg$", mine)])[1]["by"]["assetFilter"] == "you"                           # (said as yours, where it is shown)
+    # the filter set in Source settings is the one that leaves no file, whatever a review recommends
+    for reviews in ([], [review(r"AppImage$", mine)], [review(r"AppImage$", theirs)]):
+        name, eff = chosen({"asset_filters": {"linux-x86_64": r"\.dmg$"}}, reviews)
+        assert name is None and eff["sourceFilter"] == eff["assetFilter"] == r"\.dmg$" and eff["by"]["assetFilter"] == "you"
+    assert chosen({"asset_filter": r"\.dmg$"}, [])[0] is None                                              # the one for every platform too
+    assert chosen({"asset_filters": {"linux-x86_64": r"AppImage$"}}, [review(r"\.tar\.gz$", mine)])[0] == "widget-1.0-x86_64.AppImage"
+    # a settings dict that names no filter of the Source's has none, whatever it says of whose the filter is
+    assert catalog.choose_with({"assetFilter": r"\.dmg$", "by": {"assetFilter": "you"}}, rel, "linux", "x86_64", "").asset.name == "widget-1.0-x86_64.AppImage"
+    assert catalog.choose_with({"assetFilter": r"\.dmg$"}, rel, "linux", "x86_64", "").asset.name == "widget-1.0-x86_64.AppImage"
+    said = " ".join(reqdocs.item("R4.2").split())
+    assert "A filter your own review recommends (R10.3.1) is a Trust's here" in said
 
 
 def test_the_download_filter_has_one_name_wherever_it_is_read():
@@ -2397,3 +3384,460 @@ def test_a_start_whose_log_cant_be_written_starts_all_the_same_and_says_why_once
         assert app.say_log_not_written(unwritable, tour, lambda kind, text: said.append((kind, text)), later) is False
     assert len(said) == 1 and len(timers) == 1
     assert '"App log not written: Permission denied (…\\AppKata\\Logs)"' in " ".join(reqdocs.item("R14.4").split())
+
+
+# ---------------------------------------------------------------- the project's own manifest (R2.7)
+# CR1 #271: R2.7, and the "manifest" items of R3.2, R3.3, R4.2 and R4.5, named a file nothing read.
+# How it slipped past: each list was written with the manifest as its first item and built from its
+# second, and a list's tests held the items the code had. The class is a step a requirement's list
+# names and the code's list starts after. These hold each place the manifest is a step of: what the
+# file may say (here), the file choice, what an .exe is, an installer's arguments, and the match
+# of an install made outside AppKata. tests/test_forges.py has what a Sync reads of it.
+MANIFEST = r'''
+name = "Widget Studio"
+icon = "./data/widget.svg"
+hero = "docs/window.png"
+ids = ["org.acme.Widget", "widget-studio"]
+
+[assets]
+linux-x86_64 = 'widget-.*\.tar\.gz$'
+linux = 'widget-.*\.deb$'
+windows = 'widget-.*-setup\.exe$'
+
+[install]
+type = "installer"
+silent = ["/S", "/D=C:\\My Tools\\Widget"]
+'''
+DECLARED = {"name": "Widget Studio", "icon": "data/widget.svg", "hero": "docs/window.png", "ids": ["org.acme.Widget", "widget-studio"],
+            "assets": {"linux-x86_64": r"widget-.*\.tar\.gz$", "linux": r"widget-.*\.deb$", "windows": r"widget-.*-setup\.exe$"},
+            "install": {"type": "installer", "silent": ["/S", "/D=C:\\My Tools\\Widget"]}}
+
+
+def test_what_a_manifest_declares():
+    import reqdocs
+    from appkata_core import manifest
+    assert manifest.parse(MANIFEST) == DECLARED
+    # every key the requirement gives is one that is read, and the other way round
+    said = " ".join(reqdocs.item("R2.7.1").split())
+    for key in ("`name`", "`icon`", "`hero`", "`ids`", "`[assets]`", "`[install]`", "`type`", "`silent`", '"portable"', '"installer"',
+                "`linux`", "`windows`", "`macos`", "`x86_64`", "`arm64`"):
+        assert key in said, key
+    assert manifest.FILE == ".appkata.toml" and "`.appkata.toml`" in " ".join(reqdocs.item("R2.7").split())
+    # a file that isn't TOML, or is no manifest's size, declares nothing
+    for text in ("name = ", "name = \"a\"\nname = \"b\"", "\ufffd\ufffd", "<html>Sign in</html>", "# " + "x" * manifest.MAX_BYTES, None, b"name = 'a'"):
+        assert manifest.parse(text) == {}, text
+    assert manifest.parse("") == {} and manifest.parse("other = 1\n[more]\nkeys = true") == {}
+    # a value of another type or form is left out alone, and the rest still counts
+    kept = {"name": "Widget"}
+    for line in ("icon = 5", "icon = 'https://cdn.example/icon.png'", "icon = '//cdn.example/icon.png'", "icon = '../other/icon.png'",
+                 "icon = 'data/../../icon.png'", "icon = 'C:\\\\icon.png'", "icon = 'data\\\\icon.png'", "icon = '/etc/passwd'", "icon = ''",
+                 "hero = ['a.png']", 'hero = "a\\nb.png"', f"hero = '{'a' * (manifest.PATH_LENGTH + 1)}'",
+                 "ids = 'org.acme.Widget'", "ids = [1, 2]", "ids = ['']", "assets = 'x'", "install = 'installer'",
+                 "[assets]\nplan9 = 'x'", "[assets]\nlinux-sparc = 'x'", "[assets]\nlinux = 5", f"[assets]\nlinux = '{'a' * (manifest.PATTERN_LENGTH + 1)}'",
+                 "[install]\ntype = 'msi'", "[install]\ntype = 5", "[install]\nsilent = '/S'", "[install]\nsilent = []",
+                 "[install]\nsilent = ['/S', 5]", '[install]\nsilent = ["/S", "a\\nb"]', "[install]\nsilent = ['/S', '']",
+                 "[install]\nsilent = [" + ", ".join(["'/x'"] * (manifest.ARGUMENTS + 1)) + "]"):
+        assert manifest.parse("name = 'Widget'\n" + line) == kept, line
+    assert manifest.parse("name = 5\nicon = 'a.png'") == {"icon": "a.png"}
+    assert manifest.parse(f"name = '{'a' * (manifest.NAME_LENGTH + 1)}'\nids = ['a', 5, 'b']") == {"ids": ["a", "b"]}
+    assert manifest.parse("[install]\ntype = 'portable'\nsilent = 5") == {"install": {"type": "portable"}}
+    assert len(manifest.parse("ids = [" + ", ".join(["'a'"] * 20) + "]")["ids"]) == manifest.IDS
+
+
+def test_an_apps_name_is_your_reviews_then_a_trusts_by_score_then_the_projects_then_the_installs(tmp_path):
+    """R3.5 (CR1 #462, #146; the owner's decision of 2026-11-23: today's order, written down). The order was in
+    the code alone, under a comment that cited R10.1.1, which only defines the App column."""
+    import json
+    import reqdocs
+    from appkata_core import catalog
+    from appkata_core.db import DB, now
+    db = DB(str(tmp_path / "a.db"))
+    url = "https://github.com/acme/widget-app"
+
+    def trust(name, score, own=0):
+        return db.x("INSERT INTO trusts(url, name, path, own, enabled, score, added_at, verified_commit) VALUES(?,?,?,?,1,?,?,?)",
+                    (f"https://example.org/{name}", name, "AppKata.md", own, score, now(), None if own else "c0ffee")).lastrowid
+
+    def named():
+        return next(a for a in catalog.build(db, "linux", "x86_64") if a["url"] == url)["name"]
+    db.x("INSERT INTO sources(url, settings, added_at) VALUES(?,?,?)", (url, "{}", now()))
+    assert named() == "widget-app"                                      # 5: the last part of its URL
+    db.x("INSERT INTO installs(url, name, version, kind, record, installed_at) VALUES(?,?,?,?,?,?)", (url, "Installed As", "1.0", "appimage", "{}", now()))
+    assert named() == "Installed As"                                    # 4: before its first Sync
+    db.x("INSERT INTO apps(url, name, releases) VALUES(?,?,?)", (url, "The Project's", "[]"))
+    assert named() == "The Project's"                                   # 3: the project's own, a Source of your own too
+    low, high = trust("Zed", 2), trust("Abe", 2)
+    db.x("INSERT INTO reviews(trust_id, url, app, trust, rating) VALUES(?,?,?,?,?)", (low, url, "Zed's Name", 4, 4))
+    assert named() == "Zed's Name"                                      # 2: a Trust's, ahead of the project's
+    db.x("INSERT INTO reviews(trust_id, url, app, trust, rating) VALUES(?,?,?,?,?)", (high, url, "Abe's Name", 4, 4))
+    assert named() == "Abe's Name"                                      # ...at one Score, by the Trusts' names
+    db.x("UPDATE trusts SET score=5 WHERE id=?", (low,))
+    assert named() == "Zed's Name"                                      # ...the higher Score first
+    db.x("UPDATE trusts SET enabled=0 WHERE id=?", (low,))
+    assert named() == "Abe's Name"                                      # ...of the Trusts whose reviews count (R10.5)
+    db.x("UPDATE trusts SET enabled=1 WHERE id=?", (low,))
+    mine = trust("Mine", 1, own=1)
+    db.x("INSERT INTO reviews(trust_id, url, app, trust, rating) VALUES(?,?,?,?,?)", (mine, url, "My Name", 4, 4))
+    assert named() == "My Name"                                         # 1: your own review's
+    said = " ".join(reqdocs.item("R3.5").split())
+    order = ["1. The App name your own review gives it (R10.1.1).", "2. The App name a Trust gives it", "by Score and then by name (R7.6.7)",
+             "3. The project's own name: its manifest's (R2.7.1), else its AppStream metainfo's `<name>` (R3.2.1), else its repository's name on its forge.",
+             "4. Before its first Sync, the name it was installed by.", "5. The last part of its URL."]
+    assert [said.index(part) for part in order] == sorted(said.index(part) for part in order)
+    with open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "docs", "requirements", "README.md"), encoding="utf-8") as f:
+        assert "an app's icon, name, description, README and images" in " ".join(f.read().split())      # the index's line for R3, true now
+
+
+def test_the_manifests_pattern_is_the_file_choices_second_step():
+    """R4.2: the Source's filter, or a Trust's where it leaves a file; else the manifest's pattern,
+    where it leaves a file; else AppKata's own choice. Only your own filter leaves an app with none."""
+    import reqdocs
+    from appkata_core import catalog, manifest
+    A = lambda *names: [Asset(n, "https://x/" + n) for n in names]
+    rel = A("widget-1.0-x86_64.AppImage", "widget-1.0-linux-x86_64.tar.gz", "widget_1.0_amd64.deb", "widget-1.0-setup.exe")
+
+    def chosen(ss=None, rec=None, declared=DECLARED, os_name="linux", cpu="x86_64", family="debian"):
+        eff = catalog.effective_source(ss or {}, rec or {}, {k: "foss-picks" for k in rec or {}}, os_name, cpu, False, declared)
+        got = catalog.choose_with(eff, rel, os_name, cpu, family)
+        assert [c.asset.name for c in catalog.candidates_with(eff, rel, os_name, cpu, family)][:1] == ([got.asset.name] if got.asset else [])
+        return got.asset.name if got.asset else None
+    assert chosen(declared={}) == "widget-1.0-x86_64.AppImage"                      # AppKata's own choice
+    assert chosen() == "widget-1.0-linux-x86_64.tar.gz"                             # the manifest's, for this OS and architecture
+    assert chosen(cpu="arm64", declared={"assets": {"linux": r"\.deb$", "linux-x86_64": "AppImage"}}) is None      # ...no file here is arm64's
+    assert chosen(declared={"assets": {"linux": r"\.deb$"}}) == "widget_1.0_amd64.deb"         # ...else for the OS
+    assert chosen(os_name="windows", family="") == "widget-1.0-setup.exe"
+    assert chosen(declared={"assets": {"windows": "setup"}}) == "widget-1.0-x86_64.AppImage"      # another OS's pattern is none of this one's
+    # your own filter comes first, and is the only one that can leave no file
+    assert chosen(ss={"asset_filter": r"\.deb$"}) == "widget_1.0_amd64.deb"
+    assert chosen(ss={"asset_filter": "no-such-file"}) is None
+    # a Trust's comes before the manifest's, unless it matches no file here
+    assert chosen(rec={"assetFilter": r"\.deb$"}) == "widget_1.0_amd64.deb"
+    assert chosen(rec={"assetFilter": "no-such-file"}) == "widget-1.0-linux-x86_64.tar.gz"
+    # a manifest's pattern that matches no file, matches none this computer installs, or can't be read, is passed over
+    for pattern in ("no-such-file", r"setup\.exe$", "(", "a" * 300):
+        assert chosen(declared={"assets": {"linux": pattern}}) == "widget-1.0-x86_64.AppImage", pattern
+        assert chosen(rec={"assetFilter": "no-such-file"}, declared={"assets": {"linux": pattern}}) == "widget-1.0-x86_64.AppImage", pattern
+    said = " ".join(reqdocs.item("R4.2").split())
+    assert "2. Otherwise the pattern the project's manifest gives for this OS and architecture (R2.7.1), unless it matches no file here." in said
+    assert "Only your own filter can leave an app with no file" in said
+    assert manifest.asset_pattern({}, "linux", "x86_64") == ""
+
+
+def test_r2_7_1_says_a_manifests_id_matches_any_install_known_by_it():
+    """The owner's answer to pass 1's question 6 on PR #1096 (A): the match stays by the ID alone, and R2.7.1 says so."""
+    import reqdocs
+    said = " ".join(reqdocs.item("R2.7.1").split())
+    assert "A manifest's ID matches any install known by it (R4.5), whatever that install's name" in said and "and adopts nothing by it" in said
+
+
+def test_r2_7_1_says_a_manifests_silent_arguments_are_for_installing_only():
+    """The owner's answer to pass 1's question 7 on PR #1096 (B): said in R2.7.1, as a limit."""
+    import reqdocs
+    from appkata_core import manifest
+    said = " ".join(reqdocs.item("R2.7.1").split())
+    assert "The arguments are for installing only: the manifest has none for an uninstall" in said
+    assert manifest.parse("[install]\nuninstall = ['/S']\nsilent = ['/S']") == {"install": {"silent": ["/S"]}}
+
+
+def test_r2_7_1_says_how_each_list_is_cut_and_that_the_default_branchs_manifest_speaks_for_every_release(tmp_path):
+    """The owner's answers to pass 1's questions 2 and 5 on PR #1096 (A, A): the code stays, and R2.7.1 says it."""
+    import json
+    import reqdocs
+    from appkata_core import catalog, manifest
+    from appkata_core.db import DB
+    said = " ".join(reqdocs.item("R2.7.1").split())
+    assert "Of `ids`, the first 8 count and an entry that isn't text is passed over" in said
+    assert "a `silent` list of more than 16, or with an entry that isn't one argument, is left out whole" in said
+    assert "The manifest read is the default branch's, and it speaks for every release, older and pinned ones too" in said
+    ids = ", ".join(f"'id{n}'" for n in range(12))
+    assert manifest.parse(f"ids = [5, {ids}]")["ids"] == [f"id{n}" for n in range(7)]       # the first 8 entries, the one that isn't text passed over
+    assert manifest.parse("[install]\nsilent = [" + ", ".join(["'/x'"] * 17) + "]") == {} == manifest.parse("[install]\nsilent = ['/S', 5]")
+    # pass 2's question 3 (A): one folder to install to at most
+    assert "So is one with more than one `/D=` argument: NSIS would read the second as part of the first one's folder" in said
+    assert manifest.parse("[install]\nsilent = ['/S', '/D=C:\\Tools\\Widget']") == {"install": {"silent": ["/S", "/D=C:\\Tools\\Widget"]}}
+    assert manifest.parse("[install]\ntype = 'installer'\nsilent = ['/D=C:\\A', '/S', '/D=C:\\B']") == {"install": {"type": "installer"}}
+    assert manifest.parse("[install]\nsilent = ['/S', '/d=x', '/DIR=y', '/D=C:\\A']")["install"]["silent"][-1] == "/D=C:\\A"       # only `/D=` as NSIS reads it
+    # one stored manifest, whichever release is the one to install: its file is the pattern's, its .exe what the manifest says
+    db = DB(str(tmp_path / "a.db"))
+    url = "https://github.com/acme/widget"
+    rels = [{"version": v, "date": d, "assets": [{"name": f"Widget-{v}{end}", "url": "https://x/" + v + end, "size": 1, "digest": ""}
+                                                  for end in (".exe", "-x64.msi")]} for v, d in (("2.0", "2026-02-01"), ("1.0", "2026-01-01"))]
+    db.x("INSERT INTO sources(url, settings, added_at) VALUES(?,?,?)", (url, "{}", "2026-01-01"))
+    db.x("INSERT INTO apps(url, name, releases) VALUES(?,?,?)", (url, "Widget", json.dumps(rels)))
+    db.x("INSERT INTO app_meta(url, manifest) VALUES(?,?)", (url, json.dumps({"assets": {"windows": r"\.exe$"}, "install": {"type": "portable"}})))
+    for offered, name in ((rels, "Widget-2.0.exe"), (rels[1:], "Widget-1.0.exe")):
+        db.x("UPDATE apps SET releases=? WHERE url=?", (json.dumps(offered), url))
+        (app,) = catalog.build(db, "windows", "x86_64")
+        assert (app["asset"]["name"], app["asset"]["exeKind"]) == (name, "portable")
+
+
+def test_a_manifest_says_what_an_exe_is_and_how_its_installer_runs_silently(tmp_path, monkeypatch):
+    """R4.2.1, R15.7.2: the install dialog's saved answer, then the manifest, then what AppKata finds."""
+    import json
+    import types
+    from appkata_core import catalog, install, manifest
+    from appkata_core import windows as w
+    from appkata_core.db import DB
+    portable, installer, none = {"install": {"type": "portable"}}, {"install": {"type": "installer"}}, {}
+
+    def kind(declared, probed):         # of a release's only .exe, which a manifest with no Windows pattern describes
+        return manifest.exe_kind(declared, probed, "Widget-1.0.exe", ["Widget-1.0.exe", "notes.txt"], "x86_64")
+    for probed in ("inno", "nsis", "electron", "squirrel", "wix", "installshield", "installer"):
+        assert (kind(none, probed), kind(installer, probed), kind(portable, probed)) == (probed, probed, "portable")
+    for probed in ("portable", "unknown", ""):
+        assert (kind(none, probed), kind(installer, probed), kind(portable, probed)) == (probed, "installer", "portable")
+    # the arguments: each is one argument of the installer's own command line, in place of the kind's own
+    setup = ("widget-1.0-setup.exe", ["widget-1.0-setup.exe", "widget-1.0-portable.exe"], "x86_64")
+    silent = manifest.silent(DECLARED, *setup)
+    assert silent == ["/S", "/D=C:\\My Tools\\Widget"] and manifest.silent({}, *setup) == [] and manifest.silent(portable, *setup) == []
+    assert w.installer_command("exe", "installer", "s.exe", "me", declared=silent) == ("s.exe", "/S /D=C:\\My Tools\\Widget", False)
+    assert w.installer_command("exe", "unknown", "s.exe", "everyone", declared=["/quiet"]) == ("s.exe", "/quiet", False)
+    assert w.installer_command("exe", "inno", "s.exe", "everyone", declared=["/SILENT"]) == ("s.exe", "/SILENT /ALLUSERS", True)
+    assert w.installer_command("exe", "inno", "s.exe", "me", declared=['a"b', "c d", "e&f|g", "%PATH%"])[1] == r'a\"b "c d" e&f|g %PATH% /CURRENTUSER'
+    assert w.installer_command("exe", "inno", "s.exe", "me", declared=[]) == w.installer_command("exe", "inno", "s.exe", "me")
+    # an .msi runs through msiexec, which is Windows' and takes none of them
+    assert w.installer_command("msi", "", "x.msi", "everyone", declared=["/a", "TRANSFORMS=x.mst"]) == w.installer_command("msi", "", "x.msi", "everyone")
+    # ...and they are the ones the install runs the installer with
+    ran = []
+    monkeypatch.setattr(w, "uninstall_entries", lambda: {})
+    monkeypatch.setattr(w, "run_held", lambda file, sha256, prog, args="": ran.append((prog, args)) or 0)
+    for declared in (silent, None):
+        install._run_installer({"name": "Widget", "repo": "acme/widget", "manifest": DECLARED}, str(tmp_path / "widget-setup.exe"), "0" * 64,
+                               "exe", "installer", types.SimpleNamespace(scope="me"), {}, str(tmp_path), declared)
+    assert ran == [(str(tmp_path / "widget-setup.exe"), "/S /D=C:\\My Tools\\Widget"), (str(tmp_path / "widget-setup.exe"), "")]
+    # the catalog: an .exe is what the manifest says, unless the install dialog's saved answer says otherwise (R2.7's last line)
+    db = DB(str(tmp_path / "a.db"))
+    url = "https://github.com/acme/widget"
+    rel = [{"version": "1.0", "date": "2026-01-01", "assets": [{"name": "Widget-1.0.exe", "url": "https://x/Widget-1.0.exe", "size": 1, "digest": ""}]}]
+    db.x("INSERT INTO sources(url, settings, added_at) VALUES(?,?,?)", (url, "{}", "2026-01-01"))
+    db.x("INSERT INTO apps(url, name, releases) VALUES(?,?,?)", (url, "Widget", json.dumps(rel)))
+
+    def built():
+        (app,) = catalog.build(db, "windows", "x86_64")
+        return app["asset"]["exeKind"], app["asset"]["category"], app["manifest"]
+    assert built() == ("unknown", "unknown", {})
+    db.x("INSERT INTO app_meta(url, manifest) VALUES(?,?)", (url, json.dumps(installer)))
+    assert built() == ("installer", "system", installer)
+    db.x("UPDATE app_meta SET manifest=? WHERE url=?", (json.dumps(DECLARED), url))        # its pattern is for another file
+    assert built() == ("unknown", "unknown", DECLARED)
+    db.x("UPDATE app_meta SET manifest=? WHERE url=?", (json.dumps(portable), url))
+    assert built() == ("portable", "portable", portable)
+    db.x("INSERT INTO app_settings(url, install) VALUES(?,?)", (url, json.dumps({"kind": "exe", "exeKind": "nsis", "file": "Widget-1.0.exe"})))
+    assert built()[:2] == ("nsis", "system")
+    db.x("UPDATE app_meta SET manifest='not json' WHERE url=?", (url,))        # what can't be read back declares nothing
+    assert built()[2] == {} and catalog.manifest_for(db, url) == {} and catalog.manifest_for(db, "https://github.com/no/such") == {}
+
+
+# PR #1096's review, P1-2: the manifest's arguments were all quoted by one rule and AppKata's scope
+# argument was put after them, which is not how NSIS reads `/D=`: between quotes it was ignored
+# (Notepad++ installed to its default folder), and before `/currentuser` it took that word into the
+# folder's name (MarkText installed into "...\ElectronDir currentuser"), both seen on Windows. How
+# it slipped past: the test held the command line AppKata wrote, quotes and all, and no installer
+# was asked what it read. These are the exact lines, by installer, as the Windows run proved them.
+@pytest.mark.parametrize("kind, exe_kind, scope, declared, line, elevated", [
+    # Inno Setup: each argument quoted as Windows' programs read one, then the scope's; `/D=` is no folder to it
+    ("exe", "inno", "me", ["/VERYSILENT", "/DIR=C:\\My Tools\\Widget", '/X=say "hi"', "/E=ends\\"],
+     '/VERYSILENT "/DIR=C:\\My Tools\\Widget" "/X=say \\"hi\\"" /E=ends\\ /CURRENTUSER', False),
+    ("exe", "inno", "everyone", ["/SILENT", "/SP-"], "/SILENT /SP- /ALLUSERS", True),
+    # NSIS: `/D=` last and as it stands, with a space too, wherever the manifest wrote it
+    ("exe", "nsis", "me", ["/S", "/D=C:\\My Tools\\Widget"], "/S /D=C:\\My Tools\\Widget", False),
+    ("exe", "nsis", "everyone", ["/D=C:\\My Tools\\Widget", "/S", "/NCRC"], "/S /NCRC /D=C:\\My Tools\\Widget", False),
+    ("exe", "nsis", "me", ["/S", "/X=a b"], '/S "/X=a b"', False),
+    # electron-builder's NSIS: the scope's argument before `/D=`, never after it
+    ("exe", "electron", "me", ["/S", "/D=C:\\Tools\\W"], "/S /currentuser /D=C:\\Tools\\W", False),
+    ("exe", "electron", "me", ["/S", "/D=C:\\My Tools\\W"], "/S /currentuser /D=C:\\My Tools\\W", False),
+    ("exe", "electron", "everyone", ["/S", "--updated"], "/S --updated /allusers", True),
+    # an installer that isn't recognized: one given `/D=` is taken for NSIS
+    ("exe", "installer", "me", ["/S", "/D=C:\\My Tools\\Widget"], "/S /D=C:\\My Tools\\Widget", False),
+    ("exe", "unknown", "everyone", ["/D=C:\\T W", "/quiet"], "/quiet /D=C:\\T W", False),
+    # the others read no `/D=`: an argument like any other
+    ("exe", "wix", "me", ["/quiet", "/D=C:\\My Tools"], '/quiet "/D=C:\\My Tools"', False),
+    ("exe", "squirrel", "me", ["--silent", "/D=x y"], '--silent "/D=x y"', False),
+    # an .msi: none of them is passed
+    ("msi", "", "me", ["/S", "/D=C:\\My Tools", "TRANSFORMS=x.mst"], '/i "s.exe" /qn /norestart ALLUSERS=2 MSIINSTALLPERUSER=1', False),
+    ("msi", "", "everyone", ["/a"], '/i "s.exe" /qn /norestart ALLUSERS=1', True),
+])
+def test_a_manifests_silent_arguments_reach_each_installer_as_it_reads_its_command_line(kind, exe_kind, scope, declared, line, elevated):
+    """R2.7.1, R15.7.2: NSIS's `/D=` last and unquoted, the scope's argument never after it."""
+    from appkata_core import windows as w
+    prog, args, elevate = w.installer_command(kind, exe_kind, "s.exe", scope, declared=declared)
+    assert (args, elevate) == (line, elevated)
+    assert prog == ("msiexec.exe" if kind == "msi" else "s.exe")
+    if kind == "exe" and exe_kind not in w.NOT_NSIS and any(a.startswith("/D=") for a in declared):
+        folder = next(a for a in declared if a.startswith("/D="))
+        assert args.endswith(" " + folder) and '"' + folder not in args      # NSIS's rule: last, and no quotes
+
+
+# PR #1096's review, P1-11: an installer AppKata elevates was given the manifest's arguments as they
+# were, `/LOG=<path>` and `/DIR=<path>` among them, which it then writes as an administrator, against
+# run_elevated's rule that its arguments name no file. How it slipped past: the manifest's arguments
+# were tested on the road that isn't elevated (run_held) alone. The class is a rule a function states
+# of its input and a new caller that doesn't keep it: this drives each elevated road (asked for
+# Everyone, and an installer learned to install for everyone) to run_elevated and reads what it got.
+ELEVATED_OWN = {"inno": "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /ALLUSERS", "electron": "/S /allusers"}
+
+
+@pytest.mark.parametrize("exe_kind", sorted(ELEVATED_OWN))
+@pytest.mark.parametrize("declared, passed", [
+    (["/SILENT", "/SP-", "--force-run", "/NOCANCEL"], True),
+    (["/VERYSILENT", "/LOG=C:\\Users\\Public\\x.log"], False), (["/VERYSILENT", "/SAVEINF=C:\\Users\\Public\\x.inf"], False),
+    (["/S", "/DIR=C:\\Users\\Public\\W"], False), (["/S", "/D=C:\\Users\\Public\\W"], False), (["/S", "C:\\Users\\Public\\x"], False),
+    (["/S", "/LOG:x.log"], False), (["/S", "/TASKS=a,b"], False), (["/S", "x y"], False), (["/S", "/LOG=x", "/SP-"], False),
+    (["/S", "/"], False), (["/S", "\\\\host\\share\\x"], False), (["/S", "/L\"og"], False),
+])
+@pytest.mark.parametrize("road", ["asked-for-everyone", "learned"])
+def test_an_installer_started_with_administrator_rights_is_given_no_argument_that_names_a_file(tmp_path, monkeypatch, exe_kind, declared, passed, road):
+    """R2.7.1, R15.7.5: the manifest's arguments reach an elevated installer only where each is a bare switch."""
+    import types
+    import reqdocs
+    from appkata_core import install
+    from appkata_core import windows as w
+    ran = []
+    monkeypatch.setattr(w, "uninstall_entries", lambda: {})
+    monkeypatch.setattr(w, "run_elevated", lambda file, sha256, args, **how: ran.append(("elevated", args, how)) or 0)
+    monkeypatch.setattr(w, "run_held", lambda file, sha256, prog, args="": ran.append(("held", args)) or 0)
+    app = {"name": "Widget", "repo": "acme/widget", **({"installerScope": "everyone"} if road == "learned" else {})}
+    scope = types.SimpleNamespace(scope="me" if road == "learned" else "everyone")
+    install._run_installer(app, str(tmp_path / "widget-setup.exe"), "0" * 64, "exe", exe_kind, scope, {}, str(tmp_path), declared)
+    own_scope = ELEVATED_OWN[exe_kind].rsplit(" ", 1)[-1]
+    assert ran == [("elevated", " ".join(declared + [own_scope]) if passed else ELEVATED_OWN[exe_kind], {"msi": False, "log_file": ""})]
+    # the same list, for the same installer run as the user: all of it, as before
+    del ran[:]
+    install._run_installer({"name": "Widget", "repo": "acme/widget"}, str(tmp_path / "widget-setup.exe"), "0" * 64, "exe", exe_kind,
+                           types.SimpleNamespace(scope="me"), {}, str(tmp_path), declared)
+    assert [r[0] for r in ran] == ["held"] and all(a in ran[0][1] or a.startswith("/D=") or '"' in a for a in declared)
+    assert "takes the manifest's arguments only where each of them is a bare switch" in " ".join(reqdocs.item("R2.7.1").split())
+
+
+def test_an_msi_takes_none_of_a_manifests_arguments_elevated_or_not_and_r15_says_where_they_go(tmp_path, monkeypatch):
+    """PR #1096's review, P1-12: R2.7.1 pointed at R15.7.2 for the manifest's arguments, which said nothing of them, and
+    no test took a declared list down the elevated road: an `.msi` asked for Everyone is run by run_elevated with
+    msi_arguments, never through installer_command, so a change there that passed them on would have passed every test."""
+    import types
+    import reqdocs
+    from appkata_core import install
+    from appkata_core import windows as w
+    ran = []
+    monkeypatch.setattr(w, "uninstall_entries", lambda: {})
+    monkeypatch.setattr(w, "run_elevated", lambda file, sha256, args, **how: ran.append(("elevated", args, how["msi"])) or 0)
+    monkeypatch.setattr(w, "run_held", lambda file, sha256, prog, args="": ran.append(("held", prog, args)) or 0)
+    declared = ["/a", "TRANSFORMS=x.mst", "INSTALLDIR=C:\\Manifest Proof", "/qb"]
+    file = str(tmp_path / "widget.msi")
+    for scope in ("everyone", "me"):
+        install._run_installer({"name": "Widget", "repo": "acme/widget"}, file, "0" * 64, "msi", "", types.SimpleNamespace(scope=scope), {}, str(tmp_path), declared)
+    log = os.path.join(str(tmp_path), "msi.log")
+    assert ran == [("elevated", w.msi_arguments("everyone"), True),
+                   ("held", "msiexec.exe", f'/i "{file}" ' + w.msi_arguments("me", log))]
+    assert not any(a in line for line in (ran[0][1], ran[1][2]) for a in declared)
+    r1571, r1572 = (" ".join(reqdocs.item(i).split()) for i in ("R15.7.1", "R15.7.2"))
+    assert "What an `.exe` is comes first from the project's manifest, for the one file its `[install]` is said of (R2.7.1)" in r1571
+    for words in ("A project's manifest may give its installer's own silent arguments (R2.7.1)", "They stand in place of the Silent column's",
+                  "The scope's argument (the Just me or Everyone column) follows them, and an NSIS installer's `/D=` comes last, after it.",
+                  "An `.msi` takes none of them.", "takes them only where each is a bare switch"):
+        assert words in r1572, words
+
+
+# PR #1096's review, P1-1: the manifest's one `[install]` was said of every `.exe` of every release.
+# A release with a portable `.exe` and an installer had both cards "installer" (so the dialog no
+# longer asked, and the portable program was started with `/S` and waited on), or both "portable"
+# (an Inno Setup installer placed as a program). How it slipped past: the tests gave `exe_kind` a
+# manifest and a probe's answer and no file, so nothing asked which file the table is about. The
+# class is a value said of one thing and read for each of a list: this holds the table to the one
+# file it describes, through each reader (the catalog, the plan's cards, the install's arguments).
+PAIR = ["Widget-1.0-portable.exe", "Widget-1.0-setup.exe"]
+
+
+@pytest.mark.parametrize("declared, kinds, quiet", [
+    # no manifest: each file is what it shows itself to be
+    ({}, {"Widget-1.0-portable.exe": "portable", "Widget-1.0-setup.exe": "inno"}, None),
+    # a type and no Windows pattern, in a release of two .exe files: said of neither
+    ({"install": {"type": "installer", "silent": ["/S"]}}, {"Widget-1.0-portable.exe": "portable", "Widget-1.0-setup.exe": "inno"}, None),
+    ({"install": {"type": "portable"}}, {"Widget-1.0-portable.exe": "portable", "Widget-1.0-setup.exe": "inno"}, None),
+    # with its pattern: said of the file the pattern matches alone
+    ({"assets": {"windows": r"-setup\.exe$"}, "install": {"type": "installer", "silent": ["/S"]}},
+     {"Widget-1.0-portable.exe": "portable", "Widget-1.0-setup.exe": "inno"}, "Widget-1.0-setup.exe"),
+    ({"assets": {"windows": r"-portable\.exe$"}, "install": {"type": "portable"}},
+     {"Widget-1.0-portable.exe": "portable", "Widget-1.0-setup.exe": "inno"}, None),
+    # the pattern for this architecture comes before the OS's
+    ({"assets": {"windows": r"-setup\.exe$", "windows-x86_64": r"-portable\.exe$"}, "install": {"type": "installer", "silent": ["/q"]}},
+     {"Widget-1.0-portable.exe": "installer", "Widget-1.0-setup.exe": "inno"}, "Widget-1.0-portable.exe"),
+    # a pattern that can't be read matches no file
+    ({"assets": {"windows": "("}, "install": {"type": "portable", "silent": ["/S"]}},
+     {"Widget-1.0-portable.exe": "portable", "Widget-1.0-setup.exe": "inno"}, None),
+    # a broad pattern, which matches both .exe files (anywhere in the name, whatever its case): said of neither
+    # (pass 2 of #1096's review, P2-5: each was "installer" with /S, or the installer "portable")
+    ({"assets": {"windows": r"\.exe$"}, "install": {"type": "installer", "silent": ["/S"]}},
+     {"Widget-1.0-portable.exe": "portable", "Widget-1.0-setup.exe": "inno"}, None),
+    ({"assets": {"windows": r"widget-.*\.exe$"}, "install": {"type": "installer", "silent": ["/S"]}},
+     {"Widget-1.0-portable.exe": "portable", "Widget-1.0-setup.exe": "inno"}, None),
+    ({"assets": {"windows": r"\.EXE$"}, "install": {"type": "portable"}},
+     {"Widget-1.0-portable.exe": "portable", "Widget-1.0-setup.exe": "inno"}, None),
+])
+def test_a_manifests_install_table_is_said_of_one_file_of_a_release(declared, kinds, quiet):
+    """R2.7.1, R4.2.1: a release's portable `.exe` and its installer stay two kinds, whatever the manifest's type."""
+    from appkata_core import manifest
+    from appkata_core.assets import category, exe_type
+    heads = {"Widget-1.0-portable.exe": b"MZ", "Widget-1.0-setup.exe": b"MZ Inno Setup"}
+    got = {name: manifest.exe_kind(declared, exe_type(name, heads[name], PAIR), name, PAIR, "x86_64") for name in PAIR}
+    assert got == kinds
+    assert [name for name in PAIR if manifest.silent(declared, name, PAIR, "x86_64")] == ([quiet] if quiet else [])
+    if "installer" not in kinds.values():
+        assert [category("exe", got[name]) for name in PAIR] == ["portable", "system"]
+    # never of a file that is no .exe, though the pattern matches it or it is the release's only file
+    assert manifest.exe_kind({"assets": {"windows": "widget"}, "install": {"type": "portable"}}, "", "widget.msi", ["widget.msi"], "x86_64") == ""
+    assert not manifest.describes({"install": {"type": "portable"}}, "widget.zip", ["widget.zip"], "x86_64")
+    assert manifest.describes({"install": {"type": "portable"}}, "Widget.EXE", ["Widget.EXE", "notes.txt"], "x86_64")
+    # the broad pattern describes the .exe of a release that has one (beside its .msi), and R2.7.1 says which it is
+    broad = {"assets": {"windows": r"\.exe$"}, "install": {"type": "portable"}}
+    assert manifest.describes(broad, "Widget-2.0.exe", ["Widget-2.0.exe", "Widget-2.0-x64.msi"], "x86_64")
+    import reqdocs
+    said = " ".join(reqdocs.item("R2.7.1").split())
+    assert ("the one `.exe` of the release the manifest's own `[assets]` pattern for Windows matches, or, where it gives no such pattern, "
+            "the release's only `.exe`. A pattern that matches two or more of a release's `.exe` files (`\\.exe$`) describes none of them "
+            "in that release.") in said
+
+
+def test_a_release_of_a_portable_exe_and_an_installer_keeps_two_cards_with_a_manifest(tmp_path):
+    """R4.9.1, R15.3: the catalog's card of each file is what that file is; the manifest's type reaches only its own."""
+    import json
+    import reqdocs
+    from appkata_core import catalog
+    from appkata_core.db import DB
+    db = DB(str(tmp_path / "a.db"))
+    url = "https://github.com/acme/widget"
+    rel = [{"version": "1.0", "date": "2026-01-01", "assets": [{"name": n, "url": "https://x/" + n, "size": 1, "digest": ""} for n in PAIR]}]
+    db.x("INSERT INTO sources(url, settings, added_at) VALUES(?,?,?)", (url, "{}", "2026-01-01"))
+    db.x("INSERT INTO apps(url, name, releases) VALUES(?,?,?)", (url, "Widget", json.dumps(rel)))
+    db.x("INSERT INTO app_meta(url, manifest) VALUES(?,?)", (url, json.dumps({"install": {"type": "installer", "silent": ["/S"]}})))
+
+    def card(file=""):
+        if file:
+            db.x("INSERT OR REPLACE INTO app_settings(url, install) VALUES(?,?)", (url, json.dumps({"kind": "exe", "file": file})))
+        (app,) = catalog.build(db, "windows", "x86_64")
+        return app["asset"]["name"], app["asset"]["exeKind"], app["asset"]["category"]
+    assert card() == ("Widget-1.0-portable.exe", "portable", "portable")       # the portable one first (R15.3), as a portable program
+    assert card("Widget-1.0-setup.exe") == ("Widget-1.0-setup.exe", "installer", "system")     # by its name: the catalog reads no bytes
+    db.x("UPDATE app_meta SET manifest=? WHERE url=?", (json.dumps({"assets": {"windows": "setup"}, "install": {"type": "portable"}}), url))
+    db.x("DELETE FROM app_settings")
+    assert card() == ("Widget-1.0-setup.exe", "portable", "portable")           # the file its pattern picks is the one it describes
+    said = " ".join(reqdocs.item("R2.7.1").split())
+    assert "`[install]` is said of one file of a release" in said and "or, where it gives no such pattern, the release's only `.exe`" in said
+
+
+def test_an_install_made_outside_is_matched_by_the_manifests_ids(tmp_path, monkeypatch):
+    """R4.5: "The match uses the manifest's IDs": before the app's name and its repository's."""
+    import json
+    from appkata_core import foreign
+    from appkata_core.db import DB
+    monkeypatch.setattr(foreign, "inventory", lambda: {"orgacmewidget": ("Flatpak org.acme.Widget", "2.0"), "gadget": ("dpkg (gadget 1.0)", "1.0"),
+                                                       "studio": ("Snap studio", "3.0")})
+    monkeypatch.setattr(foreign, "adoptable", lambda db, urls: {})
+    db = DB(str(tmp_path / "a.db"))
+    for name in ("studio", "gadget", "other"):
+        db.x("INSERT INTO apps(url, name, repo, releases) VALUES(?,?,?,?)", (f"https://example.org/acme/{name}", name.title(), f"acme/{name}", "[]"))
+    db.x("INSERT INTO app_meta(url, manifest) VALUES(?,?)", ("https://example.org/acme/studio", json.dumps({"ids": ["no.such.App", "org.acme.Widget"]})))
+    db.x("INSERT INTO app_meta(url, manifest) VALUES(?,?)", ("https://example.org/acme/other", json.dumps({"ids": ["io"]})))
+    foreign.scan(db)
+    found = {r["url"].rsplit("/", 1)[-1]: (r["location"], r["version"]) for r in db.all("SELECT * FROM foreign_installs")}
+    # by its ID, though its name matches another install; by its name, with no manifest; and no ID under three letters is one
+    assert found == {"studio": ("Flatpak org.acme.Widget", "2.0"), "gadget": ("dpkg (gadget 1.0)", "1.0")}

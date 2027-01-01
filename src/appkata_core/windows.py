@@ -163,6 +163,8 @@ SCOPE_ARGS = {      # exe kind → (just me, everyone); "" where the installer d
     "electron": ("/currentuser", "/allusers"),
 }
 ONLY_FOR_ME = {"squirrel", "msix"}
+BARE_SWITCH = re.compile(r"[-/]{1,2}[A-Za-z0-9][A-Za-z0-9_+-]*")      # an argument with no value: it can name no file (installer_command)
+NOT_NSIS = {"inno", "wix", "installshield", "squirrel"}     # the kinds whose command line has no NSIS `/D=` (installer_command)
 
 
 def scopes(kind: str, exe_kind: str = "") -> list[str]:
@@ -176,18 +178,50 @@ def scopes(kind: str, exe_kind: str = "") -> list[str]:
     return []
 
 
-def installer_command(kind: str, exe_kind: str, file: str, scope: str, log_file: str = "") -> tuple[str, str, bool]:
+def installer_command(kind: str, exe_kind: str, file: str, scope: str, log_file: str = "",
+                      declared: list[str] | None = None) -> tuple[str, str, bool]:
     """(program, arguments, elevate) to run an installer silently for a scope (R15.7.2).
-    An installer AppKata doesn't recognize runs interactively and decides for itself."""
+    An installer AppKata doesn't recognize runs interactively and decides for itself.
+
+    `declared` is the silent-install arguments of the project's manifest (R2.7.1): they stand in
+    place of the ones AppKata knows for the installer's kind, and make a silent run of an
+    installer it doesn't recognize. Each is one argument of the installer's own command line,
+    quoted as Windows' programs read one (list2cmdline), so none of them ends one argument and
+    starts another, and nothing reads them as a shell would.
+
+    All but one: NSIS reads `/D=`, the folder to install to, to the end of its line, quotes and
+    all. It "must be the last parameter used in the command line and must not contain any quotes,
+    even if the path contains spaces". So for an NSIS installer, electron-builder's too, and for
+    one AppKata doesn't recognize (a project that gives it `/D=` says it is one), a declared
+    `/D=` is written last and as it stands, after the scope's argument, which comes after every
+    other declared one. Between quotes, NSIS installed to its default folder; and written before
+    the scope's argument, an electron-builder installer took `/currentuser` as part of the
+    folder's name and never read the scope (PR #1096's review, P1-2, and its Windows run).
+
+    They are the installer's own: an `.msi` runs through msiexec, Windows' program and not the
+    project's, and takes none.
+
+    An installer AppKata itself starts with administrator rights (`elevate`, R15.7.5) is given
+    nothing that names a file or a folder for it to write (:func:`run_elevated`): it would write
+    there as an administrator, at a path the project chose, which another account may be able to
+    change (`/LOG=<path>`, `/SAVEINF=`, `/DIR=`, `/D=`). So for that run the
+    declared arguments count only where each is a bare switch (`/SILENT`, `/SP-`, `--silent`:
+    BARE_SWITCH); with any other among them, the installer runs with the arguments AppKata knows
+    for its kind, as with no manifest. Every argument of an elevated installer was AppKata's own
+    constant before the manifest's were passed (PR #1096's review, P1-11)."""
     if kind == "msi":
         args = f'/i "{file}" ' + msi_arguments(scope, log_file)
         return "msiexec.exe", args, scope == "everyone"
-    silent = SILENT.get(exe_kind, "")
-    if not silent:
-        return file, "", False
+    declared = list(declared or [])
     me, everyone = SCOPE_ARGS.get(exe_kind, ("", ""))
     extra = everyone if scope == "everyone" else me
-    return file, (silent + " " + extra).strip(), bool(scope == "everyone" and everyone)
+    if scope == "everyone" and everyone and not all(BARE_SWITCH.fullmatch(a) for a in declared):
+        declared = []           # the kinds that are elevated each have arguments of AppKata's own (SILENT)
+    if not declared and not SILENT.get(exe_kind):
+        return file, "", False
+    folder = [a for a in declared if a.startswith("/D=")] if exe_kind not in NOT_NSIS else []
+    silent = subprocess.list2cmdline([a for a in declared if a not in folder]) if declared else SILENT[exe_kind]
+    return file, " ".join(w for w in (silent, extra, *folder) if w), bool(scope == "everyone" and everyone)
 
 
 def msi_arguments(scope: str, log_file: str = "") -> str:
@@ -2302,6 +2336,46 @@ def already_there(path: str) -> str:
     return ALREADY_THERE if acl.get("owner") in (me, ADMINS, SYSTEM, TRUSTED_INSTALLER) else ANOTHERS_THERE
 
 
+def _not_safe(path: str, why: str) -> PermissionError:
+    return PermissionError(f"{path} isn't safe for apps for everyone: {why}")
+
+
+def check_programs_folder(path: str) -> tuple[list[str], list[str]] | None:
+    """Refuse the Programs folder for everyone's apps at `path` for what is wrong with it, reading only and
+    making nothing: the half of :func:`secure_folder` that asks, which that function's own text describes.
+    A PermissionError in its words where the folder is on no fixed disk, is a link or reached through one, has
+    a folder above it that another account can change, is a file, is the user's own, another account's or
+    loosened, or isn't there and can't be made where the user could make a folder too.
+
+    None for a folder that is there and right. For one that isn't there and may be made, what the script that
+    makes it is told of the user (:func:`make_refusal`'s SIDs), for :func:`make_everyone_folder`.
+
+    It is its own function so that a move asks it while the old copy is still installed (install.install): asked
+    only with the making, after the old copy's uninstall, a refusal it could have given beforehand left the app
+    uninstalled, with the same refusal waiting for the next try (pass 3 of #1096's review, what held of P3-24)."""
+    if why := drive_problem(path):
+        raise _not_safe(path, why)
+    if why := link_problem(path):
+        raise _not_safe(path, why)
+    if why := above_refusal(path):
+        raise _not_safe(path, why)
+    if not os.path.isdir(path):
+        # A file at the folder's name is refused here, as a folder that is there and isn't right
+        # is, with nothing asked of Windows. The script makes nothing at a name that is taken,
+        # so the user was asked for administrator rights by a prompt that could only be
+        # followed by "couldn't make <folder>" (CR1, #821).
+        if os.path.lexists(path):
+            raise _not_safe(path, f"{NOT_A_FOLDER}; {NEVER_CHANGED}")
+        why, who, deny_only = make_refusal(path)
+        if why:
+            raise _not_safe(path, why)
+        return who, deny_only
+    acl, me = read_acl(path)
+    if problem := acl_problem(acl, me, True):
+        raise _not_safe(path, f"{problem}; {NEVER_CHANGED}")
+    return None
+
+
 def secure_folder(path: str, root: bool, recorded: bool = False) -> None:
     """Create a folder for everyone's apps, or check one, so no other account can change what's in
     it (R15.4.3). `root` is the Programs folder itself; of an app's folder, `recorded` says an
@@ -2347,32 +2421,23 @@ def secure_folder(path: str, root: bool, recorded: bool = False) -> None:
     beside the program while the folder was loose stayed there, that account's, in a folder
     reported safe (CR1, #339). Uninstalling removes the folder, and installing again makes one."""
     def refuse(why: str):
-        return PermissionError(f"{path} isn't safe for apps for everyone: {why}")
+        return _not_safe(path, why)
 
+    if root:
+        # what is asked of it (check_programs_folder), then the making of one that isn't there, read once made
+        make = check_programs_folder(path)
+        if make is not None:
+            make_everyone_folder(path, *make)
+            if why := link_problem(path):   # once it is there: where its path ends
+                raise refuse(why)
+            acl, me = read_acl(path)
+            if problem := acl_problem(acl, me, True):
+                raise refuse(f"{problem}; {NEVER_CHANGED}")
+        return
     if why := drive_problem(path):
         raise refuse(why)
     if why := link_problem(path):
         raise refuse(why)
-    if root:
-        if why := above_refusal(path):
-            raise refuse(why)
-        if not os.path.isdir(path):
-            # A file at the folder's name is refused here, as a folder that is there and isn't right
-            # is, with nothing asked of Windows. The script makes nothing at a name that is taken,
-            # so the user was asked for administrator rights by a prompt that could only be
-            # followed by "couldn't make <folder>" (CR1, #821).
-            if os.path.lexists(path):
-                raise refuse(f"{NOT_A_FOLDER}; {NEVER_CHANGED}")
-            why, who, deny_only = make_refusal(path)
-            if why:
-                raise refuse(why)
-            make_everyone_folder(path, who, deny_only)
-            if why := link_problem(path):   # once it is there: where its path ends
-                raise refuse(why)
-        acl, me = read_acl(path)
-        if problem := acl_problem(acl, me, True):
-            raise refuse(f"{problem}; {NEVER_CHANGED}")
-        return
     try:
         os.mkdir(path)
         created = True
@@ -2436,24 +2501,65 @@ def mark_tree(folder: str, url: str) -> None:
 
 
 # ---------------------------------------------------------------- .msix (R15.7.4)
+class NotAPackage(ValueError):
+    """A file that is no `.msix` package: no archive, one with no `AppxManifest.xml`, or one whose manifest
+    can't be read or names no package."""
+
+
 def msix_name(file: str) -> str:
-    """The package name in an .msix's AppxManifest.xml."""
+    """The package name in an .msix's AppxManifest.xml. A NotAPackage for a file that has none: each kind of
+    such a file raised an error of its reader's own (`zipfile.BadZipFile`, `KeyError`, an XML `ParseError`),
+    none of them an `OSError`, so an install said Python's words for it, "File is not a zip file" (pass 4 of
+    #1096's review, P4-34)."""
     import zipfile
     import xml.etree.ElementTree as ET
-    with zipfile.ZipFile(file) as z:
-        root = ET.fromstring(z.read("AppxManifest.xml"))
+    try:
+        with zipfile.ZipFile(file) as z:
+            root = ET.fromstring(z.read("AppxManifest.xml"))
+    except (zipfile.BadZipFile, KeyError, ET.ParseError, UnicodeError) as e:
+        raise NotAPackage(str(e)) from None
     for el in root.iter():
-        if el.tag.endswith("Identity"):
-            return el.get("Name", "")
-    return ""
+        if el.tag.endswith("Identity") and el.get("Name"):
+            return el.get("Name")
+    raise NotAPackage("its manifest names no package")
+
+
+def msix_add(file: str) -> str:
+    """Add a package for the current user (R15.7.4), and give its name (:func:`msix_name`): once this returns the
+    package is installed, whatever a later question about it answers. A NotAPackage, with nothing run, for a
+    file that is none."""
+    name = msix_name(file)
+    powershell("Add-AppxPackage -Path $env:AK_P -ForceApplicationShutdown", {"AK_P": file}, timeout=1800)
+    return name
+
+
+def msix_full_name(name: str) -> str:
+    """The full name of the package of this name that is installed for the current user, which a record keeps."""
+    return powershell("(Get-AppxPackage -Name $env:AK_N | Select -First 1).PackageFullName", {"AK_N": name}).strip()
 
 
 def msix_install(file: str) -> str:
-    """Install for the current user; returns the package's full name."""
-    name = msix_name(file)
-    powershell("Add-AppxPackage -Path $env:AK_P -ForceApplicationShutdown", {"AK_P": file}, timeout=1800)
-    out = powershell("(Get-AppxPackage -Name $env:AK_N | Select -First 1).PackageFullName", {"AK_N": name}).strip()
-    return out
+    """Install for the current user; returns the package's full name. An install that must know the package is
+    added though its full name couldn't be read runs the two steps itself (:func:`msix_add`,
+    :func:`msix_full_name`)."""
+    return msix_full_name(msix_add(file))
+
+
+def msix_installed(full_name: str) -> str:
+    """The full name of the package that is installed now for this user under the name, the architecture and the
+    publisher of `full_name` (`<Name>_<Version>_<Architecture>_<ResourceId>_<PublisherId>`): that very one, or
+    another version of it, updated outside AppKata; "" when none is. A record keeps the full name, which holds
+    the version.
+
+    The architecture is compared too, as the full names have it (their third part): a package installed in two
+    architectures (a framework, on the Windows VM) is two packages of one name and publisher, and the first of
+    them was given, whichever the record named (the owner's decision 7 of Dec 31)."""
+    parts = full_name.split("_")
+    whole = len(parts) >= 5
+    by = {"AK_N": parts[0], "AK_A": parts[2] if whole else "", "AK_P": parts[-1] if whole else ""}
+    return powershell("(Get-AppxPackage -Name $env:AK_N | Where-Object { (-not $env:AK_P -or $_.PublisherId -eq $env:AK_P) -and "
+                      "(-not $env:AK_A -or ($_.PackageFullName -split '_')[2] -eq $env:AK_A) } | "
+                      "Select -First 1).PackageFullName", by).strip()
 
 
 def msix_remove(full_name: str) -> None:

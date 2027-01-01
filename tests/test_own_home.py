@@ -327,6 +327,26 @@ def test_a_run_whose_temp_files_land_outside_its_checkouts_temp_place_fails_and_
     assert sorted(name for name in os.listdir(place / pytests) if name[7:].isdigit()) == ["pytest-1", "pytest-2", "pytest-3"], os.listdir(place / pytests)
 
 
+INNER_GIT = '''import subprocess
+
+
+def test_its_folder_is_in_no_repository(tmp_path):
+    r = subprocess.run(["git", "-C", str(tmp_path), "rev-parse", "--show-toplevel"], capture_output=True, text=True)
+    assert r.returncode != 0 and "not a git repository" in r.stderr, r.stdout + r.stderr
+'''
+
+
+def test_a_tests_folder_is_in_no_repository_where_the_run_is_told_a_place_inside_one(tmp_path):
+    # #1096's review, P4-21: the ceiling git was given was the run's own temp place alone, so a run told
+    # `--basetemp` inside a repository had every test's folder in that repository, and a test that amends "in no
+    # repository" amended the checkout's last commit. Here the place pytest is told is inside a repository of the
+    # test's own.
+    subprocess.run(["git", "init", "--quiet", str(tmp_path)], check=True)
+    rc, out, _ = _run(tmp_path, inner=INNER_GIT)
+    assert rc == 0 and "1 passed" in out, out
+    assert (tmp_path / "inner-tmp").is_dir() and (tmp_path / ".git").is_dir()      # (the place was inside the repository)
+
+
 def test_a_run_that_cant_write_its_checkout_keeps_the_systems_temp_place_and_says_so(tmp_path):
     checkout = tmp_path / "checkout"
     _run(tmp_path, "test_makes_its_temp_files_in_its_own_place", inner=INNER_TEMP, checkout=checkout)

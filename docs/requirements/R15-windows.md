@@ -23,9 +23,15 @@ R15.4. **Who an app is for.** Every app installed on Windows is for **Just me** 
 
 R15.4.1. It is a per-app setting, like the portable options (R4.3.1.6). Its starting value is
 **Install apps for** in Settings (R11.1.4; default Just me). The install dialog (R4.9.2) shows it
-when the file supports both. **Install options…** can change it later: AppKata reinstalls the
-installed version in the new place, then removes the old copy. Trusts don't recommend it
+when the file supports both. **Install options…** can change it later: AppKata moves the
+installed version to the new place, as below. Trusts don't recommend it
 (R10.3.1), because it describes this computer, not the app.
+
+A move leaves one copy of the app, the new one, and which copy goes first depends on what the old one is. An installer that decides its scope itself (R15.7.2) is never moved for a scope: what it installed for is recorded and becomes the app's setting, and its update is an update.
+
+An installer's old copy is uninstalled first, by its own uninstaller (an `.msix` package is removed by Windows, R15.7.4), and the new copy is installed after it: an installer finds its earlier install by its own ID, whatever it is asked to install for (Inno Setup's installs over it where it is, or refuses to run beside it), so its two copies can't stand side by side. An uninstaller that fails or is declined ends the move there, with the app as it was. What refuses a new portable copy whatever becomes of the old one (something of the user's where its command link goes, R4.3.1.3; a folder for everyone that is refused as it is found, R15.4.3) is asked before the old copy is uninstalled, and ends the move the same way, in its own words. The folder for everyone is made then too, where it isn't there: its prompt, declined, ends the move with the app as it was. So is what the downloaded file itself shows: a file that is no `.msix` package, and an archive that doesn't open, holds an unsafe path or names no program, end the move with the app as it was, in the install's own words. Where the new install then fails or is declined, nothing is installed, AppKata keeps no record of the app, and the message says "<App> uninstalled: its install for everyone didn't run (install it again)" (or "for you alone"; or, of an installer that decides its scope itself, for whom nothing is known, "<App> uninstalled: its install didn't run (install it again)"). Where the new installer is still open after an hour, which AppKata never ends, nothing knows whether it will install the app: AppKata keeps no record of it, and says "<App> uninstalled: its new installer was still open after an hour (if it installs the app, uninstall that copy from Windows Settings → Apps, then install it again)"; the Audit records the old copy's uninstall. Where the new copy is installed and AppKata then can't record it (its record can't be written, what its installer did can't be read, or a package's add ran past its 30 minutes and Windows couldn't then be asked whether the package is there: asked, a package that is there is installed and recorded, and one that isn't is an install that didn't run), AppKata keeps no record of the app either, since the old copy is gone, and says "<App>: installed, not recorded: <cause> (uninstall it from Windows Settings → Apps, then install it again)"; the Audit records the old copy's uninstall and the new copy's install (R13.3). An old copy that is uninstalled already (from Windows' Settings) has no uninstaller run. One AppKata knows no uninstall command for (R15.8.2) can't be removed by it: the move goes on, the old copy stays, and the install says "Earlier copy not removed: no uninstall command is known (uninstall it from Windows Settings → Apps)".
+
+A portable old copy is a folder of AppKata's, which a new copy does stand beside, so it goes last: a new install that fails or is declined leaves it, and AppKata's record of it, as it was. Where the new copy is installed and the old one's removal can't begin (the app is running, or the prompt for its all-users shortcut is declined), a portable new copy is taken back (R4.6), so the app is as it was; an installer's can't be, so it stays, it is the one AppKata records, and the install says "Earlier copy not removed: <cause> (delete <folder>)". Only the old copy is removed: of its folder, what it held before the new install began (an installer may install into that very folder, and its files stay), and of its shortcut and links, those the new copy doesn't have at the same path (a command link is at one path for Just me and Everyone). A folder or link of the old copy that then can't be deleted stays, and so does a Start-menu shortcut of it that can't be read; the install says the same message after either kind of new copy, naming each part that stayed, one after another ("Earlier copy not removed: <cause> (delete <folder>); <cause> (delete <link>)").
 
 R15.4.2. What each means:
 
@@ -230,7 +236,7 @@ The default command links folder is `%LOCALAPPDATA%\AppKata\bin`.
 
 R15.7. **Installers** (R4.3.3).
 
-R15.7.1. The installer type comes from probing (R4.2.1): markers in the file's first megabyte, in
+R15.7.1. What an `.exe` is comes first from the project's manifest, for the one file its `[install]` is said of (R2.7.1): its `"portable"` is that, and its `"installer"` leaves which installer it is to probing. Otherwise the installer type comes from probing (R4.2.1): markers in the file's first megabyte, in
 ASCII or UTF-16 (Inno Setup 6.3 and later keep only `InnoSetupLdrWindow` and a jrsoftware.org
 link), and the release's other files: `latest.yml` marks electron-builder's NSIS, and a
 `RELEASES` file or `-full.nupkg` packages mark Squirrel. An app installed by Squirrel is marked
@@ -248,6 +254,8 @@ offering a choice. An installer of a kind that can be asked may still install fo
 | Other NSIS, WiX Burn, InstallShield | `/S`, `/quiet /norestart`, `/s` | The installer decides | The installer decides |
 | Squirrel | `--silent` | Always | Not offered |
 | `.msix` | `Add-AppxPackage` | Always | Not offered |
+
+A project's manifest may give its installer's own silent arguments (R2.7.1), for the one file its `[install]` is said of. They stand in place of the Silent column's, and make a silent run of an installer AppKata doesn't recognize, which otherwise runs with its own windows and decides its scope itself. The scope's argument (the Just me or Everyone column) follows them, and an NSIS installer's `/D=` comes last, after it. An `.msi` takes none of them. An installer AppKata starts with administrator rights (the "elevated" cells) takes them only where each is a bare switch; otherwise it runs with this table's own.
 
 An Inno Setup installer accepts `/CURRENTUSER` only when it was built to allow it. AppKata
 learns the real scope from where the app's Uninstall entry appears (R15.8.1) and records that. An

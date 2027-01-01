@@ -112,6 +112,9 @@ def scan(db: DB) -> None:
     inv = inventory()
     mine = {r["url"] for r in db.all("SELECT url FROM installs")}
     rows = db.all("SELECT url, name, repo FROM apps")
+    # the IDs the project's own manifest gives for an install of it (R2.7), tried before its names (R4.5)
+    from .catalog import manifest_of
+    ids = {m["url"]: manifest_of(m["manifest"]).get("ids") or [] for m in db.all("SELECT url, manifest FROM app_meta WHERE manifest != ''")}
     try:
         exact = adoptable(db, [a["url"] for a in rows if a["url"] not in mine])
     except Exception:          # never let channel probing break the scan
@@ -127,7 +130,7 @@ def scan(db: DB) -> None:
                 db.x("INSERT OR REPLACE INTO foreign_installs(url, location, version, checked_at, adopt) VALUES(?,?,?,?,?)",
                      (a["url"], e["where"], e["version"], now(), json.dumps(e)))
                 continue
-            keys = {_norm(a["name"]), _norm((a["repo"] or "").rsplit("/", 1)[-1])} - {""}
+            keys = [_norm(i) for i in ids.get(a["url"], [])] + sorted({_norm(a["name"]), _norm((a["repo"] or "").rsplit("/", 1)[-1])})
             for k in keys:
                 if k in inv and len(k) >= 3:
                     where, ver = inv[k]

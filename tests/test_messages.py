@@ -16,7 +16,7 @@ import re
 import pytest
 
 import written
-from appkata_core import applog, desktop, gitsig, messages, wording
+from appkata_core import applog, desktop, gitsig, install, messages, review, sync, wording
 
 # (every file here is read as written, tests/written.py: in a mutation run the copy's file of a module is mutmut's)
 HERE = os.path.normpath(written.root())
@@ -91,9 +91,80 @@ def test_every_code_has_its_words_in_the_one_table_and_the_table_holds_nothing_n
     # (a line of the App log, which is no fault of a value: its words alone, with the level it names, R14.6)
     lines = _constants(applog, "app-log-")
     assert lines == {"LEVEL_SAID": "app-log-level"} and wording.MESSAGES.names("app-log-level") == {"level"}
+    # (why a Source didn't take its project's new URL, R2.10.1: an action's message, whole, with the address it names)
+    # (and why Add trust added none, R7.6.2)
+    moves = {**_constants(sync, "source-url-"), **_constants(sync, "trust-add-")}
+    assert len(moves) == 5 and all(wording.MESSAGES.names(code) <= {"url"} for code in moves.values())
+    assert [wording.say(code, url="https://github.com/acme/widget") for code in sorted(moves.values())] == [
+        "Source URL not updated: the app at https://github.com/acme/widget is installed too (uninstall one of them)",
+        "Source URL not updated: built in",
+        "Source URL not updated: https://github.com/acme/widget is a Source already (remove this one)",
+        "Trust not added: added already",
+        "Trust not added: address not checked (press Check)"]
+    # (that an app is taken by an uninstall or an install, which every action on it asks first: its name, then what runs)
+    taken = _constants(wording, "app-taken-")
+    assert taken == {"APP_UNINSTALLING": "app-taken-uninstalling", "APP_INSTALLING": "app-taken-installing"}
+    assert all(wording.MESSAGES.names(code) == {"name"} for code in taken.values())
+    # (what a move to the other of Just me and Everyone says where it left the app uninstalled, or its old copy in place, R15.4.1)
+    scope_moves = _constants(install, "install-")
+    assert wording.say(install.EARLIER_ALSO, cause="its link couldn't be removed", folder="C:\\bin\\widget.cmd") == (
+        "its link couldn't be removed (delete C:\\bin\\widget.cmd)")           # (pass 5 of #1096's review, question 1: B)
+    assert sorted(scope_moves.values()) == ["install-earlier-copy-not-deleted", "install-earlier-copy-not-deleted-also",
+                                            "install-earlier-copy-not-uninstalled", "install-moved-out",
+                                            "install-moved-out-still-open", "install-not-recorded"]
+    assert wording.say(install.MOVED_OUT_STILL_OPEN, name="Widget") == (
+        "Widget uninstalled: its new installer was still open after an hour (if it installs the app, uninstall that copy from Windows "
+        "Settings → Apps, then install it again)")            # (pass 5 of #1096's review, question 3: B)
+    assert wording.say(install.NOT_RECORDED, cause="database is locked") == (
+        "installed, not recorded: database is locked (uninstall it from Windows Settings → Apps, then install it again)")      # (P4-5)
+    assert [wording.say(install.MOVED_OUT, name="Widget", scope=scope) for scope in ("me", "everyone", "")] == [
+        "Widget uninstalled: its install for you alone didn't run (install it again)",
+        "Widget uninstalled: its install for everyone didn't run (install it again)",
+        "Widget uninstalled: its install didn't run (install it again)"]       # (an installer that decides its scope itself: P4-6)
+    assert wording.say(install.EARLIER_NOT_UNINSTALLED, cause="cancelled") == "Earlier copy not removed: cancelled (uninstall it from Windows Settings → Apps)"
+    assert wording.say(install.EARLIER_NOT_DELETED, cause="in use", folder="C:\\Programs\\widget") == "Earlier copy not removed: in use (delete C:\\Programs\\widget)"
+    # (that the user's own review didn't follow its Source to the new URL, R2.10.1: the cause, and the file to change it in)
+    reviews = _constants(sync, "review-")
+    assert reviews == {"REVIEW_NOT_MOVED": "review-not-moved", "REVIEW_AT_BOTH": "review-not-moved-at-both",
+                       "REVIEW_MOVED_NOT_COMMITTED": "review-moved-not-committed", "REVIEW_MOVED_NOT_PUSHED": "review-moved-not-pushed",
+                       "REVIEW_MOVED_UNSIGNED": "review-moved-not-pushed-unsigned",
+                       "REVIEW_MOVED_IN_PROGRESS": "review-moved-not-committed-in-progress",
+                       "REVIEW_MOVED_SIGNATURE_NOT_READ": "review-moved-not-pushed-signature-not-read"}
+    assert wording.say(sync.REVIEW_MOVED_SIGNATURE_NOT_READ, commit="c0ffee1", cause="git log timed out", path="/home/jo/AppKata.md") == (
+        "Review moved, not pushed: commit c0ffee1's signature not read: git log timed out (push /home/jo/AppKata.md's commit yourself)")     # (P4-11)
+    assert wording.say(sync.REVIEW_MOVED_NOT_COMMITTED, cause="restart in progress", path="/home/jo/AppKata.md") == (
+        "Review moved, not committed: restart in progress (commit /home/jo/AppKata.md yourself)")
+    assert wording.say(sync.REVIEW_MOVED_NOT_PUSHED, cause="no route to host", path="/home/jo/AppKata.md") == (
+        "Review moved, not pushed: no route to host (push /home/jo/AppKata.md's commit yourself)")
+    assert wording.say(sync.REVIEW_MOVED_UNSIGNED, commit="c0ffee1") == (
+        "Review moved, not pushed: commit c0ffee1 isn't signed (open the app's review for Amend with signing)")
+    assert wording.MESSAGES.names("review-not-moved") == {"cause", "path"} and wording.MESSAGES.names("review-not-moved-at-both") == {"url", "old", "path"}
+    assert wording.say(sync.REVIEW_AT_BOTH, url="https://github.com/acme/new", old="https://github.com/acme/old", path="/home/jo/AppKata.md") == (
+        "Review not moved to the new URL: https://github.com/acme/new has one already (remove the one at https://github.com/acme/old in "
+        "/home/jo/AppKata.md)")
+    assert wording.say(sync.REVIEW_NOT_MOVED, cause="Permission denied", path="/home/jo/AppKata.md") == (
+        "Review not moved to the new URL: Permission denied (change its Source in /home/jo/AppKata.md)")
+    # (what a review's save, its commit or Amend with signing says, R8.5)
+    saves = _constants(review, "review-")
+    assert saves == {"NOT_SIGNED_NO_REPOSITORY": "review-commit-not-signed-no-repository", "NOT_SAVED_UNREADABLE": "review-not-saved-unreadable",
+                     "NOT_SAVED": "review-not-saved", "NOT_COMMITTED_IN_PROGRESS": "review-not-committed-in-progress",
+                     "NOT_SAVED_HEADING": "review-not-saved-heading", "NOT_SAVED_OWN_HEADING": "review-not-saved-own-heading"}
+    assert wording.say(review.NOT_SAVED_HEADING, line=3) == (
+        "Review not saved: line 3 is a first-level heading, which starts a section of its own (make it ## or lower)")      # (P5-30, question 9: A)
+    assert wording.say(review.NOT_SAVED_OWN_HEADING, line=12) == (
+        "Review not saved: line 12 is one of the app's own headings, which starts another part of its review (reword it)")
+    assert wording.say(review.NOT_COMMITTED_IN_PROGRESS, what="a merge", repository="/home/jo/reviews") == (
+        "Review not committed: a merge is in progress in /home/jo/reviews (finish it, then save again)")          # (P5-18, P5-19)
+    assert wording.say(sync.REVIEW_MOVED_IN_PROGRESS, cause="a rebase is in progress in /home/jo/reviews", path="/home/jo/AppKata.md") == (
+        "Review moved, not committed: a rebase is in progress in /home/jo/reviews (finish it, then commit /home/jo/AppKata.md yourself)")
+    assert wording.say(review.NOT_SAVED_UNREADABLE, path="/home/jo/AppKata.md", cause="Permission denied") == (
+        "Review not saved: /home/jo/AppKata.md can't be read (Permission denied)")
+    assert wording.say(review.NOT_SAVED, cause="git isn't installed") == "Review not saved: git isn't installed"
+    assert wording.say(review.NOT_SIGNED_NO_REPOSITORY, path="/home/jo/AppKata.md") == "Commit not signed: /home/jo/AppKata.md is in no git repository"
+    scope_moves = {**scope_moves, **reviews, **saves}
     # each code a module names has its template, and the table has no other but the labels
-    assert sorted(table) == sorted([*said.values(), *labels, *lines.values()]) and wording.MESSAGES.codes() == sorted(table)
-    assert all(re.fullmatch(r"(address|link|label|app-log)(-[a-z]+)+", code) for code in table)
+    assert sorted(table) == sorted([*said.values(), *labels, *lines.values(), *moves.values(), *taken.values(), *scope_moves.values()]) and wording.MESSAGES.codes() == sorted(table)
+    assert all(re.fullmatch(r"(address|link|label|app-log|app-taken|source-url|trust-add|install|review)(-[a-z]+)+", code) for code in table)
     # a label is its words alone, and a fault's text is its label, given as a value, and then the fault's own words
     for code, words in labels.items():
         assert wording.MESSAGES.names(code) == set() and wording.say(code) == words == table[code]
@@ -104,7 +175,7 @@ def test_every_code_has_its_words_in_the_one_table_and_the_table_holds_nothing_n
     assert len({wording.say(code, label="X") for code in said.values() if code.startswith("link-")}) == 8
     # the order a value's faults are told in is the table's
     assert wording.codes("address-")[:2] == ("address-required", "address-no-form") and wording.codes("link-")[0] == "link-required"
-    assert wording.codes("address-") + wording.codes("link-") + wording.codes("label-") == tuple(c for c in table if c not in labels and c not in lines.values()) + tuple(labels)
+    assert wording.codes("address-") + wording.codes("link-") + wording.codes("label-") == tuple(c for c in table if c not in labels and c not in lines.values() and c not in moves.values() and c not in taken.values() and c not in scope_moves.values()) + tuple(labels)
     # each fault a line, after its label by its code, and never only the first
     assert wording.faults(wording.TRUST_ADDRESS, ["address-required"]) == "Trust address is required"
     assert wording.faults(wording.ADDRESS, ["address-space", "address-query"]) == 'Address must have no space\nAddress must have no "?"'

@@ -355,6 +355,15 @@ class Backend(QObject):
         audit.record(self.db, actor, kind, action, subject, url, detail)
         self.auditChanged.emit()
 
+    def _audit_after_saying(self, actor: str, kind: str, action: str, subject: str, url: str = "", detail=None) -> None:
+        """An Audit entry of an end that is already said to the user, written where it can be: a write that fails
+        is a line in the log, and never an error of the work that ended. For an end whose own cause may be the
+        database (a move's "installed, not recorded" comes chiefly from a write of it that failed)."""
+        try:
+            self._audit(actor, kind, action, subject, url, detail)
+        except Exception:       # noqa: BLE001 (whatever the database says: the message is said, and the thread ends as it would)
+            log.exception("the Audit entry \"%s %s\" couldn't be written: %s", action, subject, detail)
+
     # ---------------------------------------------------------------- data
     def _ensure_self(self) -> None:
         """AppKata is a built-in Source (R2.11). Run as an AppImage, it adopts that file as
@@ -508,17 +517,21 @@ class Backend(QObject):
         message: it doesn't name the app, and an error says what is wrong and what to do, tersely.
         These said "AppKata is quitting, so the review wasn't saved." and the like (CR1, #960; the
         walk thru of Dec 27, #845's item 33). The states are _closing_says's, which the App log has."""
+        state, when = self._refused_why()
+        return f"{what}: {state}" + (f" ({again} again{when})" if when is not None else "")
+
+    def _refused_why(self) -> tuple[str, str | None]:
+        """(which of the four states refuses new work, in _refused_says's words; and when the three that pass
+        do, as the end of "(save again ...)": None for a quit, which doesn't)."""
         if self._quitting:
-            why = "quit in progress"
-        elif self._then is not None:
-            why = f"restart in progress ({again} again after the restart)"
-        elif self._setup_runs:
-            why = f"update being installed ({again} again once it's done)"
-        elif self._setup_begun:
-            why = f"update just finished ({again} again)"
-        else:
-            why = "quit in progress"        # a quit with nothing asked (finish_installs)
-        return f"{what}: {why}"
+            return "quit in progress", None
+        if self._then is not None:
+            return "restart in progress", " after the restart"
+        if self._setup_runs:
+            return "update being installed", " once it's done"
+        if self._setup_begun:
+            return "update just finished", ""
+        return "quit in progress", None     # a quit with nothing asked (finish_installs)
 
     @Property("QVariant", notify=busyChanged)
     def finishing(self):
@@ -539,14 +552,15 @@ class Backend(QObject):
         app's buttons; an uninstall was in no list an app's actions read, so a second Uninstall ran a
         second uninstaller beside the first, and an Install went ahead under it (CR1, #862).
         `say_install`: an install asking about an install says nothing, as it never did."""
+        from appkata_core import wording
         a = self._app(url)
         name = a["name"] if a else "The app"
         if url in self._uninstalling:
-            self._toast.emit("info", f"{name} is being uninstalled.")
+            self._toast.emit("info", wording.say(wording.APP_UNINSTALLING, name=name))
             return True
         if url in self._busy:
             if say_install:
-                self._toast.emit("info", f"{name} has an install running or waiting: cancel it, or wait for it to end.")
+                self._toast.emit("info", wording.say(wording.APP_INSTALLING, name=name))
             return True
         return False
 
@@ -1408,9 +1422,34 @@ class Backend(QObject):
                 continue
             st = json.loads(s["settings"] or "{}")
             meta = self.db.one("SELECT error, error_code, error_extra FROM apps WHERE url=?", (s["url"],)) or {}
+            builtin = bool(st.get("builtin")) or s["url"] == APPKATA_REPO
             out.append({**a, "trackOnly": bool(st.get("track_only")), "inputUrl": s["input_url"],
-                        "errorText": self._error_text(meta), "builtin": bool(st.get("builtin")) or s["url"] == APPKATA_REPO})
+                        "errorText": self._error_text(meta), "builtin": builtin,
+                        # a project that moved: where to, for the row's Update URL (R2.10); the built-in Source's is the code's own
+                        "newUrl": "" if builtin else self._moved_to(meta, s["url"])})
         return out
+
+    @staticmethod
+    def _moved_to(meta: dict, url: str) -> str:
+        """The address a `Renamed` error names for the Source at `url`, as a Source's own (urls.parse), where
+        Update URL may take the Source there (R2.10.1); "" for any other error, or an address it may not.
+
+        The address is what the Source's forge answered, and a forge's rename stays on the forge: Update URL
+        takes only a forge's address (as Add source does: no local path, no `nostr:`), on the Source's own
+        host, whose path is URL characters alone. Any address urls.parse read was taken, so one answer
+        from the forge and one click made a path of this computer, another host, or a machine of the user's
+        own network the Source's address, which every later Sync then asked as the Source's own host, the
+        one a redirect is refused (R9.2.2; PR #1096's review, P1-13)."""
+        if (meta.get("error_code") or "") != "Renamed":
+            return ""
+        try:
+            new = urls.parse(str(json.loads(meta.get("error_extra") or "{}").get("new_url") or ""))
+            own = urls.parse(url)
+        except (ValueError, TypeError, AttributeError):
+            return ""
+        if new.kind != "forge" or own.kind != "forge" or new.host != own.host or not re.fullmatch(r"[A-Za-z0-9._~/-]+", new.path):
+            return ""
+        return new.url
 
     def _error_text(self, meta: dict) -> str:
         code = meta.get("error_code") or ""
@@ -1874,8 +1913,22 @@ class Backend(QObject):
         except ValueError:
             return ""
 
+    @staticmethod
+    def _exe_kind(a: dict, asset, assets: list) -> str:
+        """What a release's `.exe` is (R4.2.1): what the project's manifest says of it, else what its
+        first megabyte and its name show. The file is read only where that can change the answer: a
+        manifest's "portable" settles it, and the megabyte was downloaded all the same, at each
+        opening of the install dialog and each install, and thrown away (PR #1096's review, P1-10)."""
+        from appkata_core import manifest
+        from appkata_core.assets import exe_type
+        from appkata_core.platform import arch
+        declared, names = a.get("manifest") or {}, [x.name for x in assets]
+        if manifest.says_portable(declared, asset.name, names, arch()):
+            return "portable"
+        return manifest.exe_kind(declared, exe_type(asset.name, install.head_bytes(asset.url), names), asset.name, names, arch())
+
     def _plan(self, url: str, version: str) -> dict:
-        from appkata_core.assets import category, exe_type, same_card
+        from appkata_core.assets import category, exe_kind_installed, exe_kind_saved, same_card
         from appkata_core.platform import OS, arch, linux_family
         a = self._app(url) or {}
         out = {"url": url, "name": a.get("name", ""), "version": version, "candidates": [], "chosen": 0, "ask": False,
@@ -1889,15 +1942,29 @@ class Backend(QObject):
         p = self.portable()
         # with the Source's download filter, as the catalog and the install choose (R4.2; CR1 #788)
         for ch in catalog.candidates_with(a.get("sourceSettings") or {}, assets, OS, arch(), linux_family()):
-            ek = ""
-            if ch.kind == "exe":        # look inside the file for an installer's markers (R4.2.1)
-                ek = exe_type(ch.asset.name, install.head_bytes(ch.asset.url), [x.name for x in assets])
+            ek, answered = "", False
+            if ch.kind == "exe":
+                # The user's own answer about this file's card comes first, as the catalog's card and the install
+                # read it (R4.9.3), and the card says that it is one (`answered`), so the dialog sends it back as
+                # the user's and a Save keeps it. The plan worked the file out from the manifest and the probe
+                # alone: where a manifest had since said otherwise, Install options showed the other kind, and a
+                # Save with nothing changed threw the kept answer away, so the next update moved the app to the
+                # other type (pass 3 of #1096's review, P3-19).
+                ek = exe_kind_saved(saved, ch.asset.name)
+                answered = bool(ek)
+                # else: look inside the file for an installer's markers (R4.2.1); the project's manifest says first,
+                # of the file it describes (R2.7.1)
+                ek = ek or exe_kind_installed(self._exe_kind(a, ch.asset, assets), self._install_record(url))
             cat = category(ch.kind, ek)
             from appkata_core.windows import scopes
             offered = scopes(ch.kind, ek) if OS == "windows" else []
             if "everyone" in offered and cat == "system" and self._installer_scope(url) == "everyone":
                 offered = ["everyone"]      # its installer installed for everyone when asked for Just me (R15.7.2; CR1, #977)
-            out["candidates"].append({"scopes": offered,
+            # what each answer to "This file is" can be installed for, for a card the dialog asks about: one
+            # nothing classifies, or one answered before, whose answer the dialog lets the user change (P4-2)
+            asks = {"scopesAs": {said: scopes("exe", said) if OS == "windows" else [] for said in ("portable", "installer")}} \
+                if ch.kind == "exe" and (answered or cat == "unknown") else {}
+            out["candidates"].append({"scopes": offered, **({"answered": True} if answered else {}), **asks,
                 "name": ch.asset.name, "kind": ch.kind, "exeKind": ek, "category": cat, "size": ch.asset.size,
                 "label": {"appimage": "AppImage", "tarball": "tar archive", "zip": "zip archive", "flatpak": "Flatpak bundle",
                           "exe": ".exe", "deb": ".deb package", "rpm": ".rpm package", "msi": ".msi installer", "msix": ".msix package",
@@ -2002,6 +2069,33 @@ class Backend(QObject):
     # package's name. A later Install goes through the channel unasked only for that card (R16.3.3; P1-3)
     _CHANNEL_KEYS = ("channel", "updates", "value", "remote")
 
+    @staticmethod
+    def _said_what_the_exe_is(c: dict) -> bool:
+        """Whether an answer of the install dialog says what its `.exe` is as the user's own choice (R4.9.3): the
+        card was one AppKata couldn't classify, where the dialog asks "portable or installer?", which the dialog
+        says in a key of its own, `asked`. Every other card's `exeKind` is what AppKata worked out (the manifest,
+        the probe), which the dialog sends back as it got it.
+
+        It was read from the answer's `category` being "unknown", a value the dialog never sends: for the card it
+        asked about it sends what the answer made of it, "portable" or "system". So no answer was ever kept: the
+        next update worked the file out again, a manifest came before the user's answer, and a file nothing
+        classifies was run as an installer (pass 2 of #1096's review, P2-1).
+
+        Only the user's choice is kept with the app. What was worked out was kept too, as if it were an answer,
+        and then came before the manifest at every update: a project that changed its `.exe` from an installer to
+        a portable program, and said so, had the program run with the installer's arguments from then on
+        (PR #1096's review, question 1; the walk thru of Dec 31, item 57)."""
+        return bool(c.get("exeKind")) and c.get("asked") is True
+
+    def _install_record(self, url: str) -> dict:
+        """The record of the app's install: {} for an app that isn't installed, or whose record can't be read."""
+        row = self.db.one("SELECT record FROM installs WHERE url=?", (url,))
+        try:
+            rec = json.loads(row["record"] or "{}") if row else {}
+        except ValueError:
+            return {}
+        return rec if isinstance(rec, dict) else {}
+
     def _answer_install_dialog(self, url: str, answer: dict) -> None:
         """Replace the install dialog's keys in the app's settings row with this answer, keeping the
         rest. Regression (A1.12.5, R17.11): the row was rewritten from the dialog's fields alone, so
@@ -2025,6 +2119,8 @@ class Backend(QObject):
         before_options = self._resolved_sandbox(url)          # what the Audit compares a sandbox change with (R17.16)
         settings_before = self._install_settings(url)         # what goes back if it can't be applied (P5-3)
         saved = {k: c[k] for k in self._PORTABLE_KEYS if k in c and not (k == "cliKind" and c[k] not in ("cli", "gui"))}
+        if not self._said_what_the_exe_is(c):
+            saved.pop("exeKind", None)          # what AppKata found the file to be is found again at each install (R4.9.3)
         if c.get("sandbox") is not None and sandbox.config_error(c["sandbox"]):
             self._toast.emit("error", f"That sandbox choice can't be applied: {sandbox.config_error(c['sandbox'])}.")
             c.pop("sandbox")
@@ -2298,9 +2394,15 @@ class Backend(QObject):
                 if not rel or not ch.asset:
                     raise install.InstallError(f"no download for this computer in {target}")
                 ek = exe_kind_saved(saved, ch.asset.name)
+                # what is kept with the app (R4.9.3): the user's own answer, given now or kept from before, and never
+                # what this install worked out, which the next one works out again
+                said = ek if not choice or self._said_what_the_exe_is(saved) else ""
                 if ch.kind == "exe" and not ek:
-                    from appkata_core.assets import exe_type
-                    ek = exe_type(ch.asset.name, install.head_bytes(ch.asset.url), [x.name for x in assets])
+                    # the install dialog's answer, then the project's manifest, then what the file shows (R4.2.1, R2.7)
+                    # ...and where nothing says what this release's file is, it is taken for what the installed copy
+                    # is, a portable program (R4.9.3), as the catalog's card and the dialog's take it
+                    from appkata_core.assets import exe_kind_installed
+                    ek = exe_kind_installed(self._exe_kind(a, ch.asset, assets), self._install_record(url))
                 port = self._app_options(url, choice)
                 sbx = self._sandbox_for_install(url, kind=ch.kind)    # the grant set to bake in (R17.4, R17.11)
                 refused = self._command_refused(url)      # before: a refusal is said when it is news (R4.3.1.3)
@@ -2334,6 +2436,14 @@ class Backend(QObject):
                         self._toast.emit("info", f"{a['name']} installed for everyone: its installer installs for no single account")
                         import dataclasses
                         port = dataclasses.replace(port, scope="everyone")
+                    elif rec.get("installer") and rec.get("scope") in ("me", "everyone") and rec["scope"] != port.scope:
+                        # An installer that decides its scope itself (it can't be asked): what it installed for is
+                        # the app's option from now on, as for the one above, so the dialog shows what is
+                        # installed and the next install asks for what it will get (#1104).
+                        from appkata_core import windows as _windows
+                        if "everyone" not in _windows.scopes(ch.kind, ek):
+                            import dataclasses
+                            port = dataclasses.replace(port, scope=rec["scope"])
                     if rec.get("msvcrt"):
                         from appkata_core.windows import msvcrt_installed
                         state = self._msvcrt_state(url, msvcrt_installed(), rec.get("msvcrtNeeds", ""))
@@ -2341,7 +2451,7 @@ class Backend(QObject):
                             self._msvcrtNeeded.emit({"url": url, "name": a["name"], "older": state == "older"})
                 if "appMenu" in (rec.get("options") or {}):       # what install() applied (a tool's menu entry dropped)
                     port.app_menu = bool(rec["options"]["appMenu"])
-                self._save_options(url, port, {"kind": ch.kind, "file": ch.asset.name, **({"exeKind": ek} if ek else {}),
+                self._save_options(url, port, {"kind": ch.kind, "file": ch.asset.name, "exeKind": said,
                                                **({"installerScope": "everyone"} if rec.get("installerScope") == "everyone" else {})})
                 self._settle_sandbox(url, ch.kind, had if was else None)
                 action = "updated" if was and not version else "installed" if pin else "reinstalled"
@@ -2356,7 +2466,9 @@ class Backend(QObject):
                 else:
                     # with what the install has to say besides: an update through a Flatpak bundle that set up
                     # a remote, which is kept and recorded while the remote is taken out (R4.3.2)
-                    self._toast.emit("info", f"{a['name']} {target} installed" + (" and pinned." if version else ".")
+                    # ("and pinned" of a version that was asked for and pinned, above: the move Install options makes
+                    # asks for the installed version and pins nothing, and was said to have: P2-19 of #1096's review)
+                    self._toast.emit("info", f"{a['name']} {target} installed" + (" and pinned." if version and pin else ".")
                                      + self._command_note(self._command_refused(url), refused)
                                      + (f" {rec['note']}." if rec.get("note") else ""))
             except PackageNeedsConfirmation as e:          # a .deb/.rpm that changes other packages (R16.3.5)
@@ -2386,6 +2498,32 @@ class Backend(QObject):
                 log.info("install %s %s waits: running from %s", a["name"], target, e.programs)
                 self._inUse.emit({"url": url, "name": a["name"], "action": "install", "version": version,
                                   "programs": [os.path.basename(x) for x in e.programs]})
+            except install.MovedOut as e:
+                # a move that left the app uninstalled (R15.4.1): its words are whole, the app's name among them
+                log.warning("install %s %s failed: %s", a["name"], target, e)
+                # The install that failed is no Audit entry (R13.3), and the uninstall before it didn't fail: the
+                # Audit's last word on the app was its install, with nothing to say it is gone, or since when
+                # (pass 2 of #1096's review, P2-7). Recorded as Uninstall records one, with why.
+                # It is said first, and each entry is written where it can be: see NotRecorded's end below (P5-2).
+                self._toast.emit("error", str(e))
+                self._audit_after_saying("you", "app", "uninstalled", a["name"], url,
+                                         {"version": e.version, "file": e.file, "why": e.why})
+            except install.NotRecorded as e:
+                # a move whose new copy is installed and couldn't be recorded (R15.4.1): the old copy was uninstalled
+                # and a new one installed, and the Audit says both, each with why it is there (R13.3). It was a
+                # plain error, which is no entry: the Audit's last word on the app was its old copy's install
+                # (pass 4 of #1096's review, P4-5).
+                # The message is said first, and each entry is written where it can be. The entries came first, plain
+                # writes of the database, and this end comes chiefly from that database failing (locked, a full disk):
+                # the first write raised here, inside the handler, so the thread ended with a traceback and the user,
+                # whose old copy was uninstalled and whose new one has no record, was told nothing: not the one
+                # message that says to uninstall it from Windows Settings first (pass 5 of #1096's review, P5-2).
+                log.warning("install %s %s failed: %s", a["name"], target, e)
+                self._toast.emit("error", f"{a['name']}: {e}")
+                self._audit_after_saying("you", "app", "uninstalled", a["name"], url,
+                                         {"version": e.version, "file": e.file, "why": "its move's new install was not recorded"})
+                self._audit_after_saying("you", "app", "installed", a["name"], url,
+                                         {"version": e.new_version, "from": e.version or None, "file": e.new_file, "why": "by a move, and not recorded"})
             except install.OwnSetupRefused as e:
                 # said as it is: after the app's name, as below, it read "AppKata: Update not installed: ...", the
                 # name a message leaves out, and not the sentence R2.11.5 gives (PR #970's review, P1-8; the VM run)
@@ -2595,6 +2733,11 @@ class Backend(QObject):
                 self._preview_assets[repo.url] = {"assets": list(rel.assets) if rel else [], "forge": kind}
                 listed = [t["name"] for t in self.db.all("""SELECT t.name FROM reviews r JOIN trusts t ON t.id=r.trust_id
                                                              WHERE r.url=? AND t.own=0""", (repo.url,))]
+                # the preview's card (R7.2): the app's icon where a Sync has kept one (an app a Trust lists), else the
+                # generated tile, which is all that is known of an icon before the Source is added (R3.2 item 6)
+                c1, c2 = catalog.colors(repo.url)
+                out.update(icon=(self._app(repo.url) or {}).get("icon") or "", c1=c1, c2=c2, init=catalog.initials(info.name or repo.name),
+                           foreign=self._installed_outside(repo.url, [info.name, repo.name]))
                 out.update(ok=True, forge=forges.LABELS.get(kind, kind), name=info.name, description=info.description,
                            releases=len(rels), version=rel.version if rel else "", date=rel.date if rel else "",
                            asset=ch.asset.name if ch and ch.asset else "", assetSize=(ch.asset.size if ch and ch.asset else 0),
@@ -2609,6 +2752,26 @@ class Backend(QObject):
                 out.update(ok=False, error=f"unexpected error ({type(e).__name__}: {str(e)[:200]}); the app log has the details")
             self.sourcePreview.emit(out)
         threading.Thread(target=work, daemon=True).start()
+
+    def _installed_outside(self, url: str, names: list[str]) -> str:
+        """Where an app that is being previewed is installed outside AppKata (R4.5, R7.2), "" where it isn't:
+        what the last scan found for an app the catalog already has, else this computer's installs by the
+        app's names, as the scan matches them once the Source is added (three letters at least). Its IDs
+        (R2.7.1, R3.2.1) are read at the first Sync, so the row's flag may find what this didn't."""
+        row = self.db.one("SELECT location FROM foreign_installs WHERE url=?", (url,))
+        if row:
+            return row["location"] or ""
+        if self.db.one("SELECT 1 FROM installs WHERE url=?", (url,)):
+            return ""
+        try:
+            found = foreign.inventory()
+        except Exception:      # noqa: BLE001 — a scan that fails takes nothing from the preview
+            log.exception("looking for an install of %s made outside", url)
+            return ""
+        for key in (foreign._norm(n) for n in names):
+            if len(key) >= 3 and key in found:
+                return found[key][0]
+        return ""
 
     @Slot(str, bool, "QVariant")
     def addSourceWith(self, text: str, and_install: bool, settings) -> None:
@@ -2706,11 +2869,15 @@ class Backend(QObject):
         if not assets:
             return {"file": "", "note": "No release files to try it on yet."}
         rec, rec_by = catalog.recommended_for(self.db, url, OS)
-        if not rx and rec.get("assetFilter"):           # empty: a Trust's recommended filter applies (R10.3.1)
-            ch = catalog.choose_with({"assetFilter": rec["assetFilter"], "by": {"assetFilter": rec_by.get("assetFilter", "")}},
-                                     assets, OS, arch(), linux_family())
+        if not rx:
+            # empty: a Trust's recommended filter applies (R10.3.1), then the pattern of the project's
+            # manifest (R2.7), then AppKata's own choice, as the catalog and the install choose (R4.2)
+            from appkata_core import manifest
+            eff = {"assetFilter": rec.get("assetFilter", ""), "by": {"assetFilter": rec_by.get("assetFilter", "")},
+                   "manifestFilter": manifest.asset_pattern(catalog.manifest_for(self.db, url), OS, arch())}
+            ch = catalog.choose_with(eff, assets, OS, arch(), linux_family())
             return {"file": ch.asset.name if ch.asset else "", "note": "" if ch.asset else ch.reason, "kind": ch.kind,
-                    "recommended": rec["assetFilter"], "by": rec_by.get("assetFilter", "")}
+                    **({"recommended": rec["assetFilter"], "by": rec_by.get("assetFilter", "")} if rec.get("assetFilter") else {})}
         ch = choose(assets, OS, arch(), linux_family(), rx or "")
         return {"file": ch.asset.name if ch.asset else "", "note": "" if ch.asset else ch.reason, "kind": ch.kind}
 
@@ -2766,6 +2933,171 @@ class Backend(QObject):
             self._audit("you", "app", "uninstalled", a["name"] if a else url, url)
         self.reload()
 
+    @Slot(str)
+    def updateSourceUrl(self, url: str) -> None:
+        """A Source row's Update URL (R2.10): the Source of a project that moved takes the address its forge
+        gave (the `Renamed` error's), with its settings, its pins and its install, and is synced there. The
+        address is the one the last Sync stored, never one the window hands in."""
+        from appkata_core import wording
+        src = self.db.one("SELECT settings FROM sources WHERE url=?", (url,))
+        new = self._moved_to(self.db.one("SELECT error_code, error_extra FROM apps WHERE url=?", (url,)) or {}, url)
+        if not src or not new or new == url:
+            return
+        if url == APPKATA_REPO or json.loads(src["settings"] or "{}").get("builtin"):
+            self._toast.emit("error", wording.say(sync.URL_BUILT_IN, url=new))
+            return
+        if self._taken(url) or self._taken(new):
+            return
+        a = self._app(url)
+        try:
+            sync.move_source(self.db, url, new)
+        except sync.SourceNotMoved as e:
+            self._toast.emit("error", wording.say(str(e), url=new))
+            return
+        # ...and the user's own review of it goes with it, by a failure path of its own: the Source has moved
+        with_review = self._move_own_review(url, new)
+        self._audit("you", "source", "updated the URL of", a["name"] if a else url, new,
+                    {"from": url, "to": new, **({"review": "moved"} if with_review else {})})
+        self.reload()
+        def work():
+            sync.sync_app(self.db, self.http, new)
+            foreign.scan(self.db)
+            self._refresh.emit()
+        threading.Thread(target=work, daemon=True).start()
+
+    def _move_own_review(self, old: str, new: str) -> bool:
+        """Move the user's own review of the app at `old` to its Source's new address (R2.10.1): its line in
+        the review file, written as a review's save writes the file, and from that its row. Whether a review
+        was moved. One that can't be saved stays where it is and is said: the Source's move is done, and is
+        not taken back for it.
+
+        The review stayed at the old address: the moved app lost the name, Trust, Rating and recommended
+        settings the user had given it, and the old address came back in the catalog as an app the user's
+        own reviews list (PR #1096's review, question 3; the walk thru of Dec 31, item 59)."""
+        from appkata_core import wording
+        path = self._prefs.get("reviewPath") or ""
+        try:
+            moved = sync.move_own_review(path, old, new)
+        except trustfile.ReviewAtBoth as e:
+            # the file has the user's review of the app at the new address too: neither is written over, and the
+            # one at the old address would else stay behind with nothing said (the walk thru of Dec 31, item 19)
+            log.warning("the review of %s wasn't moved to %s in %s: the file has a review at both", old, new, path)
+            self._toast.emit("error", wording.say(sync.REVIEW_AT_BOTH, url=e.at_new or new, old=e.at_old or old, path=path))
+            return False
+        except (OSError, ValueError) as e:
+            log.warning("the review of %s wasn't moved to %s in %s: %s", old, new, path, e)
+            self._toast.emit("error", wording.say(sync.REVIEW_NOT_MOVED, path=path, cause=getattr(e, "strerror", None) or str(e)))
+            return False
+        if moved:
+            sync.sync_own(self.db, sync.own_trust(self.db, path))
+            # Committed where a save would commit it: with Auto-commit on and the file in a git repository, which
+            # is what the review dialog offers Auto-commit for (R8.3, R8.4.6). The preference alone was read, so
+            # with a review file in no repository every Update URL ended in "The file isn't in a git repository,
+            # so it wasn't committed.", which a save of the same file never says (pass 3 of #1096's review, P3-3).
+            if self._prefs.get("autoCommit") and self._review_file_in_a_repository(path):
+                self._commit_moved_review(path, moved.apps, new, bool(self._prefs.get("autoPush")))
+        return bool(moved)
+
+    def _review_file_in_a_repository(self, path: str) -> bool:
+        """Whether the review file is in a git repository, by the rule the review dialog's state has
+        (review.repo_state): where git can't say (not installed, out of time), it is in none, as the dialog has it."""
+        from appkata_core import gitsig
+        try:
+            return review.repo_state(path).in_repo
+        except gitsig.GitError as e:
+            log.warning("the review file's repository wasn't read: %s", e)
+            return False
+
+    def _commit_moved_review(self, path: str, apps: list, url: str, push: bool) -> None:
+        """Commit, and push, the review file after Update URL moved a review in it, as a review's save does with
+        the user's Auto-commit and Auto-push settings (R2.10.1, R8.5): by the save's own step, on a thread of its
+        own that a quit waits for, as a save's is (its git may ask the user, and is never run on the window's
+        thread). A commit it made is recorded in the Audit, and every other end is said, by a code of its own
+        that names the review (`_moved_review_says`).
+
+        Two ends said nothing: a commit refused because AppKata is closing with its window open (a restart
+        waiting, its own setup running), where a save refused the same way says "Review not saved: ...", and an
+        error outside the commit step's own handling; the user with Auto-commit on found the file changed and
+        uncommitted (pass 3 of #1096's review, P3-5). The others were the review dialog's words as a bare
+        message, with neither of the dialog's offers for a commit that isn't signed (P3-7).
+
+        The Audit's entry is of the commit, and only of one that was made (R13.3, R13.4): the review's move is
+        the Source's entry already ("review": "moved"). It was written whatever the step ended with, a failure
+        and nothing to commit too, as "You moved <App>", which said neither that it was the review nor that it
+        was committed (pass 3 of #1096's review, P3-6)."""
+        from appkata_core import wording
+        name = ", ".join(apps)
+
+        def work():
+            try:
+                res = sync.commit_moved_review(path, apps, push)
+            except Exception as e:       # noqa: BLE001
+                log.exception("the moved review of %s wasn't committed", name)
+                self._toast.emit("error", wording.say(sync.REVIEW_MOVED_NOT_COMMITTED, path=path,
+                                                      cause=" ".join(str(e).split()) or type(e).__name__))
+                return
+            if res.committed:
+                self._audit("you", "review", "committed the moved review of", name, url,
+                            {"commit": res.committed[:7], "signed": res.signed, "pushed": res.pushed})
+            said = self._moved_review_says(res, path, push, url)
+            if said:
+                log.warning("the moved review of %s: %s", name, res.error or said)
+                self._toast.emit("error", said)
+        if not self._start_held(f"the saving of the moved review of {name}", f"{name} (Saving its review…)", work):
+            log.info("the moved review of %s is written and not committed: %s", name, self._closing_says())
+            self._toast.emit("error", wording.say(sync.REVIEW_MOVED_NOT_COMMITTED, cause=self._refused_why()[0], path=path))
+
+    # the commit of the user's reviews that a moved review's commit step made and didn't sign, for the review
+    # dialog to open on (reviewData): its whole id, "" when there is none
+    _unsigned_review = ""
+    _unsigned_review_of = ""        # ...and the address of the app whose review moved, which is the one it is shown for
+
+    def _moved_review_says(self, res: review.SaveResult, path: str, push: bool = True, url: str = "") -> str:
+        """What the moved review's commit step is said to have ended with, "" where it did what was asked: the
+        words are the move's own, naming the review, what didn't happen, why, and what to do (R2.10.1).
+
+        A commit that isn't signed is never pushed (R8.5, item 3), and a save then offers Amend with signing and
+        How to set up signing in the review dialog. The move has no dialog open, so its message sends the user
+        to the app's review, which opens on that commit with both offers for as long as it is the last one of
+        the reviews' repository (reviewData)."""
+        from appkata_core import wording
+        if res.why == "unsigned":
+            self._unsigned_review, self._unsigned_review_of = res.committed, url
+            return wording.say(sync.REVIEW_MOVED_UNSIGNED, commit=res.committed[:7])
+        if res.why == "signature":          # committed, and whether it is signed wasn't read: not pushed for that (P4-11)
+            return wording.say(sync.REVIEW_MOVED_SIGNATURE_NOT_READ, commit=res.committed[:7], cause=res.cause, path=path) if push else ""
+        if res.why == "push":
+            return wording.say(sync.REVIEW_MOVED_NOT_PUSHED, cause=res.cause, path=path)
+        if res.why == "in-progress":        # a merge or the like in the file's repository: nothing is committed into it (P5-18)
+            return wording.say(sync.REVIEW_MOVED_IN_PROGRESS, cause=res.cause, path=path)
+        if res.error:
+            return wording.say(sync.REVIEW_MOVED_NOT_COMMITTED, cause=res.cause or res.error, path=path)
+        return ""
+
+    def _unsigned_result(self, st: review.RepoState, url: str = "") -> dict | None:
+        """The answer of a commit step that left the reviews' last commit unsigned, as the review dialog shows
+        one (its error, How to set up signing, and Save as Amend with signing): the moved review's, while that
+        commit is still the repository's last. None otherwise, and then it is forgotten.
+
+        It is the moved app's own, for one opening of its review, as a save's answer is its dialog's for as long
+        as that is open: it is handed to the dialog that opens for the app at `url`, and forgotten with that.
+        It was handed to every app's dialog for as long as the commit was the last one: a user who opened
+        another app's review to write it found "committed locally", which was false of that app, and Amend with
+        signing in place of Save (pass 4 of #1096's review, P4-10)."""
+        from appkata_core import gitsig
+        sha = self._unsigned_review
+        if not sha or not st.in_repo or url != self._unsigned_review_of:
+            return None
+        self._unsigned_review = self._unsigned_review_of = ""       # this opening's, and no later one's
+        try:
+            head = gitsig.git(st.top, "rev-parse", "HEAD", check=False).strip()
+        except gitsig.GitError:
+            return None
+        if head != sha:
+            return None
+        return {"saved": True, "committed": sha[:7], "signed": False, "pushed": False,
+                "error": f"Commit {sha[:7]} isn't signed, so it wasn't pushed."}
+
     @Slot(str, result="QVariant")
     def trustsListing(self, url: str):
         rows = self.db.all("""SELECT t.id, t.name, t.own, t.score, r.trust, r.rating FROM reviews r JOIN trusts t ON t.id=r.trust_id
@@ -2804,6 +3136,11 @@ class Backend(QObject):
             sync.drop_preview(p)
 
     @Slot()
+    def addTrustOpened(self) -> None:
+        """Add trust has opened: it starts with no preview, whatever an earlier one Checked (CR1 #493)."""
+        self._drop_previews()
+
+    @Slot()
     def addTrustClosed(self) -> None:
         """Add trust has closed (AddTrustDialog.qml, however it closed): what it Checked and didn't add is dropped."""
         self._drop_previews()
@@ -2823,13 +3160,20 @@ class Backend(QObject):
 
     @Slot(str, int)
     def addTrustScored(self, text: str, score: int) -> None:
+        """Add the Trust the dialog previewed, by the address its preview was Checked under (`url` of what
+        previewTrust told the dialog). An address with no preview is said, never passed over in silence: the
+        dialog closed as if a Trust had been added (CR1 #493)."""
+        from appkata_core import wording
         with self._previews_lock:
             p = self._previews.pop(text.strip(), None)
-        if not p or p.error:
+        if not p:
+            self._toast.emit("error", wording.say(sync.TRUST_NOT_CHECKED))
+            return
+        if p.error:
             return
         if self.db.one("SELECT 1 FROM trusts WHERE url=?", (p.url,)):
             sync.drop_preview(p)
-            self._toast.emit("error", "That Trust is already added.")
+            self._toast.emit("error", wording.say(sync.TRUST_ALREADY_ADDED))
             return
         tid = sync.add_trust(self.db, p)
         self.db.x("UPDATE trusts SET score=? WHERE id=?", (max(1, min(5, int(score))), tid))
@@ -2915,8 +3259,20 @@ class Backend(QObject):
     def reviewData(self, url: str):
         a = self._app(url) or {}
         path = self._prefs.get("reviewPath") or ""
-        cur = review.current(path, a.get("name", ""), url) if path else {"exists": False, "tags": [], "trust": None, "rating": None, "section": ""}
-        st = review.repo_state(path) if path else review.RepoState()
+        from appkata_core import gitsig
+        none = {"exists": False, "tags": [], "trust": None, "rating": None, "section": ""}
+        try:
+            cur = review.current(path, a.get("name", ""), url) if path else none
+        except review.Unreadable as e:
+            # the dialog opens on no review of the app, and a save says why it can't be one: this raised, and the
+            # dialog never opened (pass 3 of #1096's review, P3-13)
+            log.warning("the review file %s can't be read: %s", path, e.strerror)
+            cur = none
+        try:
+            st = review.repo_state(path) if path else review.RepoState()
+        except gitsig.GitError as e:                # git isn't installed, or a run of it was out of time
+            log.warning("the review file's repository wasn't read: %s", e)
+            st = review.RepoState()
         known = list(dict.fromkeys(trustfile.PREDEFINED_TAGS + sorted({t for x in self._apps for t in x["tags"]})))
         opts = {}
         inst = self.db.one("SELECT record FROM installs WHERE url=?", (url,))
@@ -2942,7 +3298,8 @@ class Backend(QObject):
                 "settingsLabels": trustfile.SETTINGS_LABELS, "app": a.get("name", ""), "url": url, "path": path, "inRepo": st.in_repo, "remote": st.remote,
                 "branch": st.branch, "signs": st.signs, "signFormat": st.format, "signKey": st.key, "knownTags": known,
                 "tagMeanings": trustfile.TAG_MEANINGS, "autoCommit": bool(self._prefs.get("autoCommit")),
-                "autoPush": bool(self._prefs.get("autoPush")), "defaultDir": os.path.expanduser("~")}
+                "autoPush": bool(self._prefs.get("autoPush")), "defaultDir": os.path.expanduser("~"),
+                "result": self._unsigned_result(st, url)}
 
     def _review_sandbox_lines(self, url: str) -> dict | None:
         """The user's own sandbox for `url` as their review's lines (R10.3.1, R8.4.7; review 2, F9): only a
@@ -3039,6 +3396,7 @@ class Backend(QObject):
         def norm(v):
             return None if v is None or v == "" or (isinstance(v, (int, float)) and v < 0) else int(v)
         def work():
+            from appkata_core import wording
             try:
                 from appkata_core.platform import OS
                 rd = self.reviewData(url)
@@ -3058,9 +3416,21 @@ class Backend(QObject):
                 self._audit("you", "review", "reviewed", a.get("name", url), url,
                             {"version": version or None, "trust": norm(trust), "rating": norm(rating), "tags": list(tags or []),
                              "commit": res.committed[:7] or None, "signed": res.signed if res.committed else None, "pushed": res.pushed})
+            except review.Unreadable as e:          # the file is as it was: nothing is written over one that can't be read
+                out = {"saved": False, "error": wording.say(review.NOT_SAVED_UNREADABLE, path=path, cause=e.strerror)}
+            except trustfile.ReviewText as e:       # ...nor a text the file would read as another section or part (P5-30)
+                out = {"saved": False, "error": wording.say(review.NOT_SAVED_OWN_HEADING if e.own else review.NOT_SAVED_HEADING, line=e.line)}
             except OSError as e:
                 out = {"saved": False, "error": f"Couldn't write {path}: {e}"}
-            sync.sync_own(self.db, sync.own_trust(self.db, path))
+            except Exception as e:       # noqa: BLE001
+                # Whatever else goes wrong is the answer's error, as Amend with signing's is: the thread has nobody
+                # else to pass one on to, and the dialog waits on "Saving…" for an answer (P3-13).
+                log.exception("the saving of the review of %s couldn't be finished", a.get("name", url))
+                out = {"saved": False, "error": wording.say(review.NOT_SAVED, cause=" ".join(str(e).split()) or type(e).__name__)}
+            try:
+                sync.sync_own(self.db, sync.own_trust(self.db, path))
+            except Exception:            # noqa: BLE001
+                log.exception("the reviews of %s weren't read again after the save", path)
             self.reviewSaved.emit(out)
             self._refresh.emit()
         # its file, its commit and its push are finished before a quit (R1.7.3; CR1, #863)
@@ -3089,6 +3459,7 @@ class Backend(QObject):
                 if res.committed:
                     self._audit("you", "review", "re-signed the last commit", os.path.basename(path or ""), "",
                                 {"commit": res.committed[:7], "signed": res.signed})
+                    self._unsigned_review = ""          # the commit the dialog opened on is no more (_unsigned_result)
                 out.update(committed=res.committed[:7], signed=res.signed, error=res.error)
             except Exception as e:       # noqa: BLE001 — see above
                 log.exception("the signing of the review's commit couldn't be finished")
@@ -3214,6 +3585,8 @@ class Backend(QObject):
         cur = json.loads(row["install"] or "{}") if row and row["install"] else {}
         cur.update({"appMenu": port.app_menu, "commandLink": bool(port.command_dir), "stableName": port.stable_name,
                     "scope": port.scope, "motw": port.motw}, **(extra or {}))
+        if not cur.get("exeKind"):
+            cur.pop("exeKind", None)        # kept only as the user's own answer, and of the file it was said of (R4.9.3)
         self.db.x("INSERT INTO app_settings(url, install) VALUES(?,?) ON CONFLICT(url) DO UPDATE SET install=excluded.install",
                   (url, json.dumps(cur)))
 
