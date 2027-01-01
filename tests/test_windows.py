@@ -8836,7 +8836,7 @@ def test_a_move_to_an_installer_that_decides_its_scope_and_doesnt_run_names_no_o
             """(install it again)\"""") in " ".join(reqdocs.item("R15.4.1").split())
 
 
-@pytest.mark.parametrize("fails", ["the record's write", "the registry's read"])
+@pytest.mark.parametrize("fails", ["the record's write", "the registry's read", "the record's write, and every read after it"])
 def test_an_error_after_a_moves_new_installer_ran_is_not_an_uninstall(registry_road, env, server, tmp_path, monkeypatch, fails):
     """R15.4.1, R13.3 (pass 3 of #1096's review, P3-23): an error once the new copy was installed was taken for a
     new install that didn't run: "uninstalled" was said, and audited, of an app that is installed."""
@@ -8845,14 +8845,23 @@ def test_an_error_after_a_moves_new_installer_ran_is_not_an_uninstall(registry_r
     a = _installer_of(server, "exe")
     app = {**APP, "installVersion": "1.0", "exeKind": "inno"}
     install.install(env, app, a, "exe", [a], portable=install.Portable(scope="me"))
-    if fails == "the record's write":
-        real = env.x
+    if fails.startswith("the record's write"):
+        real, read, failed = env.x, env.one, []
 
         def x(sql, args=()):
             if sql.lstrip().startswith("INSERT OR REPLACE INTO installs"):
+                failed.append(sql)
                 raise sqlite3.OperationalError("database is locked")
             return real(sql, args)
+
+        def one(sql, args=()):
+            # (pass 5 of #1096's review, P5-7: the old copy's version and file were read after the failure, from the
+            # database that had just failed; where that read failed too, the Audit's entry named neither)
+            if failed and fails.endswith("every read after it"):
+                raise sqlite3.OperationalError("disk I/O error")
+            return read(sql, args)
         monkeypatch.setattr(env, "x", x)
+        monkeypatch.setattr(env, "one", one)
     else:
         entries, reads = w.uninstall_entries, []
 
@@ -8865,7 +8874,7 @@ def test_an_error_after_a_moves_new_installer_ran_is_not_an_uninstall(registry_r
     with pytest.raises(install.InstallError) as e:
         install.install(env, app, a, "exe", [a], portable=install.Portable(scope="everyone"))
     assert type(e.value) is install.NotRecorded and not isinstance(e.value, install.MovedOut)
-    cause = "database is locked" if fails == "the record's write" else "[Errno 5] Access is denied"
+    cause = "database is locked" if fails.startswith("the record's write") else "[Errno 5] Access is denied"
     assert str(e.value) == f"installed, not recorded: {cause} (uninstall it from Windows Settings → Apps, then install it again)"
     assert str(e.value) == wording.say(install.NOT_RECORDED, cause=cause)
     assert _what_ran(registry_road) == ["install", "uninstall", "install as administrator"]

@@ -2494,8 +2494,11 @@ def install(db: DB, app: dict, asset: Asset, kind: str, assets: list[Asset], pro
     # release's, is what the record keeps: it is what the release's checksums and the next sync name.
     name = _file_name(asset.name)
     rel_version = app.get("installVersion") or app.get("updateTo") or app.get("version", "")
-    prev_row = db.one("SELECT record FROM installs WHERE url=?", (app["url"],))
+    prev_row = db.one("SELECT record, version, asset FROM installs WHERE url=?", (app["url"],))
     prev = json.loads(prev_row["record"] or "{}") if prev_row else {}
+    # the installed copy's version and file, for the Audit's entry of a move that ends with it uninstalled: read
+    # here, with the record, and never at that end, which can be the database failing (`NotRecorded`, `_moved_out`)
+    old_was = {"version": prev_row["version"] or "", "asset": prev_row["asset"] or ""} if prev_row else {"version": "", "asset": ""}
     # the install's own id (R6-1): kept across updates, unique among installs for a fresh one
     app_id = prev.get("id") or (app_id_of(prev, app) if prev.get("current") else new_app_id(db, app["url"], app["name"]))
     moving_from = {}
@@ -2787,12 +2790,12 @@ def install(db: DB, app: dict, asset: Asset, kind: str, assets: list[Asset], pro
         # doing: the `.part` and its validator are still there. A stop past the download finds a whole file,
         # which goes with the rest below.
         if gone:
-            _moved_out(db, app, _scope_of_the_new_copy(app, kind, portable), "stopped by a quit")
+            _moved_out(db, app, old_was, _scope_of_the_new_copy(app, kind, portable), "stopped by a quit")
         raise
     except Cancelled:
         ok = True                               # download() already removed the partial file
         if gone:
-            _moved_out(db, app, _scope_of_the_new_copy(app, kind, portable), "cancelled or declined")
+            _moved_out(db, app, old_was, _scope_of_the_new_copy(app, kind, portable), "cancelled or declined")
         raise
     except Exception as e:      # noqa: BLE001
         if gone and placed:
@@ -2805,17 +2808,18 @@ def install(db: DB, app: dict, asset: Asset, kind: str, assets: list[Asset], pro
             # copy is uninstalled (R4.5.3), so "install it again" alone held only until then; and it is an end of
             # its own (NotRecorded), which the Audit records as the uninstall and the install it was, where a plain
             # error is no entry (pass 4, P4-5).
+            # The old copy's version and file are the ones read at the start (`old_was`). They were read here, inside
+            # the `try` of a database that had just failed: where that read failed too, and the Audit's write then
+            # went through, the uninstall's entry named no version and no file (pass 5, P5-7).
             log.exception("%s is installed, and its record couldn't be stored", app["name"])
-            was: dict = {}
             try:
-                was = db.one("SELECT version, asset FROM installs WHERE url=?", (app["url"],)) or {}
                 db.x("DELETE FROM installs WHERE url=?", (app["url"],))
             except Exception:       # noqa: BLE001 (the database is what failed: its row can't go either)
                 log.exception("%s's record couldn't be deleted either: it names a copy that is uninstalled", app["name"])
             raise NotRecorded(wording.say(NOT_RECORDED, cause=one_line(str(e)) or type(e).__name__),
-                              was.get("version") or "", was.get("asset") or "", rel_version, asset.name) from None
+                              old_was["version"], old_was["asset"], rel_version, asset.name) from None
         if gone:
-            _moved_out(db, app, _scope_of_the_new_copy(app, kind, portable), e)
+            _moved_out(db, app, old_was, _scope_of_the_new_copy(app, kind, portable), e)
         raise
     finally:
         if undo:
@@ -3563,14 +3567,14 @@ def _scope_of_the_new_copy(app: dict, kind: str, portable: "Portable") -> str:
     return portable.scope if portable.scope in asked else "me"
 
 
-def _moved_out(db: DB, app: dict, scope: str, why: object) -> None:
+def _moved_out(db: DB, app: dict, was: dict, scope: str, why: object) -> None:
     """End a move whose old copy was uninstalled and whose new install then didn't run (R15.4.1): nothing of the
     app is installed, so no record says it is, and the message says what is so, in place of the install's own
-    error (`why`, which the log keeps). `scope` is the new install's (:func:`_scope_of_the_new_copy`)."""
+    error (`why`, which the log keeps). `scope` is the new install's (:func:`_scope_of_the_new_copy`), and `was`
+    the old copy's version and file as the install read them at its start."""
     log.warning("%s is uninstalled: its old copy was removed for the move, and the new install didn't run: %s", app["name"], why)
-    was = db.one("SELECT version, asset FROM installs WHERE url=?", (app["url"],)) or {}
     db.x("DELETE FROM installs WHERE url=?", (app["url"],))
-    raise MovedOut(wording.say(MOVED_OUT, name=app["name"], scope=scope), was.get("version") or "", was.get("asset") or "") from None
+    raise MovedOut(wording.say(MOVED_OUT, name=app["name"], scope=scope), was["version"], was["asset"]) from None
 
 
 def _names_in(folder: str) -> list[str]:
