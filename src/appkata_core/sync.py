@@ -369,6 +369,15 @@ def move_source(db: DB, old: str, new: str, root: str | None = None) -> None:
                 db.x(f"DELETE FROM {table} WHERE url=?", (new,))
                 db.x(f"UPDATE {table} SET url=? WHERE url=?", (new, old))
         if db.one("SELECT 1 FROM apps WHERE url=?", (new,)):        # synced at its new address already
+            # The old row goes, and with it the only names of its icon and hero files: they go too, once the
+            # move is done. They stayed in the old address's cache folder, which no Sync comes to again for a
+            # project that moved (pass 2 of #1096's review, P2-16).
+            gone = db.one("SELECT icon, hero FROM apps WHERE url=?", (old,)) or {}
+            here = os.path.abspath(_cache_path(old, root))
+            for which in ("icon", "hero"):
+                path = os.path.join(root or data_dir(), gone.get(which) or "")
+                if gone.get(which) and os.path.dirname(os.path.abspath(path)) == here and os.path.isfile(path):
+                    left.append(path)
             db.x("DELETE FROM apps WHERE url=?", (old,))
         else:
             images, left = _images_at(db, old, new, root)

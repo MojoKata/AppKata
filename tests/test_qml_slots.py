@@ -317,6 +317,27 @@ def test_update_url_goes_through_where_the_new_addresss_cache_folder_cant_be_mad
     assert "sources" in kept_by(be, URL) and not os.path.lexists(sync._cache_path(URL))
 
 
+def test_a_move_to_an_address_that_is_synced_already_leaves_no_image_of_the_old_row_behind(be, threads, monkeypatch):
+    """Pass 2 of #1096's review, P2-16: the branch P1-17's test didn't take (the new address has a row of its own)."""
+    from appkata_core import sync
+    from appkata_core.platform import data_dir
+    moved_source(be)
+    old, new = sync.cache_dir(URL), sync.cache_dir(MOVED)
+    for folder, names in ((old, ("icon.svg", "hero.png", "notes.txt")), (new, ("icon.png",))):
+        for name in names:
+            with open(os.path.join(folder, name), "wb") as f:
+                f.write(b"an image")
+    be.db.x("UPDATE apps SET icon=?, hero=? WHERE url=?", (os.path.relpath(os.path.join(old, "icon.svg"), data_dir()),
+                                                           os.path.relpath(os.path.join(old, "hero.png"), data_dir()), URL))
+    theirs = os.path.relpath(os.path.join(new, "icon.png"), data_dir())
+    be.db.x("INSERT INTO apps(url, name, icon) VALUES(?,?,?)", (MOVED, "Demo Studio", theirs))       # a Trust lists it: synced already
+    monkeypatch.setattr(sync, "sync_app", lambda *a, **k: None)
+    be.updateSourceUrl(URL)
+    assert be.db.one("SELECT 1 FROM apps WHERE url=?", (URL,)) is None
+    assert be.db.one("SELECT icon FROM apps WHERE url=?", (MOVED,))["icon"] == theirs and os.listdir(new) == ["icon.png"]
+    assert os.listdir(old) == ["notes.txt"]            # the two files the old row named are gone, and nothing else
+
+
 def test_a_moved_apps_icon_and_hero_move_to_its_new_addresss_cache_folder(be, threads, monkeypatch):
     """PR #1096's review, P1-17: the moved row kept naming files of the old address's cache folder, which a Sync of
     another project at the old address may empty. How it slipped past: the moved app of the tests had no image. The
