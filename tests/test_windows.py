@@ -1850,7 +1850,10 @@ def test_the_version_in_a_version_resources_fixed_part_is_read_by_rules_every_sy
     # a version of no number AppKata reads serves any app, and the first two numbers are what is compared
     assert w.msvcrt_state(w.fixed_file_version(real), "14.38") == "" and w.msvcrt_state(w.fixed_file_version(real), "14.50") == "older"
     assert w.msvcrt_state(w.fixed_file_version(block(0xFEEF04BD, 0, 0)) or "present", "14.50") == ""
-    assert "the first two numbers of the DLL's version" in " ".join(reqdocs.item("R15.18.2").split())
+    rule = " ".join(reqdocs.item("R15.18.2").split())
+    assert "the first two numbers of the DLL's version" in rule
+    # (P1-8: the requirement named only "no version resource", and the decision on all zeros was in the code alone)
+    assert "A DLL with no version resource, or one whose version is all zeros, has no version AppKata reads, and serves any app." in rule
 
 
 # ---------------------------------------------------------------- an installer run with administrator rights (R15.7.5; CR1, #327)
