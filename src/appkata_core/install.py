@@ -3399,9 +3399,14 @@ def _uninstall_for_a_move(name: str, old: dict) -> None:
 def _scope_of_the_new_copy(app: dict, kind: str, portable: "Portable") -> str:
     """Whom a move's new copy is installed for, which is what is said of one that didn't run (R15.4.1): a
     package is the user's alone (R15.7.4), an installer's is the scope :func:`_run_installer` runs it for (Just me
-    for a kind that can't be asked for Everyone), and a portable copy's is the one asked. The scope the app was
+    for a kind that is for the user alone), and a portable copy's is the one asked. The scope the app was
     asked for was said of all three: "its install for everyone didn't run" of an `.msix`, which installs for the
-    user alone (pass 3 of #1096's review, P3-26)."""
+    user alone (pass 3 of #1096's review, P3-26).
+
+    "" for an installer that decides its scope itself (`windows.scopes` gives it none to ask: plain NSIS, WiX,
+    InstallShield, one nothing classifies): nothing knows whom it would have installed for, and the message then
+    names no one. "me" was said of each, so an app installed for everyone whose next installer, a per-machine
+    one, was declined read "its install for you alone didn't run" (pass 4, P4-6; its question 1: B)."""
     exe_kind = app.get("exeKind") or "unknown"
     if OS != "windows" or kind not in ("exe", "msi", "msix") or (kind == "exe" and exe_kind == "portable"):
         return portable.scope
@@ -3409,6 +3414,8 @@ def _scope_of_the_new_copy(app: dict, kind: str, portable: "Portable") -> str:
     asked = windows.scopes(kind, exe_kind)
     if app.get("installerScope") == "everyone" and "everyone" in asked:
         return "everyone"
+    if not asked:
+        return ""
     return portable.scope if portable.scope in asked else "me"
 
 

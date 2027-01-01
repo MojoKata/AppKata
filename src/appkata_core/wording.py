@@ -120,7 +120,8 @@ TABLE = {
 
     # (a move to the other of Just me and Everyone, or to the other type, R15.4.1: an installer's old copy went first
     # and the new install didn't run, said whole; and an old copy that stayed, said after "<App> <version> installed.")
-    "install-moved-out": ("{name} uninstalled: its install for {scope, select, everyone {everyone} other {you alone}} "
+    # (`scope` is whom the new install was for, "" where nothing knows: an installer that decides its scope itself)
+    "install-moved-out": ("{name} uninstalled: its install{scope, select, everyone { for everyone} me { for you alone} other {}} "
                           "didn't run (install it again)"),
     # (...or the new copy is installed and its record couldn't be stored: said after the app's name, as an install's error is)
     "install-not-recorded": "installed, not recorded: {cause} (install it again)",

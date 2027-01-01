@@ -8773,6 +8773,29 @@ def test_a_move_whose_new_install_doesnt_run_says_whom_the_new_install_was_for(r
     assert install._scope_of_the_new_copy({"exeKind": "portable"}, "exe", everyone) == "everyone"
 
 
+# Pass 4 of #1096's review, P4-6 (its question 1: B). How it slipped past: P3-26's test ran the two kinds whose
+# scope is known (a package, an `.msi`) and asserted "me" of none that decides for itself. The class: a message
+# that says what nothing knows. The harness: every kind `windows.scopes` can't ask, moved to from an `.msi` for
+# everyone with the new installer's own prompt declined, and the words read.
+@pytest.mark.parametrize("exe_kind", ["nsis", "wix", "installshield", "installer", "unknown"])
+def test_a_move_to_an_installer_that_decides_its_scope_and_doesnt_run_names_no_one(registry_road, env, server, tmp_path, monkeypatch, exe_kind):
+    from appkata_core import install
+    assert w.scopes("exe", exe_kind) == []
+    msi, setup = _installer_of(server, "msi"), _installer_of(server, "exe")
+    everyone = install.Portable(scope="everyone")
+    install.install(env, {**APP, "installVersion": "1.0"}, msi, "msi", [msi], portable=everyone)
+    registry_road["answers"] = [0, 1223]            # the `.msi`'s uninstall, then the new installer's own prompt, declined
+    with pytest.raises(install.MovedOut) as e:
+        install.install(env, {**APP, "installVersion": "2.0", "exeKind": exe_kind}, setup, "exe", [setup], portable=everyone)
+    assert str(e.value) == "Demo Tool uninstalled: its install didn't run (install it again)"
+    assert registry_road["entries"] == {} and _installed_by(env) == {}
+    for scope in ("me", "everyone"):
+        assert install._scope_of_the_new_copy({"exeKind": exe_kind}, "exe", install.Portable(scope=scope)) == ""
+    import reqdocs
+    assert ("""or, of an installer that decides its scope itself, for whom nothing is known, "<App> uninstalled: its install didn't run """
+            """(install it again)\"""") in " ".join(reqdocs.item("R15.4.1").split())
+
+
 @pytest.mark.parametrize("fails", ["the record's write", "the registry's read"])
 def test_an_error_after_a_moves_new_installer_ran_is_not_an_uninstall(registry_road, env, server, tmp_path, monkeypatch, fails):
     """R15.4.1, R13.3 (pass 3 of #1096's review, P3-23): an error once the new copy was installed was taken for a

@@ -110,9 +110,10 @@ def test_every_code_has_its_words_in_the_one_table_and_the_table_holds_nothing_n
     assert sorted(scope_moves.values()) == ["install-earlier-copy-not-deleted", "install-earlier-copy-not-uninstalled", "install-moved-out",
                                             "install-not-recorded"]
     assert wording.say(install.NOT_RECORDED, cause="database is locked") == "installed, not recorded: database is locked (install it again)"
-    assert [wording.say(install.MOVED_OUT, name="Widget", scope=scope) for scope in ("me", "everyone")] == [
+    assert [wording.say(install.MOVED_OUT, name="Widget", scope=scope) for scope in ("me", "everyone", "")] == [
         "Widget uninstalled: its install for you alone didn't run (install it again)",
-        "Widget uninstalled: its install for everyone didn't run (install it again)"]
+        "Widget uninstalled: its install for everyone didn't run (install it again)",
+        "Widget uninstalled: its install didn't run (install it again)"]       # (an installer that decides its scope itself: P4-6)
     assert wording.say(install.EARLIER_NOT_UNINSTALLED, cause="cancelled") == "Earlier copy not removed: cancelled (uninstall it from Windows Settings → Apps)"
     assert wording.say(install.EARLIER_NOT_DELETED, cause="in use", folder="C:\\Programs\\widget") == "Earlier copy not removed: in use (delete C:\\Programs\\widget)"
     # (that the user's own review didn't follow its Source to the new URL, R2.10.1: the cause, and the file to change it in)
