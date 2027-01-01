@@ -33,7 +33,9 @@ _BADGE_HOST = re.compile(
     r"travis-ci\.(org|com)|circleci\.com|codecov\.io|coveralls\.io|poser\.pugx\.org|pepy\.tech|goreportcard\.com|"
     r"pkg\.go\.dev|api\.reuse\.software|scrutinizer-ci\.com|contrib\.rocks|ko-fi\.com|buymeacoffee\.com|repology\.org|"
     r"star-history\.com|starchart\.cc|repobeats\.axiom\.co|komarev\.com|profile-counter\.glitch\.me|deps\.rs|builds\.sr\.ht|"
-    r"dcbadge\.vercel\.app|dcbadge\.limes\.pink)$|"
+    r"dcbadge\.vercel\.app|dcbadge\.limes\.pink|"
+    # (each of these read in a real README first: pass 4 of #1096's review, question 7: A)
+    r"cirrus-ci\.com|fossa\.com|joss\.theoj\.org|deploytodo\.com|get\.microsoft\.com)$|"
     r"^hosted\.weblate\.org$|^github-readme-[a-z0-9-]+\.(vercel\.app|herokuapp\.com)$", re.I)
 # (a host whose first label is the name of whoever publishes there: no word of it says what the host serves)
 _PAGES_HOST = re.compile(r"\.(github\.io|gitlab\.io|readthedocs\.io|netlify\.app|pages\.dev|codeberg\.page)$", re.I)
@@ -43,6 +45,7 @@ _BADGE_LABELS = frozenset("hits translate bestpractices".split())       # a serv
 # `_apis/build/status%2F<folder>%2F<name>`, which the escaped path hid from its route: pass 4 of #1096's review, P4-14)
 _BADGE_AT = re.compile(r"(^|\.)(sonarcloud\.io/api|appveyor\.com/api|liberapay\.com/assets|snapcraft\.io/static|f-droid\.org/badge|"
                        r"opencollective\.com/[^/]+/(backers|sponsors)|aka\.ms/deploytoazurebutton|"
+                       r"paypalobjects\.com/[^/]+/i/btn|discord(app)?\.com/api/guilds|"
                        r"(dev\.azure\.com|visualstudio\.com)/.+/_apis/build/status)(/|\.|$)", re.I)
 _BADGE_FOLDERS = frozenset("badge badges button buttons".split())
 # An address of a file of a repository, whose path holds the repository's own names (a folder `badges` of it is no
