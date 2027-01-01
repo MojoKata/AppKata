@@ -777,7 +777,6 @@ def main(argv: list[str] | None = None) -> int:
 
     from PySide6.QtCore import QMetaObject, Q_ARG, QTimer, QUrl
     from PySide6.QtGui import QIcon
-    from PySide6.QtQml import QQmlApplicationEngine
     from PySide6.QtWidgets import QApplication, QSystemTrayIcon
     from PySide6 import QtQuick  # noqa: F401  (registers QQuickWindow for rootObjects())
     draw_in_software(bool(a.tour))          # in Qt, never in the environment: that is every started app's too
@@ -853,13 +852,7 @@ def main(argv: list[str] | None = None) -> int:
             return 1
 
     backend = Backend(heal=not a.tour)
-    engine = QQmlApplicationEngine()
-    ctx = engine.rootContext()
-    ctx.setContextProperty("backend", backend)
-    ctx.setContextProperty("appVersion", __version__)
-    ctx.setContextProperty("themeOverride", a.theme or "")
-    ctx.setContextProperty("tourMode", bool(a.tour))
-    ctx.setContextProperty("platformOs", sys.platform)
+    engine = window_engine(backend, a.theme or "", bool(a.tour))
     engine.load(QUrl.fromLocalFile(os.path.join(QML_DIR, "Main.qml")))
     if not engine.rootObjects():
         return 1
@@ -909,6 +902,24 @@ def main(argv: list[str] | None = None) -> int:
     if server is not None:
         server.received.connect(lambda msg: from_other(msg, backend, show_window, open_link))     # a second start (R1.9)
     return app.exec()
+
+
+def window_engine(backend, theme: str = "", tour: bool = False):
+    """The QML engine the window is loaded into: behind the window's wall before anything is loaded (wall.put_up:
+    every network request of the window's drawing is refused, R5.2.3), with the names the window's QML reads.
+    main() loads Main.qml into it; it is a function of its own so that a test loads the window's items into the
+    same engine and holds the wall there."""
+    from PySide6.QtQml import QQmlApplicationEngine
+    from . import wall
+    engine = QQmlApplicationEngine()
+    wall.put_up(engine)
+    ctx = engine.rootContext()
+    ctx.setContextProperty("backend", backend)
+    ctx.setContextProperty("appVersion", __version__)
+    ctx.setContextProperty("themeOverride", theme)
+    ctx.setContextProperty("tourMode", tour)
+    ctx.setContextProperty("platformOs", sys.platform)
+    return engine
 
 
 def say_log_not_written(why: str, tour, say, later) -> bool:

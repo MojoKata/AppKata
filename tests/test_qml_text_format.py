@@ -33,17 +33,12 @@ STYLED = {
     ("ReviewDialog.qml", "<b>Include what I have installed</b>"): ("the window's own words, two weights", {"Theme.faint"}),
     ("ReviewDialog.qml", "<b>Include my sandbox</b>"): ("the window's own words, two weights", {"Theme.faint"}),
 }
-# Markdown is drawn by MarkdownText alone, and what it is given is reduced first by the backend (no image, no
-# HTML: appkata.plainmd, through backend._plain_readme and backend.plain_review): tests/test_plainmd.py holds its
-# rules over generated text, and tests/test_backend.py that a window drawing it asks no host for anything.
-MARKDOWN = {
-    ("MarkdownText.qml", ""): "the component itself: its users give it the text",
-    ("AppDetail.qml", "modelData.section"): "a review's text, reduced by backend.detail",
-    ("AppDetail.qml", 'modelData.text || ""'): "an earlier review's text, reduced by backend.detail",
-    ("AppDetail.qml", 'root.d.notes || ""'): "the release notes, reduced by backend.detail",
-    ("AppDetail.qml", 'root.d.readme || root.d.summary || ""'): "the README, reduced by backend.detail; a summary is drawn as plain text",
-    ("ReviewDialog.qml", "backend.reviewShown(editorArea.text)"): "the preview of the user's own review, reduced as a follower's view of it is",
-}
+# Markdown is drawn by MarkdownText alone, and the component decides what is drawn of it: its user gives it
+# `markdown`, and its own `text` is what the window's wall gave of that (backend.markdownShown: reduced, then only
+# what Qt's own reader reads no image and no HTML in; R5.2.3). A user that set `text` or a format itself would
+# draw what it chose, so none does. tests/test_plainmd_qt.py holds the reduction and the wall's reader over
+# generated text, and tests/test_backend.py that a window drawing hostile Markdown asks no host and no file.
+MARKDOWN_ITSELF = {"text": "backend.markdownShown(markdown)", "textFormat": "Text.MarkdownText"}
 
 
 def _listed(item, table):
@@ -72,10 +67,13 @@ def test_every_item_that_shows_words_from_elsewhere_names_plain_text():
     assert len([i for i in everything if i.kind in qmltext.TEXT_TYPES]) > 300, "the tree's Text items were not read"
     unheld = []
     for item in qmltext.unformatted(everything):
-        styled, markdown = _listed(item, STYLED), _listed(item, MARKDOWN)
-        if item.kind == "MarkdownText" or item.file == "MarkdownText.qml":
-            if len(markdown) != 1:
-                unheld.append(f"{item}: Markdown from a source this test doesn't list: {item.text}")
+        styled = _listed(item, STYLED)
+        if item.file == "MarkdownText.qml":
+            if {k: item.bindings.get(k) for k in MARKDOWN_ITSELF} != MARKDOWN_ITSELF:
+                unheld.append(f"{item}: the Markdown component draws something else than the wall's answer: {item.bindings}")
+        elif item.kind == "MarkdownText":
+            if "markdown" not in item.bindings or "text" in item.bindings or "textFormat" in item.bindings:
+                unheld.append(f"{item}: a MarkdownText is given `markdown` alone, never `text` or a format: {item.bindings}")
         elif len(styled) == 1 and item.bindings.get("textFormat") == "Text.StyledText":
             extra = _names_outside_as_text(item.text) - STYLED[styled[0]][1]
             if extra:
@@ -84,12 +82,35 @@ def test_every_item_that_shows_words_from_elsewhere_names_plain_text():
             unheld.append(f"{item}: shows `{(item.text or item.bindings.get('ToolTip.text') or item.bindings.get('placeholderText') or '')[:80]}`"
                           " in a format Qt reads for markup (name Text.PlainText, or use Tip for a tooltip)")
     assert unheld == [], "\n".join(unheld)
-    # every entry of the lists is an item of the tree, once: no entry outlives its item
-    for table in (STYLED, MARKDOWN):
-        for key in table:
-            hits = [i for i in everything if i.file == key[0] and i.kind in qmltext.TEXT_TYPES and not i.plain and not qmltext.is_literal(i.text)
-                    and key[1] in (i.text or "")]
-            assert len(hits) == 1, (key, hits)
+    # every entry of the list is an item of the tree, once: no entry outlives its item
+    for key in STYLED:
+        hits = [i for i in everything if i.file == key[0] and i.kind in qmltext.TEXT_TYPES and not i.plain and not qmltext.is_literal(i.text)
+                and key[1] in (i.text or "")]
+        assert len(hits) == 1, (key, hits)
+    assert len([i for i in everything if i.kind == "MarkdownText"]) >= 5 and [i for i in everything if i.file == "MarkdownText.qml"]
+
+
+def test_no_items_text_format_is_computed():
+    """P4-33: App Detail's README item had `textFormat: root.d.readme ? Text.MarkdownText : Text.PlainText`. The
+    text's binding ran first when `d` changed, so moving from an app with a README to one with only a summary
+    laid the summary out as Markdown for a moment, and Qt fetched what it named. How it slipped past: this file's
+    rule asked whether an item names plain text, and a format that is an expression is sometimes plain. The
+    class is a format decided as the item runs, so every format in the tree is one written value."""
+    computed = [f"{i}: textFormat: {i.bindings['textFormat']}" for i in qmltext.tree()
+                if "textFormat" in i.bindings and not re.fullmatch(r"(Text|TextEdit)\.[A-Z]\w+", i.bindings["textFormat"])]
+    assert computed == [], "\n".join(computed)
+
+
+def test_every_image_the_window_reads_is_its_own_file_or_the_walls_answer():
+    """R5.2.3: Qt reads whatever file an `Image` is given, a file server's on Windows too, and asks a host for
+    any other address. So every `source` in the tree is a file of the window's own, written there, or what the
+    wall gave for a path (backend.ownImage: a file under AppKata's own folders, or none)."""
+    sources = [i for i in qmltext.tree() if "source" in i.bindings]
+    assert len(sources) >= 6, sources
+    unheld = [f"{i}: source: {i.bindings['source']}" for i in sources
+              if not re.fullmatch(r'"assets/[\w.-]+"', i.bindings["source"]) and not re.fullmatch(r"backend\.ownImage\([^()]*\)", i.bindings["source"])]
+    assert unheld == [], "\n".join(unheld)
+    assert len([i for i in sources if i.bindings["source"].startswith("backend.ownImage(")]) == 2        # an app's icon, its hero image
 
 
 def test_a_rich_text_editor_is_the_toasts_alone():

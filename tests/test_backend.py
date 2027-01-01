@@ -10330,14 +10330,20 @@ def image_host():
 
 
 @contextlib.contextmanager
-def window_of(be, body: str, name: str):
+def window_of(be, body: str, name: str, walled: bool = False):
     """A real window whose content is `body` (QML, the window's components in reach), with an item of no format
-    named "control" beside it: the window, loaded, then taken down before the backend goes."""
+    named "control" beside it: the window, loaded, then taken down before the backend goes. walled: in the
+    engine AppKata's own window is loaded into (app.window_engine), behind its wall; without, in a bare engine,
+    where an item of no format does fetch, which is what these tests' control items show."""
     from PySide6.QtCore import QCoreApplication, QEvent, QUrl
     from PySide6.QtQml import QQmlApplicationEngine
-    engine = QQmlApplicationEngine()
-    for key, value in (("backend", be), ("appVersion", "test"), ("themeOverride", ""), ("tourMode", False), ("platformOs", "linux")):
-        engine.rootContext().setContextProperty(key, value)
+    if walled:
+        from appkata import app as app_module
+        engine = app_module.window_engine(be)
+    else:
+        engine = QQmlApplicationEngine()
+        for key, value in (("backend", be), ("appVersion", "test"), ("themeOverride", ""), ("tourMode", False), ("platformOs", "linux")):
+            engine.rootContext().setContextProperty(key, value)
     source = ('import QtQuick\nimport QtQuick.Controls.Basic\nimport "../src/appkata/qml"\n'
               'ApplicationWindow { width: 1920; height: 1040; visible: true\n    Text { objectName: "control" }\n' + body + '\n}')
     engine.loadData(source.encode(), QUrl.fromLocalFile(os.path.join(os.path.dirname(os.path.abspath(__file__)), name + ".qml")))
@@ -10412,7 +10418,8 @@ def test_the_shared_components_draw_a_callers_words_as_text_and_fetch_nothing(be
         assert words(22) in shown or words(23) in shown, "the tile shows no description"
 
 
-FETCHED = ("inline", "reference", "badge", "body", "table", "style", "div")     # the forms Qt 6.12.1 asks a host for, each alone
+# the forms Qt 6.12.1 asks a host for, each alone
+FETCHED = ("inline", "reference", "badge", "body", "table", "style", "div", "scheme_tag", "scheme_bang")
 
 
 def fetching_parts(at, tag):
@@ -10442,6 +10449,11 @@ def fetching_parts(at, tag):
         "nested_div": f'<<x y>div style="background-image: url({at}/{tag}-nested_div.png)">x<</x y>/div>',
         "lt_in_quote": f'<b title="<" style="background-image: url({at}/{tag}-lt_in_quote.png)">',
         "lt_in_single": f"<b title='<' style='background-image: url({at}/{tag}-lt_in_single.png)'>",
+        # pass 4's: Qt's reader honors no backslash right after a URL's scheme (P4-1, P4-2)
+        "scheme_tag": f'see http://\\<x style="background-image: url({at}/{tag}-scheme_tag.png)">red http://\\</x>',
+        "scheme_img": f'https://\\<x y>\\<img src="{at}/{tag}-scheme_img.png">ftp://\\</x>',
+        "scheme_body": f'(ftp://\\<x y>\\<body background="{at}/{tag}-scheme_body.png">http://\\</x>',
+        "scheme_bang": f"A review. http://\\![x]({at}/{tag}-scheme_bang.png) end",
     }
 
 
@@ -10482,24 +10494,165 @@ def test_a_reviews_text_is_drawn_without_an_image_or_html_that_names_an_address_
         assert "A bold word." in text                       # (an element's tags go, its words stay)
     assert be.reviewShown(fetching_forms(at, "typed")) == backend_module.plain_review(fetching_forms(at, "typed"))
     assert opens(be.reviewShown(fetching_forms(at, "typed"))) == []
+    # P4-4: the generated texts named the host only as a bare address, so drawn unreduced they asked it for nothing
+    # either, and the test passed whatever the reduction did. They are made of the forms that fetch now, a URL's
+    # scheme and a backslash before some, and Qt's reader reads an image or HTML in most of them as they were made
+    # (the calibration; they aren't drawn so: Qt 6.12.1 ended with a segmentation fault drawing 400 of them).
     rng = random.Random(3107)
-    made = ["".join(rng.choice(PIECES + [at + "/made.png"] * 12) for _ in range(rng.randrange(2, 30))) for _ in range(400)]
+    pieces = PIECES + list(fetching_parts(at, "made").values()) * 2 + [
+        scheme + slash + form for scheme in ("http://", "https://", "ftp://") for slash in ("", "\\")
+        for form in (f"![x]({at}/made-after_scheme.png)", f'<x style="background-image: url({at}/made-tag_after_scheme.png)">')]
+    made = ["".join(rng.choice(pieces) for _ in range(rng.randrange(2, 30))) for _ in range(400)]
+    from appkata import wall
+    assert sum(1 for text in made if "image" in wall.reads(text)) > 100 and all(wall.reads(plainmd.reduce(text)) == [] for text in made)
     # the README and the release notes are reduced by the same function
     assert backend_module._plain_readme(fetching_forms(at, "x")) == backend_module.plain_review(fetching_forms(at, "x"))
+    # This window has no wall, and its generated texts are drawn by a `Text` that reads Markdown with nothing
+    # before it: what is held here is the reduction alone (the second layer; the wall's test is the next one).
+    unwalled = '    Text {{ objectName: "{}"; width: 600; textFormat: Text.MarkdownText }}'
     body = ('    MarkdownText { objectName: "shown"; width: 600 }\n    Column { visible: false\n        MarkdownText { objectName: "hidden"; width: 600 } }\n'
-            + "\n".join(f'    MarkdownText {{ objectName: "raw-{form}"; width: 600 }}' for form in FETCHED)
-            + "".join(f'\n    MarkdownText {{ objectName: "made-{n}"; width: 600 }}' for n in range(len(made))))
+            + "\n".join(unwalled.format("raw-" + form) for form in FETCHED)
+            + "".join("\n" + unwalled.format(f"made-{n}") for n in range(len(made))))
     with window_of(be, body, "review-as-markdown") as root:
-        root.findChild(QObject, "shown").setProperty("text", texts[0] + "\n\n" + texts[1])
-        root.findChild(QObject, "hidden").setProperty("text", texts[2] + "\n\n" + be.reviewShown(fetching_forms(at, "typed")))
+        root.findChild(QObject, "shown").setProperty("markdown", texts[0] + "\n\n" + texts[1])
+        root.findChild(QObject, "hidden").setProperty("markdown", texts[2] + "\n\n" + fetching_forms(at, "typed"))
         for n, text in enumerate(made):
-            root.findChild(QObject, f"made-{n}").setProperty("text", be.reviewShown(text))
+            root.findChild(QObject, f"made-{n}").setProperty("text", plainmd.reduce(text))
         assert not wait(lambda: asked, 3), asked        # (a sleep on purpose: nothing is to be asked for)
         # the same words as the file wrote them are asked for, so this window does fetch and the reduction is why it didn't
         for form in FETCHED:
             root.findChild(QObject, "raw-" + form).setProperty("text", fetching_parts(at, "raw")[form])
         assert wait(lambda: {f"/raw-{form}.png" for form in FETCHED} <= set(asked), 30), asked
         assert all(a.startswith("/raw-") for a in asked), asked
+
+
+class Opened:
+    """The files of a folder that anything opened since this was made, by the kernel's own account (inotify): a
+    file read by Qt on any of its threads is named, however it was read and whatever became of it."""
+    IN_OPEN, IN_ACCESS, IN_NONBLOCK = 0x20, 0x1, 0o4000
+
+    def __init__(self, folder):
+        import ctypes
+        self.libc = ctypes.CDLL(None, use_errno=True)
+        self.fd = self.libc.inotify_init1(self.IN_NONBLOCK)
+        assert self.fd >= 0 and self.libc.inotify_add_watch(self.fd, os.fsencode(folder), self.IN_OPEN | self.IN_ACCESS) >= 0
+        self.seen = set()
+
+    def names(self) -> set:
+        import struct
+        while True:
+            try:
+                data = os.read(self.fd, 65536)
+            except BlockingIOError:
+                return self.seen
+            at = 0
+            while at < len(data):
+                _, _, _, size = struct.unpack_from("iIII", data, at)
+                self.seen.add(data[at + 16:at + 16 + size].rstrip(b"\0").decode())
+                at += 16 + size
+
+    def close(self):
+        os.close(self.fd)
+
+
+@linux_files
+def test_behind_the_windows_wall_no_host_is_asked_and_no_file_elsewhere_is_read_whatever_the_window_is_handed(be, image_host, tmp_path, caplog):
+    """R5.2.3 (CR1 #1116; #489, #490; #1107's review, P4-1, P4-2, P4-33): twice a reduction of Markdown was undone by
+    a place where its reading and Qt's differ, so the window has a wall that doesn't rest on the reduction. In
+    the engine AppKata's window is loaded into, every form pass 2, 3 and 4 found to fetch is handed to the
+    window as its author wrote it, naming a host of the test's own and, again, files in a folder that isn't
+    AppKata's (each form a file that is there, watched by the kernel): to the item that draws Markdown, shown
+    and hidden; as a summary to App Detail, moved from an app with a README to one with none and back (P4-33);
+    to an item that reads rich text with nothing before it (the network half: its requests are refused, and the
+    log names them); and the folder's files as an app's icon and hero image, by path, by address and as a file
+    server's. The host is asked for nothing and none of the folder's files is opened, but by the two control
+    items that say the watch works: an item of no format given a file's name reads it, behind the wall too (Qt
+    reads a file rich text names by itself, with nothing to stop it, which is why no such item draws outside
+    words), and in a window with no wall the same forms do ask the host."""
+    import logging
+    import reqdocs
+    from PySide6.QtCore import QObject, QUrl
+    from PySide6.QtGui import QImage
+    from appkata_core import platform as platform_module
+    at, asked = image_host
+    there = tmp_path / "elsewhere"
+    there.mkdir()
+    files = QUrl.fromLocalFile(str(there)).toString()
+    picture = QImage(300, 300, QImage.Format.Format_RGB32)
+    picture.fill(0xff0000)
+    for tag in ("md", "hidden", "sum", "rich", "icon", "hero", "control"):
+        for form in [*fetching_parts("", tag), "file"]:
+            assert picture.save(str(there / f"{tag}-{form}.png"))
+    own = os.path.join(platform_module.data_dir(), "cache", "own.png")
+    os.makedirs(os.path.dirname(own), exist_ok=True)
+    assert picture.save(own)
+    source(be, release("1.0", APPIMAGE))
+    detail = be.detail(URL)
+    watch = Opened(str(there))
+    forms = list(fetching_parts("", "x"))
+    body = ("".join(f'    MarkdownText {{ objectName: "md-{where}-{form}"; width: 600 }}\n' for where in ("host", "files") for form in forms)
+            + '    Column { visible: false\n' + "".join(f'        MarkdownText {{ objectName: "hidden-{form}"; width: 600 }}\n' for form in forms) + '    }\n'
+            + "".join(f'    Text {{ objectName: "rich-{form}"; width: 600; textFormat: Text.MarkdownText }}\n' for form in forms)
+            + '    Text { objectName: "rich-html"; width: 600; textFormat: Text.RichText }\n'
+            + '    AppDetail { objectName: "detail"; x: 1000; width: 560; height: 880 }\n'
+            + "".join(f'    AppIcon {{ objectName: "icon-{n}" }}\n' for n in range(5))
+            + '    Image { objectName: "own"; source: backend.ownImage("' + own + '") }\n'
+            + '    Text { objectName: "reads-a-file"; textFormat: Text.RichText }')
+    caplog.set_level(logging.WARNING, logger="appkata.wall")
+    try:
+        with window_of(be, body, "behind-the-wall", walled=True) as root:
+            for form in forms:
+                root.findChild(QObject, f"md-host-{form}").setProperty("markdown", fetching_parts(at, "md")[form])
+                root.findChild(QObject, f"md-files-{form}").setProperty("markdown", fetching_parts(files, "md")[form])
+                root.findChild(QObject, f"hidden-{form}").setProperty("markdown", fetching_parts(files, "hidden")[form] + "\n\n" + fetching_parts(at, "hidden")[form])
+                root.findChild(QObject, f"rich-{form}").setProperty("text", fetching_parts(at, "rich")[form])
+            root.findChild(QObject, "rich-html").setProperty("text", f'<img src="{at}/rich-html.png"><link rel="stylesheet" type="text/css" href="{at}/rich.css">')
+            # App Detail, from an app with a README to one with only a summary and back, four times (P4-33)
+            page = root.findChild(QObject, "detail")
+            page.setProperty("url", URL)
+            hostile = fetching_parts(at, "sum")["inline"] + " " + fetching_parts(files, "sum")["inline"] + " " + fetching_parts(at, "sum")["style"] + fetching_parts(files, "sum")["style"]
+            for turn in range(4):
+                page.setProperty("d", {**detail, "readme": "# Its README\n\nWords.", "summary": "A summary."})
+                assert wait(lambda: page.findChild(QObject, "readmeText").property("visible") is True)
+                page.setProperty("d", {**detail, "readme": "", "summary": hostile})
+                assert wait(lambda: page.findChild(QObject, "summaryText").property("text") == hostile)      # every character, as text
+            # an app's icon and hero image: a file elsewhere by its path, by its address, as a file server's
+            # (which on Linux is a path of two slashes), an address of a host, and one of AppKata's own
+            elsewhere = str(there / "icon-file.png")
+            for n, icon in enumerate((elsewhere, QUrl.fromLocalFile(elsewhere).toString(), "//" + elsewhere.lstrip("/"), f"{at}/icon.png", own)):
+                root.findChild(QObject, f"icon-{n}").setProperty("app", {"name": "Demo", "icon": icon})
+            page.setProperty("d", {**detail, "hero": str(there / "hero-file.png")})
+            for name in (elsewhere, QUrl.fromLocalFile(elsewhere).toString(), "file://nohost.invalid/share/x.png", "\\\\nohost.invalid\\share\\x.png",
+                         "//nohost.invalid/share/x.png", f"{at}/icon.png", "relative.png", ""):
+                assert be.ownImage(name) == "", name
+            assert be.ownImage(own) == QUrl.fromLocalFile(own).toString() == be.ownImage(QUrl.fromLocalFile(own).toString())
+            assert be.ownImage(os.path.join(platform_module.data_dir(), "..", "elsewhere.png")) == ""       # (a climb out of the folder)
+            assert be.ownImage(os.path.join(os.path.dirname(app_module_file()), "qml", "assets", "appkata.svg")) != ""
+            # the wall's network half alone: the rich items' requests were made, refused, and named in the log
+            assert wait(lambda: sum("refused" in r.getMessage() and at in r.getMessage() for r in caplog.records) >= 8, 30), caplog.text
+            from PySide6.QtQml import QQmlExpression, qmlContext
+            assert wait(lambda: QQmlExpression(qmlContext(root), root.findChild(QObject, "own"), "status === Image.Ready").evaluate()[0] is True), "an own file isn't drawn"
+            # the control: an item of no format reads the file it is given, behind the wall too, so the watch sees a read
+            root.findChild(QObject, "reads-a-file").setProperty("text", f'<img src="{files}/control-file.png">')
+            assert wait(lambda: "control-file.png" in watch.names(), 30), "the control item's file was never read"
+            assert not wait(lambda: asked or watch.names() != {"control-file.png"}, 3), (asked, watch.names())     # (a sleep on purpose: nothing more is to be asked)
+        # with no wall, the same forms handed to an item that reads Markdown ask the host: the forms do fetch
+        with window_of(be, "".join(f'    Text {{ objectName: "raw-{form}"; width: 600; textFormat: Text.MarkdownText }}\n' for form in FETCHED), "before-the-wall") as root:
+            for form in FETCHED:
+                root.findChild(QObject, "raw-" + form).setProperty("text", fetching_parts(at, "raw")[form] + "\n\n" + fetching_parts(files, "control")[form])
+            assert wait(lambda: {f"/raw-{form}.png" for form in FETCHED} <= set(asked), 30), asked
+            assert wait(lambda: {"control-inline.png", "control-style.png"} <= watch.names(), 30), watch.names()
+    finally:
+        watch.close()
+    said = " ".join(reqdocs.item("R5.2.3").split())
+    assert "Every network request the window's drawing makes is refused, and named in the log." in said
+    assert "Markdown is drawn only where Qt's own reader, asked first, reads no image and no HTML in it after the reduction (R5.2.2)" in said
+    assert "is a file under AppKata's data folder or its program folder, and is left out otherwise" in said
+
+
+def app_module_file():
+    from appkata import app as app_module
+    return app_module.__file__
 
 
 def test_a_trust_files_words_for_an_app_are_drawn_as_text_in_the_lists_the_apps_page_and_the_dialogs_titles(be, image_host):

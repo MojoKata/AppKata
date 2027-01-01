@@ -229,7 +229,7 @@ Dialog {
             contentWidth: Math.max(availableWidth, previewText.contentWidth)
             // As wide as the view shows: the text's parent in a ScrollView is the view's content, which is as wide as the
             // text itself, so `parent.width` gave it no width to wrap at and a long paragraph ran off the right edge (CR1 #1033).
-            MarkdownText { id: previewText; objectName: "previewText"; width: previewView.availableWidth; text: backend.reviewShown(editorArea.text); wrapMode: Text.WordWrap     // (as a follower sees it: no image, R10.3)
+            MarkdownText { id: previewText; objectName: "previewText"; width: previewView.availableWidth; markdown: editorArea.text; wrapMode: Text.WordWrap     // (as a follower sees it: no image, R10.3)
                            color: Theme.text; font.pixelSize: 13 }
         }
     }

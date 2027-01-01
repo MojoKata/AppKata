@@ -116,7 +116,7 @@ def is_literal(value) -> bool:
 
 def items(path: str) -> list:
     """Every item of a QML file whose type starts with a capital, with its own bindings of `text`, `textFormat`,
-    `placeholderText`, `contentItem` and the attached `ToolTip.text`."""
+    `placeholderText`, `contentItem`, `markdown`, `source` and the attached `ToolTip.text`."""
     with open(path, encoding="utf-8") as f:
         source = f.read()
     code, found = masked(source), []
@@ -129,7 +129,7 @@ def items(path: str) -> list:
                 own[other - brace - 1:c - brace] = [ch if ch == "\n" else " " for ch in code[other:c + 1]]
         own = "".join(own)
         bindings, depth = {}, 0
-        for m in re.finditer(r"[{}]|(?<![\w.])(ToolTip\.text|text|textFormat|placeholderText|contentItem)\s*:", own):
+        for m in re.finditer(r"[{}]|(?<![\w.])(ToolTip\.text|text|textFormat|placeholderText|contentItem|markdown|source)\s*:", own):
             if m.group(0) in "{}":
                 depth += 1 if m.group(0) == "{" else -1
             elif depth == 0 and m.group(1) not in bindings:

@@ -177,7 +177,7 @@ Rectangle {
                     Image {
                         id: heroImg
                         anchors.fill: parent
-                        source: Theme.fileUrl(root.d.hero || "")
+                        source: backend.ownImage(root.d.hero || "")       // (AppKata's own file, or none: R5.2.3)
                         fillMode: Image.PreserveAspectCrop; asynchronous: true
                         sourceSize.width: 900; smooth: true
                         horizontalAlignment: Image.AlignHCenter; verticalAlignment: Image.AlignTop
@@ -629,7 +629,7 @@ Rectangle {
                         MarkdownText {
                             id: body
                             visible: modelData.section !== ""; width: parent.width
-                            text: modelData.section; wrapMode: Text.WordWrap
+                            markdown: modelData.section; wrapMode: Text.WordWrap
                             color: Theme.text; font.pixelSize: 13; linkColor: Theme.accent
                             onLinkActivated: l => backend.openLink(l)
                         }
@@ -650,7 +650,7 @@ Rectangle {
                                            color: modelData.trust === 0 ? Theme.err : Theme.muted; font.pixelSize: 12; font.bold: modelData.trust === 0 }
                                     Stars { visible: modelData.rating !== null && modelData.rating !== undefined; value: modelData.rating || 0; r: 4; anchors.verticalCenter: parent.verticalCenter }
                                 }
-                                MarkdownText { visible: !!modelData.text; width: parent.width; text: modelData.text || ""; wrapMode: Text.WordWrap
+                                MarkdownText { visible: !!modelData.text; width: parent.width; markdown: modelData.text || ""; wrapMode: Text.WordWrap
                                        color: Theme.muted; font.pixelSize: 13; linkColor: Theme.accent; onLinkActivated: l => backend.openLink(l) }
                             }
                         }
@@ -673,7 +673,7 @@ Rectangle {
                 Text { textFormat: Text.PlainText; text: "What's new in " + (root.d.version || ""); color: Theme.text; font.bold: true; font.pixelSize: 14 }
                 MarkdownText {
                     id: notesText; objectName: "notesText"
-                    width: parent.width; text: root.d.notes || ""; wrapMode: Text.WordWrap
+                    width: parent.width; markdown: root.d.notes || ""; wrapMode: Text.WordWrap
                     height: parent.more || !parent.fold ? implicitHeight : parent.fold; clip: true
                     color: Theme.muted; font.pixelSize: 13; linkColor: Theme.accent; onLinkActivated: l => backend.openLink(l)
                 }
@@ -684,11 +684,20 @@ Rectangle {
             }
             Text { text: "About"; color: Theme.text; font.bold: true; font.pixelSize: 14 }
             MarkdownText {      // README (R3.4)
+                objectName: "readmeText"; visible: !!root.d.readme
                 width: parent.width
-                text: root.d.readme || root.d.summary || ""
-                textFormat: root.d.readme ? Text.MarkdownText : Text.PlainText        // a summary is plain text
+                markdown: root.d.readme || ""
                 wrapMode: Text.WordWrap; color: Theme.muted; font.pixelSize: 13; linkColor: Theme.accent
                 onLinkActivated: l => backend.openLink(l)
+            }
+            // With no README, the summary, which is plain text and an item of its own. It was the README's item
+            // with a format that followed `d`: moving from an app with a README to one with none, Qt read the
+            // new app's summary as Markdown before the format changed, and fetched what it named (P4-33).
+            Text {
+                objectName: "summaryText"; visible: !root.d.readme
+                textFormat: Text.PlainText
+                width: parent.width; text: root.d.summary || ""
+                wrapMode: Text.WordWrap; color: Theme.muted; font.pixelSize: 13
             }
         }
     }

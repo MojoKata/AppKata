@@ -66,6 +66,13 @@ release's PySide6. `APPKATA_TOUR_THEMES=dark` limits it to one theme; `--tour-on
 to some screens. On each screen it saves, it checks every visible text against the card, chip,
 menu or dialog it is drawn in (`src/appkata/layout.py`). It writes what runs past to
 `DIR/layout.txt` and exits 1 if anything does, apart from what `STILL_OUTSIDE` in `tour.py` lists.
+Before its first screen it checks the window's wall (R5.2.3; `WallCheck` in `tour.py`) in the build it
+runs in, since the wall's network half runs Python on Qt's image thread, which a packaged build has
+to be seen doing: an item handed a host's address must be refused and named in the log, and Markdown
+and an app's icon that name a picture in a folder that isn't AppKata's must not read it, while a
+control item with no wall before it does. `APPKATA_TOUR_UNC` names a picture on a file server to
+check the same way (a Windows run), and `APPKATA_TOUR_UNC_CONTROL=1` hands it to the control item
+too. The results are `DIR/wall.txt`, and one that doesn't hold is a fault like a text past its box.
 `scripts/test-layout.sh` runs it on `build/tour-data` in tier 1's container, into
 `build/layout-tour`. Run it after a change to the QML; CI runs it on every pull request, and the
 screens it makes are the pull request's `tour` artifact ([`github-workflows.md`](github-workflows.md#the-tour)).

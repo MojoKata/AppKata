@@ -177,6 +177,124 @@ if os.name == "nt":
     STEPS = [s for s in STEPS if s[0] not in LINUX_ONLY] + WINDOWS_STEPS
 
 
+WALL_QML = b"""import QtQuick
+import "."
+Item {
+    visible: false
+    Text { objectName: "asksAHost"; textFormat: Text.RichText }
+    Text { objectName: "readsAFile"; textFormat: Text.RichText }
+    Text { objectName: "readsAServer"; textFormat: Text.RichText }
+    MarkdownText { objectName: "markdown"; width: 2000 }
+    AppIcon { objectName: "icon" }
+}
+"""
+WALL_HOST = "http://127.0.0.1:9/appkata-wall-check.png"         # this computer's discard port: no host is reached if the wall fails
+WALL_SIDE = 300                                                 # the side of the check's picture: an item that read it is as high
+
+
+class WallCheck(QObject):
+    """The window's wall (wall.py; R5.2.3), checked in the window the tour drives, so in every build the tour runs
+    in: the AppImage, the Windows build, a checkout. The wall's network half runs Python on Qt's image thread,
+    which a packaged build has to be seen doing. Before the first screen, items of the check's own are handed
+    what the wall is for: an address of a host, which must be refused and named in the log; a picture in a
+    folder that isn't AppKata's, by its address in Markdown and as an app's icon, which must not be read; and,
+    where APPKATA_TOUR_UNC names a picture on a file server (scripts/test-windows-vm.sh's run), that one the
+    same way. An item with no wall before it (rich text, which Qt reads a file for by itself) is the control:
+    it must read the folder's picture, so "not read" is told by the same measure, the item's height, and with
+    APPKATA_TOUR_UNC_CONTROL=1 it is handed the server's picture too. What doesn't hold is a fault of the tour
+    (layout.txt), and all of it is in DIR/wall.txt."""
+    DEADLINE_MS = 60000
+
+    def __init__(self, window, backend, out_dir: str, done):
+        super().__init__(window)
+        self.win, self.backend, self.out, self.done = window, backend, out_dir, done
+        self.refused, self.lines, self.waited = [], [], 0
+        self.unc = os.environ.get("APPKATA_TOUR_UNC", "")
+        self.unc_control = bool(self.unc) and os.environ.get("APPKATA_TOUR_UNC_CONTROL") == "1"
+
+    def start(self) -> None:
+        import logging
+        import tempfile
+        from PySide6.QtCore import QUrl
+        from PySide6.QtGui import QImage
+        from PySide6.QtQml import QQmlComponent, qmlEngine
+        from .app import QML_DIR
+        check = self
+
+        class Heard(logging.Handler):
+            def emit(self, record):
+                check.refused.append(record.getMessage())
+        self.heard = Heard()
+        logging.getLogger("appkata.wall").addHandler(self.heard)
+        self.folder = tempfile.mkdtemp(prefix="appkata-wall-")
+        self.picture = os.path.join(self.folder, "elsewhere.png")
+        image = QImage(WALL_SIDE, WALL_SIDE, QImage.Format.Format_RGB32)
+        image.fill(0xff0000)
+        image.save(self.picture)
+        at = QUrl.fromLocalFile(self.picture).toString()
+        server = QUrl.fromLocalFile(self.unc).toString() if self.unc else ""
+        self.component = QQmlComponent(qmlEngine(self.win), self)
+        self.component.setData(WALL_QML, QUrl.fromLocalFile(os.path.join(QML_DIR, "WallCheck.qml")))
+        self.items = self.component.create(qmlEngine(self.win).rootContext())
+        if self.items is None:
+            self.lines.append("FAULT the check's items were not made: " + self.component.errorString())
+            return self._end()
+        self.items.setParent(self)              # (the check's, for as long as it looks at them)
+        self.items.setParentItem(self.win.contentItem())
+        named = [f"![a]({at})", f'<img src="{at}">', f"http://\\![b]({at})", f"![c]({WALL_HOST})"]
+        if self.unc:
+            named += [f"![d]({server})", f'<img src="{server}">', f'<img src="{self.unc}">']
+        self._item("markdown").setProperty("markdown", "Words.\n\n" + "\n\n".join(named))
+        self._item("icon").setProperty("app", {"name": "Wall", "icon": self.unc or self.picture})
+        self._item("asksAHost").setProperty("text", f'<img src="{WALL_HOST}">')
+        self._item("readsAFile").setProperty("text", f'<img src="{at}">')
+        if self.unc_control:
+            self._item("readsAServer").setProperty("text", f'<img src="{server}">')
+        self.timer = QTimer(self)
+        self.timer.timeout.connect(self._look)
+        self.timer.start(100)
+
+    def _item(self, name):
+        return self.items.findChild(QObject, name)
+
+    def _high(self, name) -> bool:
+        return self._item(name).property("implicitHeight") >= WALL_SIDE
+
+    def _look(self) -> None:
+        """Wait for what must happen (the refusal, the control's read), each with the deadline; then what must
+        not have happened is read off the same items."""
+        self.waited += 100
+        waits = {"the request for a host refused and named in the log": any(WALL_HOST in r and "refused" in r for r in self.refused),
+                 "the control item's read of a file elsewhere": self._high("readsAFile")}
+        if self.unc_control:
+            waits["the control item's read of the file server's picture"] = self._high("readsAServer")
+        if not all(waits.values()) and self.waited < self.DEADLINE_MS:
+            return
+        self.timer.stop()
+        for what, came in waits.items():
+            self.lines.append(("ok    " if came else "FAULT never came: ") + what)
+        held = {"Markdown that names a file elsewhere, a host" + (" and a file server" if self.unc else "") + " draws none of them": not self._high("markdown"),
+                "a file elsewhere is no image the window draws": self.backend.ownImage(self.picture) == ""}
+        if self.unc:
+            held["a file server's file is no image the window draws"] = self.backend.ownImage(self.unc) == ""
+        for what, holds in held.items():
+            self.lines.append(("ok    " if holds else "FAULT ") + what)
+        self._end()
+
+    def _end(self) -> None:
+        import logging
+        import shutil
+        logging.getLogger("appkata.wall").removeHandler(self.heard)
+        if getattr(self, "items", None) is not None:
+            self.items.setParentItem(None)
+            self.items.deleteLater()
+        shutil.rmtree(self.folder, ignore_errors=True)
+        os.makedirs(self.out, exist_ok=True)
+        with open(os.path.join(self.out, "wall.txt"), "w", encoding="utf-8") as f:
+            f.writelines(line + "\n" for line in self.lines)
+        self.done(["the window's wall: " + line[6:] for line in self.lines if line.startswith("FAULT")])
+
+
 class Tour(QObject):
     def __init__(self, window, backend, out_dir: str, only: str = ""):
         super().__init__(window)
@@ -209,7 +327,15 @@ class Tour(QObject):
             self.win.setWidth(DESIGN[0])
             self.win.setHeight(DESIGN[1])
         self.win.show()
-        QTimer.singleShot(1500, self._step)
+        QTimer.singleShot(1500, self._wall)
+
+    def _wall(self) -> None:
+        """The wall is checked before the first screen, in every tour (WallCheck); then the screens."""
+        def checked(faults):
+            self.faults += faults
+            self._step()
+        self.wall = WallCheck(self.win, self.backend, self.out, checked)
+        self.wall.start()
 
     def _step(self) -> None:
         if self.i >= len(self.steps):

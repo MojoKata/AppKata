@@ -42,6 +42,21 @@ are left out and its words kept; anything else written between `<` and `>` is dr
 written, and code is drawn character for character. What is drawn is the same text however many
 times it is reduced. The first 60,000 characters of one are read.
 
+R5.2.3. **Nothing is fetched for what the window draws.** The window reads only AppKata's own files.
+Nothing it is handed (a README's, a review's or a Trust file's words, an app's icon or hero image) makes
+it ask a host for anything, or read a file outside AppKata's own folders, a file server's on Windows
+among them (a path that names a server would offer it the account's credentials). Three things hold
+that, whatever the words are:
+
+- Every network request the window's drawing makes is refused, and named in the log.
+- Markdown is drawn only where Qt's own reader, asked first, reads no image and no HTML in it after the
+  reduction (R5.2.2), and as its plain words otherwise.
+- An image the window shows that isn't part of the window itself is a file under AppKata's data folder
+  or its program folder, and is left out otherwise.
+
+What AppKata itself downloads is under its own rules (R3.1.1): an icon or a hero image is fetched by a
+sync into the data folder, and drawn from there.
+
 R5.3. **Header bar.** The window draws its own header bar instead of a system title bar. Dragging
 it moves the window, and double-clicking maximizes or restores. It holds:
 

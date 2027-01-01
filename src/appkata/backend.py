@@ -28,7 +28,7 @@ from appkata_core.http import IN_IDNA_2008, LIMIT_STATUSES, Http, SourceError, t
 from appkata_core import APPKATA_REPO, __version__ as APPKATA_VERSION
 from appkata_core.platform import data_dir
 
-from . import plainmd, prefs as prefs_mod
+from . import prefs as prefs_mod, wall
 from .channelui import Channels
 from appkata_core.pkgbackend import NeedsConfirmation as PackageNeedsConfirmation, Refused as PackageRefused
 
@@ -88,15 +88,16 @@ def keep_setup_note(db, text: str, kind: str = "error") -> bool:
 
 def _plain_readme(md: str) -> str:
     """A README or release notes as the window draws them (R3.4, R5.2.2): Markdown with no image and no HTML, so
-    nothing is fetched for it. plainmd has the two rules its text holds and why they hold however Qt reads it."""
-    return plainmd.reduce(md)
+    nothing is fetched for it. plainmd has the two rules its text holds, and the wall asks Qt's own reader
+    whether it reads an image or HTML in what comes out, and draws no text it does (wall.shown; R5.2.3)."""
+    return wall.shown(md or "")
 
 
 def plain_review(md: str) -> str:
     """A review's text as the window draws it (R5.7.6): Markdown reduced as a README is, so a review shows no image
     and nothing is fetched for its words, whoever wrote them (#1107's review, P2-23, P3-1). Every place that draws
     a review takes its text through this: App Detail's rows, the earlier reviews, the review dialog's preview."""
-    return plainmd.reduce(md)
+    return wall.shown(md or "")
 
 
 def markdown_fold(text_item, lines: int) -> float:
@@ -4581,6 +4582,19 @@ class Backend(QObject):
             kept, refused = sandbox.strip_protected(cfg["custom"], opts.root, opts.own)
             if refused:
                 cfg["custom"] = sandbox.to_json(kept)
+    @Slot(str, result=str)
+    def markdownShown(self, text: str) -> str:
+        """Markdown as the window draws it, for the one item that draws Markdown (MarkdownText.qml): reduced, and
+        only what Qt's own reader reads no image and no HTML in (wall.shown; R5.2.3). What detail() hands the
+        page has been through it already and comes back as it is."""
+        return wall.shown(text or "")
+
+    @Slot(str, result=str)
+    def ownImage(self, path: str) -> str:
+        """The address an `Image` reads for `path`: a file under AppKata's own folders, else "" (wall.own_image;
+        R5.2.3). Every image the window draws that isn't written in its own files is asked for here."""
+        return wall.own_image(path)
+
                 self._toast.emit("error", "Not shared: " + "; ".join(f"{p} ({why})" for p, why in refused)
                                  + ". No app is ever given these folders.")
         if cfg and cfg.get("custom") is not None and cfg.get("template") in sandbox.TEMPLATES:

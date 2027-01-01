@@ -1241,13 +1241,12 @@ def test_markdowns_code_is_drawn_in_the_windows_own_monospace_font_wherever_mark
             with open(os.path.join(qml, name), encoding="utf-8") as f:
                 source = f.read()
             if name == "MarkdownText.qml":
-                for when in ("onTextChanged: setCodeFont()", "onTextFormatChanged: setCodeFont()", "Component.onCompleted: setCodeFont()"):
+                for when in ("onTextChanged: setCodeFont()", "Component.onCompleted: setCodeFont()"):
                     assert when in source
                 assert "backend.markdownCodeFont(root, codeFamily)" in source and "codeFamily: Theme.mono" in source
-            else:       # a text of another kind names its format; only the README, which may be a plain summary, names Markdown's
-                uses = re.findall(r"^.*Text\.MarkdownText.*$", source, re.M)
-                assert all("root.d.readme ? Text.MarkdownText : Text.PlainText" in u for u in uses), (name, uses)
-                assert not uses or "MarkdownText {      // README (R3.4)\n" in source, name
+                assert "\n    textFormat: Text.MarkdownText\n" in source        # written once, never computed: the font's one time to be set (P4-33)
+            else:       # a text of another kind names its own format, and no other item names Markdown's
+                assert not re.findall(r"^.*Text\.MarkdownText.*$", source, re.M), name
     assert "Code in rendered Markdown" in reqdocs.item("R5.2.2") and "`Theme.qml`'s" in reqdocs.item("R5.2.2")
     # PR #1040's review, P1-3: the reason given for the rule is what it does. Theme.qml's monospace font is one font on
     # Windows and another elsewhere, so code doesn't look the same on every system: it is in the font the window's
