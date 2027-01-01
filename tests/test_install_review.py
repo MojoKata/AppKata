@@ -724,6 +724,13 @@ def test_a_linked_review_files_repository_is_the_files_own_for_the_state_the_com
     alone = tmp_path / "alone" / "AppKata.md"
     alone.parent.mkdir()
     alone.write_text("", encoding="utf-8")
+    # The amend below is the real one, so the folder is made to be in no repository here, and held to be, before it
+    # is called: git looks no higher than this test's own folder, whatever is above it. The test took that from
+    # where the run keeps its folders, and a run told `--basetemp` inside a checkout has them in that checkout's
+    # repository: the amend then ran on the checkout's own last commit (pass 4 of #1096's review, P4-21).
+    monkeypatch.setenv("GIT_CEILING_DIRECTORIES", os.pathsep.join(filter(None, [os.path.realpath(tmp_path), os.environ.get("GIT_CEILING_DIRECTORIES")])))
+    found = subprocess.run(["git", "-C", str(alone.parent), "rev-parse", "--show-toplevel"], capture_output=True, text=True)
+    assert found.returncode != 0, f"{alone.parent} is in the repository {found.stdout.strip()}: the amend would run there"
     del ran[:]
     r = review.amend_signed(str(alone))
     assert r.error == f"Commit not signed: {alone} is in no git repository" and not r.committed
