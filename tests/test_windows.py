@@ -8616,6 +8616,7 @@ def test_a_move_whose_new_install_doesnt_run_leaves_the_app_uninstalled_with_no_
         install.install(env, app, a, kind, [a], portable=install.Portable(scope=to))
     assert str(e.value) == wording.say(install.MOVED_OUT, name="Demo Tool", scope=to)
     assert str(e.value) == f"Demo Tool uninstalled: its install for {said} didn't run (install it again)"
+    assert (e.value.version, e.value.file) == ("1.0", a.name)           # the copy that was uninstalled, for the Audit (R13.3)
     assert [x.split(" as ")[0] for x in _what_ran(registry_road)] == ["install", "uninstall", "install"]
     # nothing is installed, and no record says otherwise: the record is true, which is what #1106 asked for
     assert registry_road["entries"] == {} and _installed_by(env) == {}

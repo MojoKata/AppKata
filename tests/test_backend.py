@@ -1356,6 +1356,33 @@ def test_an_update_whose_exe_nothing_classifies_stays_portable_for_an_app_instal
     assert handed == [("tool-1.1.exe", "exe", taken_as)] and "exeKind" not in be._install_settings(URL)
 
 
+def test_a_move_that_left_the_app_uninstalled_is_in_the_audit_as_an_uninstall(be, monkeypatch):
+    """R13.3, R15.4.1 (pass 2 of #1096's review, P2-7): the old copy was uninstalled and the record deleted, and
+    the toast said so, but the Audit's last word on the app was its install. The install that failed is no entry;
+    the uninstall didn't fail."""
+    from appkata_core import install, wording
+    source(be, release("1.0", "tool-1.0.AppImage"))
+    words = wording.say(install.MOVED_OUT, name="Demo", scope="everyone")
+
+    def moved_out(db, app, asset, kind, *a, **k):
+        raise install.MovedOut(words, "1.0", "tool-1.0-setup.exe")
+    monkeypatch.setattr(install, "install", moved_out)
+    toasts = []
+    be.toast.connect(lambda kind, text: toasts.append((kind, text)))
+    before = be.db.one("SELECT COALESCE(MAX(id), 0) AS n FROM audit")["n"]
+    be.install(URL)
+    assert wait(lambda: toasts and not be.busy)
+    assert toasts == [("error", "Demo uninstalled: its install for everyone didn't run (install it again)")]
+    entries = be.db.all("SELECT actor, kind, action, subject, url, detail FROM audit WHERE id > ?", (before,))
+    assert [(x["actor"], x["kind"], x["action"], x["subject"], x["url"]) for x in entries] == [("you", "app", "uninstalled", "Demo", URL)]
+    assert json.loads(entries[0]["detail"]) == {"version": "1.0", "file": "tool-1.0-setup.exe", "why": "its move's new install didn't run"}
+    # ...and a failed install that uninstalled nothing is no entry
+    monkeypatch.setattr(install, "install", lambda *a, **k: (_ for _ in ()).throw(install.InstallError("the installer exited with code 5")))
+    be.install(URL)
+    assert wait(lambda: len(toasts) == 2 and not be.busy)
+    assert be.db.one("SELECT COALESCE(MAX(id), 0) AS n FROM audit")["n"] == before + 1
+
+
 @linux_files
 def test_every_card_of_a_linux_plan_installs_its_own_file(be, handed):
     """The class on this computer's own files: for every card a plan shows, installing it downloads

@@ -66,7 +66,11 @@ EARLIER_NOT_DELETED = "install-earlier-copy-not-deleted"
 class MovedOut(InstallError):
     """A move (to the other of Just me and Everyone, or to the other type) that ended with the app not installed
     (R15.4.1): its old copy, an installer's, went first, and the new install then didn't run. Its words are the
-    whole of what the user reads, the app's name among them."""
+    whole of what the user reads, the app's name among them. `version` and `file` are the copy that was
+    uninstalled, as its record had them, for the Audit (R13.3)."""
+    def __init__(self, message: str, version: str = "", file: str = ""):
+        super().__init__(message)
+        self.version, self.file = version, file
 
 
 class NoUninstaller(InstallError):
@@ -3329,8 +3333,9 @@ def _moved_out(db: DB, app: dict, portable: "Portable", why: object) -> None:
     app is installed, so no record says it is, and the message says what is so, in place of the install's own
     error (`why`, which the log keeps)."""
     log.warning("%s is uninstalled: its old copy was removed for the move, and the new install didn't run: %s", app["name"], why)
+    was = db.one("SELECT version, asset FROM installs WHERE url=?", (app["url"],)) or {}
     db.x("DELETE FROM installs WHERE url=?", (app["url"],))
-    raise MovedOut(wording.say(MOVED_OUT, name=app["name"], scope=portable.scope)) from None
+    raise MovedOut(wording.say(MOVED_OUT, name=app["name"], scope=portable.scope), was.get("version") or "", was.get("asset") or "") from None
 
 
 def _names_in(folder: str) -> list[str]:

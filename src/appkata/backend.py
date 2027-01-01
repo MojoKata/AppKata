@@ -2465,6 +2465,10 @@ class Backend(QObject):
             except install.MovedOut as e:
                 # a move that left the app uninstalled (R15.4.1): its words are whole, the app's name among them
                 log.warning("install %s %s failed: %s", a["name"], target, e)
+                # The install that failed is no Audit entry (R13.3), and the uninstall before it didn't fail: the
+                # Audit's last word on the app was its install, with nothing to say it is gone, or since when
+                # (pass 2 of #1096's review, P2-7). Recorded as Uninstall records one, with why.
+                self._audit("you", "app", "uninstalled", a["name"], url, {"version": e.version, "file": e.file, "why": "its move's new install didn't run"})
                 self._toast.emit("error", str(e))
             except install.OwnSetupRefused as e:
                 # said as it is: after the app's name, as below, it read "AppKata: Update not installed: ...", the
