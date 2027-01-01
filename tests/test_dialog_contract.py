@@ -2235,7 +2235,8 @@ def test_the_tours_step_on_the_install_dialog_chooses_the_card_of_its_kind_and_n
     """P3-10: the tour's hook chose W07's card and showed its tooltip by two lines of Main.qml that ran in no test
     off Windows. They are the dialog's own tourShow now, which the hook calls with the step's installCard and
     scopeTip: the card of that kind is chosen as a click chooses it, whichever place it has; a kind the plan
-    has no card of, or none named, leaves the choice; and the choice named is the one whose tooltip shows
+    has no card of chooses its first card, and none named leaves the choice; and the choice named is the one
+    whose tooltip shows
     (tests/test_backend.py holds that on the real plan of an installer, in a real window)."""
     dlg = _dialog(ui, "install")
     plan = _plan(be)
