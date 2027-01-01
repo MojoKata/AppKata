@@ -8967,6 +8967,43 @@ def test_install_plans_and_asks_for_an_app_whose_options_hold_nothing_the_dialog
         assert direct == [""] and planned == [], kept
 
 
+# #1107's review, P3-23: since Q2-5 a Trust's channel lines are those of the one Trust whose recommendations apply.
+# An app already installed through a Trust's Flatpak line then lost its link, unsaid, when another Trust became
+# that one: App Detail's channel list, Install options…' card with its Updates choice, and the sync's link check all
+# read `links`, which had nothing, while updates went on through the install record. How it slipped past: Q2-5
+# decided whose line links a new card, and no test had an app installed through one. The installed channel is a
+# link of its own now, the record's.
+def test_an_app_installed_through_a_trusts_channel_line_stays_linked_when_another_trust_becomes_the_recommender(be):
+    import reqdocs
+    from appkata_core import channels
+    source(be, release("1.0", APPIMAGE))
+    reviews_over_versions(be, "Bob", "## Demo::Settings\n\n- Flatpak: org.example.Bob\n- Debian package: demo-bob\n", score=4)
+
+    def linked(mgr="apt"):
+        return {k: (l.value, l.remote if k == "flatpak" else l.manager, l.source, l.via) for k, l in channels.links(be.db, URL, None, mgr).items()}
+    assert linked() == {"flatpak": ("org.example.Bob", "flathub", "trust", "Bob"), "package": ("demo-bob", "apt", "trust", "Bob")}
+    # installed from the Flatpak card; then the user writes a review of their own, which has no channel line:
+    # theirs is the one whose recommendations apply, and Bob's lines are read no more
+    be.db.x("INSERT INTO installs(url, name, version, kind, record, installed_at) VALUES(?,?,?,?,?,?)",
+            (URL, "Demo", "1.0", "flatpak", json.dumps({"channel": "flatpak", "flatpak": "org.example.Bob", "remote": "flathub"}), now()))
+    reviews_over_versions(be, "Mine", "## Demo::Settings\n\n- App menu: yes\n", own=1)
+    assert channels._trusts_for(be.db, URL)[0]["flatpak"] == ""
+    assert linked() == {"flatpak": ("org.example.Bob", "flathub", "installed", "")}, "the installed Flatpak lost its link"
+    # ...a package install keeps its own too, by the manager it was installed with; and the user's own link stands first
+    be.db.x("UPDATE installs SET kind='package', record=? WHERE url=?", (json.dumps({"channel": "package", "package": "demo-bob", "manager": "apt"}), URL))
+    assert linked() == {"package": ("demo-bob", "apt", "installed", "")} == linked(mgr="")
+    be.db.x("UPDATE sources SET settings=? WHERE url=?", (json.dumps({"package": "demo-mine"}), URL))
+    assert linked() == {"package": ("demo-mine", "apt", "you", "")}
+    be.db.x("UPDATE sources SET settings='{}' WHERE url=?", (URL,))
+    # an install from a release file, or a record that can't be read, links nothing
+    for record in (json.dumps({"scope": "me"}), "not json", json.dumps(["flatpak"]), json.dumps({"channel": "flatpak"})):
+        be.db.x("UPDATE installs SET kind='appimage', record=? WHERE url=?", (record, URL))
+        assert linked() == {}, record
+    rule = " ".join(reqdocs.item("R16.1.3").split())
+    assert ("2. The channel the app is installed through, as its install recorded it: an app installed from a Flatpak or a package stays "
+            "linked to it, whoever's line linked it then.") in rule
+
+
 # #1107's review, P3-33: the dialog's answer recorded the reviews' sandbox suggestion "the user chose knowing" with no
 # version set, so the installed version's, while the dialog had shown the plan's version's (round 2 moved the dialog
 # and not this line). Where a Trust's Sandbox line differs by version the two differ, and the review badge greeted

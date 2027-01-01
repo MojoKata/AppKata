@@ -74,7 +74,7 @@ class Link:
     value: str                # app ID, or package name
     remote: str = "flathub"   # for a Flatpak
     manager: str = ""         # for a package: "apt" | "dnf"
-    source: str = ""          # "you" | "trust" | "appstream"
+    source: str = ""          # "you" | "installed" | "trust" | "appstream"
     via: str = ""             # the Trust's name, or the AppStream component ID
     extra: dict = field(default_factory=dict)
 
@@ -89,9 +89,16 @@ def _flatpak_value(v: str) -> tuple[str, str]:
 
 
 def links(db: DB, url: str, catalog=None, mgr: str | None = None, ignore_mine: bool = False) -> dict[str, Link]:
-    """The app's Flatpak and package, the first that applies of: yours (Source settings), a Trust's
-    lines, AppStream (R16.1.3). A name match alone never links. `ignore_mine`: what would
-    apply without yours (Source settings' placeholders, R2.6.7)."""
+    """The app's Flatpak and package, the first that applies of: yours (Source settings), the channel
+    the app is installed through, a Trust's lines, AppStream (R16.1.3). A name match alone never links.
+    `ignore_mine`: what would apply without yours (Source settings' placeholders, R2.6.7).
+
+    The installed channel is the install record's, whoever's line linked it when it was installed: since a
+    Trust's lines are those of the one Trust whose recommendations apply (Q2-5), an app installed through
+    Bob's Flatpak line lost the link as soon as another Trust became that one (the user's own review of it,
+    a higher Score's), unsaid: App Detail listed no channel, Install options… had no card of the installed
+    Flatpak and no Updates choice, and the link was no longer checked, while updates still went through
+    the record (#1107's review, P3-23)."""
     mgr = manager() if mgr is None else mgr
     out: dict[str, Link] = {}
     src = None if ignore_mine else db.one("SELECT settings FROM sources WHERE url=?", (url,))
@@ -101,6 +108,16 @@ def links(db: DB, url: str, catalog=None, mgr: str | None = None, ignore_mine: b
         out["flatpak"] = Link("flatpak", app_id, remote, source="you")
     if mine.get("package") and mgr:
         out["package"] = Link("package", mine["package"], manager=mgr, source="you")
+    row = db.one("SELECT record FROM installs WHERE url=?", (url,))
+    try:
+        rec = json.loads(row["record"] or "{}") if row else {}
+    except ValueError:
+        rec = {}
+    rec = rec if isinstance(rec, dict) else {}
+    if rec.get("channel") == "flatpak" and rec.get("flatpak") and "flatpak" not in out:
+        out["flatpak"] = Link("flatpak", str(rec["flatpak"]), str(rec.get("remote") or "flathub"), source="installed")
+    if rec.get("channel") == "package" and rec.get("package") and "package" not in out and (rec.get("manager") or mgr):
+        out["package"] = Link("package", str(rec["package"]), manager=str(rec.get("manager") or mgr), source="installed")
     for t in _trusts_for(db, url):
         if "flatpak" not in out and t["flatpak"]:
             remote, app_id = _flatpak_value(t["flatpak"])

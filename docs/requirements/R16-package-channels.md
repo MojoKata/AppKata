@@ -32,12 +32,14 @@ R16.1.3. **Linking a channel to an app.** The first that applies:
 
 1. The user's own link, set in Source settings (R2.6.7: **Flatpak** and **Package** fields) or
    when adding a Source from Explore (R16.2.4).
-2. A Trust's `Flatpak`, `Debian package` or `Fedora package` line (R10.3.1): that of the one Trust whose
+2. The channel the app is installed through, as its install recorded it: an app installed from a Flatpak or a
+   package stays linked to it, whoever's line linked it then.
+3. A Trust's `Flatpak`, `Debian package` or `Fedora package` line (R10.3.1): that of the one Trust whose
    recommendations apply to the app, as every recommended value is (R4.3.1.6: the Trust picked in the install
    dialog, else your own `AppKata.md`, else the highest Score, then name), as its review has the line for the
    version being installed, else for the installed version, else for its newest (R4.3.1.6). What another Trust says of a line this one leaves out is not added. `Debian package` is used on Debian,
    Ubuntu and Mint; `Fedora package` on Fedora, RHEL, AlmaLinux and Rocky Linux.
-3. **AppStream** (R16.2.2): a component whose `vcs-browser`, `homepage` or `bugtracker` URL is a
+4. **AppStream** (R16.2.2): a component whose `vcs-browser`, `homepage` or `bugtracker` URL is a
    forge project URL that normalizes (R2.3) to the app's, or whose ID equals the `<id>` in the
    project's own metainfo (R3.2).
 
