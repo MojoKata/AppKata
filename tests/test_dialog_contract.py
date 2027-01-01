@@ -419,7 +419,8 @@ def _plan(be):
                         "suggestsOff": info["suggestsOff"], "freshWarning": info["freshWarning"], "notYet": info.get("notYet", ""),
                         "byKind": {k: {key: (r := be._resolved_sandbox(URL, kind="appimage", is_cli=k == "cli"))[key] if key != "level"
                                        else sb.level_of(r["grants"]) for key in ("template", "source", "level")}
-                                   | {"chips": sb.summary_chips(be._resolved_sandbox(URL, kind="appimage", is_cli=k == "cli")["grants"])}
+                                   | {"chips": sb.summary_chips(be._resolved_sandbox(URL, kind="appimage", is_cli=k == "cli")["grants"]),
+                                      "grants": be._resolved_sandbox(URL, kind="appimage", is_cli=k == "cli")["grants"]}
                                    for k in ("gui", "cli")}},
             "kind": {"detected": "", "choice": be._install_settings(URL).get("cliKind") or ""}}
 
@@ -1859,7 +1860,9 @@ def test_what_a_picked_trust_suggests_for_the_sandbox_is_asked_and_the_merge_sta
     assert _asked(be, alice) == {"replace": None, "stricter": None}
     asked = _asked(be, alice, picked_now=True)
     assert asked["stricter"] is None and asked["replace"]["code"] == sb.ASK_REPLACE
-    assert asked["replace"]["text"] == "Replace the sandbox settings? Alice suggests Standard" and asked["replace"]["lines"] == []
+    assert asked["replace"]["text"] == "Replace the sandbox settings? Alice suggests Standard"
+    # (its groups are the dialog's to ask for, against the card as it stands there: sandboxDifference)
+    assert "groups" not in asked["replace"] and "lines" not in asked["replace"] and asked["replace"]["grants"] == sb.to_json(sb.resolve_template("standard"))
     assert [(a["code"], a["text"], a["primary"]) for a in asked["replace"]["answers"]] == [(sb.YES, "Yes", True), (sb.NO, "No", False)]
     assert asked["replace"]["config"] == {"template": "standard", "overrides": {}} and asked["replace"]["template"] == "standard"
     assert asked["replace"]["chips"] == sb.summary_chips(sb.resolve_template("standard"), be._app_options(URL).root, "standard", be._app_options(URL).own)
@@ -1879,7 +1882,11 @@ def test_what_a_picked_trust_suggests_for_the_sandbox_is_asked_and_the_merge_sta
     q = asked["stricter"]
     assert asked["replace"] is None and q["code"] == sb.ASK_LESS_STRICT_THAN_ONE
     assert q["text"] == "Alice's sandbox settings are not as strict as Bob's. The difference:"
-    assert q["lines"] == sb.stricter_lines(sb.resolve_template("standard"), sb.normalize(merged["grants"])) and q["lines"][0] == "Strict instead of Standard"
+    # the difference, as the card's own chips: what "Use Alice" adds to the strictest settings, and removes (#1161)
+    assert "lines" not in q and q["groups"] == [
+        {"code": sb.GROUP_ADDS, "label": "Adds", "chips": [["Standard", "shieldCheck", "ok"], ["Network", "globe", "track"], ["Notifications", "info", "track"]]},
+        {"code": sb.GROUP_REMOVES, "label": "Removes", "chips": [["Strict · private home", "lock", "ok"]]}]
+    assert [c for g in q["groups"] for c in g["chips"] if c not in q["theirs"]["chips"] + q["strict"]["chips"]] == []
     assert [(a["code"], a["text"], a["primary"]) for a in q["answers"]] == [(sb.USE_TRUST, "Use Alice", False), (sb.USE_TRUST, "Use Bob", True)]
     assert q["atOpening"] is True and q["answered"] is False and q["strictIsShown"] is True
     assert q["theirs"]["config"] == {"template": "standard", "overrides": {}}
@@ -1917,7 +1924,8 @@ def test_what_a_picked_trust_suggests_for_the_sandbox_is_asked_and_the_merge_sta
     assert q["code"] == sb.ASK_LESS_STRICT_THAN_SEVERAL
     assert q["text"] == "Alice's sandbox settings are not as strict as those of Bob and Cy together. The difference:"
     assert [(a["code"], a["text"], a["primary"]) for a in q["answers"]] == [(sb.USE_TRUST, "Use Alice", False), (sb.USE_STRICTER, "Use stricter settings", True)]
-    assert q["lines"] == sb.stricter_lines(sb.resolve_template("online-app"), be._suggestion(URL)[0]) == ["Without the network and X11 apps"]
+    # (X11 apps has no chip on the card, which says only "No XWayland" of a set without it: the group names it)
+    assert q["groups"] == [{"code": sb.GROUP_ADDS, "label": "Adds", "chips": [["Network", "globe", "track"], ["X11 apps (XWayland)", "panel", "track"]]}]
     assert q["strictIsShown"] is True and not sb.differs(sb.normalize(merged), be._suggestion(URL)[0])
     # the user's own review is "Your review", and "your review" after the first word
     be.db.x("UPDATE trusts SET own=1 WHERE name='Cy'")
@@ -1943,26 +1951,86 @@ def test_what_a_picked_trust_suggests_for_the_sandbox_is_asked_and_the_merge_sta
     be._prefs["followReviewerSandbox"] = False
     assert _asked(be, alice, picked_now=True) == {"replace": None, "stricter": None}
     be._prefs["followReviewerSandbox"] = True
-    # what is stricter, in lines
-    assert sb.stricter_lines(sb.resolve_template("standard"), sb.resolve_template("standard")) == []
-    wide = sb.apply_overrides(sb.resolve_template("standard"), {"folders": sb.parse_folders("+~/Notes")})
-    tight = sb.apply_overrides(sb.resolve_template("standard"), {"folders": sb.parse_folders("+~/Notes:ro"), "network": False})
-    assert sb.stricter_lines(wide, tight) == ["Without the network", "With ~/Notes (read-only)"]
+    # the dialog's own asking, for the first question: against the card as it stands (here Strict, then Off)
+    standard, strict = sb.to_json(sb.resolve_template("standard")), sb.to_json(sb.resolve_template("strict"))
+    assert be.sandboxDifference(URL, standard, strict) == {"groups": [
+        {"code": sb.GROUP_ADDS, "label": "Adds", "chips": [["Standard", "shieldCheck", "ok"], ["Network", "globe", "track"], ["Notifications", "info", "track"]]},
+        {"code": sb.GROUP_REMOVES, "label": "Removes", "chips": [["Strict · private home", "lock", "ok"]]}]}
+    assert be.sandboxDifference(URL, standard, standard) == {"groups": []}
+    assert be.sandboxDifference(URL, standard, {"level": "off"}) == {"groups": [
+        {"code": sb.GROUP_ADDS, "label": "Adds", "chips": [["Standard", "shieldCheck", "ok"]]},
+        {"code": sb.GROUP_REMOVES, "label": "Removes", "chips": [["No sandbox", "ban", "warn"]]}]}
+
     rule = " ".join(reqdocs.item("R4.9.2").split())
     assert ("The card names no Trust but in a suggested Off's line, which says who suggests it (R17.3.2). It starts on what R17.11 gives: "
             "across Trusts, R17.3.2's least-privilege combination, whatever Trust is picked.") in rule
     assert ("\"Replace the sandbox settings? <Trust> suggests <its template, with what the review adds and removes>\", answered **Yes** "
-            "or **No**. No keeps the Sandbox card as it was, and every other value still follows the pick.") in rule
-    assert ("\"<Trust>'s sandbox settings are not as strict as <Other>'s. The difference:\" with what is stricter about <Other>'s, "
+            "or **No**. Its groups are against the Sandbox card as it stands in the dialog. No keeps the Sandbox card as it was, and every other "
+            "value still follows the pick.") in rule
+    # (#1161: the difference is the card's chips, in two groups, and a widening is always shown)
+    assert ("Under its words a question shows what its first answer, the Trust's settings, changes against its other answer, as the Sandbox "
+            "card's own chips, with the card's words and icons, in two labeled groups: **Adds**, what the Trust's settings give that the "
+            "other's don't, and **Removes**, what the other's give that the Trust's don't; a group with nothing in it isn't shown. So more "
+            "access is always shown, under **Adds**, before it is chosen.") in rule
+    assert ('A chip by which the card says something is absent ("No network") is in no group, and a change the card has no chip for still '
+            "has one there (X11 apps, a media player's name)") in rule
+    assert ("\"<Trust>'s sandbox settings are not as strict as <Other>'s. The difference:\" with its groups against <Other>'s settings, "
             "answered **Use <Trust>** or **Use <Other>**") in rule
-    assert ("\"<Trust>'s sandbox settings are not as strict as those of <A> and <B> together. The difference:\" with what the "
-            "combination removes, answered **Use <Trust>** or **Use stricter settings**") in rule
+    assert ("\"<Trust>'s sandbox settings are not as strict as those of <A> and <B> together. The difference:\" with its groups "
+            "against the combination, answered **Use <Trust>** or **Use stricter settings**") in rule
     assert ("so the dialog doesn't ask again as it opens until what the Trusts suggest for the sandbox changes (the picked Trust's own "
             "suggestion, or the combination). An update never asks, and neither does an install of an app that was installed before, which "
             "takes its saved options (R4.9.3). For an installed app a changed combination raises the review badge (R17.11).") in rule
     assert ("A Trust picked in the install dialog's \"Settings recommended by\" (R4.9.2) doesn't change which reviews are merged"
             in " ".join(reqdocs.item("R17.11").split()))
     assert "a sandbox that isn't the strictest of the user's Trusts, which hasn't been answered yet (R4.9.2)" in " ".join(reqdocs.item("R4.9.1").split())
+
+
+# What an answer adds and removes, as the card's chips (#1161): every grant that differs has a chip in a group, so a
+# widening is always under "Adds", and the chips are the card's own wherever the card has one.
+def test_a_questions_difference_is_the_cards_chips_and_every_change_has_one(be):
+    import itertools
+    from appkata_core import wording
+    root, own = be._app_options(URL).root, be._app_options(URL).own
+    tpl = sb.resolve_template
+    same = sb.difference_chips(tpl("standard"), tpl("standard"))
+    assert same == ([], [])
+    wide = sb.apply_overrides(tpl("standard"), {"folders": sb.parse_folders("+~/Notes")})
+    tight = sb.apply_overrides(tpl("standard"), {"folders": sb.parse_folders("+~/Notes:ro"), "network": False})
+    # a folder given with another mode is each side's own chip of it; the network is under Adds, and "No network" nowhere
+    assert sb.difference_chips(tight, wide) == ([["~/Notes", "folder", "track"], ["Network", "globe", "track"]], [["~/Notes · read-only", "folder", "track"]])
+    assert sb.difference_chips(wide, tight) == ([["~/Notes · read-only", "folder", "track"]], [["~/Notes", "folder", "track"], ["Network", "globe", "track"]])
+    # the level: the answer's under Adds, the other's under Removes; with no sandbox on a side, the level alone
+    assert sb.difference_chips(tpl("strict"), tpl("standard"))[1] == [["Strict · private home", "lock", "ok"]]
+    assert sb.difference_chips(tpl("messenger"), {"level": "off"}) == ([["No sandbox", "ban", "warn"]], [["Standard", "shieldCheck", "ok"]])
+    assert sb.difference_chips({"level": "off"}, tpl("messenger")) == ([["Standard", "shieldCheck", "ok"]], [["No sandbox", "ban", "warn"]])
+    # changes the card has no chip of are shown all the same: X11 apps, a sound grant whose chip stays, the player's name
+    no_x11 = sb.apply_overrides(tpl("standard"), {"devices": sb.parse_set("devices", "-x11")})
+    assert sb.difference_chips(no_x11, tpl("standard")) == ([["X11 apps (XWayland)", "panel", "track"]], [])
+    assert sb.difference_chips(tpl("standard"), no_x11) == ([], [["X11 apps (XWayland)", "panel", "track"]])
+    record, both = {**tpl("standard"), "sound": {"record"}}, {**tpl("standard"), "sound": {"play", "record"}}
+    assert sb.summary(record)[2] == sb.summary(both)[2] == "Sound and microphone"
+    assert sb.difference_chips(record, both) == ([["Sound and microphone", "play", "track"]], [])
+    player, named = tpl("media-player"), {**tpl("media-player"), "mpris_name": "org.mpris.MediaPlayer2.vlc"}
+    other = {**named, "mpris_name": "org.mpris.MediaPlayer2.mpv"}
+    assert sb.summary(player) == sb.summary(named)                   # (no chip of the card says the name)
+    assert sb.difference_chips(named, player) == ([["Every media-player name", "play", "track"]], [])
+    assert sb.difference_chips(player, named) == ([], [["Media-player names other than org.mpris.MediaPlayer2.vlc", "play", "track"]])
+    assert sb.difference_chips(other, named) == ([["Media-player name org.mpris.MediaPlayer2.vlc", "play", "track"]],
+                                                 [["Media-player name org.mpris.MediaPlayer2.mpv", "play", "track"]])
+    assert wording.say(sb.CHIP_PLAYER, name="<b>{x}") == "Media-player name <b>{x}" and wording.say(sb.GROUP_ADDS) == "Adds" and wording.say(sb.GROUP_REMOVES) == "Removes"
+    # every pair of these sets: chips in a group exactly where the two run differently, what `changes` calls added
+    # has a chip under Adds, and no chip says an absence; a chip of a grant the card shows is the card's own chip
+    writes = {**tpl("developer"), "write_app": True}
+    sets = [tpl(n) for n in sb.TEMPLATE_ORDER] + [wide, tight, no_x11, record, both, named, other, writes, {"level": "off"}]
+    for a, b in itertools.product(sets, sets):
+        adds, removes = sb.difference_chips(a, b, root, own)
+        assert bool(adds or removes) == sb.differs(a, b), (a, b)
+        assert not [c for c in adds + removes if c[0] in sb.ABSENT_CHIPS]
+        if "off" not in (sb.level_of(a), sb.level_of(b)):
+            assert bool(sb.changes(a, b)[0]) <= bool(adds) and bool(sb.changes(a, b)[1]) <= bool(removes), (a, b)
+            made = [sb.DEVICE_LABELS["x11"], "Sound and microphone", "Sound · can also record"]
+            assert [c for c in adds if c not in sb.summary_chips(b, root, None, own) and c[0] not in made and "edia-player name" not in c[0]] == []
 
 
 # ...and the dialog: the question as it opens, the series after a pick, each answer's effect on the card and on what
@@ -2008,7 +2076,7 @@ def test_the_install_dialog_asks_about_a_trusts_sandbox_as_it_opens_and_after_a_
         from PySide6.QtQuick import QQuickItem
         from test_sandbox_ui_surfaces import _seen
         buttons = [o for o in _items(ask) if isinstance(o, QQuickItem) and o.isVisible() and o.metaObject().indexOfSignal("clicked()") >= 0
-                   and o.objectName() != "dialogClose" and o.property("text") is not None]
+                   and o.objectName() not in ("dialogClose", "grantChip") and o.property("text") is not None]       # (a chip is no button)
         assert sorted(o.property("text") for o in buttons) == sorted(texts), [o.property("text") for o in buttons]
         assert not any(t in ("Cancel", "Back", "Next") for t in _seen(ask))
         assert not [o for o in _items(ask) if o.objectName() in ("questionCancel", "questionBack")]
@@ -2019,6 +2087,17 @@ def test_the_install_dialog_asks_about_a_trusts_sandbox_as_it_opens_and_after_a_
         assert escape == [False, True]                   # (Escape closes the install dialog alone)
         return True
 
+    def groups():                       # the groups as they are drawn: each label, with its chips' words, icons and colors
+        from PySide6.QtQuick import QQuickItem
+        out = {}
+        for g in (o for o in _items(ask) if o.objectName() == "questionGroup" and isinstance(o, QQuickItem) and o.isVisible()):
+            [label] = [o for o in _items(g) if o.objectName() == "questionGroupLabel"]
+            out[label.property("text")] = sorted((c.property("text"), c.property("icon")) for c in _items(g) if c.objectName() == "grantChip")
+        return out
+
+    def as_drawn(chips, whole=False):   # (a group has no chip that says an absence, as the card's "No network")
+        return sorted((c[0], c[1]) for c in chips if whole or c[0] not in sb.ABSENT_CHIPS)
+
     def card():
         put = _prop(dlg, "sandboxPut")
         return (_prop(dlg, "sandboxTpl"), bool(_prop(dlg, "sandboxTouched")), put["config"] if put else None, [list(c) for c in _prop(dlg, "sbxChips")])
@@ -2028,9 +2107,21 @@ def test_the_install_dialog_asks_about_a_trusts_sandbox_as_it_opens_and_after_a_
     assert dlg.property("opened") and shown() == less and only_answers("Use Alice", "Use Bob")
     [x] = [o for o in _items(dlg) if o.objectName() == "dialogClose" and o not in _items(ask)]
     assert x.property("visible") is True and dlg.property("closable") is True            # (the install dialog keeps its own way out)
-    lines = ask.findChild(QObject, "questionLines")
-    assert lines.property("visible") is True and _prop(ask, "question")["lines"][0] == "Strict instead of Standard"
-    assert sorted(o.property("text") for o in _items(ask) if o.objectName() == "questionLine") == sorted(_prop(ask, "question")["lines"])
+    # the difference is the Sandbox card's own chips, under "Adds" and "Removes": drawn by the component that draws the
+    # card's, with its words and icons, and no line of text (#1161)
+    assert ask.findChild(QObject, "questionGroups").property("visible") is True and ask.findChild(QObject, "questionLines") is None
+    standard_chips = sb.summary_chips(sb.resolve_template("standard"), be._app_options(URL).root, "standard", be._app_options(URL).own)
+    assert groups() == {"Adds": as_drawn(standard_chips), "Removes": as_drawn(strict_chips)} and len(standard_chips) == 3
+    assert as_drawn(strict_chips) == [("Strict · private home", "lock")]
+    on_card = [o for o in _items(dlg.findChild(QObject, "sandboxChips")) if o.objectName() == "grantChip"]
+    assert as_drawn(strict_chips, whole=True) == sorted((c.property("text"), c.property("icon")) for c in on_card) != as_drawn(strict_chips)
+    in_question = [o for o in _items(ask) if o.objectName() == "grantChip"]
+    assert {o.metaObject().className() for o in in_question} == {o.metaObject().className() for o in on_card}
+    assert len(in_question) == len(standard_chips) + len(as_drawn(strict_chips))
+    with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "src", "appkata", "qml", "InstallDialog.qml"), encoding="utf-8") as f:
+        assert 'GrantChips { objectName: "sandboxChips"' in f.read()
+    with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "src", "appkata", "qml", "QuestionDialog.qml"), encoding="utf-8") as f:
+        assert 'GrantChips { objectName: "questionGroupChips"' in f.read()
     assert [button(f"answer-{i}").property("text") for i in (0, 1)] == ["Use Alice", "Use Bob"]
     # "Use Bob": the card shows the strictest already, so nothing becomes the user's own; the answer is kept
     answer("answer-1")
@@ -2067,6 +2158,9 @@ def test_the_install_dialog_asks_about_a_trusts_sandbox_as_it_opens_and_after_a_
     # Alice picked: "Replace the sandbox settings?" first; No keeps the card, and the pick is made
     _pick_trust(dlg, str(alice))
     assert shown() == "Replace the sandbox settings? Alice suggests Standard" and only_answers("Yes", "No")
+    # ...with what a Yes adds to the card as it stands (the strictest settings) and removes from it: a widening is
+    # shown before it is chosen
+    assert groups() == {"Adds": as_drawn(standard_chips), "Removes": as_drawn(strict_chips)}
     assert [button(f"answer-{i}").property("text") for i in (0, 1)] == ["Yes", "No"]
     assert _prop(dlg, "plan")["reviewer"] == bob                 # (not made until the series is answered)
     answer("answer-1")
@@ -2075,10 +2169,12 @@ def test_the_install_dialog_asks_about_a_trusts_sandbox_as_it_opens_and_after_a_
     # Bob picked back: Yes puts Bob's on the card, and there is no second question, Bob's being the strictest
     _pick_trust(dlg, str(bob))
     assert shown() == "Replace the sandbox settings? Bob suggests Strict"
+    assert groups() == {} and not ask.findChild(QObject, "questionGroups").property("visible")       # (the card is Bob's already: no group)
     answer("answer-0")
     assert shown() is None and _prop(dlg, "plan")["reviewer"] == bob and card()[:3] == ("strict", True, {"template": "strict", "overrides": {}})
     # Alice again, Yes: the second question, its two answers alone
     _pick_trust(dlg, str(alice))
+    assert groups() == {"Adds": as_drawn(standard_chips), "Removes": as_drawn(strict_chips)}
     answer("answer-0")
     assert shown() == less and only_answers("Use Alice", "Use Bob") and _prop(dlg, "plan")["reviewer"] == bob
     # the plan shown again under it (another Install click's): the question goes with the plan it was of, and the
@@ -2105,6 +2201,25 @@ def test_the_install_dialog_asks_about_a_trusts_sandbox_as_it_opens_and_after_a_
     answer("answer-0")
     answer("answer-0")
     assert card()[:3] == ("standard", True, {"template": "standard", "overrides": {}}) and _prop(dlg, "sandboxAnswered") == of
+    # the first question is asked against the card as it stands, whatever put it there: a template picked on the card
+    # (Online app), over which Bob's Strict removes the network, the sound and the notifications
+    dlg.findChild(QObject, "sandboxSelect").picked.emit("online-app")
+    _pick_trust(dlg, str(bob))
+    online = sb.summary_chips(sb.resolve_template("online-app"))
+    assert shown() == "Replace the sandbox settings? Bob suggests Strict"
+    assert groups() == {"Adds": as_drawn(strict_chips), "Removes": as_drawn(online)} and len(as_drawn(online)) == 4
+    answer("answer-1")
+    assert card()[:2] == ("online-app", True)
+    # ...and no sandbox on the card ("Off"): Alice's Standard is the level's chip alone, over "No sandbox"
+    dlg.findChild(QObject, "sandboxSelect").picked.emit("off")
+    _pick_trust(dlg, str(alice))
+    assert groups() == {"Adds": [("Standard", "shieldCheck")], "Removes": [("No sandbox", "ban")]}
+    answer("answer-1")
+    dlg.findChild(QObject, "sandboxSelect").picked.emit("standard")
+    _pick_trust(dlg, str(alice))
+    assert groups() == {}
+    answer("answer-0")
+    answer("answer-0")
     # a Trust with no Sandbox line picked: nothing is asked, the pick is made, and the card stays
     _pick_trust(dlg, str(dee))
     assert shown() is None and _prop(dlg, "plan")["reviewer"] == dee and card()[:3] == ("standard", True, {"template": "standard", "overrides": {}})
@@ -2451,14 +2566,24 @@ def test_the_question_dialogs_buttons_lie_inside_it_and_apart_whatever_the_lengt
     # and the line under the picker that says a pick failed was the same.
     name, folder = "Desk" + "k" * 146, "/home/jo/" + "deep" * 48
     q = {"code": "question.test", "text": f"{name}'s sandbox settings are not as strict as {name}'s. The difference:",
-         "lines": ["With " + folder + " (read-only)", "Without the network"], "answers": [{"code": "answer.test", "text": "Use it", "primary": True}]}
+         "groups": [{"code": "label.test", "label": "Adds", "chips": [[folder + " · read-only", "folder", "track"], ["Network", "globe", "track"]]}],
+         "answers": [{"code": "answer.test", "text": "Use it", "primary": True}]}
     _call(ask, "ask", q)
     assert running(lambda: ask.property("opened"), 5)[0]
-    words = lambda: [o for o in _items(ask) if isinstance(o, QQuickItem) and o.objectName() in ("questionText", "questionLine") and o.isVisible()]     # noqa: E731
-    assert running(lambda: len(words()) == 3 and all(o.width() > 0 and o.property("lineCount") >= 1 for o in words()), 60)[0], "the question's words were never laid out"
+    words = lambda: [o for o in _items(ask) if isinstance(o, QQuickItem) and o.objectName() == "questionText" and o.isVisible()]     # noqa: E731
+    assert running(lambda: len(words()) == 1 and all(o.width() > 0 and o.property("lineCount") > 1 for o in words()), 60)[0], "the question's words were never laid out"
     for o in words():
         assert o.property("contentWidth") <= o.width() + 1, (o.objectName(), o.property("contentWidth"), o.width())
-    assert sorted(o.property("lineCount") > 1 for o in words()) == [False, True, True]       # (the two long ones on several lines, every character drawn)
+    # ...and so does a chip that names the folder (#1161: the difference is chips now): cut in the middle to the
+    # dialog's width, the whole path its tip; a short chip is as wide as its words, with no tip
+    chips = lambda: {o.property("text"): o for o in _items(ask) if isinstance(o, QQuickItem) and o.objectName() == "grantChip" and o.isVisible()}     # noqa: E731
+    assert running(lambda: len(chips()) == 2 and all(o.width() > 0 for o in chips().values()), 60)[0], "the question's chips were never laid out"
+    long_chip, short_chip = chips()[folder + " · read-only"], chips()["Network"]
+    room = words()[0].width()
+    assert running(lambda: long_chip.property("cut") is True, 60)[0], (long_chip.width(), room)
+    assert long_chip.width() <= room + 1 and long_chip.property("tip") == folder + " · read-only"
+    assert long_chip.mapToItem(ask.property("contentItem"), 0, 0).x() >= 0
+    assert short_chip.property("cut") is False and short_chip.property("tip") == "" and short_chip.width() < room / 2
     _call(ask, "leave")
     dlg.setProperty("pickFailed", f"Settings recommended by {name} not shown: no download in {folder} (pick it again)")
     failed = dlg.findChild(QObject, "pickFailed")

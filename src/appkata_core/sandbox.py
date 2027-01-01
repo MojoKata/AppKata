@@ -352,24 +352,63 @@ def describe(template: str, gs: dict) -> str:
 ASK_REPLACE = "question.sandbox-replace"
 ASK_LESS_STRICT_THAN_ONE, ASK_LESS_STRICT_THAN_SEVERAL = "question.sandbox-less-strict-than-one", "question.sandbox-less-strict-than-several"
 YES, NO, USE_TRUST, USE_STRICTER = "answer.yes", "answer.no", "answer.use-trust", "answer.use-stricter"
-# ...of the lines that say a question's difference (stricter_lines), and of the settings a question names (describe)
-LINE_LEVEL, LINE_WITHOUT, LINE_WITH = "question.sandbox-line-level", "question.sandbox-line-without", "question.sandbox-line-with"
+# ...of the two groups a question shows its difference in (difference_chips), of the chips made there for a change the
+# card has no chip of, and of the settings a question names (describe)
+GROUP_ADDS, GROUP_REMOVES = "label.sandbox-adds", "label.sandbox-removes"
+CHIP_EVERY_PLAYER, CHIP_PLAYER, CHIP_OTHER_PLAYERS = ("label.sandbox-every-media-player-name", "label.sandbox-media-player-name",
+                                                      "label.sandbox-other-media-player-names")
 SETTINGS, SETTINGS_WITHOUT, SETTINGS_WITH = "question.sandbox-settings", "question.sandbox-settings-without", "question.sandbox-settings-with"
 SETTINGS_WITHOUT_WITH = "question.sandbox-settings-without-with"
 
 
-def stricter_lines(wide: dict, strict: dict) -> list[str]:
-    """What is stricter about `strict` than `wide`, each a line, for the install dialog's question about a Trust
-    whose sandbox isn't the strictest (R4.9.2, R17.3.2): the level, what it leaves out, and a folder it gives with
-    another mode ("Strict instead of Standard", "Without the network and notifications", "With ~/Notes
-    (read-only)"). An empty list for two that :func:`differs` says run alike. Each line's words are a code's
-    (LINE_LEVEL, LINE_WITHOUT, LINE_WITH): they were built here, while R5.5.2 names the dialog's questions among
-    the messages made from codes (the owner's question Q3-8, B)."""
+def difference_chips(other: dict, answer: dict, apps_root: str | None = None, own: Own | None = None) -> tuple[list[list], list[list]]:
+    """What `answer` adds to and removes from `other`, as the Sandbox card's own chips (:func:`summary_chips`' words,
+    icons and tones): (adds, removes), for the two groups of the install dialog's questions about the sandbox
+    (R4.9.2; the owner's decision, #1161). "Adds" is what the answer gives that the other set doesn't, so a widening
+    is always there; "Removes" what the other gives that the answer doesn't. A level that differs is the answer's
+    level chip under Adds and the other's under Removes, and with no sandbox on either side that is all there is to
+    say. A folder given with another mode is the answer's chip of it under Adds and the other's under Removes.
+
+    The chips are of what a set gives: the card's chips that say something is absent ("No network", "No XWayland",
+    "No folder yet") are never in a group, where "Adds: No network" would read as a grant. A change the card has no
+    chip of is still shown, as a chip of the same form: X11 apps under its name in the Sandbox dialog (the card says
+    only its absence), a sound grant by the set's sound chip, and the media player's name by a chip of its own
+    (CHIP_…). Both lists are empty exactly where :func:`differs` says the two run alike."""
     from .wording import say
-    a, b = normalize(wide), normalize(strict)
-    added, removed = ([], []) if b["level"] == "off" or a["level"] == "off" else changes(a, b)
-    lines = [say(LINE_LEVEL, level=LEVEL_LABELS[b["level"]], before=LEVEL_LABELS[a["level"]])] if a["level"] != b["level"] else []
-    return lines + ([say(LINE_WITHOUT, things=_and(removed))] if removed else []) + ([say(LINE_WITH, things=_and(added))] if added else [])
+    a, b = normalize(other), normalize(answer)
+    adds, removes = [], []
+    if a["level"] != b["level"]:
+        adds.append(summary_chips(blank_grants(b["level"]))[0])
+        removes.append(summary_chips(blank_grants(a["level"]))[0])
+    if "off" in (a["level"], b["level"]):
+        return adds, removes
+
+    def given(n: dict, m: dict) -> list[list]:      # the chips of what `n` gives and `m` doesn't
+        only = blank_grants()
+        only["folders"] = {p: mode for p, mode in n["folders"].items() if m["folders"].get(p) != mode}
+        only["network"] = n["network"] and not m["network"]
+        only["sound"] = set(n["sound"]) if n["sound"] - m["sound"] else set()
+        only["devices"] = n["devices"] - m["devices"]
+        only["caps"] = n["caps"] - m["caps"]
+        only["write_app"] = n["write_app"] and not m["write_app"]
+        chips = [c for c in summary_chips(only, apps_root, None, own)[1:] if c[0] not in ABSENT_CHIPS]
+        return chips + ([[DEVICE_LABELS["x11"], "panel", "track"]] if "x11" in only["devices"] else [])
+    adds += given(b, a)
+    removes += given(a, b)
+    # the media player's name, where both have Media keys (as `changes` has it): a name takes every other name away
+    if "mpris" in a["caps"] & b["caps"] and a["mpris_name"] != b["mpris_name"]:
+        if a["mpris_name"] is None:
+            removes.append([say(CHIP_OTHER_PLAYERS, name=b["mpris_name"]), "play", "track"])
+        elif b["mpris_name"] is None:
+            adds.append([say(CHIP_EVERY_PLAYER), "play", "track"])
+        else:
+            adds.append([say(CHIP_PLAYER, name=b["mpris_name"]), "play", "track"])
+            removes.append([say(CHIP_PLAYER, name=a["mpris_name"]), "play", "track"])
+    return adds, removes
+
+
+# the card's chips that say what a set doesn't give (summary_chips), which a question's groups leave out
+ABSENT_CHIPS = ("No network", "No XWayland", "No folder yet")
 
 
 def suggestion_text(current: dict, suggested: dict, who: str = "A reviewer") -> str:

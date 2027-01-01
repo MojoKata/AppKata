@@ -130,17 +130,22 @@ def test_every_code_has_its_words_in_the_one_table_and_the_table_holds_nothing_n
     assert {code: wording.MESSAGES.names(code) for code in asked.values()} == {
         "question.sandbox-replace": {"trust", "settings"}, "question.sandbox-less-strict-than-one": {"trust", "other"},
         "question.sandbox-less-strict-than-several": {"trust", "others"},
-        # (Q3-8, B: the lines of a question's difference and the settings it names are from codes too)
-        "question.sandbox-line-level": {"level", "before"}, "question.sandbox-line-without": {"things"}, "question.sandbox-line-with": {"things"},
+        # (Q3-8, B: the settings a question names are from codes too)
         "question.sandbox-settings": {"template"}, "question.sandbox-settings-without": {"template", "removed"},
         "question.sandbox-settings-with": {"template", "added"}, "question.sandbox-settings-without-with": {"template", "removed", "added"}}
     wide = sandbox.apply_overrides(sandbox.resolve_template("standard"), {"folders": sandbox.parse_folders("+~/Notes")})
     tight = sandbox.apply_overrides(sandbox.resolve_template("standard"), {"folders": sandbox.parse_folders("+~/Notes:ro"), "network": False})
-    assert sandbox.stricter_lines(sandbox.resolve_template("standard"), sandbox.resolve_template("strict"))[0] \
-        == wording.say(sandbox.LINE_LEVEL, level="Strict", before="Standard") == "Strict instead of Standard"
-    assert sandbox.stricter_lines(wide, tight) == [wording.say(sandbox.LINE_WITHOUT, things="the network"),
-                                                   wording.say(sandbox.LINE_WITH, things="~/Notes (read-only)")] == ["Without the network", "With ~/Notes (read-only)"]
-    assert wording.say(sandbox.LINE_WITH, things="~/{Notes} <b> (read-only)") == "With ~/{Notes} <b> (read-only)"
+    # (#1161: a question's difference is the Sandbox card's chips in two groups, whose labels are from codes, as are
+    # the chips made for the one change the card has no chip of, the media player's name; no line of text is made)
+    groups = _constants(sandbox, "label.sandbox-")
+    assert {code: wording.MESSAGES.names(code) for code in groups.values()} == {
+        "label.sandbox-adds": set(), "label.sandbox-removes": set(), "label.sandbox-every-media-player-name": set(),
+        "label.sandbox-media-player-name": {"name"}, "label.sandbox-other-media-player-names": {"name"}}
+    assert not [code for code in wording.TABLE if code.startswith("question.sandbox-line")] and not hasattr(sandbox, "stricter_lines")
+    assert sandbox.difference_chips(tight, wide) == ([["~/Notes", "folder", "track"], ["Network", "globe", "track"]], [["~/Notes · read-only", "folder", "track"]])
+    named = {**sandbox.resolve_template("media-player"), "mpris_name": "org.mpris.MediaPlayer2.vlc"}
+    assert sandbox.difference_chips(sandbox.resolve_template("media-player"), named)[1] \
+        == [[wording.say(sandbox.CHIP_OTHER_PLAYERS, name="org.mpris.MediaPlayer2.vlc"), "play", "track"]]
     assert sandbox.describe("standard", sandbox.resolve_template("standard")) == wording.say(sandbox.SETTINGS, template="Standard") == "Standard"
     assert sandbox.describe("standard", wide) == wording.say(sandbox.SETTINGS_WITH, template="Standard", added="~/Notes (read-write)")
     gone = sandbox.apply_overrides(sandbox.resolve_template("standard"), {"network": False})
@@ -151,7 +156,7 @@ def test_every_code_has_its_words_in_the_one_table_and_the_table_holds_nothing_n
     assert sandbox.describe("off", sandbox.grants_from_config({"template": "off"})) == sandbox.TEMPLATE_LABELS["off"]
     # (no word of a line or of the settings is written where they are made: the two functions name codes alone)
     import inspect
-    for made in (sandbox.stricter_lines, sandbox.describe):
+    for made in (sandbox.describe,):
         code = inspect.getsource(made).split('"""')[2]
         assert not re.findall(r"""f?["'][^"']*[A-Za-z]{3,}[^"']*["']""", code.replace('"level"', "").replace('"off"', "")), made.__name__
     assert {code: wording.MESSAGES.names(code) for code in answers.values()} == {
@@ -242,10 +247,10 @@ def test_every_code_has_its_words_in_the_one_table_and_the_table_holds_nothing_n
     scope_moves = {**scope_moves, **reviews, **saves}
     # each code a module names has its template, and the table has no other but the labels
     assert sorted(table) == sorted([*said.values(), *labels, *lines.values(), *warns.values(), *notes.values(), *runtime.values(), *asked.values(),
-                                    *answers.values(), *picks.values(), *moves.values(), *taken.values(),
+                                    *answers.values(), *groups.values(), *picks.values(), *moves.values(), *taken.values(),
                                     *scope_moves.values()]) and wording.MESSAGES.codes() == sorted(table)
     assert all(re.fullmatch(r"(address|link|label|app-log|installer|msvcrt|pick|app-taken|source-url|trust-add|install|review)(-[a-z]+)+"
-                            r"|(question|answer|note)\.[a-z]+(-[a-z]+)*", code) for code in table)
+                            r"|(question|answer|note|label)\.[a-z]+(-[a-z]+)*", code) for code in table)
     # a label is its words alone, and a fault's text is its label, given as a value, and then the fault's own words
     for code, words in labels.items():
         assert wording.MESSAGES.names(code) == set() and wording.say(code) == words == table[code]
@@ -256,7 +261,7 @@ def test_every_code_has_its_words_in_the_one_table_and_the_table_holds_nothing_n
     assert len({wording.say(code, label="X") for code in said.values() if code.startswith("link-")}) == 8
     # the order a value's faults are told in is the table's
     assert wording.codes("address-")[:2] == ("address-required", "address-no-form") and wording.codes("link-")[0] == "link-required"
-    assert wording.codes("address-") + wording.codes("link-") + wording.codes("installer-") + wording.codes("note.") + wording.codes("msvcrt-") + wording.codes("question.") + wording.codes("answer.") + wording.codes("pick-") + wording.codes("label-") == tuple(c for c in table if c not in labels and c not in lines.values() and c not in moves.values() and c not in taken.values() and c not in scope_moves.values()) + tuple(labels)
+    assert wording.codes("address-") + wording.codes("link-") + wording.codes("installer-") + wording.codes("note.") + wording.codes("msvcrt-") + wording.codes("question.") + wording.codes("answer.") + wording.codes("label.") + wording.codes("pick-") + wording.codes("label-") == tuple(c for c in table if c not in labels and c not in lines.values() and c not in moves.values() and c not in taken.values() and c not in scope_moves.values()) + tuple(labels)
     # each fault a line, after its label by its code, and never only the first
     assert wording.faults(wording.TRUST_ADDRESS, ["address-required"]) == "Trust address is required"
     assert wording.faults(wording.ADDRESS, ["address-space", "address-query"]) == 'Address must have no space\nAddress must have no "?"'

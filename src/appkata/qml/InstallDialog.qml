@@ -88,6 +88,13 @@ Dialog {
                                    : !root.sandboxTouched && root.savedSbx ? root.savedSbx.chips
                                    : !root.sandboxTouched && root.kindEntry ? root.kindEntry.chips
                                    : root.sbxTplEntry ? root.sbxTplEntry.chips : sbx.chips
+    // ...and the grants those chips are of, which a question about a picked Trust's suggestion is asked against
+    // (its "Adds" and "Removes", R4.9.2): the same case by case as the chips above
+    readonly property var sbxGrants: !sbx ? null : root.sandboxPut ? root.sandboxPut.grants
+                                    : root.sandboxTpl === "off" ? ({ level: "off" })
+                                    : !root.sandboxTouched && root.savedSbx ? root.savedSbx.grants
+                                    : !root.sandboxTouched && root.kindEntry ? root.kindEntry.grants
+                                    : root.sbxTplEntry ? root.sbxTplEntry.grants : sbx.grants
     readonly property var win: plan.windows || null
     // (the card is read by its place: `cur`, a binding on `sel`, may not have followed yet when this runs)
     // (a file Squirrel installs updates itself where nobody says otherwise, R15.7.1: the box shows what the
@@ -198,7 +205,11 @@ Dialog {
     function pickPlanned(p) {
         if (!p || !p.url || p.error) return
         const ask = p.sandbox && p.sandbox.applicable && p.sandbox.ask ? p.sandbox.ask : null
-        if (ask && ask.replace) { asking = { plan: p, opening: false, replace: ask.replace, stricter: ask.stricter }; question.ask(ask.replace) }
+        if (ask && ask.replace) {
+            asking = { plan: p, opening: false, replace: ask.replace, stricter: ask.stricter }
+            // (what a Yes adds to the card as it stands here, and removes from it: the card's own chips, in two groups)
+            question.ask(Object.assign({}, ask.replace, backend.sandboxDifference(p.url, ask.replace.grants, sbxGrants)))
+        }
         else picked_(p, null, null)
     }
     // the pick made: the plan shown, with the card as it was (`put` null) or as an answer put it
@@ -505,15 +516,7 @@ Dialog {
                 MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor
                             onClicked: { root.sandboxTpl = "off"; root.sandboxTouched = true; root.sandboxPut = null } }
             }
-            Flow {
-                width: parent.width; spacing: 6
-                Repeater {
-                    model: root.sbxChips
-                    Pill { text: modelData[0]; icon: modelData[1]; u: 0.86
-                           color: modelData[2] === "ok" ? Theme.okSoft : modelData[2] === "warn" ? Theme.warnSoft : Theme.track
-                           fg: modelData[2] === "ok" ? Theme.ok : modelData[2] === "warn" ? Theme.warn : Theme.muted }
-                }
-            }
+            GrantChips { objectName: "sandboxChips"; width: parent.width; chips: root.sbxChips }
             Text { textFormat: Text.PlainText; visible: !!root.sbx && !!root.sbx.appImage && root.sandboxTpl !== "off" && (root.sbx.extractMb || 0) > 0
                    color: Theme.faint; font.pixelSize: 12
                    text: "Unpacking the AppImage for the sandbox adds about " + (root.sbx ? root.sbx.extractMb : 0) + " MB on disk." }

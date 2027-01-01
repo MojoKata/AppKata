@@ -10193,6 +10193,9 @@ def test_correcting_an_installed_apps_kind_applies_only_what_the_kind_decides_an
     be.reload()
     assert be.planFor(URL)["sandbox"]["isCli"] is False
     assert card() == {"gui": ("strict", "pinned", False), "cli": ("cli-tool", "default", True)}
+    # (each entry has its grants, which the dialog's question about a picked Trust's sandbox is asked against, #1161)
+    by = be.planFor(URL)["sandbox"]["byKind"]
+    assert sandbox.level_of(by["gui"]["grants"]) == "strict" and not sandbox.differs(by["cli"]["grants"], sandbox.resolve_template("cli-tool"))
     be.installWith(URL, {**save, "cliKind": "cli"})
     now_runs = be._resolved_sandbox(URL)
     assert (now_runs["source"], now_runs["template"]) == ("pinned", "cli-tool") and written == ["cli-tool"]

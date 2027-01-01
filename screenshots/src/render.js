@@ -2232,19 +2232,28 @@ function installDialog(T, o = {}) {
 }
 
 // A question of the install dialog about the sandbox (R4.9.2), one of a series, each in a dialog of its own over the
-// install dialog: its words, what the answer changes as lines, and its answers alone (no Cancel, no Back, no close
-// button: a choice inside the open dialog).
+// install dialog: its words, what its first answer changes as the Sandbox card's own chips in two groups ("Adds",
+// "Removes"; o.groups: [label, [[chip, icon, tone]]]), and its answers alone (no Cancel, no Back, no close button: a
+// choice inside the open dialog).
 function sandboxQuestion(T, o) {
   let s = installDialog(T, { sandbox: true, recommended: o.recommended }) + scrim(T);
   const dw = 560, x0 = (W - dw) / 2 + 30, iw = dw - 60;
-  const words = wrap(o.text, iw, 14, 99, {}), lines = o.lines || [];
-  const dh = 88 + words.length * 20 + (lines.length ? 10 + lines.length * 22 : 0) + 84, dx = (W - dw) / 2, dy = (H - dh) / 2;
+  const words = wrap(o.text, iw, 14, 99, {}), groups = o.groups || [];
+  const dh = 88 + words.length * 20 + (groups.length ? 6 + groups.length * 56 : 0) + 84, dx = (W - dw) / 2, dy = (H - dh) / 2;
   s += rect(dx, dy, dw, dh, 20, T.surface, { filter: 'lift' });
   s += text(x0, dy + 55, 'Sandbox settings', { size: 20, weight: 700, fill: T.text });
   let y = dy + 100;
   s += para(x0, y, iw, o.text, T, { size: 14, lh: 20, fill: T.text }).s;
   y += words.length * 20 + 10;
-  lines.forEach((l, i) => { s += text(x0, y + i * 22, '•', { size: 13, fill: T.muted }) + text(x0 + 16, y + i * 22, l, { size: 13, fill: T.muted }); });
+  groups.forEach(([label, chips], i) => {
+    const gy = y + i * 56;
+    s += text(x0, gy + 4, label, { size: 12, weight: 700, fill: T.muted });
+    let px = x0;
+    chips.forEach(([l, ic, tone]) => {
+      const p = pill(px, gy + 14, l, { bg: tone === 'ok' ? T.okSoft : tone === 'warn' ? T.warnSoft : T.track, fg: tone === 'ok' ? T.ok : tone === 'warn' ? T.warn : T.muted, ic, size: 11.5 });
+      s += p.s; px += p.w + 6;
+    });
+  });
   const by = dy + dh - 58;
   let bx = x0 + iw;
   o.answers.slice().reverse().forEach(([label, primary]) => { const b = button(bx, by, label, T, { primary, anchor: 'end' }); s += b.s; bx -= b.w + 10; });
@@ -2695,13 +2704,15 @@ const SCREENS = [
   ['C13-install-no-reviews', T => installDialog(T, { recommended: { none: true } }), ['dark', 'light']],
   ['C14-sandbox-replace', T => sandboxQuestion(T, { recommended: { by: 'desk-collective / apps' },
     text: 'Replace the sandbox settings? desk-collective / apps suggests Standard, without notifications, with ~/Pictures (read-write)',
+    groups: [['Adds', [['Network', 'globe']]]],
     answers: [['Yes', true], ['No', false]] }), ['dark', 'light']],
   ['C15-sandbox-less-strict-one', T => sandboxQuestion(T, { recommended: { by: 'desk-collective / apps' },
     text: 'desk-collective / apps’s sandbox settings are not as strict as mara-dev / foss-picks’s. The difference:',
-    lines: ['Without the network'], answers: [['Use desk-collective / apps', false], ['Use mara-dev / foss-picks', true]] }), ['dark', 'light']],
+    groups: [['Adds', [['Network', 'globe']]]], answers: [['Use desk-collective / apps', false], ['Use mara-dev / foss-picks', true]] }), ['dark', 'light']],
   ['C16-sandbox-less-strict-several', T => sandboxQuestion(T, { recommended: { by: 'desk-collective / apps' },
     text: 'desk-collective / apps’s sandbox settings are not as strict as those of mara-dev / foss-picks and Kenji’s app reviews together. The difference:',
-    lines: ['Without the network and sound', 'With ~/Pictures (read-only)'],
+    groups: [['Adds', [['~/Pictures', 'folder'], ['Network', 'globe'], ['Sound · can also record', 'play', 'warn']]],
+      ['Removes', [['~/Pictures · read-only', 'folder']]]],
     answers: [['Use desk-collective / apps', false], ['Use stricter settings', true]] }), ['dark', 'light']],
   ['C08-catalog-empty', T => emptyState(T, 'catalog'), ['dark', 'light']],
   ['C09-install-windows-exe', T => exeChoiceDialog(T), ['dark']],

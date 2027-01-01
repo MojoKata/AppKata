@@ -117,16 +117,12 @@ TABLE = {
     # The install dialog's questions about the sandbox when the Trust in "Settings recommended by" changes, or as it
     # opens (R4.9.2, R17.3.2), a series of questions, one a dialog: what will change, then what it means. {trust}, {other},
     # {others}: a Trust's name, or "your review"; {settings}: a template with what the review adds to it and removes.
-    # Each question's answers are codes of the `answer.` set below; Cancel is no answer, and every question has it.
+    # Each question's answers are codes of the `answer.` set below, and a question has its answers alone (#1157).
     "question.sandbox-replace": "Replace the sandbox settings? {trust} suggests {settings}",
     "question.sandbox-less-strict-than-one": "{trust}'s sandbox settings are not as strict as {other}'s. The difference:",
     "question.sandbox-less-strict-than-several": "{trust}'s sandbox settings are not as strict as those of {others} together. The difference:",
-    # ...the lines of a question's difference (sandbox.stricter_lines), and the settings a question names, a template
-    # with what is taken from it and added to it (sandbox.describe): {level}, {before}, {template} are the window's own
-    # names for a level and a template; {things}, {removed}, {added} lists of what a set gives, a folder among them.
-    "question.sandbox-line-level": "{level} instead of {before}",
-    "question.sandbox-line-without": "Without {things}",
-    "question.sandbox-line-with": "With {things}",
+    # ...the settings a question names, a template with what is taken from it and added to it (sandbox.describe):
+    # {template} is the window's own name for a template; {removed}, {added} lists of what a set gives, a folder among them.
     "question.sandbox-settings": "{template}",
     "question.sandbox-settings-without": "{template}, without {removed}",
     "question.sandbox-settings-with": "{template}, with {added}",
@@ -135,6 +131,14 @@ TABLE = {
     "answer.no": "No",
     "answer.use-trust": "Use {trust}",
     "answer.use-stricter": "Use stricter settings",
+    # ...and the two groups a question shows its difference in, as the Sandbox card's own chips
+    # (sandbox.difference_chips), with the chips made there for the one change the card has no chip of, the media
+    # player's name ({name})
+    "label.sandbox-adds": "Adds",
+    "label.sandbox-removes": "Removes",
+    "label.sandbox-every-media-player-name": "Every media-player name",
+    "label.sandbox-media-player-name": "Media-player name {name}",
+    "label.sandbox-other-media-player-names": "Media-player names other than {name}",
 
     # The install dialog's line where a Trust picked in "Settings recommended by" couldn't be shown (R4.9.2): {trust} as
     # the picker names it ("You", "Your review", a Trust's name), {cause} what kept its plan from being made.

@@ -4,12 +4,14 @@ import "."
 
 // A choice the install dialog puts to the user while it is open (R4.9.2 has the series this dialog was made for,
 // and R5.5.2 the codes its words and answers are made from): one question a dialog, so each can explain itself and
-// none is skimmed. It shows the question's words, then its lines (what the answer changes), and its answers as
-// buttons, each one the asker acts on. It ends by an answer alone: it has no Cancel, no Back and no close button,
+// none is skimmed. It shows the question's words, then what its first answer changes as the Sandbox card's own grant
+// chips, in labeled groups ("Adds", "Removes"; the owner's decision, #1161), and its answers as buttons, each one
+// the asker acts on. It ends by an answer alone: it has no Cancel, no Back and no close button,
 // and Escape doesn't close it. It confirms no lasting action (nothing changes until the install dialog's own
 // Install or Save, whose Cancel is the way out), so it is one of that dialog's controls, with only the answers the
 // choice needs (the owner's decision, #1157; "Messages an app shows" in the shared agents/CLAUDE.md).
-//   ask(q)             q: {code, text, lines: [..], answers: [{code, text, primary}]} (the backend makes the words)
+//   ask(q)             q: {code, text, groups: [{code, label, chips}], answers: [{code, text, primary}]} (the backend
+//                      makes the words; a chip is [label, icon, tone], as the Sandbox card's)
 //   answered(index)    an answer's button was pressed: its place in q.answers
 // The words name Trusts and folders, which are a file's own words: every item draws them as text.
 Dialog {
@@ -57,16 +59,18 @@ Dialog {
         text: root.question.text || ""
     }
     Column {
-        objectName: "questionLines"
-        visible: (root.question.lines || []).length > 0
-        width: parent.width; spacing: 6
+        objectName: "questionGroups"
+        visible: (root.question.groups || []).length > 0
+        width: parent.width; spacing: 10
         Repeater {
-            model: root.question.lines || []
-            Row {
-                spacing: 8; width: parent.width
-                Text { text: "•"; color: Theme.muted; font.pixelSize: 13; textFormat: Text.PlainText }
-                Text { objectName: "questionLine"; width: parent.width - 20; wrapMode: Text.WrapAtWordBoundaryOrAnywhere; color: Theme.muted; font.pixelSize: 13
-                       textFormat: Text.PlainText; text: modelData }
+            model: root.question.groups || []
+            Column {
+                objectName: "questionGroup"
+                readonly property string code: modelData.code || ""
+                width: parent.width; spacing: 6
+                Text { objectName: "questionGroupLabel"; textFormat: Text.PlainText; text: modelData.label || ""
+                       color: Theme.muted; font.pixelSize: 12; font.bold: true }
+                GrantChips { objectName: "questionGroupChips"; width: parent.width; chips: modelData.chips || [] }
             }
         }
     }

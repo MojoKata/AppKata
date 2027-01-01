@@ -2271,7 +2271,7 @@ class Backend(QObject):
                     rk = corrected
                 gk = rk.get("grants") or gs
                 by_kind[k] = {"template": rk.get("template", "strict"), "level": sandbox.level_of(gk), "source": rk.get("source", "default"),
-                              "applies": bool(rk.get("moves")),
+                              "applies": bool(rk.get("moves")), "grants": gk,
                               "chips": sandbox.summary_chips(gk, eff.root, own=eff.own) + sandbox.refused_chips(rk.get("refused"))}
             out["sandbox"]["byKind"] = by_kind
             # what the Trust whose recommendations these are suggests for the sandbox is asked, never applied by
@@ -4103,6 +4103,13 @@ class Backend(QObject):
         What the Trusts suggest since an install is the review badge's to say; a pick still asks both questions,
         whose first names what the Trust suggests.
 
+        Each shows what its first answer, the Trust's settings, adds and removes against its other answer, as the
+        Sandbox card's own chips in two groups (sandbox.difference_chips; the owner's decision, #1161), so a widening
+        is seen before it is chosen: "groups" [{"code", "label" ("Adds", "Removes"), "chips"}], a group with no chip
+        left out. "stricter" has them here, against the strictest settings. "replace" is asked against the card as
+        it stands in the open dialog, which only the dialog knows (a template picked on it, an answer's settings):
+        the dialog asks for its groups as it asks the question (sandboxDifference).
+
         Each has "code", "text", "answers" [{"code", "text", "primary"}], and what its answer puts on the card:
         "config" (a sandbox choice as installWith takes it), "template" (the card's select), "chips", and for
         the Sandbox dialog that "Customize…" opens from the card, "grants" and "customized" as sandboxInfo has them. A
@@ -4144,7 +4151,7 @@ class Backend(QObject):
         if picked_now:
             code = sandbox.ASK_REPLACE
             out["replace"] = {"code": code, "text": wording.say(code, trust=name(mine, True), settings=sandbox.describe(template, theirs)),
-                              "lines": [], "answers": [answer(sandbox.YES, True), answer(sandbox.NO)], **card(theirs, template)}
+                              "answers": [answer(sandbox.YES, True), answer(sandbox.NO)], **card(theirs, template)}
         merged, _ = self._suggestion(url)
         if merged is None or not sandbox.differs(theirs, merged):
             return out
@@ -4163,13 +4170,28 @@ class Backend(QObject):
         of = {"trust": trust, "theirs": sandbox.grant_terms(theirs), "strictest": sandbox.grant_terms(merged)}
         answered = self._install_settings(url).get("sandboxAnswered") == of
         strict = card(merged, "custom")
-        out["stricter"] = {"code": code, "text": text, "lines": sandbox.stricter_lines(theirs, merged), "answers": answers, "of": of,
+        out["stricter"] = {"code": code, "text": text, "answers": answers, "of": of,
+                           **self._difference_groups(*sandbox.difference_chips(merged, theirs, eff.root, eff.own)),
                            "answered": answered, "atOpening": not answered and resolved.get("source") not in ("user", "pinned"),
                            "theirs": card(theirs, template), "strict": strict,
                            # the card shows the strictest already (a first install's, from the reviews): "Use stricter
                            # settings" as the dialog opens then leaves it as it is, and nothing becomes the user's own
                            "strictIsShown": not sandbox.differs(sandbox.normalize(resolved["grants"]), merged) if resolved.get("grants") else False}
         return out
+
+    @staticmethod
+    def _difference_groups(adds: list, removes: list) -> dict:
+        from appkata_core import wording
+        return {"groups": [{"code": code, "label": wording.say(code), "chips": chips}
+                           for code, chips in ((sandbox.GROUP_ADDS, adds), (sandbox.GROUP_REMOVES, removes)) if chips]}
+
+    @Slot(str, "QVariant", "QVariant", result="QVariant")
+    def sandboxDifference(self, url: str, answer, other):
+        """The groups of chips a question of the install dialog shows (R4.9.2): what the grant set `answer` adds to
+        and removes from `other`, the Sandbox card's as it stands in the dialog (_sandbox_questions)."""
+        eff = self._app_options(url)
+        a, o = _plain(answer), _plain(other)
+        return self._difference_groups(*sandbox.difference_chips(dict(o) if o else {}, dict(a) if a else {}, eff.root, eff.own))
 
     def _auto_update_said(self, url: str, saved: dict, version: str, squirrel: bool = False) -> tuple[bool, str]:
         """Whether the app updates itself, and who said so (R4.10.3), for the install of `version`: the app's own
