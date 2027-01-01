@@ -7272,7 +7272,7 @@ def test_r5_5_2_cites_the_shared_rules_for_a_message_and_keeps_only_what_is_appk
     assert shared.count("\n# Messages an app shows\n") == 1
     section = " ".join(shared.split("\n# Messages an app shows\n")[1].split("\n# ")[0].split())
     for rule in ("**Which form: can the screen point at the value to change?**", "**Every error is found and shown**",
-                 '"<thing> <state>: <cause> (<remedy>)"', "**What works, not what doesn't**", "**Each problem has a stable code**",
+                 '"<thing> <state>: <cause> (<remedy>)"', "**What works, not what doesn't**", "**Each message has a stable code**",
                  "**One table of codes to templates**", "**A message's words are text, never markup.**",
                  "**Contractions** (\"can't\", \"isn't\") are each project's choice: its owner is asked, and the answer is recorded in the app's requirements.",
                  "**The app never names itself as the speaker**, in any message it shows", "where the app's requirements list an exception of its own"):
