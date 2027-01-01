@@ -2768,12 +2768,28 @@ def msvcrt_needed(folder: str) -> str:
     return "%d.%d" % floor if floor else ""
 
 
+def fixed_file_version(block: bytes) -> str:
+    """The file version in the fixed part of a version resource (VS_FIXEDFILEINFO, as Windows hands it), as
+    "14.44.35211.0": its four 16-bit numbers, the high word of each pair first. "" for a block that isn't one
+    (too short for the version, or without the structure's signature) and for one that names no version, all
+    zeros, which is read as none (the owner's decision 13, #1107): nothing says such a file is older than
+    anything. The decision of `file_version`, apart from its calls into Windows, so every system's tests hold it
+    (it ran only through ctypes on Windows, and no test held the signature or the zeros; #1107's review, P1-6)."""
+    import struct
+    if len(block) < 16:
+        return ""
+    signature, _, high, low = struct.unpack("<IIII", block[:16])
+    if signature != 0xFEEF04BD or not (high or low):
+        return ""
+    return "%d.%d.%d.%d" % (high >> 16, high & 0xFFFF, low >> 16, low & 0xFFFF)
+
+
 def file_version(path: str) -> str:
     """A Windows program's or library's own version, as "14.44.35211.0": the file version of its version
-    resource's fixed part (VS_FIXEDFILEINFO), read by Windows (GetFileVersionInfoW, VerQueryValueW). "" for
-    a file with no version resource, with one that names no version (all zeros), or that Windows can't read."""
+    resource's fixed part (VS_FIXEDFILEINFO), read by Windows (GetFileVersionInfoW, VerQueryValueW) and made
+    into words by `fixed_file_version`. "" for a file with no version resource, with one that names no
+    version (all zeros), or that Windows can't read."""
     import ctypes
-    import struct
     from ctypes import wintypes
     api = ctypes.WinDLL("version", use_last_error=True)
     api.GetFileVersionInfoSizeW.argtypes = [wintypes.LPCWSTR, ctypes.POINTER(wintypes.DWORD)]
@@ -2789,12 +2805,9 @@ def file_version(path: str) -> str:
     if not api.GetFileVersionInfoW(path, 0, size, held):
         return ""
     fixed, length = ctypes.c_void_p(), wintypes.UINT()
-    if not api.VerQueryValueW(held, "\\", ctypes.byref(fixed), ctypes.byref(length)) or not fixed.value or length.value < 16:
+    if not api.VerQueryValueW(held, "\\", ctypes.byref(fixed), ctypes.byref(length)) or not fixed.value:
         return ""
-    signature, _, high, low = struct.unpack("<IIII", ctypes.string_at(fixed.value, 16))
-    if signature != 0xFEEF04BD or not (high or low):
-        return ""
-    return "%d.%d.%d.%d" % (high >> 16, high & 0xFFFF, low >> 16, low & 0xFFFF)
+    return fixed_file_version(ctypes.string_at(fixed.value, length.value))
 
 
 def msvcrt_installed() -> str:

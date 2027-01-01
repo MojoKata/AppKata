@@ -1809,9 +1809,10 @@ def test_runtime_on_real_programs(tmp_path):
     (tmp_path / "plain.dll").write_bytes(b"MZ" + b"\0" * 200)
     assert w.file_version(str(tmp_path / "plain.dll")) == "" and w.file_version(str(tmp_path / "missing.dll")) == ""
     system = os.path.join(w.system_folder(), "vcruntime140.dll")
-    assert w.msvcrt_installed() == ((w.file_version(system) or "present") if os.path.isfile(system) else "")
-    if os.path.isfile(system):
+    if os.path.isfile(system):          # (Windows' own reading of the same file is the check: the line before it repeated the code)
         assert w.msvcrt_installed() == net_says(system)
+    else:
+        assert w.msvcrt_installed() == ""
     # CR1, #650, on real files: the library names the toolset that made it, a 14.x, and that is what the app needs
     made = w.pe_linker(os.path.join(home, dll))
     assert made and made[0] == 14, made
@@ -1822,6 +1823,34 @@ def test_runtime_on_real_programs(tmp_path):
     if os.path.isfile(carried):
         said = w.file_version(carried)
         assert said == net_says(carried) and w.msvcrt_state(said, "%d.%d" % made) == "", (said, made)
+
+
+# PR #1107's review, P1-6. The rules file_version decides (the structure's signature, a version of all zeros, a block
+# too short, the split into four numbers) were in one body with its three calls into Windows, so they ran only on
+# Windows, where one test reads real files: none of all zeros, none with another signature. Returning "0.0.0.0" for
+# zeros, which the owner's decision 13 reads as no version, passed every test. How it slipped past: the module's own
+# rule ("the decisions are pure functions, tested on any OS") wasn't kept for a function written around ctypes. The
+# class is a decision that only one system's tests can reach; so it is a function of the bytes Windows hands over.
+def test_the_version_in_a_version_resources_fixed_part_is_read_by_rules_every_systems_tests_hold():
+    import struct
+    import reqdocs
+
+    def block(signature, high, low, more=b"\0" * 36):
+        return struct.pack("<IIII", signature, 0x00010000, high, low) + more
+    real = block(0xFEEF04BD, (14 << 16) | 44, (35211 << 16) | 0)            # vcruntime140.dll of the 14.44 redistributable
+    assert len(real) == 52 and w.fixed_file_version(real) == "14.44.35211.0"
+    assert w.fixed_file_version(real[:16]) == "14.44.35211.0"               # (the version is its first sixteen bytes)
+    assert w.fixed_file_version(block(0xFEEF04BD, 0, 0)) == ""              # all zeros: no version (decision 13), never "0.0.0.0"
+    assert w.fixed_file_version(block(0xFEEF04BD, 0, 1)) == "0.0.0.1"       # (any number in it is one)
+    assert w.fixed_file_version(block(0xFEEF04BE, (14 << 16) | 44, 0)) == ""         # another structure's signature
+    assert w.fixed_file_version(block(0xBD04EFFE, (14 << 16) | 44, 0)) == ""         # (the signature in the other byte order)
+    assert w.fixed_file_version(real[:15]) == "" and w.fixed_file_version(b"") == ""  # too short for a version
+    assert w.fixed_file_version(block(0xFEEF04BD, (65535 << 16) | 65535, (65535 << 16) | 65535)) == "65535.65535.65535.65535"
+    assert w.fixed_file_version(block(0xFEEF04BD, (14 << 16) | 0, 65535)) == "14.0.0.65535"      # a low word of 65535 is the last number's
+    # a version of no number AppKata reads serves any app, and the first two numbers are what is compared
+    assert w.msvcrt_state(w.fixed_file_version(real), "14.38") == "" and w.msvcrt_state(w.fixed_file_version(real), "14.50") == "older"
+    assert w.msvcrt_state(w.fixed_file_version(block(0xFEEF04BD, 0, 0)) or "present", "14.50") == ""
+    assert "the first two numbers of the DLL's version" in " ".join(reqdocs.item("R15.18.2").split())
 
 
 # ---------------------------------------------------------------- an installer run with administrator rights (R15.7.5; CR1, #327)
