@@ -5640,7 +5640,8 @@ def test_a_start_the_running_appkata_takes_is_a_line_in_the_app_log_that_says_wh
     said = [r.getMessage() for r in caplog.records if r.name == "appkata" and "handed over" in r.getMessage()]
     assert said == [line]               # (what the backend then says of a reason it doesn't know is its own line)
     assert ("A start that the running AppKata takes (R1.9) is a line here that says what the start brought (a link, a start in the "
-            "tray, the setup's reason), and never the link itself.") in " ".join(reqdocs.item("R14.2").split())
+            "tray, the setup's reason, by its word where it has R2.11.5's form and by its kind otherwise), and never the link "
+            "itself.") in " ".join(reqdocs.item("R14.2").split())
 
 
 # CR1 #1016 (found in #1002's test). The line above says a reason by its kind, and the backend's own line of the
@@ -8885,7 +8886,8 @@ def test_a_trusts_options_are_read_at_the_version_being_installed_by_the_plan_th
     assert [c["name"] for c in be.planFor(URL)["candidates"]] == [files("3.0")[0]]
     rule = " ".join(reqdocs.item("R4.3.1.6").split())
     assert ("That Trust's options are read from its review that applies to the version being installed (R10.3.5); where none is "
-            "being installed, to the installed version, else from its newest review.") in rule
+            "being installed, to the installed version, else from its newest review. **Install options…** of an app with an update "
+            "waiting reads them for the version that update would install, every value of the dialog alike (R4.9.5).") in rule
 
 
 # ...and whose recommendations they are: one Trust's, picked in the dialog's first line, "Settings recommended by".
