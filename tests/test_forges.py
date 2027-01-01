@@ -2908,6 +2908,38 @@ def test_git_missing_or_too_slow_is_no_answer_from_it(monkeypatch, error):
         f.tree("main")
 
 
+def test_a_clone_that_failed_is_no_list_of_files_where_the_temporary_folder_is_inside_a_repository(monkeypatch, tmp_path):
+    """Pass 3 of #1096's review, what still held of P2-9 (and P1-3): with the temporary folder inside a git work
+    tree, git answered for the repository around the empty folder a failed clone left, and the list was of no
+    files. A real git, a real repository around the temporary folder, and a clone that fails."""
+    import subprocess
+    import tempfile
+    outer = tmp_path / "home"
+    subprocess.run(["git", "init", "-q", "-b", "main", str(outer)], check=True)
+    (outer / "dotfile").write_text("mine\n")
+    for args in (["add", "dotfile"], ["-c", "user.name=You", "-c", "user.email=you@example.com", "-c", "commit.gpgsign=false", "commit", "-q", "-m", "Dotfiles"]):
+        subprocess.run(["git", "-C", str(outer), *args], check=True)
+    (outer / "tmp").mkdir()
+    monkeypatch.setattr(tempfile, "tempdir", str(outer / "tmp"))
+    real = forges._git_out
+    monkeypatch.setattr(forges, "_git_out", lambda args: "" if args[0] == "clone" else real(args))       # the clone fails, whyever
+    http = Http(opener=opener({"https://api.github.com/": 403}))
+    http.limited["api.github.com"] = time.time() + 60
+    f = forges.forge_for(http, urls.parse("https://github.com/o/r"), "github")
+    assert real(["-C", str(outer / "tmp"), "rev-parse", "--verify", "HEAD"]).strip()          # git does answer from inside the folder
+    with pytest.raises(Unreachable):
+        f.tree("main")
+    assert os.listdir(outer / "tmp") == []
+    # ...and a clone that was made is read, by its own folder
+    made = tmp_path / "project"
+    subprocess.run(["git", "init", "-q", "-b", "main", str(made)], check=True)
+    (made / "README.md").write_text("# R\n")
+    for args in (["add", "README.md"], ["-c", "user.name=You", "-c", "user.email=you@example.com", "-c", "commit.gpgsign=false", "commit", "-q", "-m", "R"]):
+        subprocess.run(["git", "-C", str(made), *args], check=True)
+    monkeypatch.setattr(forges, "_git_out", lambda args: real(["clone", "--quiet", str(made), args[-1]]) if args[0] == "clone" else real(args))
+    assert f.tree("main") == ["README.md"]
+
+
 def test_with_no_git_on_the_path_there_is_no_answer_from_it(monkeypatch, tmp_path):
     monkeypatch.setenv("PATH", str(tmp_path))                # the real subprocess call, and nothing to find
     assert forges._git_out(["--version"]) == ""
@@ -4757,7 +4789,7 @@ def test_a_sync_by_github_coms_pages_whose_git_cannot_list_the_files_keeps_what_
     asked = []
 
     def git(args):
-        asked.append(args[0] if args[0] != "-C" else args[2])
+        asked.append(args[0] if args[0] != "--git-dir" else args[2])
         if args[0] == "ls-remote" and git_fails == "the clone":
             return "ref: refs/heads/main\tHEAD\n" + "ab" * 20 + "\tHEAD\n"
         return ""               # as _git_out answers for a git that isn't there, a time-out, a network fault
@@ -5222,9 +5254,9 @@ def test_a_whole_sync_of_a_github_project_by_its_pages_and_git(tmp_path, monkeyp
         asked_of_git.append(args)
         if args[:2] == ["ls-remote", "--symref"]:
             return "ref: refs/heads/trunk\tHEAD\n8a1f3c\tHEAD\n"
-        if args[0] == "-C" and "rev-parse" in args:             # the clone was made: it has a HEAD
+        if args[0] == "--git-dir" and "rev-parse" in args:             # the clone was made: it has a HEAD
             return "8a1f3c\n"
-        if args[0] == "-C" and "ls-tree" in args:
+        if args[0] == "--git-dir" and "ls-tree" in args:
             return "\n".join(WIDGET_PATHS) + "\n"
         return ""
     monkeypatch.setattr(forges, "_git_out", git_out)

@@ -371,7 +371,13 @@ class GitHub(Forge):
         HEAD is, which only a clone that was made can say. The "" was taken for a repository with no files: a
         Sync by this road, the usual one for a user with no token and a few GitHub Sources, then dropped the
         manifest, the AppStream ID, the name, the README and the hero an earlier Sync had read, with no error
-        on the row (pass 2 of #1096's review, P2-9; P1-3's part that still held)."""
+        on the row (pass 2 of #1096's review, P2-9; P1-3's part that still held).
+
+        The clone is asked by its own folder (`--git-dir`), never by a search from it: where the temporary folder
+        is inside a git work tree (a home kept as a dotfiles repository, with its temporary files under it), a
+        clone that failed left an empty folder, git answered for the repository around it, and the list was again
+        one of no files (pass 3: what still held of P2-9)."""
+        import os
         import tempfile
         project = self._page()
         if not ref:
@@ -380,9 +386,10 @@ class GitHub(Forge):
         try:
             _git_out(["clone", "--quiet", "--depth", "1", "--filter=blob:none", "--no-checkout", "--branch", ref,
                       project, d])
-            if not _git_out(["-C", d, "rev-parse", "--verify", "HEAD"]).strip():
+            its = ["--git-dir", os.path.join(d, ".git")]
+            if not _git_out([*its, "rev-parse", "--verify", "HEAD"]).strip():
                 raise Unreachable("git couldn't list the repository's files")
-            return _git_out(["-C", d, "ls-tree", "-r", "--name-only", "HEAD"]).splitlines()
+            return _git_out([*its, "ls-tree", "-r", "--name-only", "HEAD"]).splitlines()
         finally:
             remove_tree(d)      # a clone's objects are read-only: the plain removal left each one behind on Windows
 
