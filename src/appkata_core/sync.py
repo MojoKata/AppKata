@@ -172,6 +172,11 @@ def sync_app(db: DB, http: Http, url: str, root: str | None = None) -> None:
         # (a cut part that holds no file at all, a first page of folders, is an empty list and still a cut one:
         # the README is asked for by its name there too, and was taken as none; P2-13's part that held at pass 3)
         readme, readme_path = f.readme(info.default_branch, paths) if paths or cut else (old.get("readme") or "" if stale else "", "")
+        if cut and not readme and not readme_path and old.get("readme"):
+            # None of the usual names answers, and the list is a part: a README under another spelling of its name
+            # (`ReadMe.md`), which only a whole list names, isn't known to be gone, so the one the last Sync read
+            # stays (pass 4 of #1096's review, question 9: B)
+            readme = old["readme"]
         raw_base = old["raw_base"] if stale else f.raw_url("", info.default_branch).rstrip("/")
         d = cache_dir(url, root)
         # each starts as the one an earlier Sync kept, and stays that where none of its addresses

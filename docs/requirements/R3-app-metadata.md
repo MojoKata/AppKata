@@ -120,6 +120,10 @@ R3.3. **Hero image.** AppKata uses the first one it finds:
 
 R3.4. **README.**
 
+- The README is the file at the repository's root named `readme`, in capitals or small letters, with
+  no ending or one of `.md`, `.markdown`, `.rst` and `.txt`; of several, `README.md` comes first.
+  Where the forge cut the list of files short (R2.7.1), it is asked for by its usual names, and
+  where none of them answers, the README the last Sync read stays.
 - The README is rendered as Markdown.
 - Relative links and images are resolved against the repository's raw-file URL at the default
   branch.

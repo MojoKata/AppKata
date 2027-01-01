@@ -93,7 +93,12 @@ def _part(paths: list[str]) -> Files:
 # git's name for a tree with no files, in a SHA-1 and in a SHA-256 repository
 _EMPTY_TREES = frozenset({"4b825dc642cb6eb9a060e54bf8d69288fbee4904",
                           "6ef19b41225c5369f1c104d45d8d85efa9b057b53b14b4b9b939dd74decc5321"})
+# The README's usual names, which a list that was cut short is asked for, and which come first of a list's own; and
+# what a root file is named to be one: `readme` in any case, alone or as Markdown, reStructuredText or text, as
+# GitHub and GitLab show it. Only the seven names counted, so a `ReadMe.md`, a `README.MD` or a `readme.rst` was
+# no README (pass 4 of #1096's review, question 9: B).
 README_NAMES = ("README.md", "readme.md", "Readme.md", "README.markdown", "README.rst", "README.txt", "README")
+_A_README = _re.compile(r"readme(\.(md|markdown|rst|txt))?", _re.I)
 TREE_PAGES = 10         # of a list that comes in pages (GitLab's of 100 entries, Gitea's and Forgejo's of up to 1,000)
 
 
@@ -120,14 +125,18 @@ class Forge:
         return self.http.bytes(self.raw_url(path, ref), token_host=self.repo.host, **limit)
 
     def readme(self, ref: str, paths: list[str]) -> tuple[str, str]:
-        """(markdown, path) of the README at the repository root, or ("", ""). With a list that was cut short
-        (`Files.cut`), each name is asked for whether or not the part lists it."""
-        for name in README_NAMES:
-            if name in paths or getattr(paths, "cut", False):
-                try:
-                    return self.raw(name, ref).decode("utf-8", "replace"), name
-                except NotFound:
-                    continue
+        """(markdown, path) of the README at the repository root, or ("", ""): a root file named as one
+        (`_A_README`), the usual names first. With a list that was cut short (`Files.cut`), each usual name is
+        asked for too, whether or not the part lists it."""
+        usual = {name: n for n, name in enumerate(README_NAMES)}
+        names = sorted((p for p in paths if "/" not in p and _A_README.fullmatch(p)), key=lambda p: (usual.get(p, len(usual)), p))
+        if getattr(paths, "cut", False):
+            names += [name for name in README_NAMES if name not in names]
+        for name in names:
+            try:
+                return self.raw(name, ref).decode("utf-8", "replace"), name
+            except NotFound:
+                continue
         return "", ""
 
 

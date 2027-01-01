@@ -4942,6 +4942,36 @@ def test_a_cut_list_that_names_no_file_at_all_still_has_its_readme_asked_for_by_
     assert after[0]["readme"] == before[0]["readme"] != "" and after[0]["summary"] == before[0]["summary"] and after == before
 
 
+# Pass 4 of #1096's review, question 9 (B; latent). How it slipped past: the Widget project every Sync test serves
+# names its README `README.md`. The class: a file found by a list of spellings where its readers (GitHub, GitLab)
+# find it by a rule. The harness: the spellings a forge shows as the README, each through a Sync.
+@pytest.mark.parametrize("name", ["ReadMe.md", "README.MD", "readme.rst", "Readme.markdown", "ReadMe", "README.TXT"])
+def test_a_readme_is_the_root_file_named_so_in_any_case(tmp_path, monkeypatch, name):
+    w = widget("forgejo", paths=[name if p == "README.md" else p for p in WIDGET_PATHS] + ["docs/README.md", "README.html", "READMEfirst.md"])
+    w.routes[w.raw + name] = WIDGET_README.encode()
+    db, asked = sync_of(tmp_path, monkeypatch, w)
+    app = rows(db)[w.source]
+    assert app["error_code"] is None and app["readme"] != "" and app["summary"] == SUMMARY
+    assert w.raw + name in asked and not any(url.endswith(("docs/README.md", "README.html", "READMEfirst.md")) for url in asked)
+    # of several, the usual name comes first
+    both = widget("forgejo", paths=WIDGET_PATHS + ["readme.txt"])
+    f = forges.forge_for(names(Http({}, opener=opener(longest_first(both.routes)))), urls.parse(both.source), "forgejo")
+    assert f.readme("trunk", f.tree("trunk"))[1] == "README.md"
+    # a cut list that doesn't name it: the usual names are asked for, none answers, and the README that was read stays
+    cut = _cut_tree(w, ["src/main.c"])
+    db, asked = sync_of(tmp_path, monkeypatch, w, {**w.routes, w.api + w.tree: cut}, db=db)
+    assert all(w.raw + usual in asked for usual in forges.README_NAMES) and w.raw + name not in asked
+    assert rows(db)[w.source]["readme"] == app["readme"] and rows(db)[w.source]["summary"] == SUMMARY
+    # ...and a whole list that names none says it is gone
+    gone = widget("forgejo", paths=[p for p in WIDGET_PATHS if p != "README.md"])
+    db, _ = sync_of(tmp_path, monkeypatch, gone, db=db)
+    assert rows(db)[w.source]["readme"] == ""
+    assert ("The README is the file at the repository's root named `readme`, in capitals or small letters, with no ending or one of `.md`, "
+            "`.markdown`, `.rst` and `.txt`; of several, `README.md` comes first. Where the forge cut the list of files short (R2.7.1), it "
+            "is asked for by its usual names, and where none of them answers, the README the last Sync read stays."
+            ) in " ".join(reqdocs.item("R3.4").split())
+
+
 def test_a_first_sync_that_cannot_list_the_repositorys_files_stores_what_the_forge_says(tmp_path, monkeypatch):
     w = with_manifest("github")
     db, _ = sync_of(tmp_path, monkeypatch, w, {**w.routes, w.api + w.tree: _status(503)})
