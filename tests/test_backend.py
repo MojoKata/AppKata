@@ -11244,12 +11244,64 @@ def test_a_run_time_install_ended_by_an_error_nothing_expects_is_logged_and_the_
         raise NameError("name 'ctypes' is not defined")
     monkeypatch.setattr(windows, "boot_time", unbound)
     with caplog.at_level("ERROR"):
-        assert w.offered() == [RESTART]                   # (offered() waits for the refresh, which never came)
+        # (offered() waits for the refresh, which never came.) And the user is told, in the action's own form (the
+        # owner's question Q4-2, A): "Installing…" went away and only the log said why
+        assert w.offered() == [RESTART, ("error", "Visual C++ run-time not installed: name 'ctypes' is not defined (the log has the details)")]
         assert wait(lambda: not be._work, 60), "waited for the install to stop counting as work a quit waits for"
     logged = [r for r in caplog.records if r.exc_info]
     assert len(logged) == 1 and logged[0].getMessage() == "the Visual C++ run-time's install ended by an error it didn't expect"
     assert logged[0].exc_info[0] is NameError
     assert be.db.get("msvcrt_restart") in (None, "")          # no mark: the chip offers again, and the log says why
+
+
+# #1107's review, P4-32, with the owner's question Q4-2 (A). How it slipped past: P3-2's fix and its test were of the
+# work that had failed, the run-time's install, and the wrapper every such work runs in got only the log. The class
+# is a work on a thread of its own ended by an error it doesn't name; what must follow is in one place for all of
+# them now (Backend._ended_unexpectedly), and each work the window starts that way is run here with such an error.
+@pytest.mark.parametrize("work", ["a held work", "the uninstall, on its thread", "the uninstall, in the slot", "the sandbox's setup", "the sandbox's repair"])
+def test_a_work_ended_by_an_error_it_doesnt_name_is_logged_and_the_window_reads_again(be, monkeypatch, caplog, work):
+    """An uninstall whose `install.uninstall` raises what the work doesn't name (a record that can't be read, a
+    file that can't be removed) ended its thread with no reload and no word: the row stayed as it was, its
+    uninstaller run or not. The sandbox's setup and repair had their reload after the `try` too. Whatever ends
+    such a work: it is logged with where it came from, the window reads again, and the work counts no more;
+    the uninstall also says what didn't happen and why."""
+    from appkata_core import install as install_module
+    reloads, toasts = [], []
+    be._refresh.connect(lambda: reloads.append(1))
+    be._toast.connect(lambda kind, text: toasts.append((kind, text)))
+
+    def fails(*a, **k):
+        raise OSError(13, "Permission denied")
+    source(be, release("1.0", APPIMAGE))
+    installed(be, "1.0")
+    del reloads[:]
+    with caplog.at_level("ERROR"):
+        if work == "a held work":
+            assert be._start_held("the work of a test", "Test (Working…)", fails)
+            what = "the work of a test"
+        elif work.startswith("the uninstall"):
+            monkeypatch.setattr(install_module, "uninstall", fails)
+            if work.endswith("thread"):
+                app = dict(be._app(URL), installKind="deb")
+                monkeypatch.setattr(be, "_app", lambda url: app)
+            be._uninstall(URL, True)
+            what = "the uninstall of Demo"
+        elif work.endswith("setup"):
+            monkeypatch.setattr(sandbox, "install_profile", fails)
+            assert be._start_held(*be._SETUP, be._run_setup)
+            what = be._SETUP[0]
+        else:
+            monkeypatch.setattr(sandbox, "other_bwrap_profiles", fails)
+            be.repairSandboxSupport()
+            what = "the sandbox's repair"
+        assert wait(lambda: reloads and not be._work and [r for r in caplog.records if r.exc_info], 60), (reloads, be._work, caplog.text)
+    logged = [r for r in caplog.records if r.exc_info]
+    assert [r.getMessage() for r in logged] == [f"{what} ended by an error it didn't expect"] and logged[0].exc_info[0] is PermissionError
+    if work.startswith("the uninstall"):
+        assert toasts == [("error", "Demo not uninstalled: [Errno 13] Permission denied (the log has the details)")]
+        assert URL not in be._uninstalling
+    else:
+        assert toasts == []
 
 
 def test_the_run_times_restart_state_ends_when_windows_has_restarted_and_the_dll_is_then_read_as_the_install_owed(run_time, be):

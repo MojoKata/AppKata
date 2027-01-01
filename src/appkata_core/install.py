@@ -66,6 +66,10 @@ NOT_RECORDED = "install-not-recorded"
 EARLIER_NOT_UNINSTALLED = "install-earlier-copy-not-uninstalled"
 EARLIER_NOT_DELETED = "install-earlier-copy-not-deleted"
 EARLIER_ALSO = "install-earlier-copy-not-deleted-also"       # (...and each further part of it that stayed, after the first)
+# ...and what an install of the run-time or an uninstall says where an error nothing expected ended it (the cause; the
+# log has where it came from)
+RUNTIME_NOT_INSTALLED = "install-runtime-not-installed"
+NOT_UNINSTALLED = "install-app-not-uninstalled"
 
 
 class MovedOut(InstallError):

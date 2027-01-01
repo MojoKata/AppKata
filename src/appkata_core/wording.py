@@ -194,6 +194,9 @@ TABLE = {
     # (...and each further part of the old copy that stayed, joined to the first with "; ": the note is the only
     # place they are named. Pass 5 of #1096's review, question 1: B.)
     "install-earlier-copy-not-deleted-also": "{cause} (delete {folder})",
+    # (an action ended by an error nothing expected: what didn't happen, the error's own words, and where the rest is)
+    "install-runtime-not-installed": "Visual C++ run-time not installed: {cause} (the log has the details)",
+    "install-app-not-uninstalled": "{name} not uninstalled: {cause} (the log has the details)",
 
     # (a line of the App log, which names a level as Settings' control does)
     "app-log-level": "App log level: {level, select, debug {Debug} other {Info}}",

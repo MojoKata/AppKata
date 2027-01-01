@@ -481,15 +481,30 @@ class Backend(QObject):
             try:
                 work()
             except Exception:       # noqa: BLE001
-                # whatever a held work didn't expect is in the log before its thread ends: a start with no console
-                # has nowhere else to say it, and the run-time's install ended so unheard (#1107's review, P3-2)
-                log.exception("%s ended by an error it didn't expect", what)
+                self._ended_unexpectedly(what)
             finally:
                 with self._closing_lock:
                     self._work.remove(held)
                 self.busyChanged.emit()         # queued from here: _settle runs on the main thread
         threading.Thread(target=run, daemon=True).start()
         return True
+
+    def _ended_unexpectedly(self, what: str) -> None:
+        """Called where an error nothing expected has just ended a piece of work (`what`: "the uninstall of
+        Demo"): it is in the log, with where it came from, before the thread ends (a start with no console has
+        nowhere else to say it, and the run-time's install ended so unheard: #1107's review, P3-2), and the
+        window reads everything again, its settings too, since the work may have changed part of what it shows.
+        Every work a quit waits for ends here (_start_held), and the uninstall that runs in the slot. The
+        reload was the run-time install's alone, so an uninstall ended by an error it doesn't name left its row
+        as it was, its uninstaller run or not, until some other reload (P4-32)."""
+        log.exception("%s ended by an error it didn't expect", what)
+        self._refresh.emit()
+        self.prefsChanged.emit()
+
+    @staticmethod
+    def _cause(e: BaseException) -> str:
+        """An unexpected error as the cause in a message: its words on one line, or its kind where it has none."""
+        return install.one_line(str(e)) or type(e).__name__
 
     def _closing_says(self) -> str:
         """Why AppKata takes nothing on while it is closing (_closing), as the start of a sentence, for
@@ -2940,6 +2955,13 @@ class Backend(QObject):
                 self._toast.emit("info", "Visual C++ run-time: cancelled.")
             except install.InstallError as e:
                 self._toast.emit("error", f"Visual C++ run-time: {e}")
+            except Exception as e:      # noqa: BLE001
+                # an error nothing here names (the signature's check timing out, say): the user is told the
+                # install didn't happen and why, as for any action that fails (the owner's question Q4-2, A).
+                # "Installing…" went away and only the log said why. It goes on to the log (_ended_unexpectedly)
+                from appkata_core import wording
+                self._toast.emit("error", wording.say(install.RUNTIME_NOT_INSTALLED, cause=self._cause(e)))
+                raise
             finally:
                 # whatever ended it, the window reads the run-time again: an error nothing here expects left the
                 # chip as it was before the install, with nothing said (P3-2; _start_held logs it)
@@ -3018,17 +3040,26 @@ class Backend(QObject):
                                   "programs": [os.path.basename(x) for x in e.programs]})
             except install.InstallError as e:
                 self._toast.emit("error", str(e))
+            except Exception as e:      # noqa: BLE001
+                # an error the uninstall doesn't name (a record that can't be read, a file that can't be removed):
+                # said, as any action's failure is (Q4-2, A), and then logged with the window read again
+                from appkata_core import wording
+                self._toast.emit("error", wording.say(install.NOT_UNINSTALLED, name=a["name"] if a else "App", cause=self._cause(e)))
+                raise
             finally:
                 self._uninstalling.discard(url)
-            self._refresh.emit()
+                self._refresh.emit()        # whatever ended it: its uninstaller may have run (P4-32)
         from appkata_core.platform import OS
+        name = a["name"] if a else "an app"
         if OS == "windows" or (a and (a.get("ch") or a.get("installKind") in ("deb", "rpm"))):
             # installers, UAC and package managers take a while: on a thread, which a quit waits for (R1.7.3)
-            name = a["name"] if a else "an app"
             if not self._start_held(f"the uninstall of {name}", f"{name} (Uninstalling…)", work):
                 self._uninstalling.discard(url)     # AppKata is quitting: it never started
         else:
-            work()
+            try:
+                work()
+            except Exception:       # noqa: BLE001  (as a held work's is: the slot ends, and the window goes on)
+                self._ended_unexpectedly(f"the uninstall of {name}")
 
     @Slot(str)
     def openApp(self, url: str) -> None:
@@ -4960,8 +4991,9 @@ class Backend(QObject):
             ok = True
         except sandbox.SandboxError as e:
             self._toast.emit("error", f"Sandbox setup: {e}")
-        self.prefsChanged.emit()
-        self._refresh.emit()
+        finally:                        # whatever ended it (P4-32)
+            self.prefsChanged.emit()
+            self._refresh.emit()
         return ok
 
     def _setup_prompt_needed(self, url: str, choice=None) -> bool:
@@ -5014,8 +5046,9 @@ class Backend(QObject):
                 self._toast.emit("info", "Old AppArmor profile removed: sandboxes run under the system's own.")
             except sandbox.SandboxError as e:
                 self._toast.emit("error", f"Sandbox repair: {e}")
-            self.prefsChanged.emit()
-            self._refresh.emit()
+            finally:                    # whatever ended it (P4-32)
+                self.prefsChanged.emit()
+                self._refresh.emit()
         self._start_held("the sandbox's repair", "Sandbox support (Repairing…)", work)
 
     @Slot(str, bool)

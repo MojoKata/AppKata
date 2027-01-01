@@ -169,9 +169,14 @@ def test_every_code_has_its_words_in_the_one_table_and_the_table_holds_nothing_n
     scope_moves = _constants(install, "install-")
     assert wording.say(install.EARLIER_ALSO, cause="its link couldn't be removed", folder="C:\\bin\\widget.cmd") == (
         "its link couldn't be removed (delete C:\\bin\\widget.cmd)")           # (pass 5 of #1096's review, question 1: B)
-    assert sorted(scope_moves.values()) == ["install-earlier-copy-not-deleted", "install-earlier-copy-not-deleted-also",
+    assert sorted(scope_moves.values()) == ["install-app-not-uninstalled", "install-earlier-copy-not-deleted", "install-earlier-copy-not-deleted-also",
                                             "install-earlier-copy-not-uninstalled", "install-moved-out",
-                                            "install-moved-out-still-open", "install-not-recorded"]
+                                            "install-moved-out-still-open", "install-not-recorded", "install-runtime-not-installed"]
+    # (an install of the run-time or an uninstall ended by an error nothing expected: #1107's review, question Q4-2, A)
+    assert wording.say(install.RUNTIME_NOT_INSTALLED, cause="Command 'powershell' timed out after 120 seconds") == (
+        "Visual C++ run-time not installed: Command 'powershell' timed out after 120 seconds (the log has the details)")
+    assert wording.say(install.NOT_UNINSTALLED, name="<b>Widget</b>", cause="[Errno 13] Permission denied: 'C:\\x'") == (
+        "<b>Widget</b> not uninstalled: [Errno 13] Permission denied: 'C:\\x' (the log has the details)")
     assert wording.say(install.MOVED_OUT_STILL_OPEN, name="Widget") == (
         "Widget uninstalled: its new installer was still open after an hour (if it installs the app, uninstall that copy from Windows "
         "Settings → Apps, then install it again)")            # (pass 5 of #1096's review, question 3: B)
