@@ -1816,7 +1816,15 @@ def test_the_install_dialog_takes_a_picked_trusts_plan_when_it_comes_and_only_it
     gate.set()
     assert wait(lambda: len(came) == 2, 60) and len(set(came)) == 2          # (in either order)
     # both plans came: Dee's is left unused, and Alice's arrival starts her sandbox's questions
-    assert state() == (None, bob, "Bob", True, "Replace the sandbox settings? Alice suggests Standard")
+    # (the picker names the pick while its questions are asked, as mockups C14 to C16 draw it: Q3-7, B, P3-15)
+    assert state() == (None, bob, "Alice", True, "Replace the sandbox settings? Alice suggests Standard")
+    [cancel] = [o for o in __import__("test_sandbox_ui_surfaces")._items(ask) if o.objectName() == "questionCancel"]
+    cancel.clicked.emit()               # Cancel: the pick unmade, and the Trust before is back
+    assert state() == (None, bob, "Bob", True, None)
+    gate.clear()
+    _call(dlg, "pick", str(alice))
+    gate.set()
+    assert wait(lambda: len(came) == 3, 60) and state() == (None, bob, "Alice", True, "Replace the sandbox settings? Alice suggests Standard")
     [no] = [o for o in __import__("test_sandbox_ui_surfaces")._items(ask) if o.objectName() == "answer-1"]
     no.clicked.emit()
     assert state() == (None, alice, "Alice", True, None) and _prop(dlg, "picked") is True
@@ -1825,7 +1833,7 @@ def test_the_install_dialog_takes_a_picked_trusts_plan_when_it_comes_and_only_it
     _call(dlg, "pick", str(dee))
     _call(dlg, "close")
     gate.set()
-    assert wait(lambda: len(came) == 3, 60) and not dlg.property("opened") and state()[:2] == (None, alice)
+    assert wait(lambda: len(came) == 4, 60) and not dlg.property("opened") and state()[:2] == (None, alice)
     # ...and so is one that comes after the dialog was opened again, which asks for no plan itself
     _call(dlg, "openWith", plan(bob), False)
     gate.clear()
@@ -1834,10 +1842,10 @@ def test_the_install_dialog_takes_a_picked_trusts_plan_when_it_comes_and_only_it
     _call(dlg, "openWith", plan(bob), False)
     assert state() == (None, bob, "Bob", True, None)
     gate.set()
-    assert wait(lambda: len(came) == 4, 60) and state() == (None, bob, "Bob", True, None)
+    assert wait(lambda: len(came) == 5, 60) and state() == (None, bob, "Bob", True, None)
     # no plan will come (a key that is no Trust's): the dialog waits for none
     _call(dlg, "pick", "no number")
-    assert state() == (None, bob, "Bob", True, None) and len(made) == 4 and all(not main for _, main in made)
+    assert state() == (None, bob, "Bob", True, None) and len(made) == 5 and all(not main for _, main in made)
     _call(dlg, "close")
 
 

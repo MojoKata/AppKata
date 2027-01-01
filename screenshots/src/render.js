@@ -2712,7 +2712,7 @@ const SCREENS = [
     lines: ['Without the network'], answers: [['Use desk-collective / apps', false], ['Use mara-dev / foss-picks', true]] }), ['dark', 'light']],
   ['C16-sandbox-less-strict-several', T => sandboxQuestion(T, { recommended: { by: 'desk-collective / apps' }, back: true,
     text: 'desk-collective / apps’s sandbox settings are not as strict as those of mara-dev / foss-picks and Kenji’s app reviews together. The difference:',
-    lines: ['Without the network and playing sound', 'With ~/Pictures (read-only)'],
+    lines: ['Without the network and sound', 'With ~/Pictures (read-only)'],
     answers: [['Use desk-collective / apps', false], ['Use stricter settings', true]] }), ['dark', 'light']],
   ['C08-catalog-empty', T => emptyState(T, 'catalog'), ['dark', 'light']],
   ['C09-install-windows-exe', T => exeChoiceDialog(T), ['dark']],

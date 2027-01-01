@@ -190,7 +190,12 @@ Dialog {
             objectName: "reviewerSelect"; visible: parent.found.length > 0; anchors.verticalCenter: parent.verticalCenter
             // "You" where the values are the app's own saved options (Install options…, before any pick): the Trusts
             // stay in the list to switch to, and "You" to come back to
+            // ...and the pick while its plan is made and while its questions are asked: Cancel there puts the Trust
+            // before back (the owner's question Q3-7, B; it named the Trust before under the pick's own questions,
+            // then the pick: one pick read Alice, Bob, Alice)
+            readonly property var asked: root.asking && root.asking.plan ? root.asking.plan : null
             label: root.picking ? (root.picking.trust === "" ? "You" : (parent.found.find(r => String(r.id) === root.picking.trust) || { label: "" }).label)
+                   : asked ? (asked.valuesOwn ? "You" : (parent.found.find(r => r.id === asked.reviewer) || { label: "" }).label)
                    : root.plan.valuesOwn ? "You" : (parent.found.find(r => r.id === root.plan.reviewer) || { label: "" }).label
             options: (root.plan.valuesOwn || root.ownFirst ? [["", "You"]] : []).concat(parent.found.map(r => [String(r.id), r.label]))
             onPicked: k => root.pick(k)
