@@ -59,7 +59,7 @@ Dialog {
     app: backend.detail(plan.url || "")
     dialogWidth: 680
     function openWith(p, changing) {
-        plan = p; change = !!changing; sel = p.chosen || 0; exeAs = ""
+        plan = p; change = !!changing; sel = p.chosen || 0; exeAs = ""; picked = false
         appMenu = p.portable ? p.portable.appMenu : true
         commandLink = p.portable ? p.portable.commandLink : true
         stableName = p.portable ? p.portable.stableName : true
@@ -76,8 +76,34 @@ Dialog {
         updates = p.updates || (cur.updater ? "system" : "appkata")
         open()
     }
+    // another Trust picked in "Settings recommended by": the plan with that Trust's recommendations, shown
+    // as a first opening shows one; Install then keeps the pick with the app's options
+    function pick(trust) {
+        const p = backend.planPicked(plan.url, plan.version || "", trust)
+        if (p && p.url && !p.error) { openWith(p, change); picked = true }
+    }
+    property bool picked: false         // a Trust was picked here: the answer says which
+    // the Trust the app's options keep: the one picked here, else the one they kept before (none: the default order)
+    readonly property var keptPick: picked ? plan.reviewer : plan.reviewerKept
     function home(path) { return backend.locations.windows ? (path || "") : (path || "").replace(backend.locations.home, "~") }
 
+    // Whose recommendations the dialog's values are (R4.9.2): the Trusts with a review of this version, yours
+    // first. Picking another makes the plan again with that Trust's, and every value follows it, also one
+    // changed here already (the owner's choice, Dec 31). A Trust's name is its file's own word: shown as text.
+    Row {
+        objectName: "recommendedBy"; spacing: 8
+        readonly property var found: root.plan.reviewers || []
+        Text { visible: parent.found.length > 0; text: "Settings recommended by"; color: Theme.muted; font.pixelSize: 13
+               anchors.verticalCenter: parent.verticalCenter }
+        Select {
+            objectName: "reviewerSelect"; visible: parent.found.length > 0; anchors.verticalCenter: parent.verticalCenter
+            label: (parent.found.find(r => r.id === root.plan.reviewer) || { label: "" }).label
+            options: parent.found.map(r => [String(r.id), r.label])
+            onPicked: k => root.pick(k)
+        }
+        Text { objectName: "noReviews"; visible: parent.found.length === 0; color: Theme.faint; font.pixelSize: 13
+               text: "No reviews found for this application or version" }
+    }
     Text {
         // why the dialog asks (R4.9.1). With nothing to ask, as Install options… of most apps has it,
         // it says nothing: it said "AppKata couldn't tell whether…" of every such app
@@ -286,8 +312,6 @@ Dialog {
                        text: !root.appKindChoice && root.plan.kind && root.plan.kind.detected ? "from the download"
                              : !root.appKindChoice ? "decided from the download" : "your choice" }
             }
-            Text { visible: !!(root.plan.portable || {}).recommendedBy; color: Theme.accent; font.pixelSize: 12
-                   text: "Options recommended by " + ((root.plan.portable || {}).recommendedBy || "") }
         }
     }
     Rectangle {     // the Sandbox card (R17.3, C11)
@@ -439,6 +463,7 @@ Dialog {
                     const dflt = c.updater ? "system" : "appkata"
                     backend.installWith(root.plan.url, { channel: c.channel, label: c.label, option: c,
                                                          updates: root.updates === dflt && !root.plan.updates ? "" : root.updates,
+                                                         optionsFrom: root.keptPick === null ? undefined : root.keptPick,
                                                          install: !root.change })
                     root.close()
                     return
@@ -453,6 +478,7 @@ Dialog {
                                                      motw: root.win ? root.motw : undefined,
                                                      sandbox: root.sandboxTouched ? (root.sandboxTpl === "off" ? { template: "off" } : { template: root.sandboxTpl, overrides: {} }) : undefined,
                                                      cliKind: root.sbx ? root.appKindChoice : undefined,
+                                                     optionsFrom: root.keptPick === null ? undefined : root.keptPick,
                                                      install: !root.change })
                 root.close()
             }

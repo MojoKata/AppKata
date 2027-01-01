@@ -186,7 +186,7 @@ R4.3.1.6. **Per-app options.** The three options above (app menu, stable name, c
 copied into each app's own settings when it's installed, so changing Settings later doesn't
 change apps already installed. An app's options can be changed from **Install options…** (R4.9.5).
 For a new install the starting values are, in order: the app's own saved options, the options a
-Trust recommends for it (R10.3.1, yours first), then Settings.
+Trust recommends for it (R10.3.1), then Settings. The recommendations are one Trust's: the Trust picked for the app in the install dialog (R4.9.2), else the user's own review, else the Trust with the highest Score, then by name. Every recommended value is that Trust's, and what another Trust says of an option it leaves out is not added. A pick whose Trust is removed or turned off, or has no review of the app any more, counts as none. That Trust's options are read from its review that applies to the version being installed (R10.3.5); where none is being installed, to the installed version, else from its newest review. The install dialog, an install that shows no dialog, the file either takes (R4.2) and the catalog all read them so.
 
 R4.3.2. **Flatpak bundle.** Installed with `flatpak install --user`. The record (R4.1) keeps the
 ID of the bundle's app as flatpak reports it, never that of a runtime flatpak installs with it, and
@@ -397,6 +397,7 @@ preferred file.
 
 R4.9.2. **The dialog**, titled "Install <App> <version>":
 
+- The first line, "Settings recommended by" with a picker, lists every Trust with a review that applies to this version (R10.3.5), the user's own first, as "your review", then by Score, then name. It shows the Trust whose recommendations the dialog's values are (R4.3.1.6). Picking another sets every recommended value from that Trust's review: the file cards (its Download filter and Forge), the three options, on Windows the **Install for** row's starting choice and warnings (R15.7.2), and on Linux the sandbox and the channel; also a value already changed in the dialog. Install, or Save, keeps the pick with the app's options, so **Install options…** and later updates read the same Trust's recommendations. With no such review the line is "No reviews found for this application or version", dimmed, and the values come from Settings.
 - One card per kind of file, in order of preference, the first marked **Recommended**; on Windows
   a portable `.exe` and an installer `.exe` are two kinds (R15.3). When the call is close
   (R4.9.1), each file that ranks the same as the first card's has a card of its own, right after

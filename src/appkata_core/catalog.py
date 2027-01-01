@@ -3,9 +3,11 @@
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import math
+import threading
 from collections.abc import Callable
 from datetime import datetime, timedelta, timezone
 
@@ -225,8 +227,15 @@ def _build(db: DB, os_name: str, cpu: str | None, runs_sandboxed: Callable[[str,
         ssettings = json.loads(src["settings"]) if src and src.get("settings") else {}
         aset = settings.get(url, {})
         pin_min = {"min_age": db.get("min_age_default", 0)}         # a global setting only (R9.5.2)
-        cur_v = inst["version"] if inst else None       # options for the installed version, else the newest review
-        rec, rec_by = pick_recommended([(r["settings"], trusts[r["trust_id"]]) for r in revs], os_name, cur_v, dates)
+        try:
+            saved = json.loads(aset.get("install") or "{}")
+        except ValueError:
+            saved = {}
+        # the recommended options as the app's row has them, those of the Trust picked for the app: no version
+        # is being installed here, so by the one rule as its review has them for the installed version, else its
+        # newest review (options_version)
+        rows, picked = [(r["settings"], trusts[r["trust_id"]]) for r in revs], saved.get(OPTIONS_FROM)
+        rec, rec_by = pick_recommended(rows, os_name, options_version("", inst["version"] if inst else ""), dates, picked)
         eff = effective_source(ssettings, rec, rec_by, os_name, cpu, include_pre_default)
         include_pre, track_only = eff["prereleases"], eff["trackOnly"]
         offered = releases if track_only else [r for r in releases if r.get("assets")]   # a bare tag isn't installable
@@ -238,10 +247,6 @@ def _build(db: DB, os_name: str, cpu: str | None, runs_sandboxed: Callable[[str,
         if is_self and not inst:        # AppKata itself, run from source or a package: it's installed, but not by AppKata
             inst = {"version": __version__, "date": "", "kind": "", "self_unmanaged": True}
         pinned = aset.get("pinned") or ""
-        try:
-            saved = json.loads(aset.get("install") or "{}")
-        except ValueError:
-            saved = {}
         # updates itself (R4.10): your choice for this app, else the highest-Score Trust that says
         auto_by = ""
         if "autoUpdate" in saved:
@@ -308,8 +313,12 @@ def _build(db: DB, os_name: str, cpu: str | None, runs_sandboxed: Callable[[str,
         chosen = None
         prefer = saved.get("kind") or (inst["kind"] if inst else "")      # keep to the way it was installed (R4.9.4)
         if rel:
-            # the saved answer's own file, or this release's file of its card (R4.9.3; CR1 #792)
-            ch = choose_with(eff, [Asset(**a) for a in rel.get("assets", [])], os_name, cpu, family, prefer, saved.get("file") or "")
+            # the saved answer's own file, or this release's file of its card (R4.9.3; CR1 #792). Of the
+            # release an install takes, so with the Download filter its version's review recommends, as
+            # the plan and the install choose it (source_at; #1107's review, question 4)
+            at = effective_source(ssettings, *pick_recommended(rows, os_name, options_version(rel["version"], ""), dates, picked),
+                                  os_name, cpu, include_pre_default)
+            ch = choose_with(at, [Asset(**a) for a in rel.get("assets", [])], os_name, cpu, family, prefer, saved.get("file") or "")
             if ch.asset:
                 ek = exe_kind_saved(saved, ch.asset.name) or (exe_type(ch.asset.name, release=[x["name"] for x in rel.get("assets", [])]) if ch.kind == "exe" else "")
                 chosen = {"name": ch.asset.name, "url": ch.asset.url, "size": ch.asset.size, "digest": ch.asset.digest,
@@ -400,25 +409,122 @@ def _first_line(text: str) -> str:
     return ""
 
 
+# An app's own option (app_settings.install) that names the Trust whose recommendations it takes, by the Trust's
+# id: the install dialog's "Settings recommended by" pick (R4.9.2), kept so Install options… and later updates
+# read the same Trust's.
+OPTIONS_FROM = "optionsFrom"
+
+
+def reviewers(rows: list[tuple[str, dict]], os_name: str, version: str | None = None, dates: dict | None = None) -> list[dict]:
+    """The Trusts with a review of an app, in the order the install dialog lists them (R4.9.2): yours, then by
+    Score, then name (trust_order). Each with the options its review for `version` recommends on this platform
+    (R10.3.3; the newest review when None): {"id", "name" ("you" for yours), "own", "options"}.
+    rows: (settings JSON, trust row); a Trust that is off is none of them."""
+    return [{"id": t.get("id"), "name": "you" if t.get("own") else t.get("name", ""), "own": bool(t.get("own")),
+             "options": trustfile.resolve_settings(json.loads(js or "{}"), os_name, version, dates)}
+            for js, t in sorted(rows, key=lambda r: trust_order(r[1])) if t.get("enabled", 1)]
+
+
+def reviewer(found: list[dict], picked=None) -> dict | None:
+    """The Trust whose recommendations apply, of `reviewers`: the one picked for the app, else the first (yours,
+    else the highest Score's). A pick that is none of them (its Trust removed or off, or without a review of the
+    app now) falls back to the first; None with no review at all."""
+    return next((r for r in found if picked is not None and r["id"] == picked), found[0] if found else None)
+
+
 def pick_recommended(rows: list[tuple[str, dict]], os_name: str, version: str | None = None,
-                     dates: dict | None = None) -> tuple[dict, dict]:
-    """The settings the Trusts recommend for an app on this platform (R10.3.1): for each
-    option, the first Trust in Trust order (yours, then by Score, then name) that sets it, as each
-    Trust's review for `version` has it (R10.3.3; the newest review when None).
-    rows: (settings JSON, trust row). Returns (values, {option: Trust name or "you"})."""
-    out, by = {}, {}
-    for js, t in sorted(rows, key=lambda r: trust_order(r[1])):
-        if not t.get("enabled", 1):
-            continue
-        for k, v in trustfile.resolve_settings(json.loads(js or "{}"), os_name, version, dates).items():
-            if k not in out:
-                out[k], by[k] = v, "you" if t.get("own") else t.get("name", "")
-    return out, by
+                     dates: dict | None = None, picked=None) -> tuple[dict, dict]:
+    """The settings recommended for an app on this platform (R10.3.1, R4.3.1.6): those of one Trust, the one
+    picked for the app, else yours, else the highest Score's (`reviewer`), as its review for `version` has them
+    (R10.3.3; the newest review when None). Every option comes from that one Trust: what another Trust says of
+    an option this one leaves out is not mixed in. Returns (values, {option: the Trust's name or "you"})."""
+    one = reviewer(reviewers(rows, os_name, version, dates), picked)
+    return (dict(one["options"]), {k: one["name"] for k in one["options"]}) if one else ({}, {})
 
 
-def recommended_for(db: DB, url: str, os_name: str = OS) -> tuple[dict, dict]:
+def options_version(target: str, installed: str) -> str | None:
+    """The version whose reviews give a Trust's recommended options (R4.3.1.6, R10.3.1): the version being
+    installed, else the installed version, else None, which is each Trust's newest review. The one rule for
+    every reader of them: the install dialog's starting values, an install that shows no dialog, the file
+    either takes, and the catalog. They read each Trust's newest review whatever version was installed,
+    while the catalog read the installed version's, so a line written for a later version (a Download
+    filter, an Installs for) applied to an older one that was pinned, held or offered (#1107's review, P1-1
+    and question 4)."""
+    return target or installed or None
+
+
+_SAVED = object()
+
+
+def reviewers_of(db: DB, url: str, os_name: str = OS, version: str = "") -> list[dict]:
+    """`reviewers` for an app from the database, at the version being installed (options_version)."""
     rows = db.all("SELECT r.settings, t.* FROM reviews r JOIN trusts t ON t.id=r.trust_id WHERE r.url=?", (url,))
-    return pick_recommended([(r["settings"], r) for r in rows], os_name)
+    inst = db.one("SELECT version FROM installs WHERE url=?", (url,))
+    meta = db.one("SELECT releases FROM apps WHERE url=?", (url,))
+    try:
+        dates = release_dates(json.loads((meta or {}).get("releases") or "[]"))
+    except ValueError:
+        dates = {}
+    return reviewers([(r["settings"], r) for r in rows], os_name, options_version(version, inst["version"] if inst else ""), dates)
+
+
+_live = threading.local()
+
+
+@contextlib.contextmanager
+def picking(url: str, trust):
+    """While the install dialog's plan is made with a Trust picked in it just now (R4.9.2), that pick is the
+    app's for every reader on this thread (`saved_pick`): the options, the file, the Install for row, the
+    sandbox and the channels all follow it, and nothing is saved until the dialog is answered. None: no pick."""
+    picks = _live.__dict__.setdefault("picks", {})
+    before = picks.get(url, _SAVED)
+    if trust is not None:
+        picks[url] = trust
+    try:
+        yield
+    finally:
+        if before is _SAVED:
+            picks.pop(url, None)
+        else:
+            picks[url] = before
+
+
+def live_pick(url: str):
+    """The Trust picked in the dialog whose plan is being made on this thread (`picking`), or None."""
+    return getattr(_live, "picks", {}).get(url)
+
+
+def saved_pick(db: DB, url: str):
+    """The Trust picked for an app's recommendations: the one picked in the dialog just now (`picking`), else
+    the one its options keep (OPTIONS_FROM); None with none."""
+    if live_pick(url) is not None:
+        return live_pick(url)
+    row = db.one("SELECT install FROM app_settings WHERE url=?", (url,))
+    try:
+        saved = json.loads(row["install"] or "{}") if row and row["install"] else {}
+    except ValueError:
+        saved = {}
+    return saved.get(OPTIONS_FROM) if isinstance(saved, dict) else None
+
+
+def recommended_for(db: DB, url: str, os_name: str = OS, version: str = "", picked=_SAVED) -> tuple[dict, dict]:
+    """The options recommended for an app (pick_recommended): the picked Trust's, which is the one the app's
+    options keep unless `picked` names another, as its review has them for `version`, the version being
+    installed: without one, for the installed version, else the newest (options_version)."""
+    one = reviewer(reviewers_of(db, url, os_name, version), saved_pick(db, url) if picked is _SAVED else picked)
+    return (dict(one["options"]), {k: one["name"] for k in one["options"]}) if one else ({}, {})
+
+
+def source_at(db: DB, url: str, version: str, os_name: str = OS, cpu: str | None = None, picked=_SAVED) -> dict:
+    """A Source's settings as they apply to an install of `version` (effective_source): yours, else what
+    the picked Trust's review recommends for that version."""
+    src = db.one("SELECT settings FROM sources WHERE url=?", (url,))
+    try:
+        own = json.loads(src["settings"]) if src and src.get("settings") else {}
+    except ValueError:
+        own = {}
+    return effective_source(own if isinstance(own, dict) else {}, *recommended_for(db, url, os_name, version, picked), os_name, cpu or arch(),
+                            bool(db.get("prereleases", False)))
 
 
 def effective_source(ss: dict, rec: dict, rec_by: dict, os_name: str, cpu: str, pre_default: bool) -> dict:

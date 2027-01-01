@@ -2145,15 +2145,36 @@ function aboutDialog(T) {
 }
 
 // ---------------------------------------------------------------- Install options (R4.9)
+// The install dialog's first line (R4.9.2): whose recommendations its values are, with a picker of the Trusts
+// that have a review of this version (`open`: the picker's list, yours first), or that there is none.
+function recommendedByLine(T, x0, y, o = {}) {
+  if (o.none) return text(x0, y + 19, 'No reviews found for this application or version', { size: 13, fill: T.faint });
+  const label = 'Settings recommended by', lx = x0 + tw(label, 13) + 10, names = o.open || [];
+  let s = text(x0, y + 19, label, { size: 13, fill: T.muted });
+  s += dropdown(lx, y, 190, o.by || 'mara-dev / foss-picks', T, { h: 28 });
+  if (names.length) {
+    s += rect(lx, y + 34, 220, 12 + names.length * 34, 12, T.surface, { stroke: T.border, filter: 'lift' });
+    names.forEach((n, i) => {
+      if (n === (o.by || 'mara-dev / foss-picks')) s += rect(lx + 6, y + 40 + i * 34, 208, 34, 8, T.hover);
+      s += text(lx + 18, y + 62 + i * 34, n, { size: 14, weight: 700, fill: T.text });
+    });
+  }
+  return s;
+}
+
 function installDialog(T, o = {}) {
   let s = catalogView(T, { detail: 'krita' });
   s += scrim(T);
-  const a = APPS.krita, dw = 680, dh = 588 + (o.sandbox ? 112 : 0), dx = (W - dw) / 2, dy = (H - dh) / 2, x0 = dx + 30, iw = dw - 60;
+  const a = APPS.krita, dw = 680, dh = 602 + (o.sandbox ? 112 : 0), dx = (W - dw) / 2, dy = (H - dh) / 2, x0 = dx + 30, iw = dw - 60;
   s += rect(dx, dy, dw, dh, 20, T.surface, { filter: 'lift' });
   s += appIconArt(x0, dy + 28, 40, a, T);
   s += text(x0 + 54, dy + 55, 'Install Krita 5.2.11', { size: 20, weight: 700, fill: T.text });
   s += iconBtn(x0 + iw - 12, dy + 48, 'x', T);
-  let y = dy + 92;
+  let y = dy + 88;
+  const byLine = recommendedByLine(T, x0, y, { ...o.recommended, open: null });
+  const byOpen = o.recommended && o.recommended.open ? recommendedByLine(T, x0, y, o.recommended) : '';     // (drawn last, over the cards)
+  s += byLine;
+  y += 40;
   s += para(x0, y + 14, iw, 'This release can be installed two ways on Linux x86_64. Choose one; updates keep to it.', T, { size: 14, lh: 20, fill: T.text }).s;
   y += 52;
   const cards = [
@@ -2174,15 +2195,14 @@ function installDialog(T, o = {}) {
     s += text(x0 + iw - 16, cy + 42, size, { size: 12, fill: T.faint, anchor: 'end' });
   });
   y += 176;
-  s += rect(x0, y, iw, 96, 12, T.input, { stroke: T.border });
+  s += rect(x0, y, iw, 74, 12, T.input, { stroke: T.border });
   s += icon('folder', x0 + 16, y + 12, 14, T.muted) + text(x0 + 36, y + 24, 'Installs to ~/bin/apps/krita', { size: 12, fill: T.muted, mono: true });
   s += checkbox(x0 + 16, y + 40, true, T) + text(x0 + 44, y + 54, 'Add to the app menu', { size: 13, weight: 700, fill: T.text });
   s += checkbox(x0 + 220, y + 40, false, T) + text(x0 + 248, y + 54, 'Command', { size: 13, weight: 700, fill: T.text });
   s += text(x0 + 248 + tw('Command ', 13, { bold: true }), y + 54, 'krita', { size: 12.5, fill: T.text, mono: true });
   s += text(x0 + 248 + tw('Command ', 13, { bold: true }) + tw('krita ', 12.5, { mono: true }), y + 54, 'in ~/bin', { size: 13, fill: T.text });
   s += checkbox(x0 + 440, y + 40, true, T) + text(x0 + 468, y + 54, 'Stable name link', { size: 13, weight: 700, fill: T.text });
-  s += text(x0 + 16, y + 82, 'Options recommended by mara-dev / foss-picks', { size: 12, fill: T.accent });
-  y += 108;
+  y += 86;
   if (o.sandbox) {   // A1
     const right = x0 + iw;
     s += rect(x0, y, iw, 100, 12, T.input, { stroke: T.border });
@@ -2210,18 +2230,20 @@ function installDialog(T, o = {}) {
   const t1 = 'You can change this later from the app’s ';
   s += text(x0, by + 22, t1, { size: 12, fill: T.faint }) + icon('more', x0 + tw(t1, 12) + 2, by + 11, 13, T.faint);
   s += text(x0 + tw(t1, 12) + 19, by + 22, 'menu.', { size: 12, fill: T.faint });
-  return s;
+  return s + byOpen;
 }
 
 // ---------------------------------------------------------------- Install options on Windows (R4.9, R15.4, R15.11.1)
-function installDialogWindows(T) {
+function installDialogWindows(T, o = {}) {
   let s = appsView(T, { detail: 'keepassxc' }) + scrim(T);
-  const a = APPS.keepassxc, dw = 680, dh = 752, dx = (W - dw) / 2, dy = (H - dh) / 2, x0 = dx + 30, iw = dw - 60;
+  const a = APPS.keepassxc, dw = 680, dh = 790, dx = (W - dw) / 2, dy = (H - dh) / 2, x0 = dx + 30, iw = dw - 60;
   s += rect(dx, dy, dw, dh, 20, T.surface, { filter: 'lift' });
   s += appIconArt(x0, dy + 28, 40, a, T);
   s += text(x0 + 54, dy + 55, 'Install options for KeePassXC', { size: 20, weight: 700, fill: T.text });
   s += iconBtn(x0 + iw - 12, dy + 48, 'x', T);
-  let y = dy + 88;
+  let y = dy + 86;
+  s += recommendedByLine(T, x0, y, o.recommended || {});
+  y += 40;
   s += para(x0, y + 14, iw, 'This release can be installed two ways on Windows x86_64. Choose one; updates keep to it.', T, { size: 14, lh: 20, fill: T.text }).s;
   y += 50;
   const cards = [
@@ -2622,6 +2644,8 @@ const SCREENS = [
     note: '1 app hidden by a trusted reviewer is shown because it matches your search.' }), ['dark', 'light']],
   ['C05-catalog-tags', T => catalogView(T, { tagsHover: 'keepassxc' }), ['dark', 'light']],
   ['C06-install-options', T => installDialog(T), ['dark', 'light']],
+  ['C12-install-recommended-by', T => installDialog(T, { recommended: { by: 'your review', open: ['your review', 'mara-dev / foss-picks'] } }), ['dark', 'light']],
+  ['C13-install-no-reviews', T => installDialog(T, { recommended: { none: true } }), ['dark', 'light']],
   ['C08-catalog-empty', T => emptyState(T, 'catalog'), ['dark', 'light']],
   ['C09-install-windows-exe', T => exeChoiceDialog(T), ['dark']],
   ['C07-catalog-all-tags', T => catalogView(T, { allTags: true, busyTile: 'krita' }), ['dark', 'light']],

@@ -1859,16 +1859,28 @@ class Backend(QObject):
         a = self._app(url)
         return self._plan(url, a["updateTo"] or a["version"]) if a else {}
 
-    def _installer_scope(self, url: str) -> str:
+    @Slot(str, str, "QVariant", result="QVariant")
+    def planPicked(self, url: str, version: str, trust):
+        """The plan again with another Trust picked in the dialog's "Settings recommended by" (R4.9.2): every
+        recommended value is that Trust's, the file cards too, whatever the app's saved options or the dialog had."""
+        try:
+            trust = int(trust)
+        except (TypeError, ValueError):
+            return {}
+        return self._plan(url, version, trust) if self._app(url) else {}
+
+    def _installer_scope(self, url: str, version: str = "") -> str:
         """"everyone" for an app whose installer installs only for everyone, else "": this computer learned
         it (_installer_scope_learned), or the review of a Trust the user follows says it
         (_installer_scope_told). Either way the dialog offers that installer for everyone alone (R15.7.2)."""
-        return self._installer_scope_learned(url) or self._installer_scope_told(url)
+        return self._installer_scope_learned(url) or self._installer_scope_told(url, version)
 
-    def _installer_scope_told(self, url: str) -> str:
+    def _installer_scope_told(self, url: str, version: str = "") -> str:
         """"everyone" for an app that a review says so of, in its Settings (`- Installs for (windows):
         everyone`, R10.3.1), else "": the review of the first Trust in Trust order that has the line, yours
-        first, as every option of a review is read. So a first install on this computer already offers
+        first, as every option of a review is read, and as each Trust's review for `version` has it, the version
+        being installed (catalog.options_version: read from the newest review, a line written for a later
+        version started an older one's installer elevated; #1107's review, P1-1). So a first install on this computer already offers
         everyone alone, where it would otherwise be learned by an install asked for Just me that Windows
         then prompts for (the walk thru of Dec 31, item 43). The line's one value narrows the choice and
         can't widen it, and it is about Windows' installers: nothing on another system.
@@ -1886,7 +1898,7 @@ class Backend(QObject):
             rec = {}
         if rec.get("installer") and rec.get("scope") == "me":
             return ""
-        return "everyone" if catalog.recommended_for(self.db, url, OS)[0].get("installsFor") == "everyone" else ""
+        return "everyone" if catalog.recommended_for(self.db, url, OS, version)[0].get("installsFor") == "everyone" else ""
 
     def _installer_scope_learned(self, url: str) -> str:
         """"everyone" for an app whose installer installed for everyone when it was asked for Just me, else "".
@@ -1904,7 +1916,13 @@ class Backend(QObject):
         except ValueError:
             return ""
 
-    def _plan(self, url: str, version: str) -> dict:
+    def _plan(self, url: str, version: str, pick=None) -> dict:
+        """What the install dialog shows for `version`. pick: the Trust picked in the dialog just now (its id),
+        whose recommendations then stand over the app's saved options; with no pick, the app's own apply."""
+        with catalog.picking(url, pick):
+            return self._plan_of(url, version)
+
+    def _plan_of(self, url: str, version: str) -> dict:
         from appkata_core.assets import category, exe_type, same_card
         from appkata_core.platform import OS, arch, linux_family
         a = self._app(url) or {}
@@ -1917,15 +1935,24 @@ class Backend(QObject):
         assets = [Asset(**x) for x in (rel or {}).get("assets", [])]
         saved = a.get("installChoice") or {}
         p = self.portable()
-        # with the Source's download filter, as the catalog and the install choose (R4.2; CR1 #788)
-        for ch in catalog.candidates_with(a.get("sourceSettings") or {}, assets, OS, arch(), linux_family()):
+        # with the Source's download filter, as the catalog and the install choose (R4.2; CR1 #788): the one
+        # the reviews recommend for this version (catalog.options_version)
+        found = catalog.reviewers_of(self.db, url, OS, version)
+        one = catalog.reviewer(found, catalog.saved_pick(self.db, url))
+        # "Settings recommended by" (R4.9.2): the Trusts with a review, and the one whose recommendations these are
+        out["reviewers"] = [{"id": r["id"], "label": "your review" if r["own"] else r["name"]} for r in found]
+        out["reviewer"] = one["id"] if one else None
+        kept = self._install_settings(url).get(catalog.OPTIONS_FROM)
+        out["reviewerKept"] = kept if any(r["id"] == kept for r in found) else None      # (a removed Trust's pick is dropped)
+        source = catalog.source_at(self.db, url, version, OS, arch())
+        for ch in catalog.candidates_with(source, assets, OS, arch(), linux_family()):
             ek = ""
             if ch.kind == "exe":        # look inside the file for an installer's markers (R4.2.1)
                 ek = exe_type(ch.asset.name, install.head_bytes(ch.asset.url), [x.name for x in assets])
             cat = category(ch.kind, ek)
             from appkata_core.windows import scopes
             offered = scopes(ch.kind, ek) if OS == "windows" else []
-            if "everyone" in offered and cat == "system" and self._installer_scope(url) == "everyone":
+            if "everyone" in offered and cat == "system" and self._installer_scope(url, version) == "everyone":
                 offered = ["everyone"]      # its installer installed for everyone when asked for Just me (R15.7.2; CR1, #977)
             out["candidates"].append({"scopes": offered,
                 "name": ch.asset.name, "kind": ch.kind, "exeKind": ek, "category": cat, "size": ch.asset.size,
@@ -1973,17 +2000,16 @@ class Backend(QObject):
             # on the portable .exe's card, and Save kept that one (CR1 #792). And of a card's files
             # that rank the same, each on a card, it is the one an install takes: that file's own
             # card, or in a later release the card whose file is most like it (assets.best)
-            takes = catalog.choose_with(a.get("sourceSettings") or {}, assets, OS, arch(), linux_family(), "", file).asset if file else None
+            takes = catalog.choose_with(source, assets, OS, arch(), linux_family(), "", file).asset if file else None
             mine = (lambda c: same_card(file, c.get("name") or "")) if file else (lambda c: want and c.get("kind") == want)
             out["chosen"] = next((i for i, c in enumerate(out["cards"]) if takes and mine(c) and c.get("name") == takes.name),
                                  next((i for i, c in enumerate(out["cards"]) if mine(c)), 0))
         out["updates"] = saved.get("updates", "")
         out["distro"] = self.ch.distro if self.ch.enabled else ""
-        eff, rec = self._app_options(url), self._recommended(url)
+        eff = self._app_options(url, version=version)
         out["portable"] = {"folder": eff.root, "appMenu": eff.app_menu, "commandLink": bool(eff.command_dir),
                            "stableName": eff.stable_name, "commandDir": self._prefs.get("commandDir") or "~/bin",
-                           "command": self._app_id(url), "commandRefusal": self._command_link_refusal(url), "keep": p.keep,
-                           "recommendedBy": rec.get("by", "") if not saved else ""}
+                           "command": self._app_id(url), "commandRefusal": self._command_link_refusal(url), "keep": p.keep}
         out["autoUpdate"], out["autoUpdateBy"] = bool(a.get("autoUpdate")), a.get("autoUpdateBy", "")
         # the Sandbox card (R17.3, C11): the chosen template, its live summary, and the disk cost of
         # unpacking an AppImage when it's sandboxed (R17.7).
@@ -2027,7 +2053,9 @@ class Backend(QObject):
     # sandbox choice — belongs to other code and survives a dialog answer.
     # `file` is the name of the picked card's file: the install takes that file, and an update the
     # later release's file of its card, where the kind alone names the first of two .exe cards (CR1 #792)
-    _PORTABLE_KEYS = ("kind", "file", "exeKind", "appMenu", "commandLink", "stableName", "autoUpdate", "scope", "motw", "cliKind")
+    # `optionsFrom` is the Trust picked in "Settings recommended by" (catalog.OPTIONS_FROM), kept for later installs
+    _PORTABLE_KEYS = ("kind", "file", "exeKind", "appMenu", "commandLink", "stableName", "autoUpdate", "scope", "motw", "cliKind",
+                      catalog.OPTIONS_FROM)
     # `value` and `remote` are the picked channel card's own: the Flatpak's app ID and remote, or the
     # package's name. A later Install goes through the channel unasked only for that card (R16.3.3; P1-3)
     _CHANNEL_KEYS = ("channel", "updates", "value", "remote")
@@ -2099,7 +2127,8 @@ class Backend(QObject):
         opt = dict(c.get("option") or {})
         saved = {"channel": c["channel"], "value": opt.get("value") or "",
                  **({"remote": opt["remote"]} if c["channel"] == "flatpak" and opt.get("remote") else {}),
-                 **({"updates": c["updates"]} if c.get("updates") else {})}
+                 **({"updates": c["updates"]} if c.get("updates") else {}),
+                 **({catalog.OPTIONS_FROM: c[catalog.OPTIONS_FROM]} if c.get(catalog.OPTIONS_FROM) is not None else {})}
         self._answer_install_dialog(url, saved)
         self._audit("you", "app", "chose how to install", a["name"] if a else url, url,
                     {"as": c.get("label") or c["channel"], **({"updates": c["updates"]} if c.get("updates") else {})})
@@ -2323,7 +2352,9 @@ class Backend(QObject):
                 # file of that card (R4.9.2, R4.9.3). By the card's kind alone, the installer .exe's
                 # card downloaded the portable .exe, the first of that kind, and what the card said
                 # an .exe is was said of that other file (CR1 #792)
-                ch = catalog.choose_with(a.get("sourceSettings") or {}, assets, OS, arch(), linux_family(), prefer,
+                # ...with the download filter, and below the options, that the reviews recommend for the version
+                # being installed (catalog.options_version)
+                ch = catalog.choose_with(catalog.source_at(self.db, url, target, OS, arch()), assets, OS, arch(), linux_family(), prefer,
                                          saved.get("file") or "")
                 if not rel or not ch.asset:
                     raise install.InstallError(f"no download for this computer in {target}")
@@ -2331,8 +2362,8 @@ class Backend(QObject):
                 if ch.kind == "exe" and not ek:
                     from appkata_core.assets import exe_type
                     ek = exe_type(ch.asset.name, install.head_bytes(ch.asset.url), [x.name for x in assets])
-                port = self._app_options(url, choice)
-                if OS == "windows" and port.scope != "everyone" and self._installer_scope_told(url) == "everyone":
+                port = self._app_options(url, choice, target)
+                if OS == "windows" and port.scope != "everyone" and self._installer_scope_told(url, target) == "everyone":
                     # a review says its installer installs only for everyone (R10.3.1, R15.7.2): it is asked for
                     # everyone, as the dialog offers it, also where an install shows no dialog. Only an installer
                     # that can be asked for a scope; a portable app goes where the user chose
@@ -2360,7 +2391,7 @@ class Backend(QObject):
                                                     "autoUpdate": self._updates_itself(a, sbx), "selfSetup": bool(a.get("self")),
                                                     "sandbox": sbx, "confirmed": confirmed, "addFlathub": add_flathub,
                                                     "sandbox_for_kind": lambda is_cli, k=ch.kind: self._sandbox_for_install(url, kind=k, is_cli=is_cli),
-                                                    "menuFromDefault": self._menu_from_default(url, choice, a),
+                                                    "menuFromDefault": self._menu_from_default(url, choice, a, target),
                                                     "installerScope": self._installer_scope_learned(url),
                                                     **({"cliKind": ck} if ck in ("cli", "gui") else {})},
                                           ch.asset, ch.kind, assets, prog, cancel=cancel, portable=port,
@@ -3170,28 +3201,27 @@ class Backend(QObject):
                 roots.add(rec["root"])
         return sandbox.Own(commands=tuple(sorted(commands)), roots=tuple(sorted(roots)))
 
-    def _recommended(self, url: str) -> dict:
-        """Install options recommended in the Trusts' AppKata.md files (R10.3.1): for each
-        option, yours first, then the highest-Score Trust's, then by name."""
-        rows = self.db.all("""SELECT r.settings, t.name, t.own, t.score FROM reviews r JOIN trusts t ON t.id=r.trust_id
-                              WHERE r.url=? AND t.enabled=1""", (url,))
-        out, by = {}, ""
+    def _recommended(self, url: str, version: str = "") -> dict:
+        """Install options recommended in a Trust's AppKata.md file (R10.3.1): those of the Trust picked for the
+        app (in the dialog just now, else the one its options keep, else yours, else the highest Score's), as
+        its review has them for `version`, the version being installed (without one the installed version's,
+        else the newest: catalog.options_version, the one rule of every reader). "by" is that Trust."""
         from appkata_core.platform import OS
-        for r in sorted(rows, key=lambda r: catalog.trust_order(dict(r))):
-            for k, v in trustfile.resolve_settings(json.loads(r["settings"] or "{}"), OS).items():
-                if k not in out and k not in ("autoUpdate", "installsFor"):      # (a fact of its installer: no option, R15.7.2)
-                    out[k] = v
-                    by = by or ("you" if r["own"] else r["name"])
-        return {"settings": out, "by": by} if out else {}
+        rec, by = catalog.recommended_for(self.db, url, OS, version)
+        out = {k: v for k, v in rec.items() if k not in ("autoUpdate", "installsFor")}    # (a fact of its installer: no option, R15.7.2)
+        return {"settings": out, "by": by[next(iter(out))]} if out else {}
 
-    def _app_options(self, url: str, choice: dict | None = None) -> install.Portable:
-        """The portable options for one app: its own (saved at install), else a Trust's recommendation,
-        else Settings (R4.3.1.6)."""
+    def _app_options(self, url: str, choice: dict | None = None, version: str = "") -> install.Portable:
+        """The portable options for one app: its own (saved at install), else a Trust's recommendation
+        for `version` (the version being installed; _recommended), else Settings (R4.3.1.6). While a Trust
+        is picked in the install dialog (catalog.picking), that Trust's stand over the app's own (R4.9.2)."""
         p = self.portable()
         p.others = self._own_folders()
         a = self._app(url) or {}
         own = dict(choice or {}) or a.get("installChoice") or {}
-        rec = self._recommended(url).get("settings", {})
+        rec = self._recommended(url, version).get("settings", {})
+        if catalog.live_pick(url) is not None:
+            own = {k: v for k, v in own.items() if k not in ("appMenu", "stableName", "commandLink")}
         def pick(k, default):
             return own[k] if k in own else rec[k] if k in rec else default
         p.app_menu = bool(pick("appMenu", p.app_menu))
@@ -3300,11 +3330,11 @@ class Backend(QObject):
         row = self.db.one("SELECT record FROM installs WHERE url=?", (url,))
         return (json.loads(row["record"] or "{}") if row else {}).get("appKind") or ""
 
-    def _menu_from_default(self, url: str, choice: dict | None, a: dict) -> bool:
+    def _menu_from_default(self, url: str, choice: dict | None, a: dict, version: str = "") -> bool:
         """Whether this install's app-menu option is only Settings' default -- not the user's (an
         install dialog answer, a saved option) nor a Trust's: then a command-line tool gets none."""
         saved = dict(choice or {}) or a.get("installChoice") or {}
-        return "appMenu" not in saved and "appMenu" not in self._recommended(url).get("settings", {})
+        return "appMenu" not in saved and "appMenu" not in self._recommended(url, version).get("settings", {})
 
     def _app_id(self, url: str) -> str:
         """The name an app's folder, launcher, identity and private home are keyed on: the id its
@@ -3326,10 +3356,15 @@ class Backend(QObject):
 
     def _review_sandbox_named(self, url: str) -> list[tuple[str, dict]]:
         """(reviewer name, sandbox config) for each enabled Trust with a Sandbox line, highest Score first."""
-        rows = self.db.all("""SELECT r.settings, t.name, t.own, t.score FROM reviews r JOIN trusts t ON t.id=r.trust_id
+        rows = self.db.all("""SELECT r.settings, t.id, t.name, t.own, t.score FROM reviews r JOIN trusts t ON t.id=r.trust_id
                               WHERE r.url=? AND t.enabled=1""", (url,))
         from appkata_core.platform import OS
         out = []
+        # a Trust picked for the app's recommendations ("Settings recommended by", R4.9.2) is the only one read
+        # here, while it has a review of the app
+        picked = catalog.saved_pick(self.db, url)
+        if any(r["id"] == picked for r in rows):
+            rows = [r for r in rows if r["id"] == picked]
         for r in sorted(rows, key=lambda r: catalog.trust_order(dict(r))):
             opts = trustfile.resolve_settings(json.loads(r["settings"] or "{}"), OS)
             cfg = sandbox.config_from_review(opts)

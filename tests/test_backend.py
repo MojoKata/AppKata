@@ -8513,6 +8513,182 @@ def test_an_installers_scope_travels_in_the_users_review_and_a_trusts_line_narro
             "installed here for one account keeps both choices:") in rule
 
 
+# PR #1107's review, P1-1 and its question 4 (the owner's design of Dec 31, 7:32 PM). A Trust's recommended options
+# were read by three readers with two rules: the catalog took them from the review that applies to the installed
+# version (R10.3.5), and the install dialog's starting values, an install that shows no dialog and the new Installs
+# for line took each Trust's newest review, whatever version was installed. So a line a reviewer wrote for 3.0 (its
+# installer changed there) decided how 1.0 was installed, pinned, held or offered: its menu entry, the file taken,
+# and an installer started with administrator rights. And each option came from the first Trust that set it, so
+# the values a dialog showed were nobody's set. How it slipped past: every test of a recommended option has one
+# review of the app and no version review. The class is one fact read by rules of each reader's own; so there is
+# one rule (catalog.options_version: the version being installed, else the installed one, else the newest review)
+# and one Trust whose recommendations apply (catalog.reviewer: the one picked in the dialog's "Settings recommended
+# by", else yours, else the highest Score's), and this holds every reader to both.
+def reviews_over_versions(be, name, text, score=3, own=0):
+    """The Trust `name`'s reviews of Demo, the app's and each version's, as a sync stores them: `text` follows the
+    file's table. Returns the Trust's id."""
+    from appkata_core import trustfile
+    read = trustfile.parse(f"| App | Source | Tags | Trust | Rating |\n|---|---|---|---|---|\n| Demo | {URL} | foss | 4 | 4 |\n\n# Demo\n\n{text}")
+    assert read.warnings == [], read.warnings
+    row = be.db.one("SELECT id FROM trusts WHERE name=?", (name,))
+    tid = row["id"] if row else be.db.x("INSERT INTO trusts(url, name, own, verified_commit, score) VALUES(?,?,?,?,?)",
+                                        (f"https://example.org/{name.lower()}", name, own, "abc", score)).lastrowid
+    be.db.x("DELETE FROM reviews WHERE url=? AND trust_id=?", (URL, tid))
+    be.db.x("INSERT INTO reviews(trust_id, url, app, settings) VALUES(?,?,?,?)", (tid, URL, "Demo", json.dumps(read.settings["Demo"])))
+    be.reload()
+    return tid
+
+
+def win_files(v):
+    return f"tool-{v}-setup.exe", f"tool-{v}-win-x64.zip"
+
+
+@linux_files
+def test_a_trusts_options_are_read_at_the_version_being_installed_by_the_plan_the_install_and_the_catalog(be, windows, monkeypatch):
+    import reqdocs
+    from appkata_core import catalog, install
+    files = win_files
+    source(be, *(release(v, *files(v)) for v in ("3.0", "2.0", "1.0")))
+    reviews_over_versions(be, "Desk", "## Demo::Settings\n\n- Command link: no\n\n"
+                                      "## Demo[3.0]\n\n### Demo[3.0]::Settings\n\n- App menu: no\n- Download filter (windows): `setup`\n"
+                                      "- Installs for (windows): everyone\n")
+    for v in ("1.0", "2.0"):                                    # the app review's options, which say nothing of 3.0's lines
+        assert be._recommended(URL, v) == {"settings": {"commandLink": False}, "by": "Desk"}, v
+        plan = be._plan(URL, v)
+        assert [c["name"] for c in plan["candidates"]] == [files(v)[1], files(v)[0]], v                  # no filter: both files
+        assert (plan["portable"]["appMenu"], plan["portable"]["commandLink"]) == (True, False), v
+        assert "installsFor" not in catalog.recommended_for(be.db, URL, "windows", v)[0], v
+        assert catalog.source_at(be.db, URL, v, "windows", "x86_64")["assetFilter"] == "", v
+    assert be._recommended(URL, "3.0") == {"settings": {"commandLink": False, "appMenu": False, "assetFilter": "setup"}, "by": "Desk"}
+    plan = be._plan(URL, "3.0")
+    assert [c["name"] for c in plan["candidates"]] == [files("3.0")[0]] and plan["portable"]["appMenu"] is False
+    assert catalog.recommended_for(be.db, URL, "windows", "3.0")[0]["installsFor"] == "everyone"
+    # with no version named: the newest review's while nothing is installed, as the catalog's row has them...
+    assert be._recommended(URL)["settings"]["appMenu"] is False and be._app(URL)["sourceSettings"]["assetFilter"] == "setup"
+    assert be._app(URL)["asset"]["name"] == files("3.0")[0]
+    # ...and an install of an older version takes that version's file and options, with no dialog too
+    toasts, given = [], []
+    be.toast.connect(lambda kind, text: toasts.append(text))
+
+    def install_(db, app, asset, kind, *a, **k):
+        given.append((asset.name, k["portable"].app_menu, bool(k["portable"].command_dir)))
+        return {"scope": "me"}
+    monkeypatch.setattr(install, "install", install_)
+    be._install(URL, "1.0")
+    assert wait(lambda: toasts and not be.busy and not be._install_lock.locked()), toasts
+    assert given == [(files("1.0")[1], True, False)]
+    # once 1.0 is installed, its review's options are the app's: the row's, the dialog's with no version named,
+    # and the file of the update offered is chosen by the options of the version that update installs
+    be.db.x("INSERT INTO installs(url, name, version, kind, record, installed_at) VALUES(?,?,?,?,?,?)",
+            (URL, "Demo", "1.0", "zip", json.dumps({"scope": "me"}), now()))
+    be.db.x("DELETE FROM app_settings WHERE url=?", (URL,))
+    be.reload()
+    app = be._app(URL)
+    assert app["installed"] == "1.0" and app["updateTo"] == "3.0" and app["sourceSettings"]["assetFilter"] == ""
+    assert be._recommended(URL) == {"settings": {"commandLink": False}, "by": "Desk"}
+    assert app["asset"]["name"] == files("3.0")[0]
+    assert [c["name"] for c in be.planFor(URL)["candidates"]] == [files("3.0")[0]]
+    rule = " ".join(reqdocs.item("R4.3.1.6").split())
+    assert ("That Trust's options are read from its review that applies to the version being installed (R10.3.5); where none is "
+            "being installed, to the installed version, else from its newest review.") in rule
+
+
+# ...and whose recommendations they are: one Trust's, picked in the dialog's first line, "Settings recommended by".
+@linux_files
+def test_the_install_dialogs_values_are_one_trusts_recommendations_the_picked_one_and_the_pick_is_kept(be, windows, monkeypatch):
+    import reqdocs
+    from appkata_core import catalog, install
+    setup, archive = win_files("1.0")
+    source(be, release("1.0", setup, archive))
+    # no review of the app: nobody to pick, and the values are Settings'
+    plan = be._plan(URL, "1.0")
+    assert plan["reviewers"] == [] and plan["reviewer"] is None and plan["reviewerKept"] is None
+    assert (plan["portable"]["appMenu"], plan["portable"]["commandLink"], plan["portable"]["stableName"]) == (True, True, True)
+    assert [c["name"] for c in plan["candidates"]] == [archive, setup]
+    # three Trusts with a review: by Score, then name; each Trust's own set, and nothing of another's mixed in
+    zed = reviews_over_versions(be, "Zed", "## Demo::Settings\n\n- App menu: no\n", score=5)
+    amy = reviews_over_versions(be, "Amy", "## Demo::Settings\n\n- Command link: no\n- Download filter (windows): `setup`\n", score=4)
+    bob = reviews_over_versions(be, "Bob", "## Demo::Settings\n\n- Stable name link: no\n", score=4)
+    plan = be._plan(URL, "1.0")
+    assert plan["reviewers"] == [{"id": zed, "label": "Zed"}, {"id": amy, "label": "Amy"}, {"id": bob, "label": "Bob"}]
+    assert plan["reviewer"] == zed and plan["reviewerKept"] is None
+
+    def values(plan):
+        p = plan["portable"]
+        return p["appMenu"], p["commandLink"], p["stableName"], [c["name"] for c in plan["candidates"]]
+    assert values(plan) == (False, True, True, [archive, setup])                 # Zed's: Amy's command link and filter are not added
+    assert be._recommended(URL, "1.0") == {"settings": {"appMenu": False}, "by": "Zed"}
+    # the user's own review is first, "your review", and the default
+    mine = reviews_over_versions(be, "Mine", "## Demo::Settings\n\n- Stable name link: no\n- App menu: yes\n", score=1, own=1)
+    plan = be._plan(URL, "1.0")
+    assert plan["reviewers"][0] == {"id": mine, "label": "your review"} and [r["id"] for r in plan["reviewers"][1:]] == [zed, amy, bob]
+    assert plan["reviewer"] == mine and values(plan) == (True, True, False, [archive, setup])
+    # a pick in the dialog: every value is that Trust's, the file cards too, and nothing is kept until it is answered
+    picked = be.planPicked(URL, "1.0", str(amy))
+    assert picked["reviewer"] == amy and picked["reviewerKept"] is None and values(picked) == (True, False, True, [setup])
+    assert catalog.saved_pick(be.db, URL) is None and be._plan(URL, "1.0")["reviewer"] == mine
+    assert be.planPicked(URL, "1.0", "no number") == {}
+    # ...also values the app's own saved options had: the pick stands over them
+    be._save_options(URL, be.portable(), {})
+    be.db.x("UPDATE app_settings SET install=? WHERE url=?", (json.dumps({"appMenu": False, "commandLink": True, "stableName": False}), URL))
+    be.reload()
+    assert values(be._plan(URL, "1.0"))[:3] == (False, True, False)              # the app's own, with no pick made
+    assert values(be.planPicked(URL, "1.0", str(amy)))[:3] == (True, False, True)
+    be.db.x("DELETE FROM app_settings WHERE url=?", (URL,))
+    be.reload()
+    # the answer keeps the pick with the app's options: the next plan, the catalog's row and an install read Amy's
+    toasts, given = [], []
+    be.toast.connect(lambda kind, text: toasts.append(text))
+
+    def install_(db, app, asset, kind, *a, **k):
+        given.append(asset.name)
+        return {"scope": "me"}
+    monkeypatch.setattr(install, "install", install_)
+    be.installWith(URL, {**answer(picked["cards"][0]), "commandLink": False, catalog.OPTIONS_FROM: amy})
+    assert wait(lambda: toasts and not be.busy and not be._install_lock.locked()), toasts
+    assert given == [setup] and be._install_settings(URL)[catalog.OPTIONS_FROM] == amy
+    plan = be._plan(URL, "1.0")
+    assert plan["reviewer"] == amy and plan["reviewerKept"] == amy and [c["name"] for c in plan["candidates"]] == [setup]
+    assert be._app(URL)["sourceSettings"]["assetFilter"] == "setup" and be._app(URL)["sourceSettings"]["by"]["assetFilter"] == "Amy"
+    assert catalog.recommended_for(be.db, URL, "windows") == ({"commandLink": False, "assetFilter": "setup"}, {"commandLink": "Amy", "assetFilter": "Amy"})
+    # a Trust that is off, or removed, is no pick: the default order again, and the dialog's answer drops it
+    be.db.x("UPDATE trusts SET enabled=0 WHERE id=?", (amy,))
+    be.reload()
+    plan = be._plan(URL, "1.0")
+    assert plan["reviewer"] == mine and plan["reviewerKept"] is None and [r["id"] for r in plan["reviewers"]] == [mine, zed, bob]
+    assert be._app(URL)["sourceSettings"]["assetFilter"] == ""
+    be.db.x("DELETE FROM reviews WHERE trust_id=?", (amy,))
+    be.db.x("DELETE FROM trusts WHERE id=?", (amy,))
+    be.reload()
+    assert be._plan(URL, "1.0")["reviewer"] == mine
+    # on Linux the sandbox and the channels are the picked Trust's too, while one is picked
+    import appkata_core.platform as platform
+    from appkata_core import channels
+    with monkeypatch.context() as linux:
+        linux.setattr(platform, "OS", "linux")
+        reviews_over_versions(be, "Zed", "## Demo::Settings\n\n- Sandbox (linux): standard\n- Flatpak: org.example.Zed\n", score=5)
+        reviews_over_versions(be, "Bob", "## Demo::Settings\n\n- Sandbox (linux): strict\n- Flatpak: org.example.Bob\n", score=4)
+        assert [name for name, _ in be._review_sandbox_named(URL)] == ["Zed", "Bob"]
+        assert [t["flatpak"] for t in channels._trusts_for(be.db, URL)] == ["", "org.example.Zed", "org.example.Bob"]
+        with catalog.picking(URL, bob):
+            assert [name for name, _ in be._review_sandbox_named(URL)] == ["Bob"]
+            assert [t["flatpak"] for t in channels._trusts_for(be.db, URL)] == ["org.example.Bob"]
+        assert catalog.live_pick(URL) is None
+    # the dialog itself: the line and its picker, and with no review the dim line
+    with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "src", "appkata", "qml", "InstallDialog.qml"), encoding="utf-8") as f:
+        qml = f.read()
+    assert 'text: "Settings recommended by"' in qml and 'text: "No reviews found for this application or version"' in qml
+    assert "Options recommended by" not in qml
+    rule = " ".join(reqdocs.item("R4.3.1.6").split())
+    assert ("the options a Trust recommends for it (R10.3.1), then Settings. The recommendations are one Trust's: the Trust picked "
+            "for the app in the install dialog (R4.9.2), else the user's own review, else the Trust with the highest Score, then by "
+            "name.") in rule
+    rule = " ".join(reqdocs.item("R4.9.2").split())
+    assert ("The first line, \"Settings recommended by\" with a picker, lists every Trust with a review that applies to this "
+            "version (R10.3.5), the user's own first, as \"your review\", then by Score, then name.") in rule
+    assert "With no such review the line is \"No reviews found for this application or version\", dimmed" in rule
+
+
 # PR #1085's review, P1-18 (the owner's away decision 44). The offered install downloads Microsoft's newest run-time of
 # the 2015 to 2022 line. For an app built with a later toolset that run-time stays older, so the chip warned and the
 # install was offered at every install of the app, changing nothing. How it slipped past: #650's tests compared

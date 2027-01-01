@@ -51,8 +51,14 @@ def _trusts_for(db: DB, url: str) -> list[dict]:
     trustfile parses them), for the installed version, else the newest review (10.3.3); yours first,
     then Score, then name (R16.1.3)."""
     from . import trustfile
-    rows = db.all("""SELECT r.settings, t.name, t.own, t.score FROM reviews r JOIN trusts t ON t.id=r.trust_id
+    rows = db.all("""SELECT r.settings, t.id, t.name, t.own, t.score FROM reviews r JOIN trusts t ON t.id=r.trust_id
                      WHERE r.url=? AND t.enabled=1 AND (t.own=1 OR t.verified_commit IS NOT NULL)""", (url,))
+    # a Trust picked for the app's recommendations (the install dialog's "Settings recommended by", R4.9.2) is
+    # the only one whose lines are read, while it has a review of the app
+    from .catalog import saved_pick
+    picked = saved_pick(db, url)
+    if any(r["id"] == picked for r in rows):
+        rows = [r for r in rows if r["id"] == picked]
     inst = db.one("SELECT version FROM installs WHERE url=?", (url,))
     meta = db.one("SELECT releases FROM apps WHERE url=?", (url,))
     dates = {r.get("version"): r.get("date", "") for r in json.loads((meta or {}).get("releases") or "[]")}

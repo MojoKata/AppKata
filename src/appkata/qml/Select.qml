@@ -18,7 +18,7 @@ Rectangle {
         id: row
         anchors.centerIn: parent; spacing: 6
         Icon { visible: root.icon !== ""; name: root.icon; size: 15; color: Theme.muted; anchors.verticalCenter: parent.verticalCenter }
-        Text { text: root.label; color: Theme.text; font.bold: true; font.pixelSize: 13; anchors.verticalCenter: parent.verticalCenter }
+        Text { textFormat: Text.PlainText; text: root.label; color: Theme.text; font.bold: true; font.pixelSize: 13; anchors.verticalCenter: parent.verticalCenter }
         Icon { name: "chevDown"; size: 13; color: Theme.muted; anchors.verticalCenter: parent.verticalCenter }
     }
     MouseArea { id: area; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: menu.open() }

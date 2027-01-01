@@ -2286,10 +2286,16 @@ def test_recommended_source_settings_apply_unless_set():
     from appkata_core import catalog
     rows = [('{"forge": "gitlab", "assetFilter": "nomatch"}', {"name": "B", "score": 3}),
             ('{"forge": "gitea"}', {"name": "A", "score": 5})]
-    rec, by = catalog.pick_recommended(rows, "linux")
-    assert rec == {"forge": "gitea", "assetFilter": "nomatch"} and by["forge"] == "A"
+    # one Trust's, the highest Score's: what another says of an option it leaves out is not added (R4.3.1.6)
+    assert catalog.pick_recommended(rows, "linux") == ({"forge": "gitea"}, {"forge": "A"})
+    rows = [(rows[0][0], {**rows[0][1], "id": 7}), (rows[1][0], {**rows[1][1], "id": 8})]
+    assert catalog.pick_recommended(rows, "linux", picked=8)[1] == {"forge": "A"}
+    assert catalog.pick_recommended(rows, "linux", picked=99)[1] == {"forge": "A"}       # a pick that is none of them: the first
+    rec, by = catalog.pick_recommended(rows, "linux", picked=7)                           # the Trust picked for the app
+    assert rec == {"forge": "gitlab", "assetFilter": "nomatch"} and by == {"forge": "B", "assetFilter": "B"}
     eff = catalog.effective_source({"forge": "github", "track_only": True}, rec, by, "linux", "x86_64", False)
     assert eff["forge"] == "github" and eff["by"]["forge"] == "you" and eff["trackOnly"] is True and eff["prereleases"] is False
+    assert eff["assetFilter"] == "nomatch" and eff["by"]["assetFilter"] == "B"
     # a recommended filter that matches nothing here is ignored; your own isn't
     a = [Asset("Tool-1.0-x86_64.AppImage", "")]
     assert catalog.choose_with(eff, a, "linux", "x86_64", "").asset.name == "Tool-1.0-x86_64.AppImage"

@@ -85,7 +85,7 @@ Popup {
                 width: r.width - x - (shortcut.visible ? shortcut.width + 28 : 14)
                 anchors.verticalCenter: parent.verticalCenter
                 spacing: 3
-                Text { width: parent.width; wrapMode: Text.WordWrap; text: entry.text; color: r.fg; font.pixelSize: 14; font.bold: true }
+                Text { width: parent.width; wrapMode: Text.WordWrap; textFormat: Text.PlainText; text: entry.text; color: r.fg; font.pixelSize: 14; font.bold: true }
                 Text {
                     width: parent.width; wrapMode: Text.WordWrap
                     visible: !!(entry.subtext || entry.note)
