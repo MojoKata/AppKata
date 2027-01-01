@@ -41,7 +41,18 @@ Dialog {
         close()
     }
     onClosed: if (ended === "") cancelled()
+    // Where the answers stand: in the footer's row beside Cancel, with Back on the left, where that fits the dialog;
+    // else stacked under the words, each no wider than the dialog (a longer one is cut, its tip the whole). The
+    // answers name Trusts, whose names are as long as their authors made them: with two of the mockup's own names
+    // the row was as wide as the dialog and Back lay under Cancel, and with longer ones it ran out of the dialog's
+    // left edge (#1107's review, P3-11).
+    FontMetrics { id: answerWords; font.pixelSize: 13; font.bold: true }
+    readonly property real room: questionWords.width
+    readonly property real footerNeeds: (question.answers || []).reduce((w, a) => w + Math.ceil(answerWords.advanceWidth(a.text || "")) + 28 + 10, 0)
+                                        + cancelButton.width + (hasBack ? backButton.width + 16 : 0)
+    readonly property bool stacked: footerNeeds > room
     Text {
+        id: questionWords
         objectName: "questionText"
         width: parent.width; wrapMode: Text.WordWrap; color: Theme.text; font.pixelSize: 14
         textFormat: Text.PlainText
@@ -61,12 +72,26 @@ Dialog {
             }
         }
     }
-    footerLeft: FButton { objectName: "questionBack"; visible: root.hasBack; text: "Back"
+    Column {
+        objectName: "questionAnswers"
+        visible: root.stacked
+        width: parent.width; spacing: 8
+        Repeater {
+            model: root.stacked ? root.question.answers || [] : []
+            FButton {
+                objectName: "answer-" + index
+                anchors.right: parent.right; maxWidth: root.room
+                text: modelData.text; primary: !!modelData.primary
+                onClicked: root.end("answer", () => root.answered(index))
+            }
+        }
+    }
+    footerLeft: FButton { id: backButton; objectName: "questionBack"; visible: root.hasBack; text: "Back"
                           onClicked: root.end("back", () => root.back()) }
     footer: [
-        FButton { objectName: "questionCancel"; text: "Cancel"; onClicked: root.close() },
+        FButton { id: cancelButton; objectName: "questionCancel"; text: "Cancel"; onClicked: root.close() },
         Repeater {
-            model: root.question.answers || []
+            model: root.stacked ? [] : root.question.answers || []
             FButton {
                 objectName: "answer-" + index
                 text: modelData.text; primary: !!modelData.primary

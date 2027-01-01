@@ -1997,6 +1997,64 @@ def test_a_picked_trust_whose_plan_cant_be_made_is_said_under_the_picker_and_the
             "that line: \"Settings recommended by <Trust> not shown: <cause> (pick it again)\".") in " ".join(reqdocs.item("R4.9.2").split())
 
 
+def test_the_question_dialogs_buttons_lie_inside_it_and_apart_whatever_the_length_of_the_trusts_names(ui, be):
+    """P3-11: the answers were one row of buttons as wide as their words, with no limit: with mockup C15's own
+    names ("Use desk-collective / apps", "Use mara-dev / foss-picks") the row left Back 7 px and Back lay under
+    Cancel; with two 40-character names it ran out of the dialog's left edge. Short answers stand in the footer
+    as before; where the row doesn't fit they are stacked under the words, each inside the dialog, a name longer
+    than the dialog cut with its tip the whole. Measured where each is drawn."""
+    from PySide6.QtCore import QObject, QPointF
+    from PySide6.QtQuick import QQuickItem
+    from test_sandbox_ui_surfaces import _items
+    dlg = _dialog(ui, "install")
+    ask = dlg.findChild(QObject, "sandboxQuestion")
+    _call(dlg, "openWith", _plan(be), False)        # (the question is the install dialog's own, and is asked over it)
+
+    def drawn(with_back, *answers):
+        q = {"code": "question.test", "text": "A question of several words?", "lines": ["One line"],
+             "answers": [{"code": "answer.test", "text": a, "primary": n == 1} for n, a in enumerate(answers)]}
+        _call(ask, "ask", q, with_back)
+        assert running(lambda: ask.property("opened"), 5)[0]
+        running(lambda: False, 0.2)             # (the layout settles)
+        found = {}
+        for o in _items(ask):
+            if isinstance(o, QQuickItem) and (o.objectName() in ("questionBack", "questionCancel", "questionText") or o.objectName().startswith("answer-")) \
+                    and o.property("visible") and o.isVisible():
+                at = o.mapToScene(QPointF(0, 0))
+                found[o.objectName()] = (round(at.x()), round(at.y()), round(at.x() + o.width()), round(at.y() + o.height()), o)
+        return found
+
+    def apart(found):
+        buttons = [v for k, v in found.items() if k != "questionText"]
+        left, _, right, _, _ = found["questionText"]
+        for n, a in enumerate(buttons):
+            assert left <= a[0] and a[2] <= right, (a[4].objectName(), a[:4], left, right)           # inside the dialog's body
+            for b in buttons[n + 1:]:
+                assert a[2] <= b[0] or b[2] <= a[0] or a[3] <= b[1] or b[3] <= a[1], (a[4].objectName(), a[:4], b[4].objectName(), b[:4])
+    # short answers: in the footer's row, as the mockups draw them
+    short = drawn(True, "Yes", "No")
+    assert ask.property("stacked") is False and set(short) == {"questionText", "questionBack", "questionCancel", "answer-0", "answer-1"}
+    assert short["answer-0"][1] == short["questionCancel"][1] == short["answer-1"][1] and short["questionCancel"][0] < short["answer-0"][0] < short["answer-1"][0]
+    apart(short)
+    # mockup C15's own names, with Back: the row would leave Back no room
+    c15 = drawn(True, "Use desk-collective / apps", "Use mara-dev / foss-picks")
+    assert ask.property("stacked") is True and set(c15) == set(short)
+    assert c15["answer-0"][3] <= c15["answer-1"][1] < c15["questionCancel"][1] and c15["questionBack"][2] < c15["questionCancel"][0]
+    apart(c15)
+    # ...two names of 40 characters, and one longer than the dialog is wide, which is cut and whole in its tip
+    apart(drawn(True, "Use " + "a" * 40, "Use " + "b" * 40))
+    long = drawn(True, "Use " + "wide name " * 30, "Use stricter settings")
+    apart(long)
+    assert long["answer-0"][4].property("cut") is True and long["answer-1"][4].property("cut") is False
+    assert long["answer-0"][2] - long["answer-0"][0] == round(ask.property("room"))
+    # an answer still answers from where it stands now
+    said = []
+    ask.answered.connect(said.append)
+    long["answer-1"][4].clicked.emit()
+    assert said == [1] and running(lambda: not ask.property("opened"), 5)[0]
+    dlg.close()
+
+
 # "Customize…" after an answered question (found by #1107's round 2): the Sandbox dialog opened from the card's
 # template alone, so a suggestion of "Standard, without the network, with ~/Notes" opened as plain Standard, and
 # its Save replaced the card's settings with that. It opens on what the card shows.
