@@ -107,7 +107,9 @@ def test_every_code_has_its_words_in_the_one_table_and_the_table_holds_nothing_n
     assert all(wording.MESSAGES.names(code) == {"name"} for code in taken.values())
     # (what a move to the other of Just me and Everyone says where it left the app uninstalled, or its old copy in place, R15.4.1)
     scope_moves = _constants(install, "install-")
-    assert sorted(scope_moves.values()) == ["install-earlier-copy-not-deleted", "install-earlier-copy-not-uninstalled", "install-moved-out"]
+    assert sorted(scope_moves.values()) == ["install-earlier-copy-not-deleted", "install-earlier-copy-not-uninstalled", "install-moved-out",
+                                            "install-not-recorded"]
+    assert wording.say(install.NOT_RECORDED, cause="database is locked") == "installed, not recorded: database is locked (install it again)"
     assert [wording.say(install.MOVED_OUT, name="Widget", scope=scope) for scope in ("me", "everyone")] == [
         "Widget uninstalled: its install for you alone didn't run (install it again)",
         "Widget uninstalled: its install for everyone didn't run (install it again)"]

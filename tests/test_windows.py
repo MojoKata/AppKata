@@ -8773,6 +8773,42 @@ def test_a_move_whose_new_install_doesnt_run_says_whom_the_new_install_was_for(r
     assert install._scope_of_the_new_copy({"exeKind": "portable"}, "exe", everyone) == "everyone"
 
 
+@pytest.mark.parametrize("fails", ["the record's write", "the registry's read"])
+def test_an_error_after_a_moves_new_installer_ran_is_not_an_uninstall(registry_road, env, server, tmp_path, monkeypatch, fails):
+    """R15.4.1, R13.3 (pass 3 of #1096's review, P3-23): an error once the new copy was installed was taken for a
+    new install that didn't run: "uninstalled" was said, and audited, of an app that is installed."""
+    import sqlite3
+    from appkata_core import install
+    a = _installer_of(server, "exe")
+    app = {**APP, "installVersion": "1.0", "exeKind": "inno"}
+    install.install(env, app, a, "exe", [a], portable=install.Portable(scope="me"))
+    if fails == "the record's write":
+        real = env.x
+
+        def x(sql, args=()):
+            if sql.lstrip().startswith("INSERT OR REPLACE INTO installs"):
+                raise sqlite3.OperationalError("database is locked")
+            return real(sql, args)
+        monkeypatch.setattr(env, "x", x)
+    else:
+        entries, reads = w.uninstall_entries, []
+
+        def uninstall_entries():
+            reads.append(len(registry_road["started"]))
+            if len(registry_road["started"]) == 3:          # after the new installer ended
+                raise OSError(5, "Access is denied")
+            return entries()
+        monkeypatch.setattr(w, "uninstall_entries", uninstall_entries)
+    with pytest.raises(install.InstallError) as e:
+        install.install(env, app, a, "exe", [a], portable=install.Portable(scope="everyone"))
+    assert type(e.value) is install.InstallError and not isinstance(e.value, install.MovedOut)
+    cause = "database is locked" if fails == "the record's write" else "[Errno 5] Access is denied"
+    assert str(e.value) == f"installed, not recorded: {cause} (install it again)"
+    assert _what_ran(registry_road) == ["install", "uninstall", "install as administrator"]
+    assert list(registry_road["entries"]) == ["HKLM\\DemoTool_is1"]         # the new copy is installed
+    monkeypatch.undo()
+
+
 # ---------------------------------------------------------------- an app whose .exe became the other type (R4.9.3; the walk thru of Dec 31, item 57)
 # How it slipped past: an update was only ever tested with the type its app was installed as (the saved kind made
 # sure of it), so no test installed over a record of the other type, and nothing asked what became of the old

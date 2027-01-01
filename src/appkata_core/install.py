@@ -59,6 +59,8 @@ class Cancelled(InstallError):
 # What a move (to the other of Just me and Everyone, or to the other type) says where it didn't end as a plain install (R15.4.1), each
 # by its code (wording.TABLE has the words)
 MOVED_OUT = "install-moved-out"
+# (a move's new copy is installed, its old one gone, and the record of it couldn't be stored)
+NOT_RECORDED = "install-not-recorded"
 EARLIER_NOT_UNINSTALLED = "install-earlier-copy-not-uninstalled"
 EARLIER_NOT_DELETED = "install-earlier-copy-not-deleted"
 
@@ -1881,8 +1883,10 @@ def _secure_target(portable: "Portable", target: str, prev: dict) -> None:
 
 
 def _run_installer(app: dict, file: str, sha256: str, kind: str, exe_kind: str, portable: "Portable", prev: dict, tmpdir: str,
-                   declared: list[str] | None = None) -> dict:
+                   declared: list[str] | None = None, installed=None) -> dict:
     """Run a Windows installer for the app's scope, and find the Uninstall entry it made (R15.7, R15.8).
+    `installed()` is called once the installer has ended well, before its entry is looked for: from then on the
+    app is installed, whatever fails after.
     `declared` is the silent arguments the project's manifest gives for this file (manifest.silent, R2.7.1).
     `sha256` is the downloaded file's, as AppKata checked it: an installer started with administrator
     rights is started from a copy that is held to it, and any other from the download itself, held
@@ -1932,6 +1936,8 @@ def _run_installer(app: dict, file: str, sha256: str, kind: str, exe_kind: str, 
         except OSError as e:
             log.warning("couldn't read msiexec's log %s: %s", msi_log, e)
         raise InstallError(f"the installer exited with code {code}")
+    if installed:
+        installed()
     after = windows.uninstall_entries()
     entry = windows.changed_entry(before, after, [app["name"], app.get("repo", "").rsplit("/", 1)[-1]], prev.get("entry"))
     # Whether this run made or changed that entry (new, or with a new version): only then does the entry say what
@@ -2406,6 +2412,7 @@ def install(db: DB, app: dict, asset: Asset, kind: str, assets: list[Asset], pro
     # A portable old copy is a folder of AppKata's own, which a new copy does stand beside: it goes last.
     old_first = _type_installed(moving_from) in ("installer", "msi", "msix")
     gone = False            # the old copy was removed for the move, and no record of a new one is stored yet
+    placed: list = []       # ...and the new copy is one nothing takes back (an installer's, a package's), and is in place
     said = ""               # what the install says of an old copy that stayed
     old_files: list[str] = []
     portable = _where_it_is(prev, portable)        # an update: the app stays in the folder it is in (R4.3.1)
@@ -2570,13 +2577,15 @@ def install(db: DB, app: dict, asset: Asset, kind: str, assets: list[Asset], pro
         elif kind in ("exe", "msi") and OS == "windows":     # an installer (R15.7)
             # the manifest's silent arguments are said of one file of the release, as its type is (R2.7.1)
             declared = manifest.silent(app.get("manifest") or {}, asset.name, [x.name for x in assets], arch())
-            rec.update(_run_installer(app, file, got, kind, app.get("exeKind") or "unknown", portable, prev, tmpdir, declared))
+            rec.update(_run_installer(app, file, got, kind, app.get("exeKind") or "unknown", portable, prev, tmpdir, declared,
+                                      installed=lambda: placed.append(kind)))
         elif kind == "msix" and OS == "windows":            # R15.7.4
             from . import windows
             try:
                 rec.update(msix=windows.msix_install(file), scope="me")
             except OSError as e:
                 raise InstallError(f"Windows couldn't install the package: {e}") from None
+            placed.append(kind)
         elif kind in ("exe", "msi"):
             raise InstallError("installers run only on Windows")
         elif kind == "flatpak":
@@ -2648,6 +2657,16 @@ def install(db: DB, app: dict, asset: Asset, kind: str, assets: list[Asset], pro
             _moved_out(db, app, _scope_of_the_new_copy(app, kind, portable), "cancelled or declined")
         raise
     except Exception as e:      # noqa: BLE001
+        if gone and placed:
+            # The old copy went and the new one is installed: what failed came after (the registry's read once
+            # the installer had ended, the record's write: a locked database, a full disk). It was taken for a new
+            # install that didn't run: the record deleted, "uninstalled" said and audited, with the app installed
+            # (pass 3 of #1096's review, P3-23). The old copy's record goes where it can, since that copy is gone,
+            # and the error says what is so: installing again records the copy that is there.
+            log.exception("%s is installed, and its record couldn't be stored", app["name"])
+            with contextlib.suppress(Exception):
+                db.x("DELETE FROM installs WHERE url=?", (app["url"],))
+            raise InstallError(wording.say(NOT_RECORDED, cause=one_line(str(e)) or type(e).__name__)) from None
         if gone:
             _moved_out(db, app, _scope_of_the_new_copy(app, kind, portable), e)
         raise
