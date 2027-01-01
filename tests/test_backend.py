@@ -4341,6 +4341,11 @@ def test_every_wait_of_a_hand_over_has_a_bound_whatever_the_other_end_does(be, p
                     "it is said at the next start") in logs
         finally:
             sends.kill()
+            # ...and the lock this test took as "the AppKata that is there" goes back with it. It stayed this
+            # process's: the next test that asked to be first gave it back for its own folder's, which the test of
+            # let_go below counted as an unlock of its own (CI's run 53210163947, tier1 7 of 8, once a split put
+            # the two in one part with no test between them that gives a lock back)
+            single.let_go()
 
 
 # CR1, #913 (the owner's decision B): a start of the user's that met an AppKata which didn't answer ended with nothing
@@ -4663,6 +4668,7 @@ def test_the_lock_a_start_gives_back_on_purpose_is_unlocked_before_its_file_is_c
     unlock first. What the unlock is on each system is tests/test_windows.py's; here, that let_go makes it."""
     from appkata import single
     monkeypatch.setenv("APPKATA_DATA", str(tmp_path))
+    single.let_go()                             # (whatever lock an earlier test left this process: its unlock isn't this test's)
     released, release = [], single.release_lock
     monkeypatch.setattr(single, "release_lock", lambda fd: (released.append(fd), release(fd)))
     assert single.be_first() is True
