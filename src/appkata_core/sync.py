@@ -589,8 +589,7 @@ def trust_name(url: str, content: str) -> str:
             return f"{r.owner.split('/')[-1]} / {r.name}" if r.owner else r.name
     except ValueError:
         pass
-    m = re.search(r"^#\s+(.+)$", content or "", re.M)
-    return m.group(1).strip() if m else os.path.basename(repository.rstrip("/"))
+    return trustfile.title(content) or os.path.basename(repository.rstrip("/"))
 
 
 @dataclass

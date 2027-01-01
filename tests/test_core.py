@@ -2184,6 +2184,97 @@ def test_a_tables_delimiter_row_is_padded_with_spaces_and_tabs_as_github_reads_o
     assert trustfile._is_sep(" :---: | ---: |:--- ") and not trustfile._is_sep("| -- | --- |")
 
 
+# Pass 4 of #1096's review, P4-26 (latent) with P4-30. How it slipped past: the rounds before made the file's
+# lines and its table's delimiter row GitHub's, each by the case its finding named, and the two other block rules
+# every reader rests on, what a fence is and what a heading is, stayed as first written, at seven places. The
+# class is P3-1's: what GitHub shows as one thing is read as another here. The harness: each line CommonMark
+# reads otherwise than the old rules did, ahead of the table and between two apps' sections, through the reader
+# (which section a version's review is in, and so its verdict) and the writer (which lines a save replaces).
+FENCES_FILE = ("| App | Source | Tags | Trust | Rating |\n|---|---|---|---|---|\n"
+               "| Foo | https://github.com/example/foo | foss | 4 | |\n"
+               "| Bar | https://github.com/example/bar | foss | 4 | |\n\n"
+               "# Foo\n\nFine.\n\n{between}# Bar\n\n## Bar[1.0]\n\nBad.\n\n### Bar[1.0]::Settings\n\n- Trust: 0\n\n"
+               "## Bar[2.0]\n\nGood.\n\n### Bar[2.0]::Settings\n\n- Trust: 4\n- Tags: foss\n")
+
+
+def _bars_trust_of_1_0(text):
+    tf = trustfile.parse(text)
+    row = {r.app: r for r in tf.rows}.get("Bar")
+    if row is None:
+        return None
+    return trustfile.review_for(tf.settings.get("Bar", {}), {"trust": row.trust, "rating": row.rating, "tags": row.tags}, "1.0", "linux")["trust"]
+
+
+@pytest.mark.parametrize("between, fenced", [
+    ("", False),
+    ("```x``` note\n\n", False),              # no fence: a backtick fence's info string holds no backtick
+    ("``` a`b\n\n", False),
+    ("    ```\n\n", False),                   # indented four: no fence (an indented code block of one line)
+    ("``\n\n", False),
+    ("```\ncode\n```\n\n", False),            # a fence, closed
+    ("```` md\n```\n# Not an app\n````\n\n", False),     # closed by a fence as long as its opener, never a shorter one
+    ("~~~\n# Not an app\n```\n~~~\n\n", False),          # tildes are a fence, closed by tildes alone
+    ("   ```sh\n# Not an app\n   ```\n\n", False),       # indented up to three
+    ("```\n# Not an app\n``` x\n```\n\n", False),        # a closing fence has nothing after it
+    ("```\n", True), ("~~~~\n~~~\n", True), ("```\n~~~\n", True),         # one never closed runs to the file's end
+])
+def test_a_fence_is_commonmarks_for_every_reader_and_writer_of_a_review_file(between, fenced):
+    text = FENCES_FILE.format(between=between)
+    tf = trustfile.parse(text)
+    assert not tf.warnings and tf.has_table
+    # Bar's own review of 1.0 says Avoid: read unless Bar's section is inside a fence GitHub shows as code
+    assert _bars_trust_of_1_0(text) == (4 if fenced else 0)
+    assert ("Bar" in tf.settings) != fenced
+    # the same line ahead of the table hides it only where it is a fence that runs on
+    assert trustfile.parse(between + "\n" + text).has_table != fenced
+    # and a save of Foo's review replaces Foo's section where the reader found it: Bar's lines are as they were
+    saved = trustfile.set_review(text, "Foo", "https://github.com/example/foo", ["foss"], 4, None, "Better.")
+    assert saved.endswith(text[text.index("# Bar"):]) or fenced
+    assert _bars_trust_of_1_0(saved) == (4 if fenced else 0)
+
+
+@pytest.mark.parametrize("line, app", [
+    ("# Bar", "Bar"), (" # Bar", "Bar"), ("   # Bar", "Bar"), ("#\tBar", "Bar"), ("# Bar #", "Bar"), ("#  Bar  ##  ", "Bar"),
+    ("# C#", "C#"), ("# Bar#", "Bar#"),           # a closing run of `#` has a space before it
+    ("    # Bar", None),                          # indented four: code
+    ("#\u00a0Bar", None), ("#Bar", None), ("#\u3000Bar", None), ("#\x0bBar", None),       # a space or a tab follows `#`
+    ("# ", None), ("#", None), ("# ##", None),     # a heading with no text names no app
+    ("## Bar", None), ("\\# Bar", None),
+])
+def test_a_heading_is_commonmarks_for_every_reader_and_writer_of_a_review_file(line, app):
+    assert trustfile._app_heading(line) == app
+    name = app or "Bar"
+    text = FENCES_FILE.format(between="").replace("# Bar\n", line + "\n", 1).replace("| Bar |", f"| {name} |").replace("Bar[", name + "[")
+    tf = trustfile.parse(text)
+    # a line GitHub shows as a heading starts the app's section, and its review of 1.0 (Avoid) is read; any other
+    # is text of the section before it, and the app has the table's value
+    assert (name in tf.settings) == bool(app) and not tf.warnings
+    row = {r.app: r for r in tf.rows}[name]
+    assert trustfile.review_for(tf.settings.get(name, {}), {"trust": row.trust, "rating": row.rating, "tags": row.tags},
+                                "1.0", "linux")["trust"] == (0 if app else 4)
+    # the writer finds the section the reader found: a save of that app's review keeps Foo's section, and puts a
+    # new section at the file's end where the line is no heading
+    after = trustfile.parse(trustfile.set_review(text, name, row.source, ["foss"], 2, None, "Mine.", version="3.0"))
+    assert after.sections["Foo"] == tf.sections["Foo"] and not after.warnings
+    assert [v["v"] for v in after.settings[name]["_versions"]] == (["1.0", "2.0", "3.0"] if app else ["3.0"])
+    # the headings of a section's parts go by the same rule
+    part = trustfile.parse_section("Bar", "Text.\n\n ## Bar::Settings ##\n\n- Trust: 1\n\n##\u00a0Bar[1.0]\n\n   ### Bar[2.0]::Details\n")
+    assert part[0]["verdict"] == {"trust": 1} and part[0]["versions"] == [] and any("names no review" in w for w in part[1])
+
+
+@pytest.mark.parametrize("ending", ["\n", "\r\n", "\r"], ids=["lf", "crlf", "cr"])
+@pytest.mark.parametrize("mark", ["", "\ufeff"], ids=["plain", "marked"])
+def test_add_trusts_default_name_and_a_versions_note_are_read_by_the_files_own_line_rules(ending, mark):
+    # P4-30: the title was taken with `re.M`, which knows the line feed alone, and no mark
+    from appkata_core import catalog, sync
+    text = mark + TRUSTS_FILE.replace("# A Trust", "# My reviews").replace("\n", ending)
+    assert trustfile.title(text) == "My reviews"
+    assert sync.trust_name("ssh://git@host.example/reviews.git", text) == "My reviews"
+    assert sync.trust_name("ssh://git@host.example/reviews.git", mark + "```" + ending + "# code" + ending) == "reviews"
+    # a note is a review's first line, which ends where the file's lines end and at no form feed or U+2028
+    assert catalog._first_line("Works\x0cwell\u2028here." + ending + "More.") == "Works\x0cwell\u2028here."
+
+
 def test_parsing_a_review_file_makes_nothing_per_line_but_the_line(tmp_path):
     """Pass 3 of #1096's review, P3-10: each line was an object with a dict of its own for its ending, about
     twenty times a plain line's memory, in the parse of a Trust's file, whose size nothing bounds. The bound

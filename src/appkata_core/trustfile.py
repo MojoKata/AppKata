@@ -226,8 +226,59 @@ def _parse_block(lines: list[str], where: str = "", room: _FilterRoom | None = N
     return out, verdict, warns
 
 
-def _is_heading(line: str) -> bool:
-    return bool(re.match(r"^#{1,6}\s+\S", line))
+# The file's block rules, which are CommonMark's and so GitHub's (R10.1): one function for a heading and one for
+# code fences, for every reader and writer of the file. Each of seven places had a rule of its own: a fence was
+# any line that starts with three backticks after any whitespace, and a heading `#` at the line's very start
+# with any whitespace after it. So a paragraph line such as "```x``` note" (no fence: a backtick fence's info
+# string holds no backtick) hid the Trust table or swallowed the next app's section, " # Bar" (a heading) was
+# text of the section before it, and "#\u00a0Bar" (a paragraph) started a section: a version was then given the
+# Trust's table value where its own review says Avoid, with no warning (pass 4 of #1096's review, P4-26).
+_HEADING = re.compile(r" {0,3}(#{1,6})(?:[ \t]+(.*))?")
+_FENCE = re.compile(r" {0,3}(`{3,}|~{3,})(.*)")
+
+
+def _heading(line: str) -> tuple[int, str] | None:
+    """(level, text) of an ATX heading, or None: up to three spaces, one to six `#`, then a space or a tab or the
+    line's end. The text is without the spaces and tabs around it and without a closing run of `#` that a space
+    or tab comes before ("# C#" is the heading "C#")."""
+    m = _HEADING.fullmatch(line)
+    if not m:
+        return None
+    text = (m.group(2) or "").strip(" \t")
+    text = re.sub(r"(?:^|[ \t]+)#+$", "", text)
+    return len(m.group(1)), text
+
+
+def _app_heading(line: str) -> str | None:
+    """The app a `# <App>` line names (R10.3), or None: a first-level heading with a text."""
+    h = _heading(line)
+    return h[1] if h and h[0] == 1 and h[1] else None
+
+
+def _fence_open(line: str) -> tuple[str, int] | None:
+    """(the fence's character, its length) where the line opens a fenced code block: up to three spaces, three or
+    more backticks with no backtick after them in the line, or three or more tildes."""
+    m = _FENCE.fullmatch(line)
+    if not m or (m.group(1)[0] == "`" and "`" in m.group(2)):
+        return None
+    return m.group(1)[0], len(m.group(1))
+
+
+def _fenced(lines: list[str]) -> bytearray:
+    """For each of these lines, whether it is code: a fence's own line or a line inside one. A fence is closed by
+    a line of its own character alone, at least as long as the one that opened it, and one never closed runs to
+    the end."""
+    out, fence = bytearray(len(lines)), None      # (a byte a line: a Trust's file has no bound, see `_lines`)
+    for n, line in enumerate(lines):
+        if fence is None:
+            fence = _fence_open(line)
+            out[n] = fence is not None
+            continue
+        out[n] = True
+        m = _FENCE.fullmatch(line)
+        if m and m.group(1)[0] == fence[0] and len(m.group(1)) >= fence[1] and not m.group(2).strip(" \t"):
+            fence = None
+    return out
 
 
 def _section_blocks(app: str, lines: list[str]) -> list[tuple[str, str, int, int]]:
@@ -236,23 +287,23 @@ def _section_blocks(app: str, lines: list[str]) -> list[tuple[str, str, int, int
     (from its `## <App>[<version>]` heading), "details", "vsettings", and "text": other text after a
     Settings or Details list, which belongs to the review before it (its version, or "" for the app)."""
     a = re.escape(app)
-    rx_set = re.compile(rf"^##\s+{a}\s*::\s*Settings\s*#*\s*$", re.I)
-    rx_ver = re.compile(rf"^##\s+{a}\s*\[([^\]]*)\]\s*#*\s*$", re.I)
-    rx_sub = re.compile(rf"^###\s+{a}\s*\[([^\]]*)\]\s*::\s*(Details|Settings)\s*#*\s*$", re.I)
+    rx_set = re.compile(rf"{a}\s*::\s*Settings", re.I)
+    rx_ver = re.compile(rf"{a}\s*\[([^\]]*)\]", re.I)
+    rx_sub = re.compile(rf"{a}\s*\[([^\]]*)\]\s*::\s*(Details|Settings)", re.I)
     blocks: list[tuple[str, str, int, int]] = []
-    kind, ver, start, owner, in_code = "app", "", 0, "", False
+    kind, ver, start, owner = "app", "", 0, ""
+    code = _fenced(lines)
     for i, line in enumerate(lines):
-        if line.lstrip().startswith("```"):
-            in_code = not in_code
-        if in_code:
+        if code[i]:
             continue
-        if rx_set.match(line):
+        level, text = _heading(line) or (0, "")
+        if level == 2 and rx_set.fullmatch(text):
             new = ("appsettings", "")
-        elif (m := rx_ver.match(line)):
+        elif level == 2 and (m := rx_ver.fullmatch(text)):
             new = ("version", m.group(1).strip())
-        elif (m := rx_sub.match(line)):
+        elif level == 3 and (m := rx_sub.fullmatch(text)):
             new = ("details" if m.group(2).lower() == "details" else "vsettings", m.group(1).strip())
-        elif kind in ("appsettings", "details", "vsettings") and _is_heading(line):
+        elif kind in ("appsettings", "details", "vsettings") and level and text:
             new = ("text", owner)
         else:
             continue
@@ -612,6 +663,22 @@ def _unmarked(text: str) -> str:
     return (text or "").removeprefix(_MARK)
 
 
+def title(text: str) -> str:
+    """The file's title, its first first-level heading, or "": read by the file's own rules for a line, the mark it
+    may start with, a heading and a fence, as every other reader of it. Add trust's default name was taken with
+    a rule of its own (`^#\\s+(.+)$` over the whole text, whose `^` and `$` know the line feed alone): a file of
+    lone carriage returns, which :func:`parse` reads, was named by its whole text, and one that starts with a
+    byte-order mark by its first app's section (pass 4 of #1096's review, P4-30)."""
+    lines = _lines(_unmarked(text))
+    code = _fenced(lines)
+    return next((named for n, line in enumerate(lines) if not code[n] and (named := _app_heading(line))), "")
+
+
+def text_lines(text: str) -> list[str]:
+    """The lines of a text read from the file (a review's text), by the file's one rule (:func:`_lines`)."""
+    return _lines(text)
+
+
 class _Line(str):
     """A line of the user's own file as a writer read it (:func:`_kept`): its text, and in `end` the line ending
     it had there ("\\n", "\\r\\n", "\\r", or "" for a last line with none). A line a change writes is a plain
@@ -658,11 +725,9 @@ def _text(lines: list[str], mark: str = "") -> str:
 
 def _find_table(lines: list[str]) -> tuple[int, int] | None:
     """(header line, first line after the table) of the trust table, or None."""
-    in_code = False
+    code = _fenced(lines)
     for i, line in enumerate(lines):
-        if line.lstrip().startswith("```"):
-            in_code = not in_code
-        if in_code or "|" not in line or i + 1 >= len(lines):
+        if code[i] or "|" not in line or i + 1 >= len(lines):
             continue
         if [c.lower() for c in _cells(line)] == COLUMNS and _is_sep(lines[i + 1]):
             j = i + 2
@@ -741,16 +806,14 @@ def parse(text: str) -> TrustFile:
                                        " from the table row; the table row is used.")
             else:
                 tf.warnings.append(f"Section “# {cur}” has no row in the table; it's ignored.")
-    in_code = False
+    code = _fenced(lines)
     for n, line in enumerate(lines):
-        if line.lstrip().startswith("```"):
-            in_code = not in_code
         if n < span[1]:          # a title above the table isn't a review section
             continue
-        m = None if in_code else re.match(r"^#\s+(.+?)\s*#*\s*$", line)
-        if m:
+        named = None if code[n] else _app_heading(line)
+        if named:
             flush()
-            cur, buf = m.group(1), []
+            cur, buf = named, []
         elif cur is not None:
             buf.append(line)
     flush()
@@ -824,22 +887,12 @@ def move_review(text: str, old: str, new: str) -> str | None:
 
 def _section_span(lines: list[str], app: str) -> tuple[int | None, int]:
     """(the `# <App>` heading line, the line after its section), or (None, len)."""
-    start, in_code = None, False
-    for n, line in enumerate(lines):
-        if line.lstrip().startswith("```"):
-            in_code = not in_code
-        if not in_code and re.match(rf"^#\s+{re.escape(app)}\s*#*\s*$", line):
-            start = n
-            break
+    code = _fenced(lines)
+    named = [n for n, line in enumerate(lines) if not code[n] and _app_heading(line)]
+    start = next((n for n in named if _app_heading(lines[n]) == app), None)
     if start is None:
         return None, len(lines)
-    in_code = False
-    for n in range(start + 1, len(lines)):
-        if lines[n].lstrip().startswith("```"):
-            in_code = not in_code
-        if not in_code and re.match(r"^#\s+\S", lines[n]):
-            return start, n
-    return start, len(lines)
+    return start, next((n for n in named if n > start), len(lines))
 
 
 def _joined(before: list[str], after: list[str]) -> list[str]:
@@ -849,11 +902,9 @@ def _joined(before: list[str], after: list[str]) -> list[str]:
 
 def _tidy(lines: list[str]) -> list[str]:
     """No blank lines at either end, and no runs of them (outside code blocks): of the lines a save writes."""
-    out, in_code = [], False
-    for l in lines:
-        if l.lstrip().startswith("```"):
-            in_code = not in_code
-        if not in_code and not l.strip() and (not out or not out[-1].strip()):
+    out, code = [], _fenced(lines)
+    for n, l in enumerate(lines):
+        if not code[n] and not l.strip() and (not out or not out[-1].strip()):
             continue
         out.append(l)
     while out and not out[-1].strip():

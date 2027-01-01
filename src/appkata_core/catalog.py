@@ -404,7 +404,9 @@ def version_scores(db: DB, url: str, vs: list[str], os_name: str = OS) -> dict:
 
 
 def _first_line(text: str) -> str:
-    for l in (text or "").splitlines():
+    # by the review file's own rule for where a line ends (`str.splitlines` cut a note at a form feed or U+2028,
+    # which the file's reader keeps inside its line: pass 4 of #1096's review, P4-30)
+    for l in trustfile.text_lines(text):
         l = l.strip().lstrip("-*> ").strip()
         if l and not l.startswith("#"):
             return l if len(l) <= 120 else l[:117] + "…"
