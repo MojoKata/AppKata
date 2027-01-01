@@ -5280,10 +5280,13 @@ def test_the_first_thing_the_setup_changes_is_the_file_windows_wont_replace_unde
     assert iss.count("DelTree(") == 4 and iss.count("DelTree(Data") == 3 and iss.index("procedure DeleteOlder;") < iss.index("DelTree(Data")
 
 
-def test_appkata_takes_no_reason_for_a_stopped_setup_that_it_doesnt_know(capsys):
+def test_appkata_takes_a_stopped_setups_reason_it_doesnt_know_and_nothing_that_is_no_word(capsys):
+    """It took no reason it didn't know, which is what a later version's setup sends the installed AppKata (#1107's
+    review, question 6): any one word is a reason now, and what is no word is still refused."""
     from appkata import app
+    assert app.parser().parse_known_args(["--setup-stopped=because"])[0].setup_stopped == "because"
     with pytest.raises(SystemExit):
-        app.parser().parse_known_args(["--setup-stopped=because"])
+        app.parser().parse_known_args(["--setup-stopped=be cause"])
     assert "--setup-stopped" in capsys.readouterr().err
     assert app.parser().parse_known_args([])[0].setup_stopped is None
 
