@@ -1951,7 +1951,11 @@ class Backend(QObject):
             offered = scopes(ch.kind, ek) if OS == "windows" else []
             if "everyone" in offered and cat == "system" and self._installer_scope(url) == "everyone":
                 offered = ["everyone"]      # its installer installed for everyone when asked for Just me (R15.7.2; CR1, #977)
-            out["candidates"].append({"scopes": offered, **({"answered": True} if answered else {}),
+            # what each answer to "This file is" can be installed for, for a card the dialog asks about: one
+            # nothing classifies, or one answered before, whose answer the dialog lets the user change (P4-2)
+            asks = {"scopesAs": {said: scopes("exe", said) if OS == "windows" else [] for said in ("portable", "installer")}} \
+                if ch.kind == "exe" and (answered or cat == "unknown") else {}
+            out["candidates"].append({"scopes": offered, **({"answered": True} if answered else {}), **asks,
                 "name": ch.asset.name, "kind": ch.kind, "exeKind": ek, "category": cat, "size": ch.asset.size,
                 "label": {"appimage": "AppImage", "tarball": "tar archive", "zip": "zip archive", "flatpak": "Flatpak bundle",
                           "exe": ".exe", "deb": ".deb package", "rpm": ".rpm package", "msi": ".msi installer", "msix": ".msix package",

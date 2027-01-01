@@ -10,7 +10,17 @@ Dialog {
     id: root
     property var plan: ({})
     property int sel: 0
-    property string exeAs: ""          // "portable" | "installer" for an unknown .exe
+    // "portable" | "installer": the answer to "This file is" for the card shown, an .exe nothing classifies or one
+    // the user answered before (`answered`), whose kept answer it starts at, to keep or to change (R4.9.2's "You
+    // can change this later"). Only a card nothing classifies was asked about, and a kept answer made its card
+    // "portable" or "system", so a wrong answer had no way back (pass 4 of #1096's review, P4-2).
+    property string exeAs: ""
+    property var exePicked: ({})       // what was picked in this opening, by the card's file
+    readonly property bool asksExe: cur.kind === "exe" && !chan && (cur.category === "unknown" || !!cur.answered)
+    // what the card shown is, by the answer where it is one the dialog asks about
+    readonly property string curCategory: !asksExe ? (cur.category || "") : exeAs === "portable" ? "portable" : exeAs === "installer" ? "system" : "unknown"
+    function exeAnswer(c) { return exePicked[c.name] !== undefined ? exePicked[c.name] : c.answered ? (c.exeKind || "") : "" }
+    function pickExe(answer) { exePicked[cur.name] = answer; exeAs = answer }       // the row's click
     property bool appMenu: true
     property bool commandLink: true
     property bool stableName: true
@@ -46,20 +56,23 @@ Dialog {
                                    : !root.sandboxTouched && root.kindEntry ? root.kindEntry.chips
                                    : root.sbxTplEntry ? root.sbxTplEntry.chips : sbx.chips
     readonly property var win: plan.windows || null
-    onSelChanged: if (cur.updatesItself) autoUpdate = true
-    readonly property var scopes: !win ? [] : (cur.category === "unknown" && exeAs === "portable") ? ["me", "everyone"] : (cur.scopes || [])
+    // (the card is read by its place: `cur`, a binding on `sel`, may not have followed yet when this runs)
+    onSelChanged: { const c = cands[sel] || ({}); if (c.updatesItself) autoUpdate = true; exeAs = exeAnswer(c) }
+    // (`scopesAs`: what the plan says each answer can be installed for; a plan without it has the card's own)
+    readonly property var scopes: !win ? [] : asksExe && exeAs !== "" && (cur.scopesAs || {})[exeAs] ? cur.scopesAs[exeAs]
+                                  : asksExe && exeAs === "portable" ? ["me", "everyone"] : (cur.scopes || [])
     readonly property var cands: plan.cards || (plan.candidates || []).map(c => Object.assign({ channel: "release" }, c))
     readonly property bool chan: cur.channel === "flatpak" || cur.channel === "package"
     property string updates: "system"       // who updates a channel install (R16.5.3)
     readonly property bool hasPortable: cands.some(c => c.channel === "release" && c.category === "portable")
     onCurChanged: updates = plan.updates || (cur.updater ? "system" : "appkata")
     readonly property var cur: cands[sel] || ({})
-    readonly property bool portableChoice: cur.category === "portable" || (cur.category === "unknown" && exeAs === "portable")
+    readonly property bool portableChoice: curCategory === "portable"
     title: (change ? "Install options for " : "Install ") + (plan.name || "") + (change ? "" : " " + (plan.version || ""))
     app: backend.detail(plan.url || "")
     dialogWidth: 680
     function openWith(p, changing) {
-        plan = p; change = !!changing; sel = p.chosen || 0; exeAs = ""
+        exePicked = ({}); plan = p; change = !!changing; sel = p.chosen || 0; exeAs = exeAnswer(cur)
         appMenu = p.portable ? p.portable.appMenu : true
         commandLink = p.portable ? p.portable.commandLink : true
         stableName = p.portable ? p.portable.stableName : true
@@ -104,6 +117,8 @@ Dialog {
                 id: card
                 readonly property bool on: index === root.sel
                 readonly property var c: modelData
+                // (the chosen card of an .exe answered before says what the answer picked now makes of it)
+                readonly property string cat: on && root.asksExe && !!c.answered ? root.curCategory : (c.category || "")
                 readonly property bool isCh: c.channel === "flatpak" || c.channel === "package"
                 // A card that can't be installed here is still shown, and says why (R16.3.4: a Flatpak
                 // whose remote isn't Flathub and isn't the user's). It is dimmed and can't be chosen,
@@ -129,11 +144,12 @@ Dialog {
                         Text { text: card.c.label || ""; color: Theme.text; font.bold: true; font.pixelSize: 14 }
                         Pill { visible: !card.isCh
                                // a Flatpak bundle is a package for this user alone (R4.2.1, CR1.3-26)
-                               readonly property bool pkg: card.c.category === "system" || card.c.category === "peruser"
-                               text: card.c.category === "portable" ? "Portable" : card.c.category === "peruser" ? "Per-user package"
-                                     : card.c.category === "system" ? "System package" : "Not sure"
-                               color: card.c.category === "portable" ? Theme.okSoft : pkg ? Theme.track : Theme.warnSoft
-                               fg: card.c.category === "portable" ? Theme.ok : pkg ? Theme.muted : Theme.warn
+                               objectName: card.on ? "categoryPillOfTheChosen" : "categoryPill"       // (the dialog contract test reads the chosen card's)
+                               readonly property bool pkg: card.cat === "system" || card.cat === "peruser"
+                               text: card.cat === "portable" ? "Portable" : card.cat === "peruser" ? "Per-user package"
+                                     : card.cat === "system" ? "System package" : "Not sure"
+                               color: card.cat === "portable" ? Theme.okSoft : pkg ? Theme.track : Theme.warnSoft
+                               fg: card.cat === "portable" ? Theme.ok : pkg ? Theme.muted : Theme.warn
                                u: 0.82; anchors.verticalCenter: parent.verticalCenter }
                         Pill { visible: card.c.channel === "flatpak"; text: "Flatpak"; color: Theme.track; fg: Theme.muted; u: 0.82; anchors.verticalCenter: parent.verticalCenter }
                         Pill { visible: card.c.channel === "flatpak" && card.c.verified !== undefined && card.c.verified !== null
@@ -153,10 +169,10 @@ Dialog {
                               : card.c.channel === "package"
                               ? "Installed for all users with " + (card.c.managerName || "apt") + "; needs your admin password."
                                 + (card.c.updater ? " " + (card.c.distro || "The system") + "'s updates keep it current." : " Not updated automatically.")
-                              : card.c.category === "portable" ? "Runs from your install folder; no admin password. Updates replace the file."
-                              : card.c.category === "peruser" ? "Installed for you only with " + card.c.manager + "; no admin password."
-                              : card.c.category === "system" && root.win ? "Installed by its own installer, which Windows lists in Settings → Apps."
-                              : card.c.category === "system" ? "Installed for all users with " + card.c.manager + (card.c.admin ? "; needs your admin password." : ".")
+                              : card.cat === "portable" ? "Runs from your install folder; no admin password. Updates replace the file."
+                              : card.cat === "peruser" ? "Installed for you only with " + card.c.manager + "; no admin password."
+                              : card.cat === "system" && root.win ? "Installed by its own installer, which Windows lists in Settings → Apps."
+                              : card.cat === "system" ? "Installed for all users with " + card.c.manager + (card.c.admin ? "; needs your admin password." : ".")
                               : "A Windows program: either portable or an installer."
                     }
                     Text { visible: !card.isCh; text: card.c.name || ""; color: Theme.faint; font.pixelSize: 11; font.family: Theme.mono; width: parent.width; elide: Text.ElideMiddle }
@@ -178,8 +194,9 @@ Dialog {
             }
         }
     }
-    Row {       // an unclassified .exe (R4.2.1)
-        visible: root.cur.category === "unknown"
+    Row {       // an unclassified .exe (R4.2.1), or one answered before, whose answer is the one chosen (R4.9.2)
+        objectName: "exeQuestion"
+        visible: root.asksExe
         spacing: 10
         Text { text: "This file is"; color: Theme.text; font.pixelSize: 13; anchors.verticalCenter: parent.verticalCenter }
         Repeater {
@@ -188,7 +205,8 @@ Dialog {
                 height: 30; width: el.implicitWidth + 24; radius: 15
                 color: root.exeAs === modelData[0] ? Theme.accentSoft : Theme.surface; border.color: root.exeAs === modelData[0] ? Theme.accent : Theme.border
                 Text { id: el; anchors.centerIn: parent; text: modelData[1]; font.bold: true; font.pixelSize: 12; color: root.exeAs === modelData[0] ? Theme.accent : Theme.text }
-                MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: root.exeAs = modelData[0] }
+                MouseArea { objectName: "exeAnswer-" + modelData[0]; anchors.fill: parent; cursorShape: Qt.PointingHandCursor
+                            onClicked: root.pickExe(modelData[0]) }
             }
         }
     }
@@ -432,7 +450,7 @@ Dialog {
         FButton {
             objectName: "save"                                   // the dialog contract test presses it
             text: root.change ? "Save" : "Install"; icon: root.change ? "" : "download"; primary: true
-            enabledButton: (root.cur.category !== "unknown" || root.exeAs !== "") && !root.cur.unavailable
+            enabledButton: root.curCategory !== "unknown" && !root.cur.unavailable
             onClicked: {
                 const c = root.cur
                 if (root.chan) {      // a package channel (R16.3)
@@ -446,12 +464,13 @@ Dialog {
                 // `file`: the card's own file, which the install takes (R4.9.2). Its kind alone names
                 // the first of a release's two .exe cards, the portable one's (CR1 #792)
                 backend.installWith(root.plan.url, { kind: c.kind, file: c.name, label: c.label, category: root.portableChoice ? "portable" : c.category === "peruser" ? "peruser" : "system",
-                                                     exeKind: c.kind === "exe" ? (c.category === "unknown" ? root.exeAs : c.exeKind) : "",
+                                                     exeKind: c.kind === "exe" ? (root.asksExe ? root.exeAs : c.exeKind) : "",
                                                      // `asked`: the .exe is one the user was asked about, so `exeKind` is their
                                                      // own answer, the one kept with the app (R4.9.3). `category` can't say it:
                                                      // it is what the answer made of the card, "portable" or "system"
-                                                     // (or one whose card shows the answer they gave before, `answered`)
-                                                     asked: c.kind === "exe" && (c.category === "unknown" || !!c.answered),
+                                                     // (or one whose card shows the answer they gave before, `answered`,
+                                                     // kept or changed in the same row)
+                                                     asked: root.asksExe,
                                                      appMenu: root.appMenu, commandLink: root.commandLink, stableName: root.stableName,
                                                      autoUpdate: root.autoUpdate,
                                                      scope: root.win ? (root.scopes.length > 1 ? root.scope : root.scopes.length === 1 ? root.scopes[0] : root.scope) : undefined,

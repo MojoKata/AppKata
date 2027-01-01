@@ -1337,6 +1337,8 @@ def test_what_the_user_said_an_exe_is_is_kept_and_comes_before_the_manifest(be, 
     # says since, and a Save with nothing changed keeps it: it was dropped, and the next update moved the app
     (card,) = be._plan(URL, "1.1")["cards"]
     assert (card["exeKind"], card["category"], card.get("answered")) == ("portable", "portable", True)
+    # ...and is one the dialog asks about again, with what each answer can be installed for (P4-2)
+    assert set(card["scopesAs"]) == {"portable", "installer"}
     sent = answer(card)
     assert (sent["exeKind"], sent["asked"]) == ("portable", True)
     be.installWith(URL, {**sent, "install": False})
