@@ -717,6 +717,36 @@ def test_update_urls_moved_review_follows_auto_commit_and_auto_push_as_a_save_do
             "auto-commit on, pushed only if that commit is signed and auto-push is on, and left written otherwise") in said
 
 
+def test_update_url_commits_the_moved_review_only_where_a_save_would_a_file_in_a_git_repository(ui, be, threads, monkeypatch, tmp_path):
+    """R2.10.1, R8.3, R8.4.6 (pass 3 of #1096's review, P3-3): Auto-commit on, turned on for an earlier file, and
+    the review file in no repository. The dialog offers no Auto-commit for such a file, so a save never commits
+    it and says nothing of git; the move read the preference alone, and ended in an error and a Reviews entry."""
+    from appkata_core import review, sync
+    moved_source(be)
+    path = own_reviews(be, tmp_path)
+    assert not review.repo_state(str(path)).in_repo and be.reviewData(URL)["inRepo"] is False
+    be._prefs["autoCommit"], be._prefs["autoPush"] = True, True
+    monkeypatch.setattr(sync, "sync_app", lambda *a, **k: None)
+    asked = []
+    monkeypatch.setattr(review, "commit_file", lambda p, message, push=False: asked.append(message) or review.SaveResult(True))
+    toasts = []
+    be.toast.connect(lambda kind, text: toasts.append((kind, text)))
+    started = len(threads)
+    be.updateSourceUrl(URL)
+    assert path.read_text(encoding="utf-8") == OWN_REVIEWS.format(url=MOVED)          # the file is written
+    assert len(threads) == started + 1                  # the Sync's thread alone: no commit step is started
+    for thread in list(threads):
+        thread.run()
+    assert asked == [] and toasts == []
+    assert be.db.all("SELECT detail FROM audit WHERE kind='review'") == []
+    last = be.db.one("SELECT * FROM audit ORDER BY id DESC LIMIT 1")
+    assert (last["action"], json.loads(last["detail"])) == ("updated the URL of", {"from": URL, "to": MOVED, "review": "moved"})
+    # a git that can't be run is no repository either, as the dialog has it
+    from appkata_core import gitsig
+    monkeypatch.setattr(gitsig, "git", lambda *a, **k: (_ for _ in ()).throw(gitsig.GitError("git isn't installed")))
+    assert be._review_file_in_a_repository(str(path)) is False
+
+
 def reqdocs_item(name):
     import reqdocs
     return reqdocs.item(name)

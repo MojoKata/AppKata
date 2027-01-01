@@ -2938,9 +2938,23 @@ class Backend(QObject):
             return False
         if moved:
             sync.sync_own(self.db, sync.own_trust(self.db, path))
-            if self._prefs.get("autoCommit"):
+            # Committed where a save would commit it: with Auto-commit on and the file in a git repository, which
+            # is what the review dialog offers Auto-commit for (R8.3, R8.4.6). The preference alone was read, so
+            # with a review file in no repository every Update URL ended in "The file isn't in a git repository,
+            # so it wasn't committed.", which a save of the same file never says (pass 3 of #1096's review, P3-3).
+            if self._prefs.get("autoCommit") and self._review_file_in_a_repository(path):
                 self._commit_moved_review(path, moved.apps, new, bool(self._prefs.get("autoPush")))
         return bool(moved)
+
+    def _review_file_in_a_repository(self, path: str) -> bool:
+        """Whether the review file is in a git repository, by the rule the review dialog's state has
+        (review.repo_state): where git can't say (not installed, out of time), it is in none, as the dialog has it."""
+        from appkata_core import gitsig
+        try:
+            return review.repo_state(path).in_repo
+        except gitsig.GitError as e:
+            log.warning("the review file's repository wasn't read: %s", e)
+            return False
 
     def _commit_moved_review(self, path: str, apps: list, url: str, push: bool) -> None:
         """Commit, and push, the review file after Update URL moved a review in it, as a review's save does with
