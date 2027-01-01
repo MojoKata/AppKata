@@ -27,7 +27,7 @@ _BADGE_HOST = re.compile(
     r"star-history\.com|starchart\.cc|repobeats\.axiom\.co|komarev\.com|profile-counter\.glitch\.me)$", re.I)
 _BADGE_AT = re.compile(r"(^|\.)(sonarcloud\.io/api|appveyor\.com/api|liberapay\.com/assets|snapcraft\.io/static|f-droid\.org/badge|"
                        r"opencollective\.com/[^/]+/(backers|sponsors))(/|\.|$)", re.I)
-_BADGE_WORDS = frozenset(("badge", "badges", "visitor", "visitors", "button", "buttons"))
+_BADGE_WORDS = frozenset("badge badges visitor visitors button buttons".split())
 _BADGE_NAME = re.compile(r"get-it-on|download-on|^deploy\.svg$", re.I)
 
 
