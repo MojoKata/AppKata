@@ -508,17 +508,21 @@ class Backend(QObject):
         message: it doesn't name the app, and an error says what is wrong and what to do, tersely.
         These said "AppKata is quitting, so the review wasn't saved." and the like (CR1, #960; the
         walk thru of Dec 27, #845's item 33). The states are _closing_says's, which the App log has."""
+        state, when = self._refused_why()
+        return f"{what}: {state}" + (f" ({again} again{when})" if when is not None else "")
+
+    def _refused_why(self) -> tuple[str, str | None]:
+        """(which of the four states refuses new work, in _refused_says's words; and when the three that pass
+        do, as the end of "(save again ...)": None for a quit, which doesn't)."""
         if self._quitting:
-            why = "quit in progress"
-        elif self._then is not None:
-            why = f"restart in progress ({again} again after the restart)"
-        elif self._setup_runs:
-            why = f"update being installed ({again} again once it's done)"
-        elif self._setup_begun:
-            why = f"update just finished ({again} again)"
-        else:
-            why = "quit in progress"        # a quit with nothing asked (finish_installs)
-        return f"{what}: {why}"
+            return "quit in progress", None
+        if self._then is not None:
+            return "restart in progress", " after the restart"
+        if self._setup_runs:
+            return "update being installed", " once it's done"
+        if self._setup_begun:
+            return "update just finished", ""
+        return "quit in progress", None     # a quit with nothing asked (finish_installs)
 
     @Property("QVariant", notify=busyChanged)
     def finishing(self):
@@ -2960,28 +2964,80 @@ class Backend(QObject):
         """Commit, and push, the review file after Update URL moved a review in it, as a review's save does with
         the user's Auto-commit and Auto-push settings (R2.10.1, R8.5): by the save's own step, on a thread of its
         own that a quit waits for, as a save's is (its git may ask the user, and is never run on the window's
-        thread). A commit it made is recorded in the Audit, and its error, a save's own words, is said.
+        thread). A commit it made is recorded in the Audit, and every other end is said, by a code of its own
+        that names the review (`_moved_review_says`).
+
+        Two ends said nothing: a commit refused because AppKata is closing with its window open (a restart
+        waiting, its own setup running), where a save refused the same way says "Review not saved: ...", and an
+        error outside the commit step's own handling; the user with Auto-commit on found the file changed and
+        uncommitted (pass 3 of #1096's review, P3-5). The others were the review dialog's words as a bare
+        message, with neither of the dialog's offers for a commit that isn't signed (P3-7).
 
         The Audit's entry is of the commit, and only of one that was made (R13.3, R13.4): the review's move is
         the Source's entry already ("review": "moved"). It was written whatever the step ended with, a failure
         and nothing to commit too, as "You moved <App>", which said neither that it was the review nor that it
         was committed (pass 3 of #1096's review, P3-6)."""
+        from appkata_core import wording
         name = ", ".join(apps)
 
         def work():
             try:
                 res = sync.commit_moved_review(path, apps, push)
-            except Exception:       # noqa: BLE001
+            except Exception as e:       # noqa: BLE001
                 log.exception("the moved review of %s wasn't committed", name)
+                self._toast.emit("error", wording.say(sync.REVIEW_MOVED_NOT_COMMITTED, path=path,
+                                                      cause=" ".join(str(e).split()) or type(e).__name__))
                 return
             if res.committed:
                 self._audit("you", "review", "committed the moved review of", name, url,
                             {"commit": res.committed[:7], "signed": res.signed, "pushed": res.pushed})
-            if res.error:
-                log.warning("the moved review of %s: %s", name, res.error)
-                self._toast.emit("error", res.error)
+            said = self._moved_review_says(res, path)
+            if said:
+                log.warning("the moved review of %s: %s", name, res.error or said)
+                self._toast.emit("error", said)
         if not self._start_held(f"the saving of the moved review of {name}", f"{name} (Saving its review…)", work):
             log.info("the moved review of %s is written and not committed: %s", name, self._closing_says())
+            self._toast.emit("error", wording.say(sync.REVIEW_MOVED_NOT_COMMITTED, cause=self._refused_why()[0], path=path))
+
+    # the commit of the user's reviews that a moved review's commit step made and didn't sign, for the review
+    # dialog to open on (reviewData): its whole id, "" when there is none
+    _unsigned_review = ""
+
+    def _moved_review_says(self, res: review.SaveResult, path: str) -> str:
+        """What the moved review's commit step is said to have ended with, "" where it did what was asked: the
+        words are the move's own, naming the review, what didn't happen, why, and what to do (R2.10.1).
+
+        A commit that isn't signed is never pushed (R8.5, item 3), and a save then offers Amend with signing and
+        How to set up signing in the review dialog. The move has no dialog open, so its message sends the user
+        to the app's review, which opens on that commit with both offers for as long as it is the last one of
+        the reviews' repository (reviewData)."""
+        from appkata_core import wording
+        if res.why == "unsigned":
+            self._unsigned_review = res.committed
+            return wording.say(sync.REVIEW_MOVED_UNSIGNED, commit=res.committed[:7])
+        if res.why == "push":
+            return wording.say(sync.REVIEW_MOVED_NOT_PUSHED, cause=res.cause, path=path)
+        if res.error:
+            return wording.say(sync.REVIEW_MOVED_NOT_COMMITTED, cause=res.cause or res.error, path=path)
+        return ""
+
+    def _unsigned_result(self, st: review.RepoState) -> dict | None:
+        """The answer of a commit step that left the reviews' last commit unsigned, as the review dialog shows
+        one (its error, How to set up signing, and Save as Amend with signing): the moved review's, while that
+        commit is still the repository's last. None otherwise, and then it is forgotten."""
+        from appkata_core import gitsig
+        sha = self._unsigned_review
+        if not sha or not st.in_repo:
+            return None
+        try:
+            head = gitsig.git(st.top, "rev-parse", "HEAD", check=False).strip()
+        except gitsig.GitError:
+            return None
+        if head != sha:
+            self._unsigned_review = ""
+            return None
+        return {"saved": True, "committed": sha[:7], "signed": False, "pushed": False,
+                "error": f"Commit {sha[:7]} isn't signed, so it wasn't pushed."}
 
     @Slot(str, result="QVariant")
     def trustsListing(self, url: str):
@@ -3183,7 +3239,8 @@ class Backend(QObject):
                 "settingsLabels": trustfile.SETTINGS_LABELS, "app": a.get("name", ""), "url": url, "path": path, "inRepo": st.in_repo, "remote": st.remote,
                 "branch": st.branch, "signs": st.signs, "signFormat": st.format, "signKey": st.key, "knownTags": known,
                 "tagMeanings": trustfile.TAG_MEANINGS, "autoCommit": bool(self._prefs.get("autoCommit")),
-                "autoPush": bool(self._prefs.get("autoPush")), "defaultDir": os.path.expanduser("~")}
+                "autoPush": bool(self._prefs.get("autoPush")), "defaultDir": os.path.expanduser("~"),
+                "result": self._unsigned_result(st)}
 
     def _review_sandbox_lines(self, url: str) -> dict | None:
         """The user's own sandbox for `url` as their review's lines (R10.3.1, R8.4.7; review 2, F9): only a
@@ -3341,6 +3398,7 @@ class Backend(QObject):
                 if res.committed:
                     self._audit("you", "review", "re-signed the last commit", os.path.basename(path or ""), "",
                                 {"commit": res.committed[:7], "signed": res.signed})
+                    self._unsigned_review = ""          # the commit the dialog opened on is no more (_unsigned_result)
                 out.update(committed=res.committed[:7], signed=res.signed, error=res.error)
             except Exception as e:       # noqa: BLE001 — see above
                 log.exception("the signing of the review's commit couldn't be finished")

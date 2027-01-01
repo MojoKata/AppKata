@@ -97,6 +97,12 @@ TABLE = {
     # (Amend with signing, R8.5, of a review file that is in no git repository)
     "review-commit-not-signed-no-repository": "Commit not signed: {path} is in no git repository",
 
+    # (...and the moved review is written, and its commit step, which follows Auto-commit and Auto-push as a save's
+    # does, didn't commit it, or didn't push the commit: the review dialog then opens on an unsigned commit, R8.5)
+    "review-moved-not-committed": "Review moved, not committed: {cause} (commit {path} yourself)",
+    "review-moved-not-pushed": "Review moved, not pushed: {cause} (push {path}'s commit yourself)",
+    "review-moved-not-pushed-unsigned": "Review moved, not pushed: commit {commit} isn't signed (open the app's review for Amend with signing)",
+
     # (a save of a review, R8.5: its file is there and can't be read, so nothing is written over it; or the save
     # ended in an error nothing else names)
     "review-not-saved-unreadable": "Review not saved: {path} can't be read ({cause})",

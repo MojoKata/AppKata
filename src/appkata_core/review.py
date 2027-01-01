@@ -190,7 +190,11 @@ class SaveResult:
     committed: str = ""       # commit id
     signed: bool = False
     pushed: bool = False
-    error: str = ""
+    error: str = ""           # what went wrong, in the review dialog's words
+    # ...and which step it was, for a caller with words of its own (Update URL's move): "repository" (the file is
+    # in none), "commit", "unsigned" (committed, and not pushed for that) or "push"; with git's own answer
+    why: str = ""
+    cause: str = ""
 
 
 def save(path: str, app: str, source: str, tags: list[str], trust: int | None, rating: int | None, section: str,
@@ -219,10 +223,10 @@ def commit_file(path: str, message: str, push: bool = False) -> SaveResult:
     try:                            # (git not installed, or a run of it out of time: no answer, and no state)
         st = repo_state(path)
     except gitsig.GitError as e:
-        res.error = f"Commit failed: {e}"
+        res.error, res.why, res.cause = f"Commit failed: {e}", "commit", str(e)
         return res
     if not st.in_repo:
-        res.error = "The file isn't in a git repository, so it wasn't committed."
+        res.error, res.why, res.cause = "The file isn't in a git repository, so it wasn't committed.", "repository", "it is in no git repository"
         return res
     rel = os.path.relpath(os.path.realpath(path), os.path.realpath(st.top))
     try:
@@ -234,19 +238,19 @@ def commit_file(path: str, message: str, push: bool = False) -> SaveResult:
         gitsig.git(st.top, "commit", "--quiet", "-m", message, "--", rel, user_waits=True)
         res.committed = gitsig.git(st.top, "rev-parse", "HEAD").strip()
     except gitsig.GitError as e:
-        res.error = f"Commit failed: {e}"
+        res.error, res.why, res.cause = f"Commit failed: {e}", "commit", str(e)
         return res
     # %G? is N only when there's no signature at all; E/U/G all mean it was signed
     res.signed = gitsig.git(st.top, "log", "-1", "--format=%G?", res.committed, check=False).strip() not in ("", "N")
     if push:
         if not res.signed:
-            res.error = f"Commit {res.committed[:7]} isn't signed, so it wasn't pushed."
+            res.error, res.why = f"Commit {res.committed[:7]} isn't signed, so it wasn't pushed.", "unsigned"
             return res
         try:
             gitsig.git(st.top, "push", "--quiet", "origin", "HEAD", user_waits=True)
             res.pushed = True
         except gitsig.GitError as e:
-            res.error = f"Push failed: {e}"
+            res.error, res.why, res.cause = f"Push failed: {e}", "push", str(e)
     return res
 
 

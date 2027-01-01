@@ -115,7 +115,15 @@ def test_every_code_has_its_words_in_the_one_table_and_the_table_holds_nothing_n
     assert wording.say(install.EARLIER_NOT_DELETED, cause="in use", folder="C:\\Programs\\widget") == "Earlier copy not removed: in use (delete C:\\Programs\\widget)"
     # (that the user's own review didn't follow its Source to the new URL, R2.10.1: the cause, and the file to change it in)
     reviews = _constants(sync, "review-")
-    assert reviews == {"REVIEW_NOT_MOVED": "review-not-moved", "REVIEW_AT_BOTH": "review-not-moved-at-both"}
+    assert reviews == {"REVIEW_NOT_MOVED": "review-not-moved", "REVIEW_AT_BOTH": "review-not-moved-at-both",
+                       "REVIEW_MOVED_NOT_COMMITTED": "review-moved-not-committed", "REVIEW_MOVED_NOT_PUSHED": "review-moved-not-pushed",
+                       "REVIEW_MOVED_UNSIGNED": "review-moved-not-pushed-unsigned"}
+    assert wording.say(sync.REVIEW_MOVED_NOT_COMMITTED, cause="restart in progress", path="/home/jo/AppKata.md") == (
+        "Review moved, not committed: restart in progress (commit /home/jo/AppKata.md yourself)")
+    assert wording.say(sync.REVIEW_MOVED_NOT_PUSHED, cause="no route to host", path="/home/jo/AppKata.md") == (
+        "Review moved, not pushed: no route to host (push /home/jo/AppKata.md's commit yourself)")
+    assert wording.say(sync.REVIEW_MOVED_UNSIGNED, commit="c0ffee1") == (
+        "Review moved, not pushed: commit c0ffee1 isn't signed (open the app's review for Amend with signing)")
     assert wording.MESSAGES.names("review-not-moved") == {"cause", "path"} and wording.MESSAGES.names("review-not-moved-at-both") == {"url", "path"}
     assert wording.say(sync.REVIEW_AT_BOTH, url="https://github.com/acme/new", path="/home/jo/AppKata.md") == (
         "Review not moved to the new URL: https://github.com/acme/new has one already (remove one in /home/jo/AppKata.md)")

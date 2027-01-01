@@ -8443,6 +8443,53 @@ def test_the_review_dialog_is_busy_as_for_a_save_while_amend_with_signing_runs(b
         QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)      # before the backend goes
 
 
+def test_the_review_dialog_opens_on_the_commit_a_moved_reviews_commit_step_left_unsigned(be, monkeypatch, tmp_path):
+    """R2.10.1, R8.5 item 3 (pass 3 of #1096's review, P3-7): the move's message for an unsigned commit sends the
+    user to the app's review, which must then have the save's two offers: Amend with signing, and How to set up
+    signing beside the error."""
+    import subprocess
+    from PySide6.QtCore import QCoreApplication, QEvent, QMetaObject, QObject, Q_ARG, Qt, QUrl
+    from PySide6.QtQml import QQmlApplicationEngine
+    from appkata_core import review
+    from test_sandbox_ui_surfaces import _items
+    repo = tmp_path / "reviews"
+    subprocess.run(["git", "init", "-q", "-b", "main", str(repo)], check=True)
+    for k, v in (("user.name", "You"), ("user.email", "you@example.com"), ("commit.gpgsign", "false")):
+        subprocess.run(["git", "-C", str(repo), "config", k, v], check=True)
+    path = repo / "AppKata.md"
+    be._prefs["reviewPath"] = str(path)
+    made = review.save(str(path), "Demo", URL, ["foss"], 4, 5, "Good.", commit=True, push=True)
+    assert made.committed and made.why == "unsigned"
+    assert be._moved_review_says(made, str(path)) == (
+        f"Review moved, not pushed: commit {made.committed[:7]} isn't signed (open the app's review for Amend with signing)")
+    monkeypatch.setattr(be, "_app", lambda url: {"url": url, "name": "Demo", "tags": []})
+    signed = []
+    monkeypatch.setattr(review, "amend_signed", lambda p: signed.append(p) or review.SaveResult(True, committed="5167ed1234", signed=True))
+    engine = QQmlApplicationEngine()
+    for name, value in (("backend", be), ("appVersion", "test"), ("themeOverride", ""), ("tourMode", False), ("platformOs", "linux")):
+        engine.rootContext().setContextProperty(name, value)
+    engine.loadData(b'import QtQuick\nimport QtQuick.Controls.Basic\nimport "../src/appkata/qml"\n'
+                    b'ApplicationWindow { width: 1920; height: 1040; visible: true; ReviewDialog { objectName: "review" } }',
+                    QUrl.fromLocalFile(os.path.join(os.path.dirname(os.path.abspath(__file__)), "review-moved.qml")))
+    assert engine.rootObjects(), "the review dialog did not load"
+    root = engine.rootObjects()[0]
+    try:
+        dlg = root.findChild(QObject, "review")
+        QMetaObject.invokeMethod(dlg, "openFor", Qt.ConnectionType.DirectConnection, Q_ARG("QVariant", URL))
+        assert wait(lambda: dlg.property("opened"))
+        shown = [o for o in _items(dlg) if o.property("visible") is True and o.metaObject().className().startswith("FButton")]
+        assert [b.property("text") for b in shown if b.property("primary") is True] == ["Amend with signing"]
+        assert "How to set up signing" in [b.property("text") for b in shown]
+        (primary,) = [b for b in shown if b.property("primary") is True]
+        primary.clicked.emit()
+        assert wait(lambda: signed == [str(path)]) and wait(lambda: be.finishing == [])
+        assert be._unsigned_review == ""                    # signed: the next opening is on no commit
+    finally:
+        root.deleteLater()
+        engine.deleteLater()
+        QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)      # before the backend goes
+
+
 # CR1, #374: the appkata:// handler an Everyone setup registers is all users' (HKLM), which no AppKata can remove
 # without administrator rights. Settings is told so (its toggle is off for it), and the slot itself changes
 # nothing for such a handler, whoever calls it. tests/test_windows.py has the two keys' reading.

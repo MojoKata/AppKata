@@ -710,7 +710,15 @@ def test_update_urls_moved_review_follows_auto_commit_and_auto_push_as_a_save_do
     else:                               # the save's own step, with the user's Auto-push; an unsigned commit is never pushed (R8.5)
         assert subjects == ["Review Demo Studio", "Reviews"] and asked == [("Review Demo Studio", auto_push)] and pushed == ""
         sha = git("rev-parse", "HEAD").strip()[:7]
-        assert toasts == ([("error", f"Commit {sha} isn't signed, so it wasn't pushed.")] if auto_push else [])
+        assert toasts == ([("error", f"Review moved, not pushed: commit {sha} isn't signed (open the app's review for Amend with signing)")]
+                          if auto_push else [])
+        # ...and the app's review dialog then opens on that commit, as on a save's answer, while it is the last one
+        opened_on = be.reviewData(MOVED)["result"]
+        assert opened_on == ({"saved": True, "committed": sha, "signed": False, "pushed": False,
+                              "error": f"Commit {sha} isn't signed, so it wasn't pushed."} if auto_push else None)
+        if auto_push:
+            git("commit", "-q", "--allow-empty", "-m", "Another")
+            assert be.reviewData(MOVED)["result"] is None and be._unsigned_review == ""
         assert moves == [{"commit": sha, "signed": False, "pushed": False}] and git("status", "--porcelain").strip() == ""
     said = " ".join(reqdocs_item("R2.10.1").split())
     assert ("and then follows your Auto-commit and Auto-push settings exactly as a save does (R8.5): it is committed as `Review <App>` with "
@@ -779,6 +787,67 @@ def test_the_moved_reviews_audit_entry_is_of_a_commit_that_was_made(ui, be, thre
     import reqdocs
     assert ("the commit of a review moved with its Source's URL (R2.10.1: commit, signed, pushed), where one was made"
             in " ".join(reqdocs.item("R13.3").split()))
+
+
+# Pass 3 of #1096's review, P3-5 and P3-7. How they slipped past: item 18's test ran the commit step to its two
+# good ends and one refusal, and read that one as the save's own words. The class is an action with several ends
+# of which some say nothing, or say it in words made for another screen. The harness: every end the moved
+# review's commit step has, each held to a message of the move's own (or to none, where it did what was asked).
+MOVED_COMMIT_SAYS = {
+    "committed": (dict(committed="c0ffee1234", signed=False), None),
+    "committed and pushed": (dict(committed="c0ffee1234", signed=True, pushed=True), None),
+    "nothing to commit": ({}, None),
+    "not signed, so not pushed": (dict(committed="c0ffee1234", error="Commit c0ffee1 isn't signed, so it wasn't pushed.", why="unsigned"),
+                                  "Review moved, not pushed: commit c0ffee1 isn't signed (open the app's review for Amend with signing)"),
+    "the commit failed": (dict(error="Commit failed: gpg failed to sign the data", why="commit", cause="gpg failed to sign the data"),
+                          "Review moved, not committed: gpg failed to sign the data (commit {path} yourself)"),
+    "the push failed": (dict(committed="c0ffee1234", signed=True, error="Push failed: no route to host", why="push", cause="no route to host"),
+                        "Review moved, not pushed: no route to host (push {path}'s commit yourself)"),
+    "in no repository by then": (dict(error="The file isn't in a git repository, so it wasn't committed.", why="repository",
+                                      cause="it is in no git repository"),
+                                 "Review moved, not committed: it is in no git repository (commit {path} yourself)"),
+    "an error nobody expected": (RuntimeError("something nobody\nexpected"),
+                                 "Review moved, not committed: something nobody expected (commit {path} yourself)"),
+    "a restart in progress": (None, "Review moved, not committed: restart in progress (commit {path} yourself)"),
+    "a quit with nothing asked": (None, "Review moved, not committed: quit in progress (commit {path} yourself)"),
+}
+
+
+@pytest.mark.parametrize("ends", sorted(MOVED_COMMIT_SAYS))
+def test_every_end_of_the_moved_reviews_commit_is_said_in_words_of_the_moves_own(ui, be, threads, monkeypatch, tmp_path, ends):
+    from appkata_core import review, sync
+    answer, says = MOVED_COMMIT_SAYS[ends]
+    moved_source(be)
+    path = own_reviews(be, tmp_path)
+    be._prefs["autoCommit"], be._prefs["autoPush"] = True, True
+    monkeypatch.setattr(be, "_review_file_in_a_repository", lambda p: True)
+    monkeypatch.setattr(sync, "sync_app", lambda *a, **k: None)
+
+    def commit_file(p, message, push=False):
+        if isinstance(answer, Exception):
+            raise answer
+        return review.SaveResult(True, **answer)
+    monkeypatch.setattr(review, "commit_file", commit_file)
+    if answer is None:                  # closed to new work, with the window open or not (Backend._closing)
+        with be._closing_lock:
+            be._closing = True
+        if ends == "a restart in progress":
+            be._then = lambda: None
+    toasts = []
+    be.toast.connect(lambda kind, text: toasts.append((kind, text)))
+    be.updateSourceUrl(URL)
+    for thread in list(threads):
+        thread.run()
+    assert path.read_text(encoding="utf-8") == OWN_REVIEWS.format(url=MOVED)          # the review moved, whatever its commit did
+    assert toasts == ([("error", says.format(path=path))] if says else [])
+    for kind, text in toasts:           # the owner's rule for a message
+        assert "AppKata" not in text.replace(str(path), "") and not text.endswith(".")
+    assert (be._unsigned_review == "c0ffee1234") == (ends == "not signed, so not pushed")
+    said = " ".join(reqdocs_item("R2.10.1").split())
+    assert ('A commit step that doesn\'t end so says it: "Review moved, not committed: <cause> (commit <file> yourself)", as while AppKata is '
+            'closing; "Review moved, not pushed: <cause> (push <file>\'s commit yourself)"; and for a commit that isn\'t signed "Review moved, '
+            'not pushed: commit <id> isn\'t signed (open the app\'s review for Amend with signing)", and the app\'s review dialog then opens on '
+            "that commit, with **Amend with signing** and **How to set up signing**, as after a save (R8.5).") in said
 
 
 def reqdocs_item(name):

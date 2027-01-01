@@ -29,7 +29,8 @@ Dialog {
     function openFor(u) {
         url = u
         r = backend.reviewData(u)
-        result = null; saving = false
+        // (the commit a moved review's commit step left unsigned, R2.10.1: the dialog opens on it as on a save's answer)
+        result = r.result || null; saving = false
         if (!r.path) { pathDialog.open(); return }
         load()
         open()

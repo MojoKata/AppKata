@@ -294,7 +294,12 @@ old address is no app of the catalog any more. The file is written as a review's
 and then follows your Auto-commit and Auto-push settings exactly as a save does (R8.5): it is
 committed as `Review <App>` with auto-commit on, pushed only if that commit is signed and auto-push
 is on, and left written otherwise; nothing else of it changes, its line endings included, but that a file
-with no newline at its end gets one (R8.5). Where it can't be written (a file you made
+with no newline at its end gets one (R8.5). A commit step that doesn't end so says it: "Review
+moved, not committed: <cause> (commit <file> yourself)", as while AppKata is closing; "Review moved,
+not pushed: <cause> (push <file>'s commit yourself)"; and for a commit that isn't signed "Review
+moved, not pushed: commit <id> isn't signed (open the app's review for Amend with signing)", and
+the app's review dialog then opens on that commit, with **Amend with signing** and **How to set up
+signing**, as after a save (R8.5). Where it can't be written (a file you made
 read-only is one), the Source has moved
 all the same, the review stays at the old address, and a message says "Review not moved to the
 new URL: <cause> (change its Source in <file>)". Where your file has a review at the new address
