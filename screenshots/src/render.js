@@ -2215,9 +2215,8 @@ function installDialog(T, o = {}) {
       const p = pill(px, y + 48, l, { bg: T.track, fg: T.muted, ic, size: 11.5 }); s += p.s; px += p.w + 6;
     });
     s += icon('chevRight', px + 2, y + 52, 12, T.accent, 2) + text(px + 16, y + 63, 'Customize…', { size: 12, weight: 700, fill: T.accent });
-    const sug = 'Offline editor, suggested by mara-dev / foss-picks';
-    s += text(x0 + 16, y + 88, sug, { size: 12, fill: T.accent });
-    s += text(x0 + 16 + tw(sug, 12), y + 88, '\u00a0· unpacked to run sandboxed: 312 MB → about 870 MB', { size: 12, fill: T.muted });
+    // (the card names no Trust: what the Trust of "Settings recommended by" suggests is asked, C14 to C16)
+    s += text(x0 + 16, y + 88, 'Unpacked to run sandboxed: 312 MB → about 870 MB', { size: 12, fill: T.muted });
     y += 112;
   }
   // "Disable the app's own updater" — its own option; required (and on) when sandboxed (A1)
@@ -2233,6 +2232,28 @@ function installDialog(T, o = {}) {
   s += text(x0, by + 22, t1, { size: 12, fill: T.faint }) + icon('more', x0 + tw(t1, 12) + 2, by + 11, 13, T.faint);
   s += text(x0 + tw(t1, 12) + 19, by + 22, 'menu.', { size: 12, fill: T.faint });
   return s + byOpen;
+}
+
+// A question of the install dialog about the sandbox (R4.9.2), one of a series, each in a dialog of its own over the
+// install dialog: its words, what the answer changes as lines, Cancel and its answers, and Back after a first one.
+function sandboxQuestion(T, o) {
+  let s = installDialog(T, { sandbox: true, recommended: o.recommended }) + scrim(T);
+  const dw = 560, x0 = (W - dw) / 2 + 30, iw = dw - 60;
+  const words = wrap(o.text, iw, 14, 99, {}), lines = o.lines || [];
+  const dh = 88 + words.length * 20 + (lines.length ? 10 + lines.length * 22 : 0) + 84, dx = (W - dw) / 2, dy = (H - dh) / 2;
+  s += rect(dx, dy, dw, dh, 20, T.surface, { filter: 'lift' });
+  s += text(x0, dy + 55, 'Sandbox settings', { size: 20, weight: 700, fill: T.text });
+  s += iconBtn(x0 + iw - 12, dy + 48, 'x', T);
+  let y = dy + 100;
+  s += para(x0, y, iw, o.text, T, { size: 14, lh: 20, fill: T.text }).s;
+  y += words.length * 20 + 10;
+  lines.forEach((l, i) => { s += text(x0, y + i * 22, '•', { size: 13, fill: T.muted }) + text(x0 + 16, y + i * 22, l, { size: 13, fill: T.muted }); });
+  const by = dy + dh - 58;
+  let bx = x0 + iw;
+  o.answers.slice().reverse().forEach(([label, primary]) => { const b = button(bx, by, label, T, { primary, anchor: 'end' }); s += b.s; bx -= b.w + 10; });
+  s += button(bx, by, 'Cancel', T, { anchor: 'end' }).s;
+  if (o.back) s += button(x0, by, 'Back', T).s;
+  return s;
 }
 
 // ---------------------------------------------------------------- Install options on Windows (R4.9, R15.4, R15.11.1)
@@ -2683,6 +2704,16 @@ const SCREENS = [
   ['C06-install-options', T => installDialog(T), ['dark', 'light']],
   ['C12-install-recommended-by', T => installDialog(T, { recommended: { by: 'your review', open: ['your review', 'mara-dev / foss-picks'] } }), ['dark', 'light']],
   ['C13-install-no-reviews', T => installDialog(T, { recommended: { none: true } }), ['dark', 'light']],
+  ['C14-sandbox-replace', T => sandboxQuestion(T, { recommended: { by: 'desk-collective / apps' },
+    text: 'Replace the sandbox settings? desk-collective / apps suggests Standard, without notifications, with ~/Pictures (read-write)',
+    answers: [['Yes', true], ['No', false]] }), ['dark', 'light']],
+  ['C15-sandbox-less-strict-one', T => sandboxQuestion(T, { recommended: { by: 'desk-collective / apps' }, back: true,
+    text: 'desk-collective / apps’s sandbox settings are not as strict as mara-dev / foss-picks’s. The difference:',
+    lines: ['Without the network'], answers: [['Use desk-collective / apps', false], ['Use mara-dev / foss-picks', true]] }), ['dark', 'light']],
+  ['C16-sandbox-less-strict-several', T => sandboxQuestion(T, { recommended: { by: 'desk-collective / apps' }, back: true,
+    text: 'desk-collective / apps’s sandbox settings are not as strict as those of mara-dev / foss-picks and Kenji’s app reviews together. The difference:',
+    lines: ['Without the network and playing sound', 'With ~/Pictures (read-only)'],
+    answers: [['Use desk-collective / apps', false], ['Use stricter settings', true]] }), ['dark', 'light']],
   ['C08-catalog-empty', T => emptyState(T, 'catalog'), ['dark', 'light']],
   ['C09-install-windows-exe', T => exeChoiceDialog(T), ['dark']],
   ['C07-catalog-all-tags', T => catalogView(T, { allTags: true, busyTile: 'krita' }), ['dark', 'light']],

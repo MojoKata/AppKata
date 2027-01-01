@@ -11,7 +11,8 @@ What a template makes is text, never markup: a QML `Text` that shows it sets `te
 
 Here are the messages that have codes: each fault of a Trust's address (R7.6.1, `gitsig.address_faults`) and of a
 link's text (R1.3, `desktop.link_faults`), the labels they are told after, the warnings of the install dialog's
-Install for row (R15.7.2), and the App log's line of the level it keeps (R14.6, `applog.set_level`)."""
+Install for row (R15.7.2), its questions about the sandbox and their answers (R4.9.2), and the App log's line of the
+level it keeps (R14.6, `applog.set_level`)."""
 
 from __future__ import annotations
 
@@ -91,6 +92,18 @@ TABLE = {
     "msvcrt-no-newer": "Visual C++ run-time still older than {apps} {many, select, yes {need} other {needs}}: Microsoft's download has no newer one",
     "msvcrt-not-replaced": "Visual C++ run-time still older than {apps} {many, select, yes {need} other {needs}}: "
                            "its install didn't replace the DLL Windows loads (repair Microsoft Visual C++ Redistributable in Windows' installed apps)",
+
+    # The install dialog's questions about the sandbox when the Trust in "Settings recommended by" changes, or as it
+    # opens (R4.9.2, R17.3.2), a series in the question form: what will change, then what it means. {trust}, {other},
+    # {others}: a Trust's name, or "your review"; {settings}: a template with what the review adds to it and removes.
+    # Each question's answers are codes of the `answer.` set below; Cancel is no answer, and every question has it.
+    "question.sandbox-replace": "Replace the sandbox settings? {trust} suggests {settings}",
+    "question.sandbox-less-strict-than-one": "{trust}'s sandbox settings are not as strict as {other}'s. The difference:",
+    "question.sandbox-less-strict-than-several": "{trust}'s sandbox settings are not as strict as those of {others} together. The difference:",
+    "answer.yes": "Yes",
+    "answer.no": "No",
+    "answer.use-trust": "Use {trust}",
+    "answer.use-stricter": "Use stricter settings",
 
     # (a line of the App log, which names a level as Settings' control does)
     "app-log-level": "App log level: {level, select, debug {Debug} other {Info}}",

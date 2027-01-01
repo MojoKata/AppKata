@@ -269,6 +269,7 @@ differ from its list (review 3, harness B).
 | R17.11 | Access is never silently widened. | test_a_changed_review_never_changes_an_installed_apps_grants, test_merging_never_widens_and_is_symmetric |
 | R17.11 | The badge stands until the user acts on | test_the_review_badge_clears_once_the_user_acts_on_the_suggestion, test_use_theirs_in_the_sandbox_dialog_adopts_the_suggestion, test_a_sandbox_chosen_in_the_install_dialog_counts_as_seen |
 | R17.11 | A later, different suggestion raises it again; a | test_the_review_badge_clears_once_the_user_acts_on_the_suggestion |
+| R17.11 | A Trust picked in the install dialog's "Settings recommended by" (R4.9 | test_what_a_picked_trust_suggests_for_the_sandbox_is_asked_and_the_merge_stays_whatever_is_picked, test_the_install_dialog_asks_about_a_trusts_sandbox_as_it_opens_and_after_a_pick_and_sends_what_was_answered |
 | R17.12 | An app that updates itself (R4.10) can't while | test_a_self_updating_appimage_can_change_its_unpacked_copy_but_never_the_appimage_itself |
 | R17.12 | So while it runs sandboxed — whenever it | test_a_self_updating_app_is_updated_by_appkata_while_it_runs_sandboxed, test_a_self_updating_app_that_runs_sandboxed_moves_to_versions_when_appkata_updates_it |
 | R17.12 | App Detail says "It would update itself, but | test_app_detail_says_appkata_updates_a_self_updating_app_while_it_runs_sandboxed |

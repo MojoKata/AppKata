@@ -41,12 +41,18 @@ Dialog {
     function sandboxSaved(u) {
         if (u !== plan.url) return
         savedSbx = backend.sandboxInfo(u)
-        sandboxTouched = false
+        sandboxTouched = false; sandboxPut = null
         sandboxTpl = savedSbx.level === "off" ? "off" : savedSbx.template
     }
     readonly property var sbx: plan.sandbox && plan.sandbox.applicable ? plan.sandbox : null
     readonly property var sbxTplEntry: sbx ? (sbx.templates || []).find(t => t.key === root.sandboxTpl) : null
-    readonly property var sbxChips: !sbx ? [] : root.sandboxTpl === "off" ? [["No sandbox", "ban", "warn"]]
+    // What an answered question put on the card (R4.9.2): a Trust's suggestion, or the strictest of the Trusts',
+    // as {config, template, chips}. It is the user's own choice from then on, sent as the card's; another template
+    // picked on the card replaces it. And the question answered, which the answer keeps (sandboxAnswered).
+    property var sandboxPut: null
+    property var sandboxAnswered: null
+    readonly property var sbxChips: !sbx ? [] : root.sandboxPut ? root.sandboxPut.chips
+                                   : root.sandboxTpl === "off" ? [["No sandbox", "ban", "warn"]]
                                    : !root.sandboxTouched && root.savedSbx ? root.savedSbx.chips
                                    : !root.sandboxTouched && root.kindEntry ? root.kindEntry.chips
                                    : root.sbxTplEntry ? root.sbxTplEntry.chips : sbx.chips
@@ -64,7 +70,16 @@ Dialog {
     app: backend.detail(plan.url || "")
     dialogWidth: 680
     function openWith(p, changing) {
+        show(p, changing)
+        open()
+        // as it opens: the Trust whose recommendations these are suggests a sandbox that isn't the strictest of
+        // the user's Trusts, and that wasn't answered yet (R4.9.2). Cancel there closes this dialog too
+        const ask = p.sandbox && p.sandbox.applicable && p.sandbox.ask ? p.sandbox.ask.stricter : null
+        if (ask && ask.atOpening) { asking = { plan: null, opening: true, stricter: ask }; question.ask(ask, false) }
+    }
+    function show(p, changing) {
         plan = p; change = !!changing; sel = p.chosen || 0; exeAs = ""; picked = false
+        sandboxPut = null; sandboxAnswered = null; asking = null
         appMenu = p.portable ? p.portable.appMenu : true
         commandLink = p.portable ? p.portable.commandLink : true
         stableName = p.portable ? p.portable.stableName : true
@@ -80,13 +95,51 @@ Dialog {
                      : (p.sandbox.level === "off" ? "off" : p.sandbox.template)
         if (cur.updatesItself && !p.autoUpdateBy) autoUpdate = true       // Squirrel apps update themselves (R15.7.1)
         updates = p.updates || (cur.updater ? "system" : "appkata")
-        open()
     }
     // another Trust picked in "Settings recommended by": the plan with that Trust's recommendations, shown
-    // as a first opening shows one; Install then keeps the pick with the app's options
+    // as a first opening shows one; Install then keeps the pick with the app's options. Every value follows the
+    // pick but the Sandbox card, which is asked about first (R4.9.2): "Replace the sandbox settings?", and after
+    // a Yes, where that Trust's sandbox isn't the strictest of the user's Trusts, which of the two to use. The
+    // pick is made when the series is answered; Cancel leaves the dialog as it was.
     function pick(trust) {
         const p = backend.planPicked(plan.url, plan.version || "", trust)
-        if (p && p.url && !p.error) { openWith(p, change); picked = true }
+        if (!p || !p.url || p.error) return
+        const ask = p.sandbox && p.sandbox.applicable && p.sandbox.ask ? p.sandbox.ask : null
+        if (ask && ask.replace) { asking = { plan: p, opening: false, replace: ask.replace, stricter: ask.stricter }; question.ask(ask.replace, false) }
+        else picked_(p, null, null)
+    }
+    // the pick made: the plan shown, with the card as it was (`put` null) or as an answer put it
+    function picked_(p, put, answered) {
+        const card = { tpl: sandboxTpl, touched: sandboxTouched, saved: savedSbx, put: sandboxPut, answered: sandboxAnswered }
+        show(p, change)
+        picked = true
+        sandboxTpl = card.tpl; sandboxTouched = card.touched; savedSbx = card.saved; sandboxPut = card.put; sandboxAnswered = card.answered
+        if (put) putOnCard(put)
+        if (answered) sandboxAnswered = answered
+    }
+    function putOnCard(put) { sandboxPut = put; sandboxTpl = put.template; sandboxTouched = true; savedSbx = null }
+    property var asking: null           // the series being asked: {plan (of a pick), opening, replace, stricter, at}
+    function answeredQuestion(index) {
+        const a = asking
+        if (!a) return
+        if (a.opening) {                // "Use <Trust>", or the stricter settings, which a first install's card shows already
+            if (index === 0) putOnCard(a.stricter.theirs)
+            else if (!a.stricter.strictIsShown) putOnCard(a.stricter.strict)
+            sandboxAnswered = a.stricter.of; asking = null
+        } else if (!a.second) {         // "Replace the sandbox settings?"
+            if (index !== 0) { asking = null; picked_(a.plan, null, null) }
+            else if (a.stricter) { asking = Object.assign({}, a, { second: true }); question.ask(a.stricter, true) }
+            else { asking = null; picked_(a.plan, a.replace, null) }
+        } else {                        // after its Yes: that Trust's, or the stricter settings
+            asking = null
+            picked_(a.plan, index === 0 ? a.stricter.theirs : a.stricter.strict, a.stricter.of)
+        }
+    }
+    QuestionDialog {
+        id: question; objectName: "sandboxQuestion"
+        onAnswered: index => root.answeredQuestion(index)
+        onBack: { const a = root.asking; root.asking = Object.assign({}, a, { second: false }); question.ask(a.replace, false) }
+        onCancelled: { const opening = root.asking && root.asking.opening; root.asking = null; if (opening) root.close() }
     }
     property bool picked: false         // a Trust was picked here: the answer says which
     // the Trust the app's options keep: the one picked here, else the one they kept before (none: the default order)
@@ -348,11 +401,8 @@ Dialog {
                     icon: root.sandboxTpl === "off" ? "ban" : "shieldCheck"
                     label: (function () { const t = root.sbxTplEntry; return t ? t.label : root.sandboxTpl === "off" ? "Off" : "Custom" })()
                     options: ((root.sbx ? root.sbx.templates : []) || []).map(t => [t.key, t.label]).concat([["off", "Off (no sandbox)"]])
-                    onPicked: k => { root.sandboxTpl = k; root.sandboxTouched = true }
+                    onPicked: k => { root.sandboxTpl = k; root.sandboxTouched = true; root.sandboxPut = null }
                 }
-                Text { textFormat: Text.PlainText; visible: !!root.sbx && root.sbx.source === "reviews" && !!root.sbx.recommendedBy && !root.sandboxTouched
-                       text: "suggested by " + (root.sbx ? root.sbx.recommendedBy : ""); color: Theme.accent; font.pixelSize: 12
-                       anchors.verticalCenter: parent.verticalCenter }
             }
             Text {      // a review's Off is a suggestion, applied only by the user's click (R17.3.2, review 2 F8)
                 textFormat: Text.PlainText
@@ -360,7 +410,7 @@ Dialog {
                 width: parent.width; wrapMode: Text.WordWrap; color: Theme.accent; font.pixelSize: 12; objectName: "useTheirsOff"
                 text: (root.sbx && root.sbx.recommendedBy ? root.sbx.recommendedBy : "A reviewer") + " suggests running it with no sandbox. Use theirs"
                 MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor
-                            onClicked: { root.sandboxTpl = "off"; root.sandboxTouched = true } }
+                            onClicked: { root.sandboxTpl = "off"; root.sandboxTouched = true; root.sandboxPut = null } }
             }
             Flow {
                 width: parent.width; spacing: 6
@@ -517,7 +567,9 @@ Dialog {
                                                      autoUpdate: root.autoUpdate,
                                                      scope: root.win ? (root.scopes.length > 1 ? root.scope : root.scopes.length === 1 ? root.scopes[0] : root.scope) : undefined,
                                                      motw: root.win ? root.motw : undefined,
-                                                     sandbox: root.sandboxTouched ? (root.sandboxTpl === "off" ? { template: "off" } : { template: root.sandboxTpl, overrides: {} }) : undefined,
+                                                     sandbox: root.sandboxPut ? root.sandboxPut.config
+                                                              : root.sandboxTouched ? (root.sandboxTpl === "off" ? { template: "off" } : { template: root.sandboxTpl, overrides: {} }) : undefined,
+                                                     sandboxAnswered: root.sandboxAnswered ? root.sandboxAnswered : undefined,
                                                      cliKind: root.sbx ? root.appKindChoice : undefined,
                                                      optionsFrom: root.keptPick === null ? undefined : root.keptPick,
                                                      install: !root.change })

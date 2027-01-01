@@ -16,7 +16,7 @@ import re
 import pytest
 
 import written
-from appkata_core import applog, desktop, gitsig, messages, windows, wording
+from appkata_core import applog, desktop, gitsig, messages, sandbox, windows, wording
 
 # (every file here is read as written, tests/written.py: in a mutation run the copy's file of a module is mutmut's)
 HERE = os.path.normpath(written.root())
@@ -107,9 +107,26 @@ def test_every_code_has_its_words_in_the_one_table_and_the_table_holds_nothing_n
     assert wording.say(windows.MSVCRT_NOT_REPLACED, apps="Tool and Other", many="yes") == (
         "Visual C++ run-time still older than Tool and Other need: its install didn't replace the DLL Windows loads "
         "(repair Microsoft Visual C++ Redistributable in Windows' installed apps)")
+    # (the install dialog's questions about the sandbox and their answers, R4.9.2: a question is `question.<subject>`,
+    # and its answers are codes of one small set; each names the Trusts it speaks of)
+    asked, answers = _constants(sandbox, "question."), _constants(sandbox, "answer.")
+    assert {code: wording.MESSAGES.names(code) for code in asked.values()} == {
+        "question.sandbox-replace": {"trust", "settings"}, "question.sandbox-less-strict-than-one": {"trust", "other"},
+        "question.sandbox-less-strict-than-several": {"trust", "others"}}
+    assert {code: wording.MESSAGES.names(code) for code in answers.values()} == {
+        "answer.yes": set(), "answer.no": set(), "answer.use-trust": {"trust"}, "answer.use-stricter": set()}
+    assert wording.say(sandbox.ASK_REPLACE, trust="<b>Desk</b>", settings="Standard, without the network") == (
+        "Replace the sandbox settings? <b>Desk</b> suggests Standard, without the network")
+    assert wording.say(sandbox.ASK_LESS_STRICT_THAN_ONE, trust="Desk", other="Careful") == (
+        "Desk's sandbox settings are not as strict as Careful's. The difference:")
+    assert wording.say(sandbox.ASK_LESS_STRICT_THAN_SEVERAL, trust="Desk", others="Amy and Bob") == (
+        "Desk's sandbox settings are not as strict as those of Amy and Bob together. The difference:")
+    assert [wording.say(sandbox.YES), wording.say(sandbox.NO), wording.say(sandbox.USE_TRUST, trust="Desk"), wording.say(sandbox.USE_STRICTER)] == [
+        "Yes", "No", "Use Desk", "Use stricter settings"]
     # each code a module names has its template, and the table has no other but the labels
-    assert sorted(table) == sorted([*said.values(), *labels, *lines.values(), *warns.values(), *runtime.values()]) and wording.MESSAGES.codes() == sorted(table)
-    assert all(re.fullmatch(r"(address|link|label|app-log|installer|msvcrt)(-[a-z]+)+", code) for code in table)
+    assert sorted(table) == sorted([*said.values(), *labels, *lines.values(), *warns.values(), *runtime.values(), *asked.values(),
+                                    *answers.values()]) and wording.MESSAGES.codes() == sorted(table)
+    assert all(re.fullmatch(r"(address|link|label|app-log|installer|msvcrt)(-[a-z]+)+|(question|answer)\.[a-z]+(-[a-z]+)*", code) for code in table)
     # a label is its words alone, and a fault's text is its label, given as a value, and then the fault's own words
     for code, words in labels.items():
         assert wording.MESSAGES.names(code) == set() and wording.say(code) == words == table[code]
@@ -120,7 +137,7 @@ def test_every_code_has_its_words_in_the_one_table_and_the_table_holds_nothing_n
     assert len({wording.say(code, label="X") for code in said.values() if code.startswith("link-")}) == 8
     # the order a value's faults are told in is the table's
     assert wording.codes("address-")[:2] == ("address-required", "address-no-form") and wording.codes("link-")[0] == "link-required"
-    assert wording.codes("address-") + wording.codes("link-") + wording.codes("installer-") + wording.codes("msvcrt-") + wording.codes("label-") == tuple(c for c in table if c not in labels and c not in lines.values()) + tuple(labels)
+    assert wording.codes("address-") + wording.codes("link-") + wording.codes("installer-") + wording.codes("msvcrt-") + wording.codes("question.") + wording.codes("answer.") + wording.codes("label-") == tuple(c for c in table if c not in labels and c not in lines.values()) + tuple(labels)
     # each fault a line, after its label by its code, and never only the first
     assert wording.faults(wording.TRUST_ADDRESS, ["address-required"]) == "Trust address is required"
     assert wording.faults(wording.ADDRESS, ["address-space", "address-query"]) == 'Address must have no space\nAddress must have no "?"'

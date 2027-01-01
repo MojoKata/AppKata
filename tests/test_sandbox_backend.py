@@ -664,8 +664,8 @@ def test_resaving_install_options_keeps_the_pin_the_seen_marker_and_the_users_ch
 
 
 def test_a_sandbox_chosen_in_the_install_dialog_counts_as_seen(be, monkeypatch):
-    # Regression (R17.11): the install dialog's Sandbox card says "suggested by <reviewer>" beside the
-    # dropdown, yet a template picked there was saved without the "seen" marker, so the review badge
+    # Regression (R17.11): the install dialog's Sandbox card said "suggested by <reviewer>" beside the
+    # dropdown (it asks about the suggestion now, R4.9.2), yet a template picked there was saved without the "seen" marker, so the review badge
     # greeted the user as soon as the install finished — for a suggestion they had just overruled.
     monkeypatch.setattr(be, "_app", lambda url: {"url": URL, "name": "Demo", "installed": "1.0"})
     monkeypatch.setattr(be, "_install", lambda *a, **k: None)

@@ -344,6 +344,25 @@ def describe(template: str, gs: dict) -> str:
     return out
 
 
+# The codes of the install dialog's questions about the sandbox, and of their answers (R4.9.2; their words are
+# wording.TABLE's): whether a picked Trust's suggestion replaces the card's settings, and which to use where that
+# Trust's isn't the strictest of the user's Trusts, by one other Trust's or by several together.
+ASK_REPLACE = "question.sandbox-replace"
+ASK_LESS_STRICT_THAN_ONE, ASK_LESS_STRICT_THAN_SEVERAL = "question.sandbox-less-strict-than-one", "question.sandbox-less-strict-than-several"
+YES, NO, USE_TRUST, USE_STRICTER = "answer.yes", "answer.no", "answer.use-trust", "answer.use-stricter"
+
+
+def stricter_lines(wide: dict, strict: dict) -> list[str]:
+    """What is stricter about `strict` than `wide`, each a line, for the install dialog's question about a Trust
+    whose sandbox isn't the strictest (R4.9.2, R17.3.2): the level, what it leaves out, and a folder it gives with
+    another mode ("Strict instead of Standard", "Without the network and notifications", "With ~/Notes
+    (read-only)"). None where :func:`differs` says the two run alike."""
+    a, b = normalize(wide), normalize(strict)
+    added, removed = ([], []) if b["level"] == "off" or a["level"] == "off" else changes(a, b)
+    lines = [f"{LEVEL_LABELS[b['level']]} instead of {LEVEL_LABELS[a['level']]}"] if a["level"] != b["level"] else []
+    return lines + ([f"Without {_and(removed)}"] if removed else []) + ([f"With {_and(added)}"] if added else [])
+
+
 def suggestion_text(current: dict, suggested: dict, who: str = "A reviewer") -> str:
     """The review badge's words (R17.11; review 2's nit: it listed the whole suggestion and never said
     what the difference means): what the suggestion adds and removes, then, with more access, that

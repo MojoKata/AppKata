@@ -6839,11 +6839,13 @@ def test_r5_5_2_cites_the_shared_rules_for_a_message_and_keeps_only_what_is_appk
     # far: the rest is a gap, cited where the claim is made, so the requirement says no more than is built (the
     # owner's decision of Dec 30). When the gap closes, the sentence goes, and this line with it.
     assert ("Only the faults of a Trust's address (R7.6.1) and of a link (R1.3), the warnings of the install dialog's Install for row "
-            "(R15.7.2), what is said of a run-time still older after its install (R15.18.3), and the App log's line for its level (R14.6.3), "
+            "(R15.7.2), what is said of a run-time still older after its install (R15.18.3), the install dialog's questions about the "
+            "sandbox with their answers (R4.9.2), and the App log's line for its level (R14.6.3), "
             "are made from codes; every other message is a gap, "
             "[G#1071](https://github.com/MojoKata/AppKata/issues/1071).") in r
     from appkata_core import wording
-    assert {code.split("-")[0] for code in wording.TABLE} == {"address", "link", "label", "installer", "msvcrt", "app"}       # (what the table holds is what the sentence names)
+    # (what the table holds is what the sentence names: a code's first word, or its family before the ".")
+    assert {re.split(r"[-.]", code)[0] for code in wording.TABLE} == {"address", "link", "label", "installer", "msvcrt", "app", "question", "answer"}
     # what the section leaves to the app: contractions, the owner's answer of Dec 29, and where the name stays
     assert 'AppKata\'s text uses contractions ("can\'t", "isn\'t", "doesn\'t").' in r
     assert "One exception is AppKata's own. The rule stops at the window:" in r and "(**Restart AppKata**, **Keep AppKata open**" in r
@@ -8954,7 +8956,8 @@ def test_the_install_dialogs_values_are_one_trusts_recommendations_the_picked_on
     be.db.x("DELETE FROM trusts WHERE id=?", (amy,))
     be.reload()
     assert be._plan(URL, "1.0")["reviewer"] == mine
-    # on Linux the sandbox and the channels are the picked Trust's too, while one is picked
+    # on Linux the channels are the picked Trust's too, while one is picked; the sandbox is every Trust's merge
+    # whatever is picked (R17.3.2), and what the picked Trust suggests for it is asked (tests/test_dialog_contract.py)
     import appkata_core.platform as platform
     from appkata_core import channels
     with monkeypatch.context() as linux:
@@ -8964,7 +8967,7 @@ def test_the_install_dialogs_values_are_one_trusts_recommendations_the_picked_on
         assert [name for name, _ in be._review_sandbox_named(URL)] == ["Zed", "Bob"]
         assert [t["flatpak"] for t in channels._trusts_for(be.db, URL)] == ["", "org.example.Zed", "org.example.Bob"]
         with catalog.picking(URL, bob):
-            assert [name for name, _ in be._review_sandbox_named(URL)] == ["Bob"]
+            assert [name for name, _ in be._review_sandbox_named(URL)] == ["Zed", "Bob"]
             assert [t["flatpak"] for t in channels._trusts_for(be.db, URL)] == ["org.example.Bob"]
         assert catalog.live_pick(URL) is None
     # the dialog itself: the line and its picker, and with no review the dim line
@@ -8980,6 +8983,39 @@ def test_the_install_dialogs_values_are_one_trusts_recommendations_the_picked_on
     assert ("The first line, \"Settings recommended by\" with a picker, lists every Trust with a review that applies to this "
             "version (R10.3.5), the user's own first, as \"your review\", then by Score, then name.") in rule
     assert "With no such review the line is \"No reviews found for this application or version\", dimmed" in rule
+
+
+# ...and the plan of a Linux install: where the Trust whose recommendations apply suggests a sandbox that isn't the
+# strictest of the user's Trusts, the question is the plan's, and an install that would show no dialog opens it.
+@linux_files
+def test_an_install_opens_the_dialog_where_the_trusts_sandbox_isnt_the_strictest_and_that_wasnt_answered(be, taken):
+    import sys
+    if sys.platform != "linux":
+        pytest.skip("the sandbox is Linux's")
+    source(be, release("1.0", APPIMAGE))
+    plans, quick = [], []
+    be.installPlan.connect(plans.append)
+    be._planned.connect(quick.append)
+    zed = reviews_over_versions(be, "Zed", "## Demo::Settings\n\n- Sandbox (linux): standard\n", score=5)
+    plan = be._plan(URL, "1.0")
+    assert plan["reasons"] == [] and not plan["ask"] and plan["sandbox"]["ask"] == {"replace": None, "stricter": None}
+    reviews_over_versions(be, "Bob", "## Demo::Settings\n\n- Sandbox (linux): strict\n", score=4)
+    plan = be._plan(URL, "1.0")
+    asked = plan["sandbox"]["ask"]
+    assert plan["reviewer"] == zed and plan["reasons"] == ["sandbox"] and plan["ask"] is True and plan["sandbox"]["level"] == "strict"
+    assert asked["replace"] is None and asked["stricter"]["atOpening"] is True
+    assert asked["stricter"]["text"] == "Zed's sandbox settings are not as strict as Bob's. The difference:"
+    be.install(URL)
+    assert wait(lambda: plans or quick) and len(plans) == 1 and quick == [] and taken == []
+    assert plans[0]["reasons"] == ["sandbox"]
+    # a pick made in the dialog asks the first question too
+    picked = be.planPicked(URL, "1.0", str(zed))["sandbox"]["ask"]
+    assert picked["replace"]["text"] == "Replace the sandbox settings? Zed suggests Standard" and picked["stricter"]["of"] == asked["stricter"]["of"]
+    # answered: the plan asks nothing as it opens, and the install shows no dialog
+    be._set_install_settings(URL, {"sandboxAnswered": asked["stricter"]["of"]})
+    be.reload()
+    plan = be._plan(URL, "1.0")
+    assert plan["reasons"] == [] and not plan["ask"] and plan["sandbox"]["ask"]["stricter"]["answered"] is True
 
 
 # ...and the dialog itself, in a real window, with the real plan: the picker's line, the icon on the choice a review

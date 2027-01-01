@@ -1,0 +1,71 @@
+import QtQuick
+import QtQuick.Controls.Basic
+import "."
+
+// A question asked before an action, one of a series (the shared rules' question form, "Messages an app shows"):
+// one question a dialog, so each can explain itself and none is skimmed. It shows the question's words, then its
+// lines (what the answer changes), and its answers as buttons, each one the asker acts on. Cancel is no answer:
+// it leaves the action untaken, and every question has it, as the x and Escape do. Back, on the left, where
+// there was a question before this one.
+//   ask(q, hasBack)    q: {code, text, lines: [..], answers: [{code, text, primary}]} (the backend makes the words)
+//   answered(index)    an answer's button was pressed: its place in q.answers
+//   back()             Back was pressed
+//   cancelled()        it ended with no answer
+// The words name Trusts and folders, which are a file's own words: every item draws them as text.
+Dialog {
+    id: root
+    property var question: ({})
+    property bool hasBack: false
+    property string ended: ""           // how this question ended: "", "answer" or "back"
+    signal answered(int index)
+    signal back()
+    signal cancelled()
+    title: "Sandbox settings"
+    dialogWidth: 560
+    // (asked while one is up, the next takes its place in the same dialog: nothing closes between two of a series)
+    function ask(q, withBack) {
+        question = q || ({}); hasBack = !!withBack; ended = ""
+        if (!opened) open()
+    }
+    // an answer, or Back: said to the asker, and the dialog closes unless that asked the next question
+    function end(how, say) {
+        const was = question
+        ended = how
+        say()
+        if (question === was && ended === how) close()
+    }
+    onClosed: if (ended === "") cancelled()
+    Text {
+        objectName: "questionText"
+        width: parent.width; wrapMode: Text.WordWrap; color: Theme.text; font.pixelSize: 14
+        textFormat: Text.PlainText
+        text: root.question.text || ""
+    }
+    Column {
+        objectName: "questionLines"
+        visible: (root.question.lines || []).length > 0
+        width: parent.width; spacing: 6
+        Repeater {
+            model: root.question.lines || []
+            Row {
+                spacing: 8; width: parent.width
+                Text { text: "•"; color: Theme.muted; font.pixelSize: 13; textFormat: Text.PlainText }
+                Text { objectName: "questionLine"; width: parent.width - 20; wrapMode: Text.WordWrap; color: Theme.muted; font.pixelSize: 13
+                       textFormat: Text.PlainText; text: modelData }
+            }
+        }
+    }
+    footerLeft: FButton { objectName: "questionBack"; visible: root.hasBack; text: "Back"
+                          onClicked: root.end("back", () => root.back()) }
+    footer: [
+        FButton { objectName: "questionCancel"; text: "Cancel"; onClicked: root.close() },
+        Repeater {
+            model: root.question.answers || []
+            FButton {
+                objectName: "answer-" + index
+                text: modelData.text; primary: !!modelData.primary
+                onClicked: root.end("answer", () => root.answered(index))
+            }
+        }
+    ]
+}

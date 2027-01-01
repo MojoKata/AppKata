@@ -1479,3 +1479,264 @@ def test_add_flathub_closed_and_asked_again_says_each_refusal_once(confirm, be, 
         running(lambda: False, 0.1)
         assert toasts == [("error", f"Demo: {BROUGHT_FLATHUB}")] * nth
 
+
+# The owner's decision of Dec 31 (11:28 PM), which replaced #1107's question Q2-1. Round 1 made the Trust picked in
+# "Settings recommended by" the only one whose Sandbox line was read: a pick of a careless Trust, or of one with no
+# Sandbox line, silently dropped a careful Trust's strict line, against R17.3.2's "One careless reviewer can't widen
+# an app". How it slipped past: the pick was built as "every recommended value follows it", and the sandbox's merge is
+# no recommended value but a security rule. The class is a wider access taken without the user's own click. So the
+# merge stays whatever is picked, and what the picked Trust suggests is asked: "Replace the sandbox settings?", then,
+# where that Trust's isn't the strictest, which to use. Here the questions as the backend makes them, by their codes.
+def _trust(be, name, score, lines):
+    """A Trust with a review of Demo whose Settings are `lines`: its id."""
+    if not be.db.one("SELECT id FROM trusts WHERE name=?", (name,)):
+        be.db.x("INSERT INTO trusts(url, name, enabled, score) VALUES(?,?,1,?)", (f"https://example.org/{name.lower()}", name, score))
+    tid = be.db.one("SELECT id FROM trusts WHERE name=?", (name,))["id"]
+    parsed, warns = trustfile.parse_section("Demo", f"## Demo::Settings\n\n- Trust: 4\n{lines}")
+    assert warns == []
+    be.db.x("INSERT OR REPLACE INTO reviews(trust_id, url, app, settings) VALUES(?,?,?,?)", (tid, URL, "Demo", json.dumps(parsed["opts"])))
+    return tid
+
+
+def _asked(be, trust, picked_now=False):
+    return be._sandbox_questions(URL, trust, be._resolved_sandbox(URL, kind="appimage"), picked_now)
+
+
+def test_what_a_picked_trust_suggests_for_the_sandbox_is_asked_and_the_merge_stays_whatever_is_picked(be, monkeypatch):
+    import reqdocs
+    from appkata_core import catalog
+    monkeypatch.setattr(be, "_app", lambda url: {"url": URL, "name": "Demo", "installed": ""})
+    alice = be.db.one("SELECT id FROM trusts WHERE name='Alice'")["id"]
+    _trust(be, "Alice", 3, "- Sandbox (linux): standard\n")
+    # one Trust: nothing to ask as the dialog opens; its pick asks whether its suggestion replaces the card's
+    assert _asked(be, alice) == {"replace": None, "stricter": None}
+    asked = _asked(be, alice, picked_now=True)
+    assert asked["stricter"] is None and asked["replace"]["code"] == sb.ASK_REPLACE
+    assert asked["replace"]["text"] == "Replace the sandbox settings? Alice suggests Standard" and asked["replace"]["lines"] == []
+    assert [(a["code"], a["text"], a["primary"]) for a in asked["replace"]["answers"]] == [(sb.YES, "Yes", True), (sb.NO, "No", False)]
+    assert asked["replace"]["config"] == {"template": "standard", "overrides": {}} and asked["replace"]["template"] == "standard"
+    assert asked["replace"]["chips"] == sb.summary_chips(sb.resolve_template("standard"), be._app_options(URL).root, "standard", be._app_options(URL).own)
+    # a second Trust, stricter: the merge is the strictest of the two, whatever Trust is picked (it read the picked
+    # Trust alone, and the careless one picked gave its wider set)
+    bob = _trust(be, "Bob", 2, "- Sandbox (linux): strict\n")
+    merged = be._resolved_sandbox(URL, kind="appimage")
+    assert merged["source"] == "reviews" and sb.level_of(merged["grants"]) == "strict"
+    for picked in (alice, bob):
+        with catalog.picking(URL, picked):
+            assert be._resolved_sandbox(URL, kind="appimage") == merged and [n for n, _ in be._review_sandbox_named(URL)] == ["Alice", "Bob"]
+    be._set_install_settings(URL, {catalog.OPTIONS_FROM: alice})
+    assert be._resolved_sandbox(URL, kind="appimage") == merged
+    be._set_install_settings(URL, {})
+    # Alice's isn't the strictest, and Bob's accounts for all the difference: asked as the dialog opens, and after a Yes
+    asked = _asked(be, alice)
+    q = asked["stricter"]
+    assert asked["replace"] is None and q["code"] == sb.ASK_LESS_STRICT_THAN_ONE
+    assert q["text"] == "Alice's sandbox settings are not as strict as Bob's. The difference:"
+    assert q["lines"] == sb.stricter_lines(sb.resolve_template("standard"), sb.normalize(merged["grants"])) and q["lines"][0] == "Strict instead of Standard"
+    assert [(a["code"], a["text"], a["primary"]) for a in q["answers"]] == [(sb.USE_TRUST, "Use Alice", False), (sb.USE_TRUST, "Use Bob", True)]
+    assert q["atOpening"] is True and q["answered"] is False and q["strictIsShown"] is True
+    assert q["theirs"]["config"] == {"template": "standard", "overrides": {}}
+    assert sb.level_of(sb.grants_from_config(q["strict"]["config"])) == "strict" and q["strict"]["template"] == "custom"
+    assert not sb.differs(sb.grants_from_config(q["strict"]["config"]), merged["grants"])
+    assert q["of"] == {"trust": alice, "theirs": sb.grant_terms(sb.resolve_template("standard")), "strictest": sb.grant_terms(merged["grants"])}
+    assert _asked(be, alice, picked_now=True)["stricter"] == q
+    # Bob's is the strictest: nothing more to ask of Bob
+    assert _asked(be, bob) == {"replace": None, "stricter": None}
+    assert _asked(be, bob, picked_now=True)["replace"]["text"] == "Replace the sandbox settings? Bob suggests Strict"
+    # the answer is kept with the app's options: not asked again as the dialog opens, until a suggestion changes
+    be.installWith(URL, {"kind": "appimage", "file": "demo.AppImage", "sandboxAnswered": q["of"], "install": False})
+    assert be._install_settings(URL)["sandboxAnswered"] == q["of"]
+    kept = _asked(be, alice)["stricter"]
+    assert kept["answered"] is True and kept["atOpening"] is False
+    be.installWith(URL, {"kind": "appimage", "file": "demo.AppImage", "install": False})     # (an answer without it keeps the one before)
+    assert be._install_settings(URL)["sandboxAnswered"] == q["of"]
+    _trust(be, "Bob", 2, "- Sandbox (linux): strict\n- Sandbox devices (linux): -x11\n")
+    again = _asked(be, alice)["stricter"]
+    assert again["of"] != q["of"] and again["answered"] is False and again["atOpening"] is True
+    _trust(be, "Bob", 2, "- Sandbox (linux): strict\n")
+    be._set_install_settings(URL, {})
+    # ...and not as it opens where the sandbox is the user's own choice already; a pick still asks
+    be._set_install_settings(URL, {"sandbox": {"template": "online-app", "overrides": {}}})
+    own = _asked(be, alice, picked_now=True)
+    assert own["stricter"]["atOpening"] is False and own["stricter"]["strictIsShown"] is False and own["replace"] is not None
+    be._set_install_settings(URL, {})
+    # several Trusts account for the difference together: named, and the answer is "Use stricter settings"
+    _trust(be, "Alice", 3, "- Sandbox (linux): online-app\n")
+    _trust(be, "Bob", 2, "- Sandbox (linux): online-app\n- Sandbox network (linux): no\n")
+    _trust(be, "Cy", 1, "- Sandbox (linux): online-app\n- Sandbox devices (linux): -x11\n")
+    q = _asked(be, alice)["stricter"]
+    merged = be._resolved_sandbox(URL, kind="appimage")["grants"]
+    assert all(sb.differs(sb.intersect(sb.resolve_template("online-app"), sb.grants_from_config(c)), merged) for _, c in be._review_sandbox_named(URL)[1:])
+    assert q["code"] == sb.ASK_LESS_STRICT_THAN_SEVERAL
+    assert q["text"] == "Alice's sandbox settings are not as strict as those of Bob and Cy together. The difference:"
+    assert [(a["code"], a["text"], a["primary"]) for a in q["answers"]] == [(sb.USE_TRUST, "Use Alice", False), (sb.USE_STRICTER, "Use stricter settings", True)]
+    assert q["lines"] == sb.stricter_lines(sb.resolve_template("online-app"), be._suggestion(URL)[0]) == ["Without the network and X11 apps"]
+    assert q["strictIsShown"] is True and not sb.differs(sb.normalize(merged), be._suggestion(URL)[0])
+    # the user's own review is "Your review", and "your review" after the first word
+    be.db.x("UPDATE trusts SET own=1 WHERE name='Cy'")
+    cy = be.db.one("SELECT id FROM trusts WHERE name='Cy'")["id"]
+    assert _asked(be, cy, picked_now=True)["replace"]["text"] == "Replace the sandbox settings? Your review suggests Online app, without X11 apps"
+    assert _asked(be, alice)["stricter"]["text"] == "Alice's sandbox settings are not as strict as those of your review and Bob together. The difference:"
+    be.db.x("UPDATE trusts SET own=0 WHERE name='Cy'")
+    # a review grants no secret folder: the Trust's suggestion is put on the card without it
+    _trust(be, "Alice", 3, "- Sandbox (linux): standard\n- Sandbox folders (linux): +~/.ssh, +~/Notes\n")
+    assert set(sb.normalize(sb.grants_from_config(_asked(be, alice, picked_now=True)["replace"]["config"]))["folders"]) >= {"~/.ssh", "~/Notes"} \
+        or sb.strip_secrets(sb.grants_from_config(be._review_sandbox_named(URL)[0][1]))[1]
+
+    def without_ssh(gs):                # (what strip_secrets does where ~/.ssh is a secret folder, whatever this home holds)
+        kept = sb.normalize(gs)
+        return {**kept, "folders": {p: m for p, m in kept["folders"].items() if p != "~/.ssh"}}, [("~/.ssh", "secret")]
+    with monkeypatch.context() as secret:
+        secret.setattr(sb, "strip_secrets", without_ssh)
+        put = _asked(be, alice, picked_now=True)["replace"]
+    assert set(sb.normalize(sb.grants_from_config(put["config"]))["folders"]) == set(sb.normalize(sb.resolve_template("standard"))["folders"]) | {"~/Notes"}
+    # a Trust with no Sandbox line, no Trust, or "Follow reviewers' suggestions" off: nothing is asked
+    dee = _trust(be, "Dee", 1, "- App menu: no\n")
+    assert _asked(be, dee, picked_now=True) == {"replace": None, "stricter": None} == _asked(be, None, picked_now=True)
+    be._prefs["followReviewerSandbox"] = False
+    assert _asked(be, alice, picked_now=True) == {"replace": None, "stricter": None}
+    be._prefs["followReviewerSandbox"] = True
+    # what is stricter, in lines
+    assert sb.stricter_lines(sb.resolve_template("standard"), sb.resolve_template("standard")) == []
+    wide = sb.apply_overrides(sb.resolve_template("standard"), {"folders": sb.parse_folders("+~/Notes")})
+    tight = sb.apply_overrides(sb.resolve_template("standard"), {"folders": sb.parse_folders("+~/Notes:ro"), "network": False})
+    assert sb.stricter_lines(wide, tight) == ["Without the network", "With ~/Notes (read-only)"]
+    rule = " ".join(reqdocs.item("R4.9.2").split())
+    assert ("The card names no Trust. It starts on what R17.11 gives: across Trusts, R17.3.2's least-privilege combination, whatever "
+            "Trust is picked.") in rule
+    assert ("\"Replace the sandbox settings? <Trust> suggests <its template, with what the review adds and removes>\", answered **Yes** "
+            "or **No**. No keeps the Sandbox card as it was, and every other value still follows the pick.") in rule
+    assert ("\"<Trust>'s sandbox settings are not as strict as <Other>'s. The difference:\" with what is stricter about <Other>'s, "
+            "answered **Use <Trust>** or **Use <Other>**") in rule
+    assert ("\"<Trust>'s sandbox settings are not as strict as those of <A> and <B> together. The difference:\" with what the "
+            "combination removes, answered **Use <Trust>** or **Use stricter settings**") in rule
+    assert "so **Install options…** and updates don't ask again until what a Trust suggests for the sandbox changes" in rule
+    assert ("A Trust picked in the install dialog's \"Settings recommended by\" (R4.9.2) doesn't change which reviews are merged"
+            in " ".join(reqdocs.item("R17.11").split()))
+    assert "a sandbox that isn't the strictest of the user's Trusts, which hasn't been answered yet (R4.9.2)" in " ".join(reqdocs.item("R4.9.1").split())
+
+
+# ...and the dialog: the question as it opens, the series after a pick, each answer's effect on the card and on what
+# Install sends, Back and Cancel. The Sandbox card names no Trust.
+def test_the_install_dialog_asks_about_a_trusts_sandbox_as_it_opens_and_after_a_pick_and_sends_what_was_answered(ui, be, monkeypatch):
+    from PySide6.QtCore import QObject
+    monkeypatch.setattr(be, "_app", lambda url: {"url": URL, "name": "Demo", "installed": ""})
+    installs = []
+    monkeypatch.setattr(be, "_install", lambda *a, **k: installs.append(a))
+    alice = be.db.one("SELECT id FROM trusts WHERE name='Alice'")["id"]
+    _trust(be, "Alice", 3, "- Sandbox (linux): standard\n")
+    bob = _trust(be, "Bob", 2, "- Sandbox (linux): strict\n")
+    dee = _trust(be, "Dee", 1, "- App menu: no\n")
+
+    def plan(trust, picked_now=False):
+        p = _plan(be)
+        p["reviewers"] = [{"id": alice, "label": "Alice"}, {"id": bob, "label": "Bob"}, {"id": dee, "label": "Dee"}]
+        p["reviewer"], p["reviewerKept"] = trust, be._install_settings(URL).get("optionsFrom")
+        p["sandbox"]["ask"] = _asked(be, trust, picked_now)
+        return p
+    monkeypatch.setattr(be, "_plan", lambda url, version, pick=None: plan(pick, True))
+    from test_sandbox_ui_surfaces import _items
+    dlg = _dialog(ui, "install")
+    ask = dlg.findChild(QObject, "sandboxQuestion")
+    strict_chips = _plan(be)["sandbox"]["chips"]
+
+    def button(name):                   # (an answer's button is a Repeater's item: found in the visual tree)
+        found = [o for o in _items(ask) if o.objectName() == name]
+        assert len(found) == 1, (name, len(found))
+        return found[0]
+
+    def answer(name):
+        button(name).clicked.emit()
+
+    def shown():
+        return _prop(ask, "question")["text"] if ask.property("opened") else None
+
+    def card():
+        put = _prop(dlg, "sandboxPut")
+        return (_prop(dlg, "sandboxTpl"), bool(_prop(dlg, "sandboxTouched")), put["config"] if put else None, [list(c) for c in _prop(dlg, "sbxChips")])
+    less = "Alice's sandbox settings are not as strict as Bob's. The difference:"
+    # as it opens on Alice, whose sandbox isn't the strictest: the second question alone, with no Back
+    _call(dlg, "openWith", plan(alice), False)
+    assert dlg.property("opened") and shown() == less and ask.property("hasBack") is False
+    lines = ask.findChild(QObject, "questionLines")
+    assert lines.property("visible") is True and _prop(ask, "question")["lines"][0] == "Strict instead of Standard"
+    assert sorted(o.property("text") for o in _items(ask) if o.objectName() == "questionLine") == sorted(_prop(ask, "question")["lines"])
+    assert [button(f"answer-{i}").property("text") for i in (0, 1)] == ["Use Alice", "Use Bob"]
+    # "Use Bob": the card shows the strictest already, so nothing becomes the user's own; the answer is kept
+    answer("answer-1")
+    assert not ask.property("opened") and dlg.property("opened") and card() == ("custom", False, None, strict_chips)
+    _press(dlg, "save")
+    sent = installs[-1][2]
+    assert sent.get("sandbox") is None and sent["sandboxAnswered"] == plan(alice)["sandbox"]["ask"]["stricter"]["of"]
+    assert be._install_settings(URL)["sandboxAnswered"] == sent["sandboxAnswered"] and "sandbox" not in be._install_settings(URL)
+    # ...and it isn't asked again as the dialog opens
+    _call(dlg, "openWith", plan(alice), False)
+    assert dlg.property("opened") and shown() is None
+    dlg.close()
+    be._set_install_settings(URL, {})
+    # "Use Alice": Alice's settings go on the card as the user's own choice, and Install sends them
+    _call(dlg, "openWith", plan(alice), False)
+    answer("answer-0")
+    standard = sb.summary_chips(sb.resolve_template("standard"), be._app_options(URL).root, "standard", be._app_options(URL).own)
+    assert card() == ("standard", True, {"template": "standard", "overrides": {}}, [list(c) for c in standard])
+    _press(dlg, "save")
+    assert installs[-1][2]["sandbox"] == {"template": "standard", "overrides": {}} and be._install_settings(URL)["sandbox"]["template"] == "standard"
+    assert be._resolved_sandbox(URL, kind="appimage")["source"] == "user"
+    be._set_install_settings(URL, {})
+    # Cancel as it opens: the dialog closes with it, and nothing is sent
+    sends = len(installs)
+    _call(dlg, "openWith", plan(alice), False)
+    answer("questionCancel")
+    assert not ask.property("opened") and not dlg.property("opened") and len(installs) == sends
+    # a pick: opened on Bob, whose sandbox is the strictest, so nothing is asked as it opens
+    _call(dlg, "openWith", plan(bob), False)
+    assert shown() is None and card() == ("custom", False, None, strict_chips)
+    # Alice picked: "Replace the sandbox settings?" first; No keeps the card, and the pick is made
+    _call(dlg, "pick", str(alice))
+    assert shown() == "Replace the sandbox settings? Alice suggests Standard" and ask.property("hasBack") is False
+    assert [button(f"answer-{i}").property("text") for i in (0, 1)] == ["Yes", "No"]
+    assert _prop(dlg, "plan")["reviewer"] == bob                 # (not made until the series is answered)
+    answer("answer-1")
+    assert shown() is None and _prop(dlg, "plan")["reviewer"] == alice and _prop(dlg, "picked") is True
+    assert card() == ("custom", False, None, strict_chips) and _prop(dlg, "sandboxAnswered") is None
+    # Bob picked back: Yes puts Bob's on the card, and there is no second question, Bob's being the strictest
+    _call(dlg, "pick", str(bob))
+    assert shown() == "Replace the sandbox settings? Bob suggests Strict"
+    answer("answer-0")
+    assert shown() is None and _prop(dlg, "plan")["reviewer"] == bob and card()[:3] == ("strict", True, {"template": "strict", "overrides": {}})
+    # Alice again, Yes: the second question, with Back, which returns to the first
+    _call(dlg, "pick", str(alice))
+    answer("answer-0")
+    assert shown() == less and ask.property("hasBack") is True and _prop(dlg, "plan")["reviewer"] == bob
+    answer("questionBack")
+    assert shown() == "Replace the sandbox settings? Alice suggests Standard" and ask.property("hasBack") is False
+    answer("answer-0")
+    assert shown() == less
+    # Cancel there: the pick isn't made, and the card is as it was
+    answer("questionCancel")
+    assert shown() is None and dlg.property("opened") and _prop(dlg, "plan")["reviewer"] == bob and card()[0] == "strict"
+    # ...answered "Use Bob": the strictest settings on the card, as the user's own, and the answer with them
+    _call(dlg, "pick", str(alice))
+    answer("answer-0")
+    answer("answer-1")
+    of = plan(alice)["sandbox"]["ask"]["stricter"]["of"]
+    assert shown() is None and _prop(dlg, "plan")["reviewer"] == alice and _prop(dlg, "sandboxAnswered") == of
+    tpl, touched, put, chips = card()
+    assert (tpl, touched) == ("custom", True) and sb.level_of(sb.grants_from_config(put)) == "strict" and chips == strict_chips
+    # ...and "Use Alice": Alice's
+    _call(dlg, "pick", str(alice))
+    answer("answer-0")
+    answer("answer-0")
+    assert card()[:3] == ("standard", True, {"template": "standard", "overrides": {}}) and _prop(dlg, "sandboxAnswered") == of
+    # a Trust with no Sandbox line picked: nothing is asked, the pick is made, and the card stays
+    _call(dlg, "pick", str(dee))
+    assert shown() is None and _prop(dlg, "plan")["reviewer"] == dee and card()[:3] == ("standard", True, {"template": "standard", "overrides": {}})
+    # another template chosen on the card takes the answer's settings off it
+    _pick(dlg, "sandboxSelect", "media-player")
+    assert card()[:3] == ("media-player", True, None)
+    _press(dlg, "save")
+    assert installs[-1][2]["sandbox"] == {"template": "media-player", "overrides": {}} and installs[-1][2]["optionsFrom"] == dee
+    # the card names no Trust
+    with open(os.path.join(os.path.dirname(__file__), "..", "src", "appkata", "qml", "InstallDialog.qml"), encoding="utf-8") as f:
+        assert "suggested by" not in f.read()
+
