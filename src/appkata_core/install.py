@@ -2365,6 +2365,8 @@ def install(db: DB, app: dict, asset: Asset, kind: str, assets: list[Asset], pro
     # A portable old copy is a folder of AppKata's own, which a new copy does stand beside: it goes last.
     old_first = bool(moving_from.get("installer"))
     gone = False            # the old copy was removed for the move, and no record of a new one is stored yet
+    said = ""               # what the install says of an old copy that stayed
+    old_files: list[str] = []
     portable = _where_it_is(prev, portable)        # an update: the app stays in the folder it is in (R4.3.1)
     tmpdir = os.path.join(downloads_dir(), app_id)          # kept when a download breaks, to resume it
     file = _in_folder(tmpdir, name)
@@ -2442,6 +2444,9 @@ def install(db: DB, app: dict, asset: Asset, kind: str, assets: list[Asset], pro
             # one that fails or is declined ends the move here, with the app as it was
             _uninstall_for_a_move(app["name"], moving_from)
             gone = True
+        elif moving_from:
+            # what the old copy's folder holds now is the old copy: what the new install puts there isn't (below)
+            old_files = _names_in(moving_from.get("target", ""))
         rec: dict = {"id": app_id, "files": [], "links": [], "verified": verified, "checksum_source": how,
                      **({"checksum_reason": why_not} if why_not else {}), "root": portable.root,
                      **({"selfInstalled": True} if prev.get("selfInstalled") else {}),
@@ -2557,7 +2562,7 @@ def install(db: DB, app: dict, asset: Asset, kind: str, assets: list[Asset], pro
         if moving_from and not old_first and undo:
             # a portable old copy, and the new one is portable too: it is taken back when the old one can't be
             # removed, and the app is as it was
-            _remove_earlier_copy(app["name"], moving_from, rec)
+            said = _remove_earlier_copy(app["name"], moving_from, rec, old_files)
         # the downloaded file's own SHA-256, under its version, beside those of the versions that are kept
         sums = prev.get("sha256") or {}
         rec["sha256"] = {**{k["version"]: sums[k["version"]] for k in rec.get("kept", []) if k.get("version") in sums}, rel_version: got}
@@ -2571,10 +2576,12 @@ def install(db: DB, app: dict, asset: Asset, kind: str, assets: list[Asset], pro
             # so what is installed is what AppKata says is, and an old copy that can't be removed is said with the
             # install (R15.4.1).
             try:
-                _remove_earlier_copy(app["name"], moving_from, rec)
+                said = _remove_earlier_copy(app["name"], moving_from, rec, old_files)
             except InstallError as e:
-                log.warning("%s's earlier copy was not removed: %s", app["name"], e)
-                rec = {**rec, "note": _not_removed(moving_from, e)}
+                said = _not_removed(moving_from, e)
+        if said:                # said once, with the install, and not kept
+            log.warning("%s: %s", app["name"], said)
+            rec = {**rec, "note": said}
         undo = None
         ok = True
         _forget(retired + ([{"path": _aside(rec["current"]["path"])}] if rec.get("current") else []))
@@ -3292,16 +3299,78 @@ def _moved_out(db: DB, app: dict, portable: "Portable", why: object) -> None:
     raise MovedOut(wording.say(MOVED_OUT, name=app["name"], scope=portable.scope)) from None
 
 
-def _remove_earlier_copy(name: str, old: dict, new: dict) -> None:
+def _names_in(folder: str) -> list[str]:
+    """What a folder holds, by name: [] for one that isn't there or can't be read."""
+    try:
+        return os.listdir(folder) if folder and os.path.isdir(folder) else []
+    except OSError:
+        return []
+
+
+def _remove_earlier_copy(name: str, old: dict, new: dict, old_files: list[str]) -> str:
     """Remove the portable copy a move leaves behind, once the new one is installed (R15.4.1): `old` is its
-    record and `new` the new copy's. Its folder, shortcut and links go. (An installer's old copy never comes
-    here: it is uninstalled before the new install, :func:`_uninstall_for_a_move`.)"""
-    _remove_portable_windows(old, name)
+    record, `new` the new copy's, and `old_files` what the old copy's folder held before the new install began.
+    (An installer's old copy never comes here: it is uninstalled before the new install,
+    :func:`_uninstall_for_a_move`.)
+
+    It raises while nothing is removed yet: the app is running (InUse), or its Start-menu shortcut's prompt was
+    declined or failed, as :func:`_remove_portable_windows` stops there. After that it goes on, and returns what
+    the install is to say of a part that stayed ("" when none did): a new portable copy taken back then would
+    leave the app with neither copy whole.
+
+    Only the old copy goes, never what is the new copy's:
+
+    - A shortcut, command link or link the new record names too stays. A portable app moved between Just me and
+      Everyone has its command link at one path for both, and the removal of the old copy deleted the link the
+      new copy had just written, and took its folder off the PATH (pass 2 of #1096's review, P2-8).
+    - Of the folder, what it held before the new install goes, and the folder itself when that leaves it empty.
+      It was deleted whole, and the folder of a portable app for Just me is the one Inno Setup's and
+      electron-builder's per-user installers install into by default (`%LOCALAPPDATA%\\Programs\\<name>`, names
+      that differ only in case being one on Windows): the installer's new copy went with the old one, under a
+      record that said it was installed (P2-3).
+
+    A folder that can't be deleted was never said: Windows' removal takes every error (:func:`_remove_tree`),
+    and the install said "installed" alone; and an OSError removing a link ended an install that had gone
+    through as an error (P2-6)."""
+    from . import windows
+    target = old.get("target", "")
+    check_not_running(target, name)
+    for x in old.get("shortcuts", []):
+        if x not in new.get("shortcuts", []):
+            _remove_shortcut(x, target)
+    links = [(x, windows.remove_shim) for x in old.get("shims", []) if x not in new.get("shims", [])] + \
+            [(l, windows.remove_link) for l in old.get("links", []) if l not in new.get("links", [])]
+    for path, remove in links:
+        try:
+            remove(path)
+        except OSError as e:
+            log.warning("couldn't remove %s of %s's earlier copy: %s", path, name, e)
+    root = os.path.realpath(old.get("root") or apps_dir())
+    if target and os.path.isdir(target) and os.path.realpath(target).startswith(root + os.sep):
+        for n in old_files:
+            try:
+                if windows.is_junction(os.path.join(target, n)):
+                    os.rmdir(os.path.join(target, n))
+                else:
+                    _remove_path(os.path.join(target, n))       # with what the app left read-only in it (CR1.4-74)
+            except OSError as e:
+                log.warning("couldn't remove %s of %s's earlier copy: %s", n, name, e)
+        now_in = _names_in(target)
+        if not now_in:
+            with contextlib.suppress(OSError):
+                os.rmdir(target)
+        if os.path.isdir(target) and (not now_in or set(now_in) & set(old_files)):
+            return wording.say(EARLIER_NOT_DELETED, cause="its folder couldn't be deleted", folder=target)
+        # ...and a folder that holds only what came since is the new copy's by now: it stays, and nothing is said
+    for path, remove in links:          # one outside the folder that is still there, and still the old copy's
+        if os.path.lexists(path) and (remove is windows.remove_link or windows.is_shim(path)):
+            return wording.say(EARLIER_NOT_DELETED, cause="its link couldn't be removed", folder=path)
+    return ""
 
 
 def _not_removed(old: dict, why: InstallError) -> str:
     """What an install says of the old copy its move couldn't remove, after the new one is installed."""
-    cause = getattr(why, "cause", "") or str(why)
+    cause = "it is running" if isinstance(why, InUse) else getattr(why, "cause", "") or str(why)
     if old.get("installer"):
         return wording.say(EARLIER_NOT_UNINSTALLED, cause=cause)
     return wording.say(EARLIER_NOT_DELETED, cause=cause, folder=old.get("target", ""))

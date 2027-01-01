@@ -8744,3 +8744,88 @@ def test_a_type_is_another_only_between_a_portable_program_and_an_installer():
     assert [other(portable, kind, ek) for kind, ek in (("exe", "nsis"), ("exe", "installer"), ("exe", "unknown"), ("exe", ""), ("msi", ""))] == [True] * 5
     assert [other(portable, kind, ek) for kind, ek in (("exe", "portable"), ("zip", ""), ("msix", ""))] == [False] * 3
     assert not other({"msix": "Demo.Tool"}, "exe", "portable") and not other({}, "exe", "inno")
+
+
+# ---------------------------------------------------------------- a move removes the old copy alone (pass 2 of #1096's review, P2-3, P2-6, P2-8)
+# How they slipped past: every move's test gave the new copy a place of its own (another folder, no command link),
+# and a stand-in installer that writes a registry entry and no file, so removing "the old copy" could delete
+# anything and the tests saw the old copy gone. The class is a removal that is wider than what it is of. The
+# harness: registry_road with an installer that installs into a folder, and after each move a look at what the
+# new record names, which must all be there.
+def _installs_into(road, monkeypatch, folder, files=("Demo Tool.exe", "unins000.exe")):
+    """Make road's installer put its program in `folder`, as a per-user installer does in its default folder."""
+    inner = w.shell_execute
+
+    def shell_execute(program, args="", elevate=False, **how):
+        code = inner(program, args, elevate, **how)
+        removes = os.path.basename(program.replace("\\", "/")).startswith("unins") or args.startswith("/x ")
+        if not removes and w.exit_meaning(code) == "ok":
+            os.makedirs(folder, exist_ok=True)
+            for f in files:
+                with open(os.path.join(folder, f), "w", encoding="utf-8") as out:
+                    out.write("MZ, installed")
+        return code
+    monkeypatch.setattr(w, "shell_execute", shell_execute)
+
+
+def test_a_portable_apps_move_to_an_installer_that_installs_into_its_folder_leaves_the_installers_files(registry_road, env, server, tmp_path,
+                                                                                                        monkeypatch):
+    from appkata_core import install
+    setup, program = _installer_of(server, "exe"), _portable_exe_of(server, "1.0")
+    p = install.Portable(folder=str(tmp_path / "apps"), command_dir="", scope="me")
+    was = install.install(env, {**APP, "installVersion": "1.0", "exeKind": "portable"}, program, "exe", [program], portable=p)
+    folder = was["target"]
+    held = sorted(os.listdir(folder))
+    assert held and os.path.isfile(was["exec"])
+    _installs_into(registry_road, monkeypatch, folder)          # Inno Setup's and electron-builder's default, by the app's name
+    rec = install.install(env, {**APP, "installVersion": "2.0", "exeKind": "inno"}, setup, "exe", [setup], portable=p)
+    # the portable copy is gone, the installer's is whole, and nothing is said of a copy that stayed
+    assert sorted(os.listdir(folder)) == ["Demo Tool.exe", "unins000.exe"] and not set(held) & set(os.listdir(folder))
+    assert "note" not in rec and _installed_by(env) == {"scope": "me", "entry": "HKCU\\DemoTool_is1"}
+    assert not os.path.exists(was["shortcuts"][0]["path"])
+
+
+@pytest.mark.parametrize("what, cause", [("the folder", "its folder couldn't be deleted"), ("a link", "its link couldn't be removed"),
+                                         ("running", "it is running")])
+def test_a_portable_old_copy_that_cant_be_removed_after_an_installers_install_is_said_with_it(registry_road, env, server, tmp_path, monkeypatch,
+                                                                                            what, cause):
+    import json
+    from appkata_core import install, wording
+    setup, program = _installer_of(server, "exe"), _portable_exe_of(server, "1.0")
+    p = install.Portable(folder=str(tmp_path / "apps"), command_dir=str(tmp_path / "bin"), scope="me")
+    was = install.install(env, {**APP, "installVersion": "1.0", "exeKind": "portable"}, program, "exe", [program], portable=p)
+    stays = was["target"]
+    if what == "the folder":            # as Windows' removal leaves what another program holds open, with no error
+        monkeypatch.setattr(install, "_remove_tree", lambda path: None)
+    elif what == "a link":              # its command link, which is outside its folder
+        monkeypatch.setattr(w, "remove_shim", lambda path: (_ for _ in ()).throw(PermissionError(13, "Access is denied", path)))
+        stays, = was["shims"]
+    else:                               # started while its installer ran
+        monkeypatch.setattr(w, "processes_in", lambda folder: ["tool.exe"] if len(registry_road["started"]) else [])
+    rec = install.install(env, {**APP, "installVersion": "2.0", "exeKind": "inno"}, setup, "exe", [setup], portable=p)
+    assert rec["note"] == wording.say(install.EARLIER_NOT_DELETED, cause=cause, folder=stays)
+    assert rec["note"] == f"Earlier copy not removed: {cause} (delete {stays})"
+    # the install went through: the installer's copy is the one the record holds, and the note is said once
+    stored = json.loads(env.one("SELECT record FROM installs")["record"])
+    assert "note" not in stored and _installed_by(env) == {"scope": "me", "entry": "HKCU\\DemoTool_is1"}
+    assert os.path.lexists(stays) and (what != "a link" or not os.path.lexists(was["target"]))
+
+
+def test_a_portable_app_moved_to_everyone_and_back_keeps_its_command_link(everyone_road, env, server, tmp_path):
+    import dataclasses
+    import json
+    from appkata_core import install
+    root, base = server
+    a = Asset(_plain_zip(root, "1.0"), f"{base}/tool-1.0-win-x64.zip")
+    links = str(tmp_path / "bin")
+    me = install.Portable(folder=str(tmp_path / "apps"), folder_everyone=str(tmp_path / "Programs"), scope="me", command_dir=links)
+    app = {**APP, "name": "Tool", "installVersion": "1.0"}
+    first = install.install(env, app, a, "zip", [a], portable=me)
+    assert first["shims"] and all(os.path.isfile(s) for s in first["shims"])
+    for scope in ("everyone", "me"):
+        rec = install.install(env, app, a, "zip", [a], portable=dataclasses.replace(me, scope=scope))
+        stored = json.loads(env.one("SELECT record FROM installs")["record"])
+        # what the record names is there: the command link, at the one path both copies have it at
+        assert rec["scope"] == scope and stored["shims"] == first["shims"] and all(os.path.isfile(s) for s in stored["shims"])
+        assert os.path.isfile(rec["exec"]) and all(os.path.exists(x["path"]) for x in stored["shortcuts"]) and "note" not in rec
+    assert not os.path.lexists(os.path.join(str(tmp_path / "Programs"), os.path.basename(first["target"])))      # the copy for everyone is gone
