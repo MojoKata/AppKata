@@ -8944,6 +8944,45 @@ def test_a_package_that_was_removed_or_updated_outside_is_no_bar_to_a_move_or_an
     assert removed == ([now_installed] if now_installed else []) and env.one("SELECT 1 FROM installs") is None
 
 
+# Pass 4 of #1096's review, P4-8. How it slipped past: P3-25's test answered the new lookup with a name or with
+# none, and the only failure any stand-in for PowerShell raised was an OSError, a run that ended badly; a run that
+# doesn't end raises another kind. The class: a call that can fail two ways caught for one. The harness: each
+# PowerShell run of a package's removal timing out, through Uninstall and through a move, with what is said and
+# the record read.
+@pytest.mark.parametrize("slow, said", [("the lookup", "Windows didn't list its packages in 120 seconds"),
+                                        ("the removal", "Windows didn't remove the package in 10 minutes")])
+def test_a_packages_lookup_or_removal_that_doesnt_end_is_said_in_words_and_the_record_stays(registry_road, env, server, tmp_path, monkeypatch,
+                                                                                           slow, said):
+    import json
+    import subprocess
+    from appkata_core import install
+    recorded = "Demo.Tool_1.0.0.0_x64__abc123"
+
+    def powershell(script, env=None, timeout=120, **k):
+        if ("Remove-AppxPackage" in script) == (slow == "the removal"):
+            raise subprocess.TimeoutExpired(["powershell.exe", "-NoProfile", "-Command", script], timeout)
+        return recorded + "\r\n"
+    monkeypatch.setattr(w, "powershell", powershell)
+    record = json.dumps({"id": "demo-tool", "msix": recorded, "scope": "me"})
+    env.x("INSERT INTO installs(url, name, version, date, asset, kind, record, installed_at) VALUES(?,?,?,?,?,?,?,?)",
+          (APP["url"], APP["name"], "1.0", "", "tool-1.0.msix", "msix", record, ""))
+    # Uninstall: an error in words, which the backend says, and the app is as it was
+    with pytest.raises(install.InstallError) as e:
+        install.uninstall(env, APP["url"])
+    assert str(e.value) == said and "powershell" not in str(e.value)
+    assert env.one("SELECT record FROM installs")["record"] == record
+    # a move from it (its next release is an installer): it ends there, before the new installer is started
+    setup = _installer_of(server, "exe")
+    with pytest.raises(install.InstallError) as e:
+        install.install(env, {**APP, "installVersion": "2.0", "exeKind": "inno"}, setup, "exe", [setup], portable=install.Portable(scope="me"))
+    assert str(e.value) == said and not isinstance(e.value, (install.MovedOut, install.NotRecorded))
+    assert env.one("SELECT record FROM installs")["record"] == record and _what_ran(registry_road) == []
+    # a run that ended badly is said with Windows' own line, as before
+    monkeypatch.setattr(w, "powershell", lambda *a, **k: (_ for _ in ()).throw(OSError(1, "Access is denied.")))
+    with pytest.raises(install.InstallError, match="Windows couldn't remove the package: .*Access is denied"):
+        install.uninstall(env, APP["url"])
+
+
 def test_the_package_installed_now_is_asked_for_by_its_name_and_publisher(monkeypatch):
     asked = []
     monkeypatch.setattr(w, "powershell", lambda script, env=None, **k: asked.append((script, env)) or "Demo.Tool_1.1.0.0_x64__abc123\r\n")

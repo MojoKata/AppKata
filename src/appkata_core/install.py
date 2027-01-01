@@ -3405,10 +3405,26 @@ def _remove_package(full_name: str) -> None:
     from . import windows
     try:
         there = windows.msix_installed(full_name)
-        if there:
+    except (OSError, subprocess.SubprocessError) as e:
+        raise InstallError(_package_error("remove", "list its packages", e)) from None
+    if there:
+        try:
             windows.msix_remove(there)
-    except OSError as e:
-        raise InstallError(f"Windows couldn't remove the package: {e}") from None
+        except (OSError, subprocess.SubprocessError) as e:
+            raise InstallError(_package_error("remove", "remove the package", e)) from None
+
+
+def _package_error(verb: str, slow: str, e: Exception) -> str:
+    """What an install or an uninstall says of a PowerShell run for a package that failed (R15.7.4): Windows'
+    own last line, or, for a run that didn't end in its time, what Windows didn't do (`slow`) and in how long.
+    A run's time limit raises `subprocess.TimeoutExpired`, which is no `OSError`: the lookup of the package that
+    is installed now (`Get-AppxPackage`, slow on some computers: CR1, #801) let it through, so an Uninstall ended
+    with a traceback and nothing said, and a move with PowerShell's whole command line in a toast (pass 4 of
+    #1096's review, P4-8)."""
+    if isinstance(e, subprocess.TimeoutExpired):
+        limit = f"{e.timeout / 60:g} minutes" if e.timeout >= 600 else f"{e.timeout:g} seconds"
+        return f"Windows didn't {slow} in {limit}"
+    return f"Windows couldn't {verb} the package: {e}"
 
 
 def _uninstall_for_a_move(name: str, old: dict) -> None:
