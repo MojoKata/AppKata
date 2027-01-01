@@ -163,6 +163,13 @@ def test_code_and_what_is_no_html_keep_every_character():
     assert held("<details><summary>More</summary>\n\nHidden words.\n\n</details>") == "More\n\nHidden words."
     assert held("[![ci](https://example.org/b.svg)](https://example.org/ci) [![a][b]][c]\n\n# Title\n\n\n\nText  \nmore") == "# Title\n\nText  \nmore"
     assert held(".. image:: shot.png\n   :alt: a shot\n\n[docs]: https://example.org\nWords [here](https://example.org).") == "Words [here](https://example.org)."
+    # P4-6: a run of blank lines is drawn as one, but in a code block, which keeps its own: two blank lines
+    # between two functions of a fenced block came out as one
+    two = "def a():\n    pass\n\n\ndef b():\n    pass"
+    assert shown(f"```python\n{two}\n```") == f"```python\n{two}\n```"
+    assert shown("1. Run:\n\n   ```\n   a\n\n\n   b\n   ```\n\n\n\nDone.") == "1. Run:\n\n   ```\n   a\n\n\n   b\n   ```\n\nDone."
+    assert shown("Run:\n\n    a\n\n\n    b\n\n\nDone.") == "Run:\n\n    a\n\n\n    b\n\nDone."
+    assert shown("~~~\na\n \n\t\n\nb") == "~~~\na\n \n\t\n\nb" and shown("Words.\n\n\n \nMore.") == "Words.\n\nMore."
     assert held(None) == "" and held("") == "" and held("\n\n  \n") == ""
     assert held("a\u2028b\r\nc\rd") == "a\nb\nc\nd"
 

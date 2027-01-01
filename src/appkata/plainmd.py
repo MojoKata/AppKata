@@ -103,6 +103,15 @@ def _lines(text: str):
             runs[-1][1].append(line)
         else:
             runs.append((code, [line]))
+    # blank lines between two lines indented as code are the block's own (P4-6: its blank lines are kept)
+    n = 1
+    while n + 1 < len(runs):
+        before, between, after = runs[n - 1], runs[n], runs[n + 1]
+        if (before[0] and after[0] and not between[0] and not any(line.strip() for line in between[1])
+                and _INDENTED.match(before[1][-1]) and _INDENTED.match(after[1][0])):
+            runs[n - 1:n + 2] = [(True, before[1] + between[1] + after[1])]
+        else:
+            n += 1
     return runs
 
 
@@ -214,9 +223,16 @@ def _once(text: str) -> str:
             pieces.append(("\n".join(lines), True))
         else:
             _words("\n".join(lines), pieces)
-    out, blank = [], 0
-    for line in guard("".join(p for p, _ in pieces)).split("\n"):
-        if not line.strip():
+    # A run of blank lines is drawn as one, but in a code block, which is kept character for character: the
+    # squeeze ran over the whole text, and two blank lines between two functions of a fenced block came out as
+    # one (P4-6). A line is a code block's where the line end before it is.
+    whole = "".join(p for p, _ in pieces)
+    code = bytearray().join(bytes([is_code]) * len(p) for p, is_code in pieces)
+    out, blank, at = [], 0, 0
+    for line in whole.split("\n"):
+        in_code = at > 0 and code[at - 1]
+        at += len(line) + 1
+        if not line.strip() and not in_code:
             blank += 1
             if blank > 1:
                 continue
@@ -225,7 +241,7 @@ def _once(text: str) -> str:
         out.append(line)
     while out and not out[-1].strip():
         out.pop()
-    return "\n".join(out[1:] if out and not out[0].strip() else out)
+    return guard("\n".join(out[1:] if out and not out[0].strip() else out))
 
 
 def as_words(text: str) -> str:
