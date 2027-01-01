@@ -494,6 +494,14 @@ def test_the_install_dialog_says_which_exe_it_asked_about_and_that_answer_is_kep
     _press(dlg, "save")
     sent = installs[1][2]
     assert (sent["exeKind"], sent["asked"]) == ("inno", False) and "exeKind" not in be._install_settings(URL)
+    # ...while a card that shows the answer the user gave before (the plan's `answered`) sends it back as theirs, so a
+    # Save with nothing changed keeps it (pass 3 of #1096's review, P3-19)
+    _call(dlg, "openWith", {"url": URL, "name": "Demo", "version": "1.0", "chosen": 0, "ask": True, "reasons": [],
+                            "cards": [{**card, "exeKind": "installer", "category": "system", "answered": True}],
+                            "portable": {"appMenu": True, "commandLink": True, "stableName": True}, "sandbox": {"applicable": False}}, False)
+    _press(dlg, "save")
+    sent = installs[2][2]
+    assert (sent["exeKind"], sent["asked"]) == ("installer", True) and be._install_settings(URL)["exeKind"] == "installer"
 
 
 @pytest.mark.parametrize("picked", [0, 1, 2], ids=["the-portable-exe", "the-msi", "the-installer-exe"])

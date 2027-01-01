@@ -1919,7 +1919,7 @@ class Backend(QObject):
         return manifest.exe_kind(declared, exe_type(asset.name, install.head_bytes(asset.url), names), asset.name, names, arch())
 
     def _plan(self, url: str, version: str) -> dict:
-        from appkata_core.assets import category, exe_kind_installed, same_card
+        from appkata_core.assets import category, exe_kind_installed, exe_kind_saved, same_card
         from appkata_core.platform import OS, arch, linux_family
         a = self._app(url) or {}
         out = {"url": url, "name": a.get("name", ""), "version": version, "candidates": [], "chosen": 0, "ask": False,
@@ -1933,16 +1933,25 @@ class Backend(QObject):
         p = self.portable()
         # with the Source's download filter, as the catalog and the install choose (R4.2; CR1 #788)
         for ch in catalog.candidates_with(a.get("sourceSettings") or {}, assets, OS, arch(), linux_family()):
-            ek = ""
-            if ch.kind == "exe":        # look inside the file for an installer's markers (R4.2.1); the project's manifest says first,
-                                        # of the file it describes (R2.7.1)
-                ek = exe_kind_installed(self._exe_kind(a, ch.asset, assets), self._install_record(url))
+            ek, answered = "", False
+            if ch.kind == "exe":
+                # The user's own answer about this file's card comes first, as the catalog's card and the install
+                # read it (R4.9.3), and the card says that it is one (`answered`), so the dialog sends it back as
+                # the user's and a Save keeps it. The plan worked the file out from the manifest and the probe
+                # alone: where a manifest had since said otherwise, Install options showed the other kind, and a
+                # Save with nothing changed threw the kept answer away, so the next update moved the app to the
+                # other type (pass 3 of #1096's review, P3-19).
+                ek = exe_kind_saved(saved, ch.asset.name)
+                answered = bool(ek)
+                # else: look inside the file for an installer's markers (R4.2.1); the project's manifest says first,
+                # of the file it describes (R2.7.1)
+                ek = ek or exe_kind_installed(self._exe_kind(a, ch.asset, assets), self._install_record(url))
             cat = category(ch.kind, ek)
             from appkata_core.windows import scopes
             offered = scopes(ch.kind, ek) if OS == "windows" else []
             if "everyone" in offered and cat == "system" and self._installer_scope(url) == "everyone":
                 offered = ["everyone"]      # its installer installed for everyone when asked for Just me (R15.7.2; CR1, #977)
-            out["candidates"].append({"scopes": offered,
+            out["candidates"].append({"scopes": offered, **({"answered": True} if answered else {}),
                 "name": ch.asset.name, "kind": ch.kind, "exeKind": ek, "category": cat, "size": ch.asset.size,
                 "label": {"appimage": "AppImage", "tarball": "tar archive", "zip": "zip archive", "flatpak": "Flatpak bundle",
                           "exe": ".exe", "deb": ".deb package", "rpm": ".rpm package", "msi": ".msi installer", "msix": ".msix package",

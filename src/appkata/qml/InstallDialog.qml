@@ -450,7 +450,8 @@ Dialog {
                                                      // `asked`: the .exe is one the user was asked about, so `exeKind` is their
                                                      // own answer, the one kept with the app (R4.9.3). `category` can't say it:
                                                      // it is what the answer made of the card, "portable" or "system"
-                                                     asked: c.kind === "exe" && c.category === "unknown",
+                                                     // (or one whose card shows the answer they gave before, `answered`)
+                                                     asked: c.kind === "exe" && (c.category === "unknown" || !!c.answered),
                                                      appMenu: root.appMenu, commandLink: root.commandLink, stableName: root.stableName,
                                                      autoUpdate: root.autoUpdate,
                                                      scope: root.win ? (root.scopes.length > 1 ? root.scope : root.scopes.length === 1 ? root.scopes[0] : root.scope) : undefined,

@@ -1176,7 +1176,8 @@ def answer(card, exe_as=""):
     portable = card["category"] == "portable" or (asked and exe_as == "portable")
     return {"kind": card["kind"], "label": card["label"], "file": card["name"],
             "category": "portable" if portable else "peruser" if card["category"] == "peruser" else "system",
-            "exeKind": (exe_as if asked else card["exeKind"]) if card["kind"] == "exe" else "", "asked": asked,
+            "exeKind": (exe_as if asked else card["exeKind"]) if card["kind"] == "exe" else "",
+            "asked": asked or (card["kind"] == "exe" and bool(card.get("answered"))),       # (a card that shows the answer kept: P3-19)
             "appMenu": True, "commandLink": True, "stableName": True,
             "autoUpdate": False, "scope": "me", "motw": False, "install": True}
 
@@ -1327,6 +1328,20 @@ def test_what_the_user_said_an_exe_is_is_kept_and_comes_before_the_manifest(be, 
     be.install(URL)
     assert wait(lambda: handed and not be.busy)
     assert handed == [("tool-1.1.exe", "exe", "portable")] and be._install_settings(URL)["exeKind"] == "portable"
+    # Pass 3 of #1096's review, P3-19: Install options opens on the answer that is kept, not on what the manifest
+    # says since, and a Save with nothing changed keeps it: it was dropped, and the next update moved the app
+    (card,) = be._plan(URL, "1.1")["cards"]
+    assert (card["exeKind"], card["category"], card.get("answered")) == ("portable", "portable", True)
+    sent = answer(card)
+    assert (sent["exeKind"], sent["asked"]) == ("portable", True)
+    be.installWith(URL, {**sent, "install": False})
+    assert be._install_settings(URL)["exeKind"] == "portable"
+    synced(be.db, release("1.2", "tool-1.2.exe"), release("1.1", "tool-1.1.exe"))
+    be.reload()
+    del handed[:]
+    be.install(URL)
+    assert wait(lambda: handed and not be.busy)
+    assert handed == [("tool-1.2.exe", "exe", "portable")] and be._install_settings(URL)["exeKind"] == "portable"
 
 
 @linux_files
