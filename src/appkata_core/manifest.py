@@ -120,7 +120,11 @@ def parse(text: str) -> dict:
         silent = install.get("silent")
         if isinstance(silent, list) and 0 < len(silent) <= ARGUMENTS:
             args = [_text(v, ARGUMENT_LENGTH) for v in silent]
-            if all(args):           # all of them or none: an installer run with some of its arguments isn't the silent run
+            # All of them or none: an installer run with some of its arguments isn't the silent run. And one folder
+            # to install to at most: `/D=` is written last, as it stands (windows.installer_command), and NSIS
+            # reads it to the end of its line, so a second one would be read as part of the first one's folder
+            # (pass 2 of #1096's review, question 3: A).
+            if all(args) and sum(a.startswith("/D=") for a in args) <= 1:
                 kept["silent"] = args
         if kept:
             out["install"] = kept

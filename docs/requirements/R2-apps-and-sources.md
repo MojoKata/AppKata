@@ -218,7 +218,8 @@ a control character in it, an image that is an address, that leaves the reposito
 that the repository doesn't have, a platform that is none of these. Of `ids`, the first 8 count
 and an entry that isn't text is passed over; a `silent` list of more than 16, or with an entry
 that isn't one argument, is left out whole, since an installer run with some of its arguments
-isn't the silent run. An image is a path and never
+isn't the silent run. So is one with more than one `/D=` argument: NSIS would read the second as
+part of the first one's folder. An image is a path and never
 an address, so a manifest sends no request anywhere but the Source's own repository.
 
 A manifest's ID matches any install known by it (R4.5), whatever that install's name: a project

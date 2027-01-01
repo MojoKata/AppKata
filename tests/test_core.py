@@ -2766,6 +2766,11 @@ def test_r2_7_1_says_how_each_list_is_cut_and_that_the_default_branchs_manifest_
     ids = ", ".join(f"'id{n}'" for n in range(12))
     assert manifest.parse(f"ids = [5, {ids}]")["ids"] == [f"id{n}" for n in range(7)]       # the first 8 entries, the one that isn't text passed over
     assert manifest.parse("[install]\nsilent = [" + ", ".join(["'/x'"] * 17) + "]") == {} == manifest.parse("[install]\nsilent = ['/S', 5]")
+    # pass 2's question 3 (A): one folder to install to at most
+    assert "So is one with more than one `/D=` argument: NSIS would read the second as part of the first one's folder" in said
+    assert manifest.parse("[install]\nsilent = ['/S', '/D=C:\\Tools\\Widget']") == {"install": {"silent": ["/S", "/D=C:\\Tools\\Widget"]}}
+    assert manifest.parse("[install]\ntype = 'installer'\nsilent = ['/D=C:\\A', '/S', '/D=C:\\B']") == {"install": {"type": "installer"}}
+    assert manifest.parse("[install]\nsilent = ['/S', '/d=x', '/DIR=y', '/D=C:\\A']")["install"]["silent"][-1] == "/D=C:\\A"       # only `/D=` as NSIS reads it
     # one stored manifest, whichever release is the one to install: its file is the pattern's, its .exe what the manifest says
     db = DB(str(tmp_path / "a.db"))
     url = "https://github.com/acme/widget"
