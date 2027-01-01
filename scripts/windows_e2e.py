@@ -86,6 +86,12 @@ def uninstall_after(db, url: str, rec: dict) -> None:
     check(not os.path.exists(rec["target"]) and not os.path.exists(rec["shims"][0]), "uninstalled: folder and command link gone")
 
 
+def version_form(text) -> bool:
+    """Whether `text` is a file's version as windows.file_version gives one: four numbers."""
+    parts = text.split(".") if isinstance(text, str) else []
+    return len(parts) == 4 and all(p.isdigit() for p in parts)
+
+
 def check(ok: bool, what: str) -> None:
     print(("ok    " if ok else "FAIL  ") + what, flush=True)
     if not ok:
@@ -123,8 +129,15 @@ def main() -> int:
                     out = subprocess.run(["cmd", "/c", shim, "--version"], capture_output=True, text=True)
                     check(out.returncode != 0, f"doesn't start without it (exit {out.returncode:#x})")
                     if microsoft_reachable():
-                        meaning = install.install_msvcrt()
+                        took = {}
+                        meaning = install.install_msvcrt(took)
                         check(bool(windows.msvcrt_installed()), f"installed Microsoft's run-time ({windows.msvcrt_installed()}, {meaning})")
+                        # The download's own version decides between "no newer one" and "didn't replace" where the
+                        # DLL is still older (R15.18.3), and was read from Microsoft's real bundle on no run: only
+                        # from a stand-in (#1107's review, P3-34). Held to a version's form, and printed beside
+                        # the DLL's; never held equal to it (P2-15).
+                        check(version_form(took.get("download")),
+                              f"the download's own version is read from Microsoft's bundle ({took.get('download')!r}; the DLL reads {windows.msvcrt_installed()})")
                     else:
                         # this network can't reach Microsoft: check that only Microsoft's signature is accepted
                         print("      skip: Microsoft's download host isn't reachable from this network", flush=True)

@@ -1871,7 +1871,8 @@ def test_runtime_on_real_programs(tmp_path):
 # a computer with a vcruntime140.dll and no such record, or a DLL with no version, a correct AppKata failed, and the
 # script's first failure ends its run, so no later app was reached. How it slipped past: it was written beside the
 # one VM it ran on, where the two agree. It runs only there, so here its text: the check is against Windows' own
-# reading of the same file, and the record decides at most its first two numbers, where there is one.
+# reading of the same file, and the record decides nothing (P2-15; P3-35: the script's own words still said its
+# first two numbers were held).
 def test_the_end_to_end_script_holds_the_run_times_version_to_windows_reading_of_the_dll_not_to_the_redistributables_record():
     here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     with open(os.path.join(here, "scripts", "windows_e2e.py"), encoding="utf-8") as f:
@@ -1881,6 +1882,15 @@ def test_the_end_to_end_script_holds_the_run_times_version_to_windows_reading_of
     # the record is printed and held to nothing: all three of its numbers, then its first two, each failed a correct reading (P2-15)
     assert "== recorded," not in script and "== recorded[:2]," not in script
     assert 'print("      note: the redistributable recorded no version of its own' in script
+    assert "first two numbers" not in script
+    # P3-34: the download's own version, which decides what is said where the DLL is still older, is read from
+    # Microsoft's real bundle by the run, and held to a version's form (never to the DLL's, P2-15)
+    assert "meaning = install.install_msvcrt(took)" in script and 'check(version_form(took.get("download")),' in script
+    assert "install.install_msvcrt()\n                        check(bool(" not in script
+    names = {}
+    exec(script[script.index("def version_form("):script.index("def check(")], names)
+    form = names["version_form"]
+    assert form("14.52.37025.0") and not any(form(v) for v in ("", None, "14.52", "14.52.37025.x", "present", 14))
     compile(script, "windows_e2e.py", "exec")
 
 
