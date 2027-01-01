@@ -2926,6 +2926,12 @@ class Backend(QObject):
         path = self._prefs.get("reviewPath") or ""
         try:
             moved = sync.move_own_review(path, old, new)
+        except trustfile.ReviewAtBoth:
+            # the file has the user's review of the app at the new address too: neither is written over, and the
+            # one at the old address would else stay behind with nothing said (the walk thru of Dec 31, item 19)
+            log.warning("the review of %s wasn't moved to %s in %s: the file has a review at both", old, new, path)
+            self._toast.emit("error", wording.say(sync.REVIEW_AT_BOTH, url=new, path=path))
+            return False
         except (OSError, ValueError) as e:
             log.warning("the review of %s wasn't moved to %s in %s: %s", old, new, path, e)
             self._toast.emit("error", wording.say(sync.REVIEW_NOT_MOVED, path=path, cause=getattr(e, "strerror", None) or str(e)))

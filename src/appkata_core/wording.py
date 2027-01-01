@@ -91,6 +91,8 @@ TABLE = {
 
     # (Update URL, R2.10.1: the Source moved, and the user's own review of its app couldn't be written at the new address)
     "review-not-moved": "Review not moved to the new URL: {cause} (change its Source in {path})",
+    # (...or the file has a review at the new address already: both stay)
+    "review-not-moved-at-both": "Review not moved to the new URL: {url} has one already (remove one in {path})",
 
     # (Add trust, R7.6.2: the address handed over is one no Check previewed, or is a Trust already)
     "trust-add-not-checked": "Trust not added: address not checked (press Check)",

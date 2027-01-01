@@ -418,6 +418,7 @@ def move_source(db: DB, old: str, new: str, root: str | None = None) -> None:
 # What Update URL says where the user's own review couldn't follow its Source (R2.10.1), by its code
 # (wording.TABLE has the words)
 REVIEW_NOT_MOVED = "review-not-moved"
+REVIEW_AT_BOTH = "review-not-moved-at-both"
 
 
 def move_own_review(path: str, old: str, new: str) -> bool:
@@ -425,7 +426,8 @@ def move_own_review(path: str, old: str, new: str) -> bool:
     URL), in the review file at `path`: the file is written as a review's save writes it (review.save),
     whole and then put in its place, and is not committed, which a save does only where the user asks.
     Whether there was a review to move. An OSError, or a ValueError for a file that isn't UTF-8, when the
-    file can't be read or written: it is then as it was. It is no part of :func:`move_source`'s
+    file can't be read or written: it is then as it was. A trustfile.ReviewAtBoth where the file has a review
+    at the new address already: both stay. It is no part of :func:`move_source`'s
     transaction: the caller moves the Source first, and a review that can't follow leaves it moved."""
     if not path or not os.path.lexists(path):
         return False

@@ -691,12 +691,18 @@ def _source_at(cell: str, old: str, new: str) -> str:
     return f"<{new}>" if re.fullmatch(r"<[^>]+>", s) else new
 
 
+class ReviewAtBoth(Exception):
+    """The file has a review at the address a review was to move to (:func:`move_review`): neither is changed."""
+
+
 def move_review(text: str, old: str, new: str) -> str | None:
     """The file with the review of the app at `old` moved to `new` (R2.10.1's Update URL): its row's Source names
     the new address, and nothing else of the file changes, in that line or any other: its sections, which
     go by the app's name, are its own still. None where there is nothing to move: no row
-    names `old`, or one names `new` already, whose review is the user's own of the app at that address and is
-    not written over. Both are normalized addresses (R2.3), as a row's Source is read.
+    names `old`. A ReviewAtBoth where one names `old` and another `new` already: that one is the user's own
+    review of the app at the new address, which is not written over, so both stay, and the caller says so (it
+    was None, and nothing told the user their review hadn't followed: the walk thru of Dec 31, item 19).
+    Both are normalized addresses (R2.3), as a row's Source is read.
 
     A review is a row :func:`parse` keeps (R10.2): one it skips (an App listed twice, a bad tag, a Trust or
     Rating outside 0 to 5, an empty App cell) is no review, at either address. Every five-cell row counted: a
@@ -705,11 +711,11 @@ def move_review(text: str, old: str, new: str) -> str | None:
     P2-18)."""
     lines = (text or "").splitlines()
     rows = parse(text or "").rows
-    if any(r.url == new for r in rows):
-        return None
     mine = [r.line - 1 for r in rows if r.url == old]
     if not mine:
         return None
+    if any(r.url == new for r in rows):
+        raise ReviewAtBoth(new)
     for n in mine:
         # the Source cell alone, where it stands in the line: between the line's second and third `|` that is
         # no part of a cell (`\\|`), or its first and second where the row starts with none

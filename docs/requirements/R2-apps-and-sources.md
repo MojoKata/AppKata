@@ -294,7 +294,8 @@ old address is no app of the catalog any more. The file is written as a review's
 and is not committed; nothing else of it changes. Where it can't be written, the Source has moved
 all the same, the review stays at the old address, and a message says "Review not moved to the
 new URL: <cause> (change its Source in <file>)". Where your file has a review at the new address
-already, both reviews stay as they are.
+already, both reviews stay as they are, and a message says "Review not moved to the new URL: <new
+URL> has one already (remove one in <file>)".
 The button is offered only for a move a forge's rename makes: to a forge's address (R2.2) on the
 Source's own host, with a path of URL characters alone. For any other address the forge answers
 (a file of this computer, a `nostr:` address, another host, one that holds a space or `<`), the

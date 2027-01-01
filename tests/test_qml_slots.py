@@ -636,7 +636,33 @@ def test_a_moved_reviews_row_names_the_new_address_in_the_form_it_was_written_in
     # nothing to move: no row names the old address, the file has no table, or the new address has a review of its own
     assert trustfile.move_review(after, URL, MOVED) is None and trustfile.move_review("# Notes\n", URL, MOVED) is None
     both = after.rstrip("\n").replace("\n\n# A", f"\n| Old | {URL} | | 1 | |\n\n# A") + "\n"
-    assert len(trustfile.parse(both).rows) == 2 and trustfile.move_review(both, URL, MOVED) is None
+    assert len(trustfile.parse(both).rows) == 2
+    with pytest.raises(trustfile.ReviewAtBoth):         # a review at each address: neither is written over
+        trustfile.move_review(both, URL, MOVED)
+    assert trustfile.move_review(both.replace(URL, URL + "-gone"), URL, MOVED) is None       # one at the new address alone: nothing to move
+
+
+def test_update_url_leaves_both_reviews_where_the_file_has_one_at_the_new_address_and_says_so(ui, be, threads, monkeypatch, tmp_path, caplog):
+    """R2.10.1, the walk thru of Dec 31, item 19 (C): both stayed and nothing was said."""
+    from appkata_core import sync
+    moved_source(be)
+    path = own_reviews(be, tmp_path)
+    text = path.read_text(encoding="utf-8")
+    table_end = text.index("\n\n", text.index("|---"))
+    both = text[:table_end] + f"\n| Demo at its new home | {MOVED} | foss | 2 | 3 |" + text[table_end:]
+    path.write_text(both, encoding="utf-8")
+    monkeypatch.setattr(sync, "sync_app", lambda *a, **k: None)
+    toasts = []
+    be.toast.connect(lambda kind, text: toasts.append((kind, text)))
+    be.updateSourceUrl(URL)
+    assert toasts == [("error", f"Review not moved to the new URL: {MOVED} has one already (remove one in {path})")]
+    assert path.read_text(encoding="utf-8") == both             # both rows as they were
+    assert kept_by(be, URL) == {} and "sources" in kept_by(be, MOVED)       # the Source moved all the same
+    last = be.db.one("SELECT * FROM audit ORDER BY id DESC LIMIT 1")
+    assert (last["action"], json.loads(last["detail"])) == ("updated the URL of", {"from": URL, "to": MOVED})
+    import reqdocs
+    assert ('both reviews stay as they are, and a message says "Review not moved to the new URL: <new URL> has one already (remove one in <file>)"'
+            in " ".join(reqdocs.item("R2.10.1").split()))
 
 
 # Pass 2 of #1096's review, P2-18. How it slipped past: the move's tests wrote only rows that are reviews, so "a row

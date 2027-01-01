@@ -115,7 +115,10 @@ def test_every_code_has_its_words_in_the_one_table_and_the_table_holds_nothing_n
     assert wording.say(install.EARLIER_NOT_DELETED, cause="in use", folder="C:\\Programs\\widget") == "Earlier copy not removed: in use (delete C:\\Programs\\widget)"
     # (that the user's own review didn't follow its Source to the new URL, R2.10.1: the cause, and the file to change it in)
     reviews = _constants(sync, "review-")
-    assert reviews == {"REVIEW_NOT_MOVED": "review-not-moved"} and wording.MESSAGES.names("review-not-moved") == {"cause", "path"}
+    assert reviews == {"REVIEW_NOT_MOVED": "review-not-moved", "REVIEW_AT_BOTH": "review-not-moved-at-both"}
+    assert wording.MESSAGES.names("review-not-moved") == {"cause", "path"} and wording.MESSAGES.names("review-not-moved-at-both") == {"url", "path"}
+    assert wording.say(sync.REVIEW_AT_BOTH, url="https://github.com/acme/new", path="/home/jo/AppKata.md") == (
+        "Review not moved to the new URL: https://github.com/acme/new has one already (remove one in /home/jo/AppKata.md)")
     assert wording.say(sync.REVIEW_NOT_MOVED, cause="Permission denied", path="/home/jo/AppKata.md") == (
         "Review not moved to the new URL: Permission denied (change its Source in /home/jo/AppKata.md)")
     scope_moves = {**scope_moves, **reviews}
