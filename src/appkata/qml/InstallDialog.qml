@@ -61,6 +61,14 @@ Dialog {
     // (`scopesAs`: what the plan says each answer can be installed for; a plan without it has the card's own)
     readonly property var scopes: !win ? [] : asksExe && exeAs !== "" && (cur.scopesAs || {})[exeAs] ? cur.scopesAs[exeAs]
                                   : asksExe && exeAs === "portable" ? ["me", "everyone"] : (cur.scopes || [])
+    // The scope the chosen card and answer can be installed for, which Save sends and the footer says: the one
+    // clicked where there is a choice, the only one where there is one, and for an installer that decides for
+    // itself (none to ask) the plan's, which is what is installed. `scope` was sent there, and it is set only at
+    // opening and by a click: one clicked under "A portable program" was still sent after the answer went back to
+    // "An installer", so Save reinstalled the installed version for a change the user didn't make, and the footer
+    // said "Saving reinstalls it for everyone" of an installer that can't be asked (pass 5 of #1096's review, P5-4).
+    readonly property string scopeAsked: !win ? "" : scopes.length > 1 ? scope : scopes.length === 1 ? scopes[0]
+                                         : ((plan.windows || {}).scope || scope)
     readonly property var cands: plan.cards || (plan.candidates || []).map(c => Object.assign({ channel: "release" }, c))
     readonly property bool chan: cur.channel === "flatpak" || cur.channel === "package"
     property string updates: "system"       // who updates a channel install (R16.5.3)
@@ -440,8 +448,9 @@ Dialog {
         }
     }
     footerLeft: Text { width: 280; wrapMode: Text.WordWrap; color: Theme.faint; font.pixelSize: 12
-                       text: root.change ? (root.win && root.plan.windows && root.scope !== root.plan.windows.scope && backend.detail(root.plan.url).installed
-                                            ? "Saving reinstalls it for " + (root.scope === "everyone" ? "everyone." : "you only.")
+                       objectName: "footerSays"
+                       text: root.change ? (root.win && root.plan.windows && root.scopeAsked !== root.plan.windows.scope && backend.detail(root.plan.url).installed
+                                            ? "Saving reinstalls it for " + (root.scopeAsked === "everyone" ? "everyone." : "you only.")
                                             : root.sandboxTouched ? "The sandbox applies the next time it starts; the rest from the next update."
                                             : "Applies from the next update.")
                                          : "You can change this later from the app's ⋯ menu." }
@@ -473,7 +482,7 @@ Dialog {
                                                      asked: root.asksExe,
                                                      appMenu: root.appMenu, commandLink: root.commandLink, stableName: root.stableName,
                                                      autoUpdate: root.autoUpdate,
-                                                     scope: root.win ? (root.scopes.length > 1 ? root.scope : root.scopes.length === 1 ? root.scopes[0] : root.scope) : undefined,
+                                                     scope: root.win ? root.scopeAsked : undefined,
                                                      motw: root.win ? root.motw : undefined,
                                                      sandbox: root.sandboxTouched ? (root.sandboxTpl === "off" ? { template: "off" } : { template: root.sandboxTpl, overrides: {} }) : undefined,
                                                      cliKind: root.sbx ? root.appKindChoice : undefined,

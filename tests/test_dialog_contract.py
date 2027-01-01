@@ -551,6 +551,22 @@ def test_the_install_dialog_asks_again_what_an_answered_exe_is_and_the_answer_ca
     # the dialog opened again starts at the answer a card has, never at the last opening's pick
     _call(dlg, "openWith", plan, True)
     assert _prop(dlg, "exeAs") == kept and row.property("visible") is True
+    # Pass 5 of #1096's review, P5-4. How it slipped past: the harness above picked an answer and saved, and never
+    # clicked a scope on the way: `scope` outlives the answer it was clicked under. The class: a value kept from a
+    # choice that is no longer offered. Here Everyone is clicked under "A portable program", and the answer goes
+    # back to "An installer", which can be asked for no scope: what is sent and said is the installed copy's.
+    del installs[:]
+    _call(dlg, "pickExe", "portable")
+    dlg.setProperty("scope", "everyone")                         # what a click on Everyone does
+    assert _prop(dlg, "scopes") == ["me", "everyone"] and _prop(dlg, "scopeAsked") == "everyone"
+    _call(dlg, "pickExe", "installer")
+    assert _prop(dlg, "scopes") == [] and _prop(dlg, "scope") == "everyone" and _prop(dlg, "scopeAsked") == "me"
+    assert "reinstalls" not in next(o for o in _items(dlg) if o.objectName() == "footerSays").property("text")
+    _press(dlg, "save")
+    # what is sent is the installed copy's scope (the plan's), never the click under the other answer: with a record
+    # that says "me", as the plan does, `installWith` then has no other scope to reinstall for
+    assert [(a[2]["exeKind"], a[2].get("scope")) for a in installs] in ([], [("installer", "me")]), installs
+    assert be._install_settings(URL)["exeKind"] == "installer"
     import reqdocs
     assert "You can change this later from the app's ⋯ menu" in " ".join(reqdocs.item("R4.9.2").split())
 
