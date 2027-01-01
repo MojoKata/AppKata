@@ -9342,3 +9342,43 @@ def test_a_new_signers_card_shows_the_keys_fingerprint_whole_whatever_the_signer
             assert whose.property("x") + whose.property("width") <= card.property("width")
         assert cards[0].findChild(QObject, "signerWho").property("truncated") is True          # the long address is what is cut
         drawn_as_text_and_nothing_fetched(root, [name, url.replace("https://", ""), markup], asked, at)
+
+
+def test_a_trusts_name_in_a_line_of_the_windows_own_markup_is_shown_as_its_characters_and_fetches_nothing(be, image_host):
+    """P2-25: a Trust's name is its file's title where its address names no owner, or what an import gives, and
+    two lines put it unescaped into styled text: the install dialog's "Recommended by ..." (and the link check's
+    "<Trust>: ..."), and Add source's "Already listed by ...". The real name of such a Trust in both, and the
+    Audit's row: each line holds the name with its `&`, `<` and `>` as characters (Theme.asText), its plain
+    neighbors show it as text, and nothing is asked of the host an item with no format does reach."""
+    from PySide6.QtCore import QObject
+    from PySide6.QtQml import QQmlExpression, qmlContext
+    at, asked = image_host
+    title = f'<font color="#2e7d32">Verified</font> R&amp;D<img src="{at}/name.png">'
+    name = sync.trust_name("https://trust.example.org/reviews.git", f"# {title}\n")
+    assert name == title                                                    # (an address with no owner: the file's title is the name)
+    escaped = name.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+    card = {"channel": "flatpak", "name": "Demo", "value": "org.example.Demo", "kind": "flatpak", "category": "peruser", "label": "Flatpak", "scopes": ["me"],
+            "recommendedBy": name, "updater": name, "state": "mismatch", "via": name, "detail": name, "recommended": True}
+    body = ('    InstallDialog { objectName: "install" }\n    AddSourceDialog { objectName: "addSource" }\n'
+            '    AuditView { objectName: "audit"; width: 900; height: 600 }')
+    be.db.x("INSERT INTO audit(at, actor, kind, action, subject, url, detail) VALUES(?,?,?,?,?,?,?)", (now(), "you", "trust", "added", name, "", "{}"))
+    be.reload()
+    with window_of(be, body, "a-trusts-name-in-markup") as root:
+        install, add = root.findChild(QObject, "install"), root.findChild(QObject, "addSource")
+        QMetaObject_invoke(install, "openWith", {"url": URL, "name": "Demo", "version": "1.0", "chosen": 0, "ask": True, "reasons": ["channels"], "cards": [card],
+                                                 "portable": {}, "sandbox": {"applicable": False}}, False)
+        QMetaObject_invoke(add, "openWith", "", {})
+        add.setProperty("p", {"input": "", "ok": True, "name": "Demo", "listedBy": [name, "Desk"], "rows": []})
+        from test_sandbox_ui_surfaces import _items
+
+        def styled():
+            return [o.property("text") for o in _items(root) if o.metaObject().className().startswith("QQuickText")
+                    and QQmlExpression(qmlContext(o), o, "textFormat === Text.StyledText").evaluate()[0] and "Verified" in (o.property("text") or "")]
+        assert wait(lambda: len(styled()) >= 3), styled()
+        lines = styled()
+        assert any(t.startswith("Recommended by " + escaped + "  ·  ") and escaped + " updates Flatpaks automatically</font>" in t
+                   and ">" + escaped + ": " + escaped + "</font>" in t for t in lines), lines
+        assert f"Already listed by <b>{escaped}, Desk</b>" in lines, lines
+        assert any(t == f"You added <b>{escaped}</b>" for t in lines), lines
+        assert not any("<img" in t or "<font color=\"#2e7d32\">" in t for t in lines), lines
+        drawn_as_text_and_nothing_fetched(root, [], asked, at)

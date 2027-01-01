@@ -162,7 +162,7 @@ Dialog {
                     x: 50; anchors.verticalCenter: parent.verticalCenter; width: parent.width - 50 - 80; spacing: 4
                     Row {
                         spacing: 8; opacity: card.dim
-                        Text { text: card.c.label || ""; color: Theme.text; font.bold: true; font.pixelSize: 14 }
+                        Text { textFormat: Text.PlainText; text: card.c.label || ""; color: Theme.text; font.bold: true; font.pixelSize: 14 }
                         Pill { visible: !card.isCh
                                // a Flatpak bundle is a package for this user alone (R4.2.1, CR1.3-26)
                                readonly property bool pkg: card.c.category === "system" || card.c.category === "peruser"
@@ -179,9 +179,10 @@ Dialog {
                         Pill { visible: card.c.channel === "package" && !!card.c.origin; text: card.c.origin || ""; color: Theme.track; fg: Theme.muted; u: 0.82; anchors.verticalCenter: parent.verticalCenter }
                         Pill { visible: !!card.c.recommended; text: "Recommended"; color: Theme.accentSoft; fg: Theme.accent; u: 0.82; anchors.verticalCenter: parent.verticalCenter }
                     }
-                    Text { visible: card.isCh; opacity: card.dim; width: parent.width; elide: Text.ElideRight; color: Theme.faint; font.pixelSize: 12; font.family: Theme.mono
+                    Text { textFormat: Text.PlainText; visible: card.isCh; opacity: card.dim; width: parent.width; elide: Text.ElideRight; color: Theme.faint; font.pixelSize: 12; font.family: Theme.mono
                            text: (card.c.value || "") + (card.c.version ? " · " + card.c.version : "") + (card.c.channel === "package" ? " · " + (card.c.managerName || "") : "") }
                     Text {
+                        textFormat: Text.PlainText
                         opacity: card.dim
                         width: parent.width; wrapMode: Text.WordWrap; color: Theme.muted; font.pixelSize: 12
                         text: card.c.channel === "flatpak"
@@ -195,21 +196,22 @@ Dialog {
                               : card.c.category === "system" ? "Installed for all users with " + card.c.manager + (card.c.admin ? "; needs your admin password." : ".")
                               : "A Windows program: either portable or an installer."
                     }
-                    Text { visible: !card.isCh; text: card.c.name || ""; color: Theme.faint; font.pixelSize: 11; font.family: Theme.mono; width: parent.width; elide: Text.ElideMiddle }
+                    Text { textFormat: Text.PlainText; visible: !card.isCh; text: card.c.name || ""; color: Theme.faint; font.pixelSize: 11; font.family: Theme.mono; width: parent.width; elide: Text.ElideMiddle }
                     Text {      // how far behind the project (R16.7.2)
+                        textFormat: Text.PlainText
                         visible: card.c.channel === "package" && (card.c.behind || 0) > 0
                         text: card.c.behind + " release" + (card.c.behind > 1 ? "s" : "") + " behind the project"; color: Theme.faint; font.pixelSize: 12 }
                     Text {      // who recommends it, who updates it, the link check (R16.1.4, R16.3.2, R16.5.2)
                         visible: text !== ""; width: parent.width; wrapMode: Text.WordWrap; textFormat: Text.StyledText; font.pixelSize: 12; color: Theme.accent
-                        text: [card.c.recommendedBy ? "Recommended by " + card.c.recommendedBy : "",
-                               card.c.channel === "flatpak" && card.c.updater ? "<font color='" + Theme.warn + "'>" + card.c.updater + " updates Flatpaks automatically</font>" : "",
-                               card.c.state === "mismatch" ? "<font color='" + Theme.warn + "'>" + (card.c.via || "The link") + ": " + (card.c.detail || "doesn't match the project") + "</font>" : ""]
+                        text: [card.c.recommendedBy ? "Recommended by " + Theme.asText(card.c.recommendedBy) : "",
+                               card.c.channel === "flatpak" && card.c.updater ? "<font color='" + Theme.warn + "'>" + Theme.asText(card.c.updater) + " updates Flatpaks automatically</font>" : "",
+                               card.c.state === "mismatch" ? "<font color='" + Theme.warn + "'>" + Theme.asText(card.c.via || "The link") + ": " + Theme.asText(card.c.detail || "doesn't match the project") + "</font>" : ""]
                               .filter(x => x).join("  ·  ")
                     }
                     Text { objectName: "unavailable"; visible: card.off !== ""; text: card.off; textFormat: Text.PlainText
                            width: parent.width; wrapMode: Text.WordWrap; color: Theme.warn; font.pixelSize: 12 }
                 }
-                Text { anchors.right: parent.right; anchors.rightMargin: 16; y: 14; opacity: card.dim
+                Text { textFormat: Text.PlainText; anchors.right: parent.right; anchors.rightMargin: 16; y: 14; opacity: card.dim
                        text: card.c.size ? Math.round(card.c.size / 1e6) + " MB" : (card.c.sizeText || ""); color: Theme.faint; font.pixelSize: 12 }
             }
         }
@@ -223,7 +225,7 @@ Dialog {
             Rectangle {
                 height: 30; width: el.implicitWidth + 24; radius: 15
                 color: root.exeAs === modelData[0] ? Theme.accentSoft : Theme.surface; border.color: root.exeAs === modelData[0] ? Theme.accent : Theme.border
-                Text { id: el; anchors.centerIn: parent; text: modelData[1]; font.bold: true; font.pixelSize: 12; color: root.exeAs === modelData[0] ? Theme.accent : Theme.text }
+                Text { textFormat: Text.PlainText; id: el; anchors.centerIn: parent; text: modelData[1]; font.bold: true; font.pixelSize: 12; color: root.exeAs === modelData[0] ? Theme.accent : Theme.text }
                 MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: root.exeAs = modelData[0] }
             }
         }
@@ -250,7 +252,7 @@ Dialog {
                     }
                     Text { anchors.verticalCenter: parent.verticalCenter; textFormat: Text.StyledText; font.pixelSize: 13; color: Theme.text
                            width: parent.width - updRadio.width - parent.spacing; wrapMode: Text.WordWrap      // R3-22
-                           text: "<b>" + modelData[1] + "</b> <font color='" + Theme.muted + "'>— " + modelData[2] + "</font>"
+                           text: "<b>" + Theme.asText(modelData[1]) + "</b> <font color='" + Theme.muted + "'>— " + Theme.asText(modelData[2]) + "</font>"
                            MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: root.updates = modelData[0] } }
                 }
             }
@@ -270,7 +272,7 @@ Dialog {
             // command, whose folder is the long part, comes last (review 3, R3-22)
             Row { spacing: 6; width: parent.width
                 Icon { id: installsIcon; name: "folder"; size: 14; color: Theme.muted; y: 1 }
-                Text { width: parent.width - installsIcon.width - parent.spacing; wrapMode: Text.WrapAtWordBoundaryOrAnywhere
+                Text { textFormat: Text.PlainText; width: parent.width - installsIcon.width - parent.spacing; wrapMode: Text.WrapAtWordBoundaryOrAnywhere
                        text: "Installs to " + (root.win ? (root.scope === "everyone" ? root.win.folderEveryone : root.win.folderMe) + "\\"
                                                          : root.home((root.plan.portable || {}).folder) + "/") + ((root.plan.portable || {}).command || "")
                        color: Theme.muted; font.pixelSize: 12; font.family: Theme.mono } }
@@ -297,7 +299,7 @@ Dialog {
                     readonly property string tip: refusal ? "No command will be added: " + refusal + "." : ""
                     width: Math.min(cbCmd.implicitWidth, parent.width); height: cbCmd.height
                     HoverHandler { id: cmdHover }
-                    ToolTip.visible: cmdItem.tip !== "" && cmdHover.hovered; ToolTip.text: cmdItem.tip; ToolTip.delay: 300
+                    Tip { text: cmdItem.tip; shown: cmdHover.hovered; delay: 300 }
                     CheckBox { id: cbCmd; objectName: "commandLinkBox"; enabled: cmdItem.refusal === ""; opacity: enabled ? 1 : 0.5
                         checked: root.commandLink && enabled; onToggled: root.commandLink = checked
                         width: parent.width
@@ -305,7 +307,7 @@ Dialog {
                             Icon { anchors.centerIn: parent; visible: cbCmd.checked; name: "check"; size: 13; lineWidth: 2.2; color: "#ffffff" } }
                         contentItem: Text { leftPadding: 26; textFormat: Text.StyledText; verticalAlignment: Text.AlignVCenter; font.pixelSize: 13; color: Theme.text
                                             wrapMode: Text.WrapAtWordBoundaryOrAnywhere
-                                            text: "<b>Command</b> <tt>" + ((root.plan.portable || {}).command || "") + "</tt> in " + root.home((root.plan.portable || {}).commandDir) } }
+                                            text: "<b>Command</b> <tt>" + Theme.asText((root.plan.portable || {}).command || "") + "</tt> in " + Theme.asText(root.home((root.plan.portable || {}).commandDir)) } }
                 }
             }
             Row { spacing: 10; visible: !!root.plan.kind     // the app's kind (R17.3.3)
@@ -318,7 +320,7 @@ Dialog {
                               ["gui", "An app with a window"], ["cli", "A command-line tool"]]
                     onPicked: k => { root.appKindChoice = k; if (k) root.appMenu = k === "gui" }
                 }
-                Text { anchors.verticalCenter: parent.verticalCenter; color: Theme.faint; font.pixelSize: 12
+                Text { textFormat: Text.PlainText; anchors.verticalCenter: parent.verticalCenter; color: Theme.faint; font.pixelSize: 12
                        text: !root.appKindChoice && root.plan.kind && root.plan.kind.detected ? "from the download"
                              : !root.appKindChoice ? "decided from the download" : "your choice" }
             }
@@ -341,11 +343,12 @@ Dialog {
                     options: ((root.sbx ? root.sbx.templates : []) || []).map(t => [t.key, t.label]).concat([["off", "Off (no sandbox)"]])
                     onPicked: k => { root.sandboxTpl = k; root.sandboxTouched = true }
                 }
-                Text { visible: !!root.sbx && root.sbx.source === "reviews" && !!root.sbx.recommendedBy && !root.sandboxTouched
+                Text { textFormat: Text.PlainText; visible: !!root.sbx && root.sbx.source === "reviews" && !!root.sbx.recommendedBy && !root.sandboxTouched
                        text: "suggested by " + (root.sbx ? root.sbx.recommendedBy : ""); color: Theme.accent; font.pixelSize: 12
                        anchors.verticalCenter: parent.verticalCenter }
             }
             Text {      // a review's Off is a suggestion, applied only by the user's click (R17.3.2, review 2 F8)
+                textFormat: Text.PlainText
                 visible: !!root.sbx && !!root.sbx.suggestsOff && root.sandboxTpl !== "off"
                 width: parent.width; wrapMode: Text.WordWrap; color: Theme.accent; font.pixelSize: 12; objectName: "useTheirsOff"
                 text: (root.sbx && root.sbx.recommendedBy ? root.sbx.recommendedBy : "A reviewer") + " suggests running it with no sandbox. Use theirs"
@@ -361,20 +364,23 @@ Dialog {
                            fg: modelData[2] === "ok" ? Theme.ok : modelData[2] === "warn" ? Theme.warn : Theme.muted }
                 }
             }
-            Text { visible: !!root.sbx && !!root.sbx.appImage && root.sandboxTpl !== "off" && (root.sbx.extractMb || 0) > 0
+            Text { textFormat: Text.PlainText; visible: !!root.sbx && !!root.sbx.appImage && root.sandboxTpl !== "off" && (root.sbx.extractMb || 0) > 0
                    color: Theme.faint; font.pixelSize: 12
                    text: "Unpacking the AppImage for the sandbox adds about " + (root.sbx ? root.sbx.extractMb : 0) + " MB on disk." }
             Text { // not where Install options says when the choice takes effect (below): saving there asks nothing
+                   textFormat: Text.PlainText
                    visible: !!root.sbx && root.sbx.support && root.sbx.support.status === "setup-needed" && root.sandboxTpl !== "off" && !notYetTxt.visible
                    width: parent.width; wrapMode: Text.WordWrap; color: Theme.warn; font.pixelSize: 12
                    text: root.sbx && root.sbx.support && root.sbx.support.declined
                          ? "This system needs a one-time setup before the sandbox can run; until then the app runs unsandboxed. Set it up in Settings → Sandbox."
                          : "This system needs a one-time setup before the sandbox can run; installing asks whether to set it up now." }
             Text {     // Install options on an installed app that runs unsandboxed (R17.13, review 2 F13)
+                textFormat: Text.PlainText
                 visible: !!root.sbx && !!root.sbx.freshWarning && root.change && root.sandboxTouched && root.sandboxTpl !== "off"
                 width: parent.width; wrapMode: Text.WordWrap; color: Theme.warn; font.pixelSize: 12
                 text: root.sbx ? root.sbx.freshWarning || "" : "" }
             Text {     // and where Save can't sandbox it yet, when the choice takes effect and why (R17.13; #689's review, P4-B7)
+                textFormat: Text.PlainText
                 id: notYetTxt; objectName: "notYet"
                 visible: !!root.sbx && !!root.sbx.notYet && root.change && root.sandboxTouched && root.sandboxTpl !== "off"
                 width: parent.width; wrapMode: Text.WordWrap; color: Theme.warn; font.pixelSize: 12
@@ -383,7 +389,7 @@ Dialog {
                 visible: !!root.sbxTplEntry && !!root.sbxTplEntry.folder && root.sandboxTpl !== "off"
                          && root.sbxChips.some(c => c[0] === "No folder yet")
                 width: parent.width; wrapMode: Text.WordWrap; color: Theme.text; font.pixelSize: 12
-                text: (root.sbxTplEntry ? root.sbxTplEntry.label : "") + " works on a folder you pick. <a href='#'>Pick its folder…</a>"
+                text: Theme.asText(root.sbxTplEntry ? root.sbxTplEntry.label : "") + " works on a folder you pick. <a href='#'>Pick its folder…</a>"
                 textFormat: Text.StyledText; linkColor: Theme.accent
                 onLinkActivated: root.openSandbox(root.plan.url, root.sandboxTouched ? root.sandboxTpl : "")
             }
@@ -418,7 +424,7 @@ Dialog {
                             id: scopeWords; anchors.centerIn: parent; spacing: 6
                             Icon { objectName: "scopeWarning"; visible: scopePill.note !== ""; name: "warn"; size: 14; lineWidth: 1.8; color: Theme.warn
                                    anchors.verticalCenter: parent.verticalCenter }
-                            Text { text: modelData[1]; font.bold: true; font.pixelSize: 12; color: root.scope === modelData[0] ? Theme.accent : Theme.text
+                            Text { textFormat: Text.PlainText; text: modelData[1]; font.bold: true; font.pixelSize: 12; color: root.scope === modelData[0] ? Theme.accent : Theme.text
                                    anchors.verticalCenter: parent.verticalCenter }
                         }
                         MouseArea { id: scopeArea; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
@@ -430,12 +436,12 @@ Dialog {
                         }
                     }
                 }
-                Text { visible: root.scopes.length <= 1; anchors.verticalCenter: parent.verticalCenter; color: Theme.muted; font.pixelSize: 13
+                Text { textFormat: Text.PlainText; visible: root.scopes.length <= 1; anchors.verticalCenter: parent.verticalCenter; color: Theme.muted; font.pixelSize: 13
                        text: root.scopes.length === 1 ? (root.scopes[0] === "everyone" ? "Everyone: this installer installs for everyone"
                                                                                         : "Just me: this installer installs only for you")
                                                       : "This installer decides who it's for" }
             }
-            Text { width: parent.width; wrapMode: Text.WordWrap; color: Theme.muted; font.pixelSize: 12
+            Text { textFormat: Text.PlainText; width: parent.width; wrapMode: Text.WordWrap; color: Theme.muted; font.pixelSize: 12
                    text: (root.scopes.length === 1 ? root.scopes[0] === "everyone" : root.scope === "everyone" && root.scopes.length > 1)
                          ? "Every account on this computer can use it. Windows asks for administrator rights" + (root.portableChoice ? " once, for the Start-menu shortcut." : " when it installs.")
                          : "Only you can use it. No administrator rights are needed."
@@ -466,14 +472,14 @@ Dialog {
                 indicator: Rectangle { y: (parent.height - height) / 2; width: 18; height: 18; radius: 5; color: cbAuto.checked ? Theme.accent : "transparent"; border.width: cbAuto.checked ? 0 : 1.6; border.color: Theme.borderStrong
                     Icon { anchors.centerIn: parent; visible: cbAuto.checked; name: "check"; size: 13; lineWidth: 2.2; color: "#ffffff" } }
                 contentItem: Text { leftPadding: 26; text: "This app updates itself"; color: Theme.text; font.pixelSize: 13; font.bold: true; verticalAlignment: Text.AlignVCenter } }
-            Text { width: parent.width; wrapMode: Text.WordWrap; color: Theme.muted; font.pixelSize: 12
+            Text { textFormat: Text.PlainText; width: parent.width; wrapMode: Text.WordWrap; color: Theme.muted; font.pixelSize: 12
                    text: "It is installed and its new releases are shown, but updating is left to the app. An app's own updater can't be turned off."
                          + (root.sbx && root.sandboxTpl !== "off" ? " While it runs sandboxed it can't update itself, so its updates are installed for it." : "") }
-            Text { visible: !!root.plan.autoUpdateBy && root.plan.autoUpdateBy !== "you"; color: Theme.accent; font.pixelSize: 12
+            Text { textFormat: Text.PlainText; visible: !!root.plan.autoUpdateBy && root.plan.autoUpdateBy !== "you"; color: Theme.accent; font.pixelSize: 12
                    text: (root.plan.autoUpdateBy || "") + " says it updates itself" }
         }
     }
-    footerLeft: Text { width: 280; wrapMode: Text.WordWrap; color: Theme.faint; font.pixelSize: 12
+    footerLeft: Text { textFormat: Text.PlainText; width: 280; wrapMode: Text.WordWrap; color: Theme.faint; font.pixelSize: 12
                        text: root.change ? (root.win && root.plan.windows && root.scope !== root.plan.windows.scope && backend.detail(root.plan.url).installed
                                             ? "Saving reinstalls it for " + (root.scope === "everyone" ? "everyone." : "you only.")
                                             : root.sandboxTouched ? "The sandbox applies the next time it starts; the rest from the next update."
