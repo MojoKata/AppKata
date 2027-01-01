@@ -15,7 +15,6 @@ Prints one line per check and exits non-zero on the first failure."""
 from __future__ import annotations
 
 import os
-import re
 import subprocess
 import sys
 import tempfile
@@ -56,13 +55,8 @@ def microsoft_reachable() -> bool:
 
 
 def windows_reads(file: str) -> str:
-    """A file's version as Windows' own tools read it (PowerShell's VersionInfo, four numbers): what AppKata's
-    reading of the same file is held to, as tests/test_windows.py's test of real programs holds it."""
-    said = subprocess.run([os.path.join(windows.system_folder(), "WindowsPowerShell", "v1.0", "powershell.exe"), "-NoProfile", "-Command",
-                           "$v = (Get-Item -LiteralPath $env:READ).VersionInfo; "
-                           "'{0}.{1}.{2}.{3}' -f $v.FileMajorPart, $v.FileMinorPart, $v.FileBuildPart, $v.FilePrivatePart"],
-                          env={**os.environ, "READ": file}, capture_output=True, text=True, timeout=120)
-    return said.stdout.strip()
+    """A file's version as Windows' own tools read it (windows.windows_reading, which raises where PowerShell fails)."""
+    return windows.windows_reading(file)
 
 
 def redistributable_version() -> tuple[int, ...] | None:
@@ -147,14 +141,15 @@ def main() -> int:
                 # first two numbers held where there is one.
                 read, recorded = windows.msvcrt_installed(), redistributable_version()
                 said = windows_reads(os.path.join(windows.system_folder(), "vcruntime140.dll"))
-                check(read == (said if said and said != "0.0.0.0" else "present"),
-                      f"the run-time's version is read from the DLL Windows loads ({read}), as Windows reads that file ({said or 'no version'})")
+                check(read == windows.reading_expected(said),
+                      f"the run-time's version is read from the DLL Windows loads ({read}), as Windows reads that file ({said})")
+                # The redistributable's own record is printed beside it and held to nothing: the DLL is what R15.18.2
+                # reads, and a DLL of another release than the record (a product's own copy in System32) is a correct
+                # reading, which the two-number check failed, ending the run (P2-15)
                 if recorded is None:
-                    print("      skip: the redistributable recorded no version of its own (no run-time key in the registry)", flush=True)
+                    print("      note: the redistributable recorded no version of its own (no run-time key in the registry)", flush=True)
                 else:
-                    numbers = re.match(r"(\d+)\.(\d+)", read)
-                    check(numbers is None or tuple(int(n) for n in numbers.groups()) == recorded[:2],
-                          f"the redistributable recorded {'.'.join(map(str, recorded))}, the same release as the DLL's {read}")
+                    print(f"      note: the redistributable recorded {'.'.join(map(str, recorded))}; the DLL reads {read}", flush=True)
             else:
                 check(not rec.get("msvcrt"), "doesn't need the Visual C++ run-time")
             out = subprocess.run(["cmd", "/c", shim, "--version"], capture_output=True, text=True)

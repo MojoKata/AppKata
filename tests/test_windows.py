@@ -1798,14 +1798,8 @@ def test_runtime_on_real_programs(tmp_path):
     # the walk thru of Dec 31, item 26, on real files: Windows' own reading of a version resource is what .NET reads
     # of the same file, for a library of Windows' and for the run-time this Python carries; a file with no version
     # resource has none; and this computer's run-time is read without failing, as a version or as none
-    def net_says(file):
-        said = subprocess.run([os.path.join(w.system_folder(), "WindowsPowerShell", "v1.0", "powershell.exe"), "-NoProfile", "-Command",
-                               "$v = (Get-Item -LiteralPath $env:READ).VersionInfo; "
-                               "'{0}.{1}.{2}.{3}' -f $v.FileMajorPart, $v.FileMinorPart, $v.FileBuildPart, $v.FilePrivatePart"],
-                              env={**os.environ, "READ": file}, capture_output=True, text=True, timeout=120).stdout.strip()
-        return said
+    net_says = w.windows_reading         # (the one reader this test and scripts/windows_e2e.py share: P2-14, P2-15)
     import re
-    import subprocess
     kernel = os.path.join(w.system_folder(), "kernel32.dll")
     assert re.fullmatch(r"\d+\.\d+\.\d+\.\d+", w.file_version(kernel)) and w.file_version(kernel) == net_says(kernel)
     # a file that is no program (cut short), and one that isn't there: "" only where Windows says "no version
@@ -1821,7 +1815,7 @@ def test_runtime_on_real_programs(tmp_path):
         w.file_version(str(tmp_path / "missing.dll"))
     system = os.path.join(w.system_folder(), "vcruntime140.dll")
     if os.path.isfile(system):          # (Windows' own reading of the same file is the check: the line before it repeated the code)
-        assert w.msvcrt_installed() == net_says(system)
+        assert w.msvcrt_installed() == w.reading_expected(net_says(system))      # ("present" where Windows prints 0.0.0.0: P2-14)
     else:
         assert w.msvcrt_installed() == ""
     # CR1, #650, on real files: the library names the toolset that made it, a 14.x, and that is what the app needs
@@ -1847,9 +1841,10 @@ def test_the_end_to_end_script_holds_the_run_times_version_to_windows_reading_of
     with open(os.path.join(here, "scripts", "windows_e2e.py"), encoding="utf-8") as f:
         script = f.read()
     assert 'said = windows_reads(os.path.join(windows.system_folder(), "vcruntime140.dll"))' in script
-    assert 'check(read == (said if said and said != "0.0.0.0" else "present"),' in script
-    assert "tuple(int(n) for n in numbers.groups()) == recorded," not in script          # (all three numbers, or the run ended)
-    assert "== recorded[:2]," in script and 'print("      skip: the redistributable recorded no version of its own' in script
+    assert 'check(read == windows.reading_expected(said),' in script                   # (the mapping is windows.py's: P2-14)
+    # the record is printed and held to nothing: all three of its numbers, then its first two, each failed a correct reading (P2-15)
+    assert "== recorded," not in script and "== recorded[:2]," not in script
+    assert 'print("      note: the redistributable recorded no version of its own' in script
     compile(script, "windows_e2e.py", "exec")
 
 
@@ -8735,3 +8730,27 @@ def test_an_environment_made_while_a_start_changes_windows_copy_is_the_users_who
 def inspect_source(what) -> str:
     import inspect
     return inspect.getsource(what)
+
+
+def test_windows_own_reading_of_a_version_is_mapped_to_appkatas_answer_in_one_place_and_a_failed_reader_raises():
+    """#1107's review, P2-14 and P2-15: the Windows test held the run-time's reading to PowerShell's as it came,
+    where PowerShell prints `0.0.0.0` for a DLL with no usable version and a correct reading is "present"; the
+    end-to-end script mapped that itself, took a failed PowerShell's empty answer for "no version", and failed a
+    correct reading where the DLL and the redistributable's record are of different releases. The mapping and
+    the reader are windows.py's now, used by both; here their rules, which hold on any system."""
+    import re
+    assert w.reading_expected("0.0.0.0") == "present" and w.reading_expected("14.44.35211.0") == "14.44.35211.0"
+    assert w.reading_expected("0.0.0.1") == "0.0.0.1"
+    assert w.reading_said(0, "14.44.35211.0\r\n", "") == "14.44.35211.0" and w.reading_said(0, "0.0.0.0\n", "") == "0.0.0.0"
+    for code, out, err, words in ((1, "", "Get-Item : Cannot find path", "Get-Item : Cannot find path"), (0, "", "", "it said nothing"),
+                                  (0, "...", "", "..."), (5, "14.44.35211.0", "", "14.44.35211.0")):
+        with pytest.raises(OSError, match=re.escape(words)):
+            w.reading_said(code, out, err)
+    here = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
+    with open(os.path.join(here, "scripts", "windows_e2e.py"), encoding="utf-8") as f:
+        script = f.read()
+    assert "check(read == windows.reading_expected(said)," in script and "return windows.windows_reading(file)" in script
+    assert "the same release as the DLL's" not in script and 'said != "0.0.0.0"' not in script      # the record is printed, and held to nothing
+    with open(__file__, encoding="utf-8") as f:
+        assert f.read().count("w.msvcrt_installed() == w.reading_expected(net_says(system))") == 2       # (the test, and this line)
+

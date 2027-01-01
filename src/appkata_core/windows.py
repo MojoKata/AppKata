@@ -2902,6 +2902,35 @@ def started_since(then, now) -> bool:
     return isinstance(then, int) and isinstance(now, int) and not isinstance(then, bool) and abs(now - then) > BOOT_SLACK
 
 
+def windows_reading(file: str) -> str:
+    """A file's version as Windows' own tools read it (PowerShell's VersionInfo, four numbers): what AppKata's own
+    reading of the same file is held to, by tests/test_windows.py and scripts/windows_e2e.py. A PowerShell that
+    fails raises with what it said: its empty answer read as "no version", so a check named the wrong cause
+    where the file has a version, and passed where it has none (#1107's review, P2-15)."""
+    import subprocess
+    said = subprocess.run([os.path.join(system_folder(), "WindowsPowerShell", "v1.0", "powershell.exe"), "-NoProfile", "-Command",
+                           "$v = (Get-Item -LiteralPath $env:READ).VersionInfo; "
+                           "'{0}.{1}.{2}.{3}' -f $v.FileMajorPart, $v.FileMinorPart, $v.FileBuildPart, $v.FilePrivatePart"],
+                          env={**os.environ, "READ": file}, capture_output=True, text=True, timeout=120)
+    return reading_said(said.returncode, said.stdout, said.stderr)
+
+
+def reading_said(code: int, out: str, err: str) -> str:
+    """windows_reading's answer from what PowerShell ended with: its four numbers, or OSError with its own words."""
+    answer = out.strip()
+    if code != 0 or not re.fullmatch(r"\d+\.\d+\.\d+\.\d+", answer):
+        raise OSError(f"PowerShell couldn't read the file's version (exit {code}): {(err.strip() or answer or 'it said nothing')[:300]}")
+    return answer
+
+
+def reading_expected(said: str) -> str:
+    """What msvcrt_installed answers for a run-time DLL that Windows' own tools read as `said` (windows_reading):
+    the version where it is one, and "present" for `0.0.0.0`, which is how those tools print a file with no
+    version resource or an all-zero one (R15.18.2). The one place that maps the two: the Windows test held the
+    run-time's reading to PowerShell's as it came, so a correct "present" failed against "0.0.0.0" (P2-14)."""
+    return "present" if said == "0.0.0.0" else said
+
+
 def version_or_present(dll: str, read) -> str:
     """msvcrt_installed's answer for a run-time DLL that is there, by what `read` (file_version) says of it: its
     version, "present" where it has none, and "" where it couldn't be read, which is logged."""
