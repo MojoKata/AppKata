@@ -225,12 +225,13 @@ A manifest's ID matches any install known by it (R4.5), whatever that install's 
 that lists another program's ID shows that program's install as its app's install made outside,
 and adopts nothing by it.
 
-`[install]` is said of one file of a release, the project's Windows `.exe`: the file the
-manifest's own `[assets]` pattern for Windows matches, or, where it gives no such pattern, the
-release's only `.exe`. Every other `.exe` is probed (R4.2.1) and run as if the manifest had no
+`[install]` is said of one file of a release, the project's Windows `.exe`: the one `.exe` of
+the release the manifest's own `[assets]` pattern for Windows matches, or, where it gives no such
+pattern, the release's only `.exe`. A pattern that matches two or more of a release's `.exe` files
+(`\.exe$`) describes none of them in that release. Every other `.exe` is probed (R4.2.1) and run as if the manifest had no
 `[install]`: a release may hold a portable `.exe` beside an installer (R4.9.1), and the portable
 one is never run as an installer, nor the installer placed as a portable program. So a project
-whose releases hold more than one `.exe` gives the pattern of the one it describes. A manifest's
+whose releases hold more than one `.exe` gives a pattern that matches the one it describes alone. A manifest's
 `"installer"` keeps the kind of an installer AppKata recognizes, which gives the scopes it can be
 asked for (R15.7.2). Each silent argument is one argument of the installer's own command line:
 none of them is read by a shell. The scope's argument (R15.7.2) follows them. An NSIS installer

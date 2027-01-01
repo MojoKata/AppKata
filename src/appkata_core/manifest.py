@@ -136,22 +136,30 @@ def asset_pattern(manifest: dict, os_name: str, cpu: str) -> str:
 
 def describes(manifest: dict, name: str, release: list[str] | tuple, cpu: str) -> bool:
     """Whether the manifest's `[install]` table is said of this file of a release (R2.7.1). The
-    table describes one program, the project's Windows `.exe`: the file its own `[assets]` pattern
-    for Windows matches, or, where it gives no such pattern, the release's only `.exe`. It is said
-    of no other file: a release may hold a portable `.exe` beside an installer (R4.9.1, R15.3), and
-    one `type` said of both ran the portable program as an installer, or placed the installer as a
-    portable program (PR #1096's review, P1-1). `release` is the names of the release's files; a
-    pattern that can't be read matches no file."""
+    table describes one program, the project's Windows `.exe`: the one `.exe` of the release its own
+    `[assets]` pattern for Windows matches, or, where it gives no such pattern, the release's only
+    `.exe`. It is said of no other file: a release may hold a portable `.exe` beside an installer
+    (R4.9.1, R15.3), and one `type` said of both ran the portable program as an installer, or placed
+    the installer as a portable program (PR #1096's review, P1-1). `release` is the names of the
+    release's files; a pattern that can't be read matches no file.
+
+    One file with a pattern too: a pattern is found anywhere in a name, whatever its case, so a broad
+    one (`\\.exe$`, to take an `.exe` over the release's `.msi`) matches the portable `.exe` and the
+    installer alike, and the table was said of each file the pattern matched, which was P1-1 again
+    for such a pattern. A pattern that matches two or more of a release's `.exe` files describes
+    none of them there (pass 2 of #1096's review, P2-5)."""
     if not name.lower().endswith(".exe"):
         return False
+    exes = [n for n in release if n.lower().endswith(".exe")]
     pattern = asset_pattern(manifest, "windows", cpu)
     if pattern:
         from .assets import FilterError, name_filter
         try:
-            return bool(name_filter(pattern)(name))
+            matches = name_filter(pattern)
+            return [n for n in exes if matches(n)] == [name]
         except FilterError:
             return False
-    return [n for n in release if n.lower().endswith(".exe")] == [name]
+    return exes == [name]
 
 
 def exe_kind(manifest: dict, probed: str, name: str, release: list[str] | tuple, cpu: str) -> str:

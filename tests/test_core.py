@@ -2973,6 +2973,14 @@ PAIR = ["Widget-1.0-portable.exe", "Widget-1.0-setup.exe"]
     # a pattern that can't be read matches no file
     ({"assets": {"windows": "("}, "install": {"type": "portable", "silent": ["/S"]}},
      {"Widget-1.0-portable.exe": "portable", "Widget-1.0-setup.exe": "inno"}, None),
+    # a broad pattern, which matches both .exe files (anywhere in the name, whatever its case): said of neither
+    # (pass 2 of #1096's review, P2-5: each was "installer" with /S, or the installer "portable")
+    ({"assets": {"windows": r"\.exe$"}, "install": {"type": "installer", "silent": ["/S"]}},
+     {"Widget-1.0-portable.exe": "portable", "Widget-1.0-setup.exe": "inno"}, None),
+    ({"assets": {"windows": r"widget-.*\.exe$"}, "install": {"type": "installer", "silent": ["/S"]}},
+     {"Widget-1.0-portable.exe": "portable", "Widget-1.0-setup.exe": "inno"}, None),
+    ({"assets": {"windows": r"\.EXE$"}, "install": {"type": "portable"}},
+     {"Widget-1.0-portable.exe": "portable", "Widget-1.0-setup.exe": "inno"}, None),
 ])
 def test_a_manifests_install_table_is_said_of_one_file_of_a_release(declared, kinds, quiet):
     """R2.7.1, R4.2.1: a release's portable `.exe` and its installer stay two kinds, whatever the manifest's type."""
@@ -2988,6 +2996,14 @@ def test_a_manifests_install_table_is_said_of_one_file_of_a_release(declared, ki
     assert manifest.exe_kind({"assets": {"windows": "widget"}, "install": {"type": "portable"}}, "", "widget.msi", ["widget.msi"], "x86_64") == ""
     assert not manifest.describes({"install": {"type": "portable"}}, "widget.zip", ["widget.zip"], "x86_64")
     assert manifest.describes({"install": {"type": "portable"}}, "Widget.EXE", ["Widget.EXE", "notes.txt"], "x86_64")
+    # the broad pattern describes the .exe of a release that has one (beside its .msi), and R2.7.1 says which it is
+    broad = {"assets": {"windows": r"\.exe$"}, "install": {"type": "portable"}}
+    assert manifest.describes(broad, "Widget-2.0.exe", ["Widget-2.0.exe", "Widget-2.0-x64.msi"], "x86_64")
+    import reqdocs
+    said = " ".join(reqdocs.item("R2.7.1").split())
+    assert ("the one `.exe` of the release the manifest's own `[assets]` pattern for Windows matches, or, where it gives no such pattern, "
+            "the release's only `.exe`. A pattern that matches two or more of a release's `.exe` files (`\\.exe$`) describes none of them "
+            "in that release.") in said
 
 
 def test_a_release_of_a_portable_exe_and_an_installer_keeps_two_cards_with_a_manifest(tmp_path):
