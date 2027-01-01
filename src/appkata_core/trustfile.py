@@ -268,17 +268,45 @@ def _fenced(lines: list[str]) -> bytearray:
     """For each of these lines, whether it is code: a fence's own line or a line inside one. A fence is closed by
     a line of its own character alone, at least as long as the one that opened it, and one never closed runs to
     the end."""
-    out, fence = bytearray(len(lines)), None      # (a byte a line: a Trust's file has no bound, see `_lines`)
+    out, fence, inside = bytearray(len(lines)), None, 0      # (a byte a line: a Trust's file has no bound, see `_lines`)
     for n, line in enumerate(lines):
+        if fence is not None and inside and line.strip(" \t") and len(line) - len(line.lstrip(" ")) < inside:
+            fence, inside = None, 0         # the list item ended, and its fence with it: this line is read afresh
         if fence is None:
-            fence = _fence_open(line)
+            inside, rest = _in_list_items(line)
+            fence = _fence_open(rest)
+            if fence is None:
+                inside = 0
             out[n] = fence is not None
             continue
         out[n] = True
-        m = _FENCE.fullmatch(line)
+        m = _FENCE.fullmatch(line[inside:])
         if m and m.group(1)[0] == fence[0] and len(m.group(1)) >= fence[1] and not m.group(2).strip(" \t"):
-            fence = None
+            fence, inside = None, 0
     return out
+
+
+# A list item's marker and the spaces after it (CommonMark 5.2): the item's content starts after them, and its
+# lines are indented by their width.
+_LIST_MARKER = re.compile(r" {0,3}(?:[-+*]|[0-9]{1,9}[.)]) {1,4}(?! )")
+
+
+def _in_list_items(line: str) -> tuple[int, str]:
+    """(the width of the list markers a line starts with, the line after them): (0, the line) for one that starts
+    no list item. A fence opened right after a marker ("- ```") is a fence of that item: its lines are the ones
+    indented by the markers' width, to the line that closes it there or to the item's end, which is the first
+    line with text that is indented less (:func:`_fenced`).
+
+    The fence rule read a line at the file's top level alone, so a fence on a marker's line was none, and its
+    code lines, indented by two, were read as the file's own: since a heading may be indented up to three
+    spaces (P4-26), "  # Bar" and "  ### Bar[1.0]::Settings" with "  - Trust: 0" in an example inside such a
+    fence were an app's section and a version's verdict, which GitHub shows as code; and the fence's closing
+    line, indented, opened a fence that ran on over the sections after it (pass 5 of #1096's review, P5-20,
+    P5-21). Other containers (a block quote's, a fence on a later line of an item) are read as before."""
+    width = 0
+    while (m := _LIST_MARKER.match(line, width)) and m.end() < len(line):
+        width = m.end()
+    return width, line[width:]
 
 
 def _section_blocks(app: str, lines: list[str]) -> list[tuple[str, str, int, int]]:

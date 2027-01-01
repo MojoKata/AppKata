@@ -2308,6 +2308,50 @@ def test_a_fence_is_commonmarks_for_every_reader_and_writer_of_a_review_file(bet
     assert _bars_trust_of_1_0(saved) == (4 if fenced else 0)
 
 
+# Pass 5 of #1096's review, P5-20 (and P5-21, latent, which the same rule closes). How it slipped past: round 4's
+# harness held each fence and heading line at the file's top level, and allowing a heading three spaces of indent
+# is what made a list item's indented code lines headings: the two rules met in a case neither test had. The
+# class: a block rule read without the block it is inside. The harness: a fence opened on a list item's marker
+# line, with an example review in it (pass 5's probe, as GitHub's renderer showed it: code in the item) and with
+# an app's real section after it, read and saved.
+LIST_FENCE_EXAMPLE = "  # Bar\n\n  ## Bar[1.0]\n\n  ### Bar[1.0]::Settings\n\n  - Trust: 0\n"
+
+
+@pytest.mark.parametrize("between, bars_1_0, bar_has_a_section", [
+    # P5-20's probe: an example of a review of Bar inside a list item's fence is code, and Bar has the table's value
+    ("An example:\n\n- ```\n" + LIST_FENCE_EXAMPLE + "  ```\n\n{end}", 4, False),
+    ("An example:\n\n1. ~~~md\n" + LIST_FENCE_EXAMPLE.replace("\n  ", "\n   ").replace("  # Bar", "   # Bar", 1) + "   ~~~\n\n{end}", 4, False),
+    ("- - ```\n" + LIST_FENCE_EXAMPLE.replace("\n  ", "\n    ").replace("  # Bar", "    # Bar", 1) + "    ```\n\n{end}", 4, False),
+    # P5-21's probe: the item's closing fence closes it, and opens none: Bar's real section after it is read
+    ("Install it so:\n\n1. ```sh\n   ./foo --install\n   ```\n\n", 0, True),
+    ("* ```\n  code\n  ```\n- more\n\n", 0, True),
+    # a fence its item never closes ends with the item, at the first line with text that is indented less
+    ("- ```\n  # Not an app\n\n", 0, True),
+    # ...and a marker with no fence after it, or a fence with a backtick after it, opens none
+    ("- text\n- `` ``` ``\n\n", 0, True), ("- ```x``` note\n\n", 0, True), ("- - -\n\n", 0, True),
+])
+def test_a_fence_opened_on_a_list_items_line_is_that_items_and_its_lines_are_code(between, bars_1_0, bar_has_a_section):
+    between = between.replace("{end}", "")
+    # where the lines show an example of Bar's review, Bar has its row and no section of its own (the probe's
+    # file); else Bar's real section, whose 1.0 says Avoid, comes after them
+    text = FENCES_FILE.format(between=between) if bar_has_a_section else FENCES_FILE.partition("{between}")[0] + between
+    tf = trustfile.parse(text)
+    assert tf.has_table and not tf.warnings and ("Bar" in tf.settings) == bar_has_a_section and list(tf.sections)[0] == "Foo"
+    assert _bars_trust_of_1_0(text) == bars_1_0
+    if not bar_has_a_section:
+        assert list(tf.sections) == ["Foo"] and "# Bar" in tf.sections["Foo"] and "- Trust: 0" in tf.sections["Foo"]
+    # the same lines ahead of the table hide nothing of it
+    assert trustfile.parse(between + "\n" + text).has_table
+    # a save of another app's review finds the sections the reader found: Foo's text, the example in it, is as it was
+    saved = trustfile.set_review(text, "New", "https://github.com/example/new", ["foss"], 3, None, "Mine.")
+    after = trustfile.parse(saved)
+    assert not after.warnings and after.sections["Foo"] == tf.sections["Foo"] and after.sections["New"] == "Mine."
+    assert _bars_trust_of_1_0(saved) == bars_1_0 and ("Bar" in after.settings) == bar_has_a_section
+    import reqdocs
+    assert ("A fence opened on a list item's own line (`- ` and the fence) is that item's: its lines are code to the line that closes it "
+            "or to the item's end.") in " ".join(reqdocs.item("R10.3").split())
+
+
 @pytest.mark.parametrize("line, app", [
     ("# Bar", "Bar"), (" # Bar", "Bar"), ("   # Bar", "Bar"), ("#\tBar", "Bar"), ("# Bar #", "Bar"), ("#  Bar  ##  ", "Bar"),
     ("# C#", "C#"), ("# Bar#", "Bar#"),           # a closing run of `#` has a space before it
