@@ -2674,12 +2674,12 @@ def install(db: DB, app: dict, asset: Asset, kind: str, assets: list[Asset], pro
                 log.warning("%s is no .msix package: %s", name, e)
                 raise InstallError("the file is no .msix package; nothing was installed") from None
             except (OSError, subprocess.SubprocessError) as e:
-                raise InstallError(_package_error("install", "add the package", e)) from None
+                raise InstallError(_package_error("install the package", "add the package", e)) from None
             placed.append(kind)
             try:
                 rec.update(msix=windows.msix_full_name(package), scope="me")
             except (OSError, subprocess.SubprocessError) as e:
-                raise InstallError(_package_error("name the installed", "list its packages", e)) from None
+                raise InstallError(_package_error("name the package it installed", "list its packages", e)) from None
         elif kind in ("exe", "msi"):
             raise InstallError("installers run only on Windows")
         elif kind == "flatpak":
@@ -3457,17 +3457,18 @@ def _remove_package(full_name: str) -> None:
     try:
         there = windows.msix_installed(full_name)
     except (OSError, subprocess.SubprocessError) as e:
-        raise InstallError(_package_error("remove", "list its packages", e)) from None
+        raise InstallError(_package_error("remove the package", "list its packages", e)) from None
     if there:
         try:
             windows.msix_remove(there)
         except (OSError, subprocess.SubprocessError) as e:
-            raise InstallError(_package_error("remove", "remove the package", e)) from None
+            raise InstallError(_package_error("remove the package", "remove the package", e)) from None
 
 
-def _package_error(verb: str, slow: str, e: Exception) -> str:
-    """What an install or an uninstall says of a PowerShell run for a package that failed (R15.7.4): Windows'
-    own last line, or, for a run that didn't end in its time, what Windows didn't do (`slow`) and in how long.
+def _package_error(could: str, slow: str, e: Exception) -> str:
+    """What an install or an uninstall says of a PowerShell run for a package that failed (R15.7.4): what Windows
+    couldn't do (`could`) with its own last line, or, for a run that didn't end in its time, what Windows didn't
+    do (`slow`) and in how long.
     A run's time limit raises `subprocess.TimeoutExpired`, which is no `OSError`: the lookup of the package that
     is installed now (`Get-AppxPackage`, slow on some computers: CR1, #801) let it through, so an Uninstall ended
     with a traceback and nothing said, and a move with PowerShell's whole command line in a toast (pass 4 of
@@ -3475,7 +3476,7 @@ def _package_error(verb: str, slow: str, e: Exception) -> str:
     if isinstance(e, subprocess.TimeoutExpired):
         limit = f"{e.timeout / 60:g} minutes" if e.timeout >= 600 else f"{e.timeout:g} seconds"
         return f"Windows didn't {slow} in {limit}"
-    return f"Windows couldn't {verb} the package: {e}"
+    return f"Windows couldn't {could}: {e}"
 
 
 def _uninstall_for_a_move(name: str, old: dict) -> None:

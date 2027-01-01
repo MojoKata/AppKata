@@ -9058,7 +9058,7 @@ def test_a_package_whose_add_succeeded_is_installed_whatever_the_lookup_of_its_n
     else:                           # it is: installed and not recorded, with what Windows didn't do
         assert type(e.value) is install.NotRecorded and ran == ["add", "lookup"]
         cause = ("Windows didn't list its packages in 120 seconds" if how == "slowly"
-                 else "Windows couldn't name the installed the package: [Errno 1] Deployment failed with HRESULT: 0x80073CF3")
+                 else "Windows couldn't name the package it installed: [Errno 1] Deployment failed with HRESULT: 0x80073CF3")
         assert str(e.value) == wording.say(install.NOT_RECORDED, cause=cause)
         assert (e.value.version, e.value.new_version, e.value.new_file) == ("1.0", "2.0", "tool-2.0.msix")
     # a first install (nothing uninstalled before it) says the failure itself, in words
