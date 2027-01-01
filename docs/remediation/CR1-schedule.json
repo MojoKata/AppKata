@@ -1399,6 +1399,7 @@
    "files": [
     "docs/requirements/R10-trust-and-the-appkata-md-file.md",
     "docs/requirements/R10-trust-and-the-appkata-md-file/R10.2-parse-warnings.md",
+    "docs/requirements/R10-trust-and-the-appkata-md-file/R10.3-review-sections.md",
     "docs/requirements/R13-audit.md",
     "docs/requirements/R15-windows.md",
     "docs/requirements/R2-apps-and-sources.md",
