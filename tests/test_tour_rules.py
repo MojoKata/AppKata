@@ -126,5 +126,9 @@ def test_every_setting_a_tour_step_makes_is_read():
         qml = f.read()
     hooks = qml[qml.index("function tour(step)"):qml.index("function tourSignerHover")]
     read = set(re.findall(r"\bstep\.(\w+)", hooks)) | {f"reviewSet.{k}" for k in re.findall(r"\bs\.(\w+)", hooks)}
-    unread = {f"{n}: {k}" for n, st, _ in tour.STEPS for k in tour.step_keys(st) if k not in read}
+    # (Windows' own steps too, on any system: they were a list made only there, so a key of theirs was held nowhere)
+    steps = tour.STEPS + [s for s in tour.WINDOWS_STEPS if s not in tour.STEPS]
+    assert {"W07-install-for", "A01-apps"} <= {n for n, _, _ in steps}
+    unread = {f"{n}: {k}" for n, st, _ in steps for k in tour.step_keys(st) if k not in read}
     assert unread == set(tour.STILL_UNREAD)
+    assert {"installCard", "scopeTip"} <= read & set(dict(tour.WINDOWS_STEPS and {n: st for n, st, _ in tour.WINDOWS_STEPS})["W07-install-for"])

@@ -104,6 +104,7 @@ Runs the models locally, nothing is uploaded. GPU acceleration through Vulkan wo
 - App menu: yes
 - Command link: no
 - Stable name link: yes
+- Install for me (windows): no
 
 # KeePassXC
 
@@ -463,10 +464,27 @@ class Seen:
         rels = [x for x in json.loads(r["releases"] or "[]") if not x.get("prerelease")] if r else []
         return [x["name"] for x in rels[0]["assets"]] if rels else []
 
+    def options(self, name: str) -> dict:
+        """What AppKata keeps with the app's options (its install settings)."""
+        r = self.db.one("SELECT install FROM app_settings WHERE url=?", (self[name]["url"],))
+        return json.loads(r["install"] or "{}") if r and r["install"] else {}
+
     def sandbox_choice(self, name: str) -> dict | None:
         """The sandbox you chose for the app (Install options or App Detail), as AppKata keeps it."""
-        r = self.db.one("SELECT install FROM app_settings WHERE url=?", (self[name]["url"],))
-        return json.loads(r["install"] or "{}").get("sandbox") if r and r["install"] else None
+        return self.options(name).get("sandbox")
+
+    def install_for(self, name: str) -> tuple[dict, dict]:
+        """The two facts of the app's Windows installer (R15.7.2), each as {"me": bool, "everyone": bool} with
+        only what is said: (what the review whose recommendations apply says, what this computer recorded)."""
+        from appkata_core import catalog, trustfile
+        one = catalog.recommender(self.db, self[name]["url"], self.os)
+        told = {c: one["options"][k] for c, k in trustfile.INSTALL_FOR.items() if isinstance(one["options"].get(k), bool)} if one else {}
+        here = self.options(name).get("installFor")
+        return told, here if isinstance(here, dict) else {}
+
+    def latest_kinds(self, name: str) -> set:
+        """The endings of the files of the app's latest release."""
+        return {os.path.splitext(n)[1] for n in self.latest_files(name)}
 
     def own_reviews_of_earlier(self, name: str) -> list[str]:
         """The versions older than the installed one that your own review of the app covers."""
@@ -614,6 +632,24 @@ PROMISES: dict = {
         ("a sandbox turned off", lambda s: any(json.loads(r["detail"] or "{}").get("level") == "off" for r in s.db.all(
             "SELECT detail FROM audit WHERE kind='app' AND action='set the sandbox of'")), "linux"),
         ("a launcher rewritten by the system", lambda s: bool(s.db.one("SELECT 1 FROM audit WHERE kind='app' AND actor='system'")), "linux"),
+    ],
+    "W01-close-app": "the tour names the app and its running program (inUse)",
+    "W02-install-options": [
+        ("KeePassXC installed, its latest release with a portable .zip and an .msi",
+         lambda s: bool(s["KeePassXC"]["installed"]) and {".zip", ".msi"} <= s.latest_kinds("KeePassXC"), "windows"),
+        ("nothing said or recorded of KeePassXC's installer: no Install for choice has a warning",
+         lambda s: s.install_for("KeePassXC") == ({}, {}), "windows"),
+    ],
+    "W03-msvcrt": "the tour stages the missing run-time (msvcrt)",
+    "W07-install-for": [
+        ("Upscayl not installed, with no saved choice of who it is installed for (the row starts where the facts leave it)",
+         lambda s: not s["Upscayl"]["installed"] and "scope" not in s.options("Upscayl"), "windows"),
+        ("Upscayl's latest release has a portable .zip and an installer .exe",
+         lambda s: {".zip", ".exe"} <= s.latest_kinds("Upscayl"), "windows"),
+        ("the review whose settings apply is a Trust's, and says Upscayl's installer doesn't install for one account (and nothing of everyone)",
+         lambda s: s.install_for("Upscayl")[0] == {"me": False} and bool(s.trusted_only_by("Upscayl")), "windows"),
+        ("this computer recorded that Upscayl's installer installs for everyone (and nothing of one account)",
+         lambda s: s.install_for("Upscayl")[1] == {"everyone": True}, "windows"),
     ],
     "X01-app-menu": "the ⋮ menu (its \"Last synced\" is the header's, under every screen)",
     "X03-settings": [
@@ -924,6 +960,14 @@ def finish(d: str) -> None:
     # tour's working system runs every other app sandboxed, and a sandboxed app is updated by AppKata
     # (R17.12; review 3, R3-27)
     set_sandbox("syncthing/syncthing", {"template": "off"})
+    # What this computer recorded of Upscayl's Windows installer (R15.7.2), kept with the app's options from an
+    # install since removed: asked for everyone, it installed for everyone. With Mara's review, which says it
+    # doesn't install for one account, the Install for row has one fact from each (W07). Upscayl isn't installed
+    # and no choice of who it is for is saved, so the row starts where the facts leave it.
+    row = db.one("SELECT install FROM app_settings WHERE url=?", (GH + "upscayl/upscayl",))
+    kept = {**(json.loads(row["install"]) if row and row["install"] else {}), "installFor": {"everyone": True}}
+    db.x("INSERT INTO app_settings(url, install) VALUES(?,?) ON CONFLICT(url) DO UPDATE SET install=excluded.install",
+         (GH + "upscayl/upscayl", json.dumps(kept)))
     version_review(db, d)
     v = inst("ventoy/Ventoy", 2, "tarball")             # pinned at an older version
     if v:

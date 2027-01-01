@@ -478,7 +478,7 @@ It uses the shared VM (below), starting it if needed, and:
    come back 1920 × 1040. It prints the tour's `layout.txt` and fails if the tour found a text
    drawn outside its box, after uninstalling. Session 0 (plain SSH) has no real
    display: there the dialogs land off-center. The demo data was made on Linux, so its installed apps show
-   Linux file kinds (AppImage, .deb); the Windows-only screens are `W01` to `W03`, and the
+   Linux file kinds (AppImage, .deb); the Windows-only screens are `W01` to `W03` and `W07` (`WINDOWS_STEPS` in `tour.py`), and the
    Linux-only ones (`LINUX_ONLY` in `tour.py`: the sandbox, package channels, the AppImage's first
    start) are left out.
 5. With `--tests`: unpacks the Python the release carries, python-build-standalone's Windows build of

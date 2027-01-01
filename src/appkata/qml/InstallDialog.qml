@@ -20,6 +20,7 @@ Dialog {
     // where the row starts for the chosen card (R15.7.2): the plan's word for that card, which for an installer
     // believed to install for one scope only is that scope; it follows the card until a choice is clicked
     property bool scopeTouched: false
+    property string scopeTipFor: ""    // the tour: the choice whose warning's tooltip is shown, as the pointer over it shows it
     readonly property string scopeStart: !win ? "me" : cur.scopeStart || win.scope || "me"
     onScopeStartChanged: if (!scopeTouched) scope = scopeStart
     property bool motw: false          // Windows: Mark of the Web (R15.11.1)
@@ -500,6 +501,7 @@ Dialog {
                         id: scopePill
                         objectName: "scope-" + modelData[0]
                         readonly property string note: (root.cur.scopeNotes || {})[modelData[0]] || ""
+                        readonly property bool tipShown: scopeTip.visible        // (for the tests: a tooltip is no item of the row)
                         height: 30; width: scopeWords.implicitWidth + 24; radius: 15
                         color: root.scope === modelData[0] ? Theme.accentSoft : Theme.surface; border.color: root.scope === modelData[0] ? Theme.accent : Theme.border
                         Row {
@@ -512,7 +514,8 @@ Dialog {
                         MouseArea { id: scopeArea; objectName: "scopeArea"; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
                                     onClicked: { root.scopeTouched = true; root.scope = modelData[0] } }
                         ToolTip {
-                            id: scopeTip; visible: scopePill.note !== "" && scopeArea.containsMouse; delay: 300
+                            id: scopeTip; delay: 300
+                            visible: scopePill.note !== "" && (scopeArea.containsMouse || root.scopeTipFor === modelData[0])
                             contentItem: Text { objectName: "scopeNote"; textFormat: Text.PlainText; text: scopePill.note
                                                 font: scopeTip.font; color: scopeTip.palette.toolTipText }
                         }

@@ -158,16 +158,23 @@ LINUX_ONLY = {"A17-apps-detail-system-updated", "A20-apps-detail-sandbox", "A21-
               "A23-confirm-uninstall-sandbox", "A24-sandbox-setup-needed", "A25-sandbox-advanced", "C10-install-channels",
               "C11-install-sandbox", "S17-explore-flathub", "U02-audit-sandbox", "X14-install-appkata", "X15-settings-sandbox",
               "X16-first-start"}
-if os.name == "nt":         # Windows only (R15)
-    STEPS = [s for s in STEPS if s[0] not in LINUX_ONLY]
-    STEPS += [
-        ("W01-close-app", {"view": "apps", "confirm": ["inUse", {"url": GH + "keepassxreboot/keepassxc", "name": "KeePassXC",
-                                                                "action": "install", "version": "", "programs": ["KeePassXC.exe"]}]}, 1500),
-        ("W02-install-options", {"view": "apps", "detail": GH + "keepassxreboot/keepassxc",
-                                 "installOptions": GH + "keepassxreboot/keepassxc"}, 2500),
-        ("W03-msvcrt", {"view": "apps", "detail": GH + "Zettlr/Zettlr", "msvcrt": GH + "Zettlr/Zettlr",
-                        "confirm": ["msvcrt", {"url": GH + "Zettlr/Zettlr", "name": "Zettlr"}]}, 1500),
-    ]
+# Windows only (R15): the tour takes them there, after the screens both systems have. (A list of its own, so
+# the tests of the steps read these on any system.)
+WINDOWS_STEPS = [
+    ("W01-close-app", {"view": "apps", "confirm": ["inUse", {"url": GH + "keepassxreboot/keepassxc", "name": "KeePassXC",
+                                                            "action": "install", "version": "", "programs": ["KeePassXC.exe"]}]}, 1500),
+    ("W02-install-options", {"view": "apps", "detail": GH + "keepassxreboot/keepassxc",
+                             "installOptions": GH + "keepassxreboot/keepassxc"}, 2500),
+    ("W03-msvcrt", {"view": "apps", "detail": GH + "Zettlr/Zettlr", "msvcrt": GH + "Zettlr/Zettlr",
+                    "confirm": ["msvcrt", {"url": GH + "Zettlr/Zettlr", "name": "Zettlr"}]}, 1500),
+    # the Install for row with a warning (R15.7.2; its mockup is W06): C06's dialog with Upscayl's installer chosen,
+    # which a Trust's review says doesn't install for one account and this computer recorded as installing for
+    # everyone (the demo data's two facts); the warning's tooltip is shown as the pointer over Just me shows it
+    ("W07-install-for", {"view": "catalog", "detail": GH + "upscayl/upscayl", "installPlan": GH + "upscayl/upscayl",
+                         "installCard": "exe", "scopeTip": "me"}, 2500),
+]
+if os.name == "nt":
+    STEPS = [s for s in STEPS if s[0] not in LINUX_ONLY] + WINDOWS_STEPS
 
 
 class Tour(QObject):
@@ -181,7 +188,7 @@ class Tour(QObject):
                  "X03-settings", "X04-settings-portable", "C06-install-options",
                  "A06-appkata-restart", "X06-about", "A07-apps-installing", "A09-app-updates-itself", "S08-source-settings",
                  "A10-confirm-uninstall", "S10-confirm-remove-trust", "C07-catalog-all-tags", "W01-close-app",
-                 "W02-install-options", "W03-msvcrt", "C10-install-channels", "X14-install-appkata",
+                 "W02-install-options", "W03-msvcrt", "W07-install-for", "C10-install-channels", "X14-install-appkata",
                  "A20-apps-detail-sandbox", "A21-sandbox-dialog", "C11-install-sandbox", "X15-settings-sandbox",
                  "X16-first-start"}
         fresh = os.environ.get("APPKATA_TOUR_FRESH") == "1"

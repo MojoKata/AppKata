@@ -9131,6 +9131,70 @@ def test_a_picked_trusts_plan_is_made_off_the_windows_thread_and_handed_back_by_
     assert "function onPickedPlan(res)" in qml
 
 
+# The tour's Windows screen of the Install for row (W07; round 1's away decision 5): nothing of the row had been seen
+# on Windows, its tests running under a stand-in and in a window on Linux, and the tour's demo data said nothing of
+# any installer. The demo data has both facts of Upscayl's installer now, one from a Trust's line and one from this
+# computer's record, and the tour opens C06's dialog with the installer's card chosen. Here: the plan the tour's
+# step gets from the demo data, made from the snapshot, on a Windows stand-in, is the one screenshots/README.md says
+# the screen shows, and W02's plan has no warning.
+@linux_files
+@pytest.mark.skipif(not __import__("shutil").which("gpg"), reason="the demo data's build needs gpg")
+def test_the_demo_datas_install_for_screen_has_a_trusts_fact_and_this_computers_record(tmp_path, monkeypatch, windows):
+    import importlib.util
+    import subprocess
+    import sys
+    if importlib.util.find_spec("re2") is None:
+        pytest.skip("the demo data is made on a Python with RE2")
+    from appkata import tour
+    root = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
+    d = tmp_path / "tour-data"
+    made = subprocess.run([sys.executable, "-B", os.path.join(root, "scripts", "demo_data.py"), "restore", str(d)],
+                          capture_output=True, text=True, timeout=600, env={**os.environ, "HOME": str(tmp_path)})
+    assert made.returncode == 0, made.stdout + made.stderr
+    for k, v in (("HOME", str(tmp_path)), ("APPKATA_DATA", str(d)), ("QT_QPA_PLATFORM", "offscreen")):
+        monkeypatch.setenv(k, v)
+    from PySide6.QtWidgets import QApplication
+    QApplication.instance() or QApplication([])
+    monkeypatch.setattr(sandbox, "have_tools", lambda: False)
+    monkeypatch.setattr(foreign, "scan", lambda db: None)
+    from appkata.backend import Backend
+    before = set(threading.enumerate())
+    b = Backend(db_path=str(d / "appkata.db"), heal=False)
+    try:
+        steps = {name: step for name, step, _ in tour.WINDOWS_STEPS}
+        step = steps["W07-install-for"]
+        url = step["installPlan"]
+        assert url == tour.GH + "upscayl/upscayl" == step["detail"] and step["scopeTip"] == "me" and not b._app(url)["installed"]
+        plan = b.planFor(url)                                    # (what Main.qml's tour hook opens the dialog on)
+        cards = {c["kind"]: c for c in plan["cards"]}
+        assert plan["version"] and list(cards) == ["zip", "exe"] and plan["chosen"] == 0 and "scope" not in plan["reasons"]
+        mara = next(r for r in plan["reviewers"] if r["id"] == plan["reviewer"])["label"]
+        assert mara == "Mara's FOSS picks" and plan["valuesOwn"] is False
+        not_me = "Mara's FOSS picks says this installer doesn't install only for you"
+        # C06's card, the portable file: no warning, and the row on Settings' choice
+        assert (cards["zip"]["scopes"], cards["zip"]["scopeNotes"], cards["zip"]["scopeStart"], cards["zip"]["scopeWhy"]) \
+            == (["me", "everyone"], {}, "me", "")
+        # the card the step chooses, the installer: the Trust's fact warns of Just me, this computer's record
+        # has everyone as working, the row starts on Everyone, and the dialog says why on a line of its own
+        chosen = cards[step["installCard"]]
+        assert (chosen["category"], chosen["scopes"]) == ("system", ["me", "everyone"])
+        assert (chosen["scopeNotes"], chosen["scopeStart"], chosen["scopeWhy"]) == ({"me": not_me}, "everyone", not_me)
+        assert b._install_for_here(url) == {"everyone": True} and b._install_for_told(url, plan["version"]) == ({"me": False}, mara, False)
+        # W02, Install options… of KeePassXC: both choices, no warning on either card
+        kee = b.planFor(steps["W02-install-options"]["installOptions"])
+        assert {c["kind"] for c in kee["cards"]} >= {"zip", "msi"} and all(c["scopeNotes"] == {} for c in kee["cards"])
+    finally:
+        b._timer.stop()
+        for t in set(threading.enumerate()) - before:
+            t.join(timeout=10)
+    # the screen's line in screenshots/README.md, and the mockup's, which names it
+    with open(os.path.join(root, "screenshots", "README.md"), encoding="utf-8") as f:
+        readme = f.read()
+    row = next(line for line in readme.splitlines() if line.startswith("| `W07-install-for` |"))
+    assert "- Install for me (windows): no" in row and not_me in row and "**Everyone on this computer**" in row
+    assert "`W07-install-for`" in next(line for line in readme.splitlines() if line.startswith("| `W06-install-for-warning` |"))
+
+
 # ...and the dialog itself, in a real window, with the real plan: the picker's line, the icon on the choice a review
 # warns of, the row on the other choice, the reason on a line of its own, and a pick that changes every value.
 # (The tests above read the plan and the dialog's text; nothing had opened the dialog on a plan with a warning.)
@@ -9188,6 +9252,19 @@ def test_the_install_dialog_shows_whose_settings_they_are_warns_of_a_choice_and_
         assert icons == {"scope-me": True, "scope-everyone": False}
         assert named("why").property("text") == "" and named("scopeWhy").property("text") == not_me + ". Check who it is installed for."
         root.grabWindow().save(str(tmp_path / "install-for-warning.png"))
+        # the tour's Windows screen of this row (W07) shows the warning's tooltip with no pointer over it: the
+        # tooltip of the choice the tour names, with the warning's words, and no other
+
+        def tips():
+            return named("scope-me").property("tipShown"), named("scope-everyone").property("tipShown")
+        assert tips() == (False, False)
+        dlg.setProperty("scopeTipFor", "me")
+        assert wait(lambda: tips() == (True, False), 30), "the warning's tooltip didn't show"
+        assert wait(lambda: any(o.objectName() == "scopeNote" and o.property("text") == not_me for o in _items(root)), 30)
+        root.grabWindow().save(str(tmp_path / "install-for-warning-tooltip.png"))
+        dlg.setProperty("scopeTipFor", "everyone")                               # (a choice with no warning has no tooltip)
+        assert wait(lambda: tips() == (False, False), 30)
+        dlg.setProperty("scopeTipFor", "")
         # the warned choice can be picked, and stays picked
         pick(str(desk))
         assert says("picked") is True and says("scope") == "everyone"
