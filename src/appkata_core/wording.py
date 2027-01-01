@@ -85,6 +85,13 @@ TABLE = {
     "installer-did-everyone": "This installer installed for everyone when asked for just you",
     "installer-did-me": "This installer installed for just you when asked for everyone",
 
+    # After the offered install of the Visual C++ run-time, where the DLL Windows loads is still older than an
+    # app needs (R15.18.3): Microsoft's download is older than the app needs too, or the install didn't replace
+    # the DLL. {apps}: one app's name, two names, or "3 apps"; {many}: "yes" for more than one.
+    "msvcrt-no-newer": "Visual C++ run-time still older than {apps} {many, select, yes {need} other {needs}}: Microsoft's download has no newer one",
+    "msvcrt-not-replaced": "Visual C++ run-time still older than {apps} {many, select, yes {need} other {needs}}: "
+                           "its install didn't replace the DLL Windows loads (repair Microsoft Visual C++ Redistributable in Windows' installed apps)",
+
     # (a line of the App log, which names a level as Settings' control does)
     "app-log-level": "App log level: {level, select, debug {Debug} other {Info}}",
 }

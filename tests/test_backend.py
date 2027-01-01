@@ -6594,7 +6594,6 @@ _TOASTS = [
     ("_install", '{}: {}'),
     ("_install", '{}: {}'),
     ("installMsvcrt", 'Microsoft Visual C++ Run-time installed.{ Restart Windows to finish.|}'),
-    ("installMsvcrt", "Visual C++ run-time still older than {} {}: Microsoft's download has no newer one"),
     ("installMsvcrt", 'Visual C++ run-time: cancelled.'),
     ("installMsvcrt", 'Visual C++ run-time: {}'),
     ("update", '{} updates itself.'),
@@ -6627,7 +6626,7 @@ _TOASTS = [
     ("showAppLog", 'App log not opened: {}'),
 ]
 # ...and how many each function says with a text made elsewhere
-_TOASTS_MADE_ELSEWHERE = {"_say_cancelled": 1, "_say": 1, "_say_stopped": 1, "_say_setup_end": 3, "_tell": 1, "adopt": 1, "_install": 1, "_uninstall": 1, "openApp": 1, "_open_link": 1, "setPinned": 1, "addSourceWith": 1, "removeSource": 1, "_tell_sandboxed": 1, "openFolder": 1, "importFrom": 1}
+_TOASTS_MADE_ELSEWHERE = {"_say_still_older": 1, "_say_cancelled": 1, "_say": 1, "_say_stopped": 1, "_say_setup_end": 3, "_tell": 1, "adopt": 1, "_install": 1, "_uninstall": 1, "openApp": 1, "_open_link": 1, "setPinned": 1, "addSourceWith": 1, "removeSource": 1, "_tell_sandboxed": 1, "openFolder": 1, "importFrom": 1}
 
 
 def test_every_toast_the_backend_writes_is_held_to_its_words():
@@ -6829,11 +6828,11 @@ def test_r5_5_2_cites_the_shared_rules_for_a_message_and_keeps_only_what_is_appk
     # far: the rest is a gap, cited where the claim is made, so the requirement says no more than is built (the
     # owner's decision of Dec 30). When the gap closes, the sentence goes, and this line with it.
     assert ("Only the faults of a Trust's address (R7.6.1) and of a link (R1.3), the warnings of the install dialog's Install for row "
-            "(R15.7.2), and the App log's line for its level (R14.6.3), "
+            "(R15.7.2), what is said of a run-time still older after its install (R15.18.3), and the App log's line for its level (R14.6.3), "
             "are made from codes; every other message is a gap, "
             "[G#1071](https://github.com/MojoKata/AppKata/issues/1071).") in r
     from appkata_core import wording
-    assert {code.split("-")[0] for code in wording.TABLE} == {"address", "link", "label", "installer", "app"}       # (what the table holds is what the sentence names)
+    assert {code.split("-")[0] for code in wording.TABLE} == {"address", "link", "label", "installer", "msvcrt", "app"}       # (what the table holds is what the sentence names)
     # what the section leaves to the app: contractions, the owner's answer of Dec 29, and where the name stays
     assert 'AppKata\'s text uses contractions ("can\'t", "isn\'t", "doesn\'t").' in r
     assert "One exception is AppKata's own. The rule stops at the window:" in r and "(**Restart AppKata**, **Keep AppKata open**" in r
@@ -8929,9 +8928,10 @@ def test_a_run_time_the_offered_install_left_older_is_said_once_and_no_longer_of
             {"url": none, "name": "None", "icon": "", "msvcrt": False, "msvcrtNeeds": ""}]
     here = {"runtime": "v14.29.30139.00", "serves": "v14.44.35211.00", "runs": 0}
 
-    def install_msvcrt():                   # Microsoft's download, as it is today: it leaves its own version, and no newer
+    def install_msvcrt(read=None):          # Microsoft's download, as it is today: it leaves its own version, and no newer
         here["runs"] += 1
         here["runtime"] = max(here["runtime"], here["serves"])
+        read["download"] = here["serves"]
         return "ok"
     monkeypatch.setattr(catalog, "build", lambda db, **how: [dict(r) for r in rows])
     monkeypatch.setattr(platform, "OS", "windows")
@@ -8997,8 +8997,9 @@ def test_a_run_time_install_that_waits_for_a_restart_says_so_and_concludes_nothi
     rows = [{"url": url, "name": "Tool", "icon": "", "msvcrt": True, "msvcrtNeeds": "14.38"}]
     here = {"runtime": "14.29.30139.0", "ends": "restart", "leaves": "14.29.30139.0"}
 
-    def install_msvcrt():
+    def install_msvcrt(read=None):
         here["runtime"] = here["leaves"]
+        read["download"] = "14.44.35211.0"
         return here["ends"]
     monkeypatch.setattr(catalog, "build", lambda db, **how: [dict(r) for r in rows])
     monkeypatch.setattr(platform, "OS", "windows")
@@ -9048,7 +9049,7 @@ def test_a_run_time_install_that_waits_for_a_restart_says_so_and_concludes_nothi
     here.update(runtime="", leaves="", ends="restart")
     assert chip() == (True, False, False)
     offered()
-    assert chip() == (False, False, True) and be.db.get("msvcrt_restart") == "none"
+    assert chip() == (False, False, True) and be._msvcrt_mark()["runtime"] == "none"
     # the chip's words, and the log's line, which names how the installer ended beside what the DLL reads
     here_ = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "src")
     for qml, d in (("AppDetail.qml", "root.d"), ("AppRow.qml", "root.app")):
@@ -9061,7 +9062,7 @@ def test_a_run_time_install_that_waits_for_a_restart_says_so_and_concludes_nothi
     assert ("Where the installer ends with a restart of Windows pending and the DLL still reads as it did before (Windows replaces a DLL "
             "in use at its next start), nothing is concluded from that read: the chip's tooltip says \"Microsoft Visual C++ Run-time: "
             "restart Windows to finish its install\", without the warning color and with no offer, until the DLL reads another "
-            "version.") in " ".join(reqdocs.item("R15.18.3").split())
+            "version or Windows has restarted") in " ".join(reqdocs.item("R15.18.3").split())
 
 
 # CR1, #650: what the window is given of an app that needs the Visual C++ run-time. A run-time older than the app
@@ -9474,4 +9475,155 @@ def test_a_removed_trusts_pick_is_no_other_trusts_and_not_its_own_when_it_is_add
     # an id kept by an app from before (a pick of a Trust that is gone) is none of the Trusts there
     be._set_install_settings(URL, {catalog.OPTIONS_FROM: amy})
     assert catalog.recommended_for(be.db, URL, "windows")[1] == {"commandLink": "you"}
+
+
+@pytest.fixture
+def run_time(be, monkeypatch):
+    """The Visual C++ run-time of a Windows stood in for: one app, Tool, that needs `needs`; the DLL reads
+    `runtime`; Windows started at `boot`; and Microsoft's installer, of the version `download`, ends `ends` and
+    leaves the DLL reading `leaves`. `chip()` is Tool's chip after a reload (warned and offered, older, restart
+    pending), `offered()` runs the offered install and gives what it said, `said()` what was said since."""
+    from appkata_core import install, platform, windows
+    url = "https://example.org/a/tool"
+    w = types.SimpleNamespace(url=url, needs="14.38", runtime="14.29.30139.0", boot=1_800_000_000, download="14.52.37025.0", ends="ok", leaves="14.52.37025.0",
+                              toasts=[], ended=[])
+
+    def install_msvcrt(read=None):
+        w.runtime = w.leaves
+        if read is not None:
+            read["download"] = w.download
+        return w.ends
+    monkeypatch.setattr(catalog, "build", lambda db, **how: [{"url": url, "name": "Tool", "icon": "", "msvcrt": True, "msvcrtNeeds": w.needs}])
+    monkeypatch.setattr(platform, "OS", "windows")
+    monkeypatch.setattr(windows, "msvcrt_installed", lambda: w.runtime)
+    monkeypatch.setattr(windows, "boot_time", lambda: w.boot)
+    monkeypatch.setattr(install, "install_msvcrt", install_msvcrt)
+    be.toast.connect(lambda kind, text: w.toasts.append((kind, text)))
+    be._refresh.connect(lambda: w.ended.append(1))
+
+    def chip():
+        be.reload()
+        a = be._apps[0]
+        return a["msvcrtMissing"], a["msvcrtOlder"], a["msvcrtRestart"]
+
+    def said():
+        got, w.toasts[:] = list(w.toasts), []
+        return got
+
+    def offered():
+        w.ended.clear()
+        be.installMsvcrt()
+        assert wait(lambda: w.ended, 60), "waited for the run-time's install to end"
+        return said()
+    w.chip, w.said, w.offered = chip, said, offered
+    return w
+
+
+NO_NEWER = ("error", "Visual C++ run-time still older than Tool needs: Microsoft's download has no newer one")
+NOT_REPLACED = ("error", "Visual C++ run-time still older than Tool needs: its install didn't replace the DLL Windows loads "
+                         "(repair Microsoft Visual C++ Redistributable in Windows' installed apps)")
+RESTART = ("info", "Microsoft Visual C++ Run-time installed. Restart Windows to finish.")
+
+
+def test_the_run_times_restart_state_ends_when_windows_has_restarted_and_the_dll_is_then_read_as_the_install_owed(run_time, be):
+    """P2-10: the restart state ended only when the DLL read another version. A restart that left the DLL as it
+    was kept "restart Windows to finish its install" for good, with no warning, no offer and no way back to one;
+    and one that put in a DLL still older ended the state without the read the install owed, so the install was
+    offered again for nothing. It now ends when Windows has started since too, and the DLL is then read once, as
+    after an install that asked for no restart."""
+    from appkata_core import windows
+    w = run_time
+    w.ends, w.leaves = "restart", w.runtime
+    assert w.chip() == (True, True, False)
+    assert w.offered() == [RESTART] and w.chip() == (False, False, True)
+    assert be._msvcrt_mark() == {"runtime": "14.29.30139.0", "boot": w.boot, "download": "14.52.37025.0"}
+    # the same start of Windows, read a little apart (the clock was set): still pending, over any number of reloads
+    w.boot += windows.BOOT_SLACK
+    assert [w.chip() for _ in range(3)] == [(False, False, True)] * 3 and w.said() == []
+    # 1. Windows restarted and the DLL is as it was (the pending replacement was another file's): the state ends,
+    # the read is made, and since Microsoft's download would serve the app, the DLL wasn't replaced: said, and the
+    # offer is back, not closed on a ground that isn't so
+    w.boot += 3600
+    assert w.chip() == (True, True, False) and w.said() == [NOT_REPLACED] and be._msvcrt_mark() == {}
+    assert "msvcrtStillOlder" not in be._install_settings(w.url)
+    assert w.chip() == (True, True, False) and w.said() == []                  # (said once: the state is over)
+    # 2. pending again; Windows restarts and puts in a DLL still older than the app needs, which Microsoft's
+    # download is older than too: "no newer one" is said, once, and the install is offered no more
+    w.needs, w.download = "14.60", "14.52.37025.0"
+    assert w.offered() == [RESTART] and w.chip() == (False, False, True)
+    w.boot += 3600
+    w.runtime = "14.52.37025.0"
+    assert w.chip() == (False, True, False) and w.said() == [NO_NEWER]
+    assert be._install_settings(w.url)["msvcrtStillOlder"] == "14.52.37025.0" and be._msvcrt_mark() == {}
+    # 3. pending; the restart puts in a DLL that serves the app: nothing is said
+    be._set_install_settings(w.url, {})
+    w.needs, w.runtime = "14.50", "14.29.30139.0"
+    w.leaves = w.runtime
+    assert w.offered() == [RESTART] and w.chip() == (False, False, True)
+    w.runtime = "14.52.37025.0"                                               # (the DLL reads another version: over without a boot read)
+    assert w.chip() == (False, False, False) and w.said() == [] and be._msvcrt_mark() == {}
+    # the two readings of one start: what counts as another
+    assert not windows.started_since(100, 100 + windows.BOOT_SLACK) and windows.started_since(100, 101 + windows.BOOT_SLACK)
+    assert windows.started_since(5000, 100) and not windows.started_since(None, 100) and not windows.started_since("x", 100)
+    import reqdocs
+    r = " ".join(reqdocs.item("R15.18.3").split())
+    assert "until the DLL reads another version or Windows has restarted; the DLL is then read as after any install of it." in r
+    assert "The restart state is the account's that ran the install" in r
+
+
+@pytest.mark.parametrize("ends", ["ok", "restart"])
+def test_a_run_time_install_that_leaves_the_dll_older_says_the_download_has_no_newer_one_only_where_that_is_so(run_time, be, ends):
+    """P2-12: Microsoft's installer changes nothing where Windows' record of the redistributable is as new as the
+    download (exit 1638, or 0), though the DLL Windows loads is an older one another product put there. The user
+    was told "Microsoft's download has no newer one", which wasn't so, and the offer was closed. The download's
+    own version now tells the two apart."""
+    w = run_time
+    w.ends, w.leaves, w.needs = ends, "14.40.33810.0", "14.50"
+
+    def before():           # ends "ok": Windows' record stopped the installer, the DLL as it was; "restart": it did change, so it is read at once
+        w.runtime = "14.40.33810.0" if ends == "ok" else "14.29.30139.0"
+        return w.chip()
+    installed = ("info", "Microsoft Visual C++ Run-time installed." + (" Restart Windows to finish." if ends == "restart" else ""))
+    # the download (14.52) would serve the app (14.50), and the DLL is still older: it wasn't replaced
+    assert before() == (True, True, False)
+    assert w.offered() == [installed, NOT_REPLACED]
+    assert w.chip() == (True, True, False) and "msvcrtStillOlder" not in be._install_settings(w.url)
+    # a download whose version couldn't be read claims nothing about it
+    w.download = ""
+    assert before() == (True, True, False) and w.offered() == [installed, NOT_REPLACED]
+    # the download is older than the app needs too: then it is so, said once, and the offer closes
+    w.download, w.needs = "14.52.37025.0", "14.60"
+    assert before() == (True, True, False) and w.offered() == [installed, NO_NEWER] and w.chip() == (False, True, False)
+    assert be._install_settings(w.url)["msvcrtStillOlder"] == "14.40.33810.0"
+    if ends == "ok":
+        assert w.offered() == [installed]
+    import reqdocs
+    assert ('"Visual C++ run-time still older than <App> needs: its install didn\'t replace the DLL Windows loads (repair Microsoft Visual C++ Redistributable '
+            "in Windows' installed apps)\"") in " ".join(reqdocs.item("R15.18.3").split())
+
+
+def test_the_run_time_install_reports_its_downloads_own_version(monkeypatch, tmp_path):
+    """install.install_msvcrt tells its caller the version of the file it installed, read before the file goes."""
+    from appkata_core import install, windows
+    monkeypatch.setattr(install, "downloads_dir", lambda: str(tmp_path))
+
+    def download(url, file):
+        with open(file, "wb") as f:
+            f.write(b"MZ")
+        return "0" * 64
+    monkeypatch.setattr(install, "download", download)
+    monkeypatch.setattr(windows, "authenticode", lambda file: ("Valid", "Microsoft Corporation"))
+    monkeypatch.setattr(windows, "run_elevated", lambda file, sha, args: 1638)
+    monkeypatch.setattr(windows, "msvcrt_installed", lambda: "14.40.33810.0")
+    seen = []
+    monkeypatch.setattr(windows, "file_version", lambda file: seen.append(os.path.exists(file)) or "14.52.37025.0")
+    read = {}
+    assert install.install_msvcrt(read) == "ok" and read == {"download": "14.52.37025.0"} and seen == [True]
+    assert os.listdir(tmp_path) == []                                       # (the download is dropped after)
+
+    def unreadable(file):
+        raise OSError(193, "not a program")
+    monkeypatch.setattr(windows, "file_version", unreadable)
+    assert install.install_msvcrt(read) == "ok" and read == {"download": ""}
+    assert install.install_msvcrt() == "ok"                                 # (a caller that asks for no version)
 

@@ -2861,6 +2861,33 @@ def msvcrt_installed() -> str:
     return version_or_present(dll, file_version)
 
 
+def boot_time() -> int:
+    """When Windows started, in seconds of the clock: now, less how long Windows has been up (GetTickCount64).
+    It is the same for every reading between two starts of Windows but for what the clock was set by since,
+    so two readings are compared with room (started_since). A shutdown with fast startup keeps counting, as a
+    sleep does: only a restart starts the count again, which is also what replaces a DLL in use. 0 where
+    there is no Windows."""
+    if not IS_WINDOWS:
+        return 0
+    import time
+    ticks = ctypes.windll.kernel32.GetTickCount64
+    ticks.restype = ctypes.c_ulonglong
+    return int(time.time() - ticks() / 1000)
+
+
+# The codes of what is said where the run-time is still older than an app needs after its offered install
+# (R15.18.3; their words are wording.TABLE's): Microsoft's download is older than the app needs too, or the
+# install didn't replace the DLL Windows loads.
+MSVCRT_NO_NEWER, MSVCRT_NOT_REPLACED = "msvcrt-no-newer", "msvcrt-not-replaced"
+BOOT_SLACK = 120        # seconds two readings of one start of Windows may differ by (the clock set in between)
+
+
+def started_since(then, now) -> bool:
+    """Whether Windows has started again between two readings of boot_time. A reading that isn't one (a mark
+    kept without it) says nothing: not since."""
+    return isinstance(then, int) and isinstance(now, int) and not isinstance(then, bool) and abs(now - then) > BOOT_SLACK
+
+
 def version_or_present(dll: str, read) -> str:
     """msvcrt_installed's answer for a run-time DLL that is there, by what `read` (file_version) says of it: its
     version, "present" where it has none, and "" where it couldn't be read, which is logged."""

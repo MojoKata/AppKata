@@ -1286,6 +1286,7 @@ class Backend(QObject):
         if OS == "windows" and any(a.get("msvcrt") for a in self._apps):
             from appkata_core.windows import msvcrt_installed
             runtime = msvcrt_installed()
+            self._msvcrt_settle(runtime)        # (before the chips: a restart state that is over is read as its install owed)
         demo_rt = getattr(self, "_demo_msvcrt", set())
         for a in self._apps:
             if a["url"] in demo_rt:             # the tour (R15.18)
@@ -2534,52 +2535,98 @@ class Backend(QObject):
         (R15.18.3)."""
         from appkata_core.windows import msvcrt_state
         state = msvcrt_state(runtime, needs)
-        waits = self._msvcrt_restart(runtime)            # (asked each time: it lets the mark go once the DLL reads another version)
+        waits = self._msvcrt_restart(runtime)
         if state in ("missing", "older") and waits:
             return "restart"
         if state == "older" and self._install_settings(url).get("msvcrtStillOlder") == runtime:
             return "still-older"
         return state
 
-    def _msvcrt_restart(self, runtime: str, pending: bool | None = None) -> bool:
+    def _msvcrt_mark(self) -> dict:
+        """The restart state the offered install of the run-time left, as kept: {"runtime": what the DLL read
+        before it ("none" for no DLL), "boot": when Windows had started, "download": the version of Microsoft's
+        file that was installed}, or {} with none."""
+        try:
+            kept = json.loads(self.db.get("msvcrt_restart", "") or "{}")
+        except ValueError:
+            return {}
+        return kept if isinstance(kept, dict) and kept.get("runtime") else {}
+
+    def _msvcrt_restart(self, runtime: str, pending: bool | None = None, download: str = "") -> bool:
         """Whether the offered install of the run-time ended with a restart of Windows pending that hasn't
         happened yet. Microsoft's installer can't replace a DLL some program has loaded: Windows puts the new one
         in at its next start, and until then the DLL reads as it did before. So the version it read before that
-        install is kept (`pending` True; "none" for no DLL), and the restart is pending while the DLL still reads
-        so; once it reads another, or an install ends with none pending (`pending` False), the mark goes and the
-        usual rule decides. Read at once, the old DLL made AppKata say "Microsoft's download has no newer one",
-        which wasn't so, and stop offering the install (#1107's review, P1-5)."""
-        mark = runtime or "none"
-        if pending is not None:
-            self.db.put("msvcrt_restart", mark if pending else "")
-            return pending
-        kept = self.db.get("msvcrt_restart", "")
-        if kept and kept != mark:
-            self.db.put("msvcrt_restart", "")
-        return bool(kept) and kept == mark
+        install is kept, with when Windows had started (`pending` True; "none" for no DLL), and the restart is
+        pending while the DLL still reads so and Windows hasn't started since; an install that ends with none
+        pending (`pending` False) drops the mark. Read at once, the old DLL made AppKata say "Microsoft's
+        download has no newer one", which wasn't so, and stop offering the install (#1107's review, P1-5).
 
-    def _msvcrt_left_older(self) -> list[str]:
-        """After the offered install of the run-time: the names of the apps it is still older than, each kept with
-        the run-time's version in the options AppKata keeps for the app, so the install is offered for that app
-        again only once the computer's run-time is another (R15.18.3). An app named here before, for the same
-        run-time, is not named again: it is said once.
+        The state ends in _msvcrt_settle, at the next reload after the DLL reads another version or Windows has
+        started again. It ended only when the DLL read another version: a restart that left the DLL as it was kept
+        "restart Windows" for good with no offer and no way back to one, and one that put in a DLL still older
+        was never read as its install owed (P2-10). The mark is this account's: another account of the computer
+        reads the DLL by the usual rule until the restart (R15.18.3; P2-11)."""
+        from appkata_core import windows
+        if pending is not None:
+            self.db.put("msvcrt_restart", json.dumps({"runtime": runtime or "none", "boot": windows.boot_time(), "download": download}) if pending else "")
+            return pending
+        kept = self._msvcrt_mark()
+        return bool(kept) and kept["runtime"] == (runtime or "none") and not windows.started_since(kept.get("boot"), windows.boot_time())
+
+    def _msvcrt_settle(self, runtime: str) -> None:
+        """End a restart state that is over (_msvcrt_restart), and make the read its install owed, once: the DLL
+        as it is now, against every app that needs the run-time, said as after an install that asked for no
+        restart (_say_still_older). So a DLL the restart left still older is said, and the chip then offers the
+        install again only where that could help."""
+        kept = self._msvcrt_mark()
+        if not kept or self._msvcrt_restart(runtime):
+            return
+        self.db.put("msvcrt_restart", "")
+        log.info("the Visual C++ run-time's restart state ended: the DLL Windows loads reads %s (it read %s before the install)",
+                 runtime or "none", kept["runtime"])
+        self._say_still_older(*self._msvcrt_left_older(str(kept.get("download") or ""), runtime))
+
+    def _msvcrt_left_older(self, download: str, runtime: str | None = None) -> tuple[list[str], list[str]]:
+        """After the offered install of the run-time: the names of the apps it is still older than, in two lists.
+        First those Microsoft's download is older than too (`download`: the version of the file that was
+        installed): each is kept with the run-time's version in the options AppKata keeps for the app, so the
+        install is offered for that app again only once the computer's run-time is another (R15.18.3), and an
+        app named here before, for the same run-time, is not named again: it is said once. Then those the
+        download would serve, or whose download's version isn't known: the install didn't replace the DLL
+        Windows loads (Windows' record of the redistributable is as new as the download, so its installer
+        changed nothing: exit 1638, or 0), which is said, and the offer stays. They were all told "Microsoft's
+        download has no newer one" and closed, which for the second list wasn't so (#1107's review, P2-12).
 
         The download is Microsoft's newest v14 Redistributable. An app built with a toolset later than the
         download's counts that run-time as older for good: the chip warned and the install was
         offered at every install of the app, changing nothing (PR #1085's review, P1-18)."""
         from appkata_core.windows import msvcrt_installed, msvcrt_state
-        runtime, names = msvcrt_installed(), []
+        runtime = msvcrt_installed() if runtime is None else runtime
+        closed, unreplaced = [], []
         for a in list(self._apps):
             if not a.get("msvcrt") or msvcrt_state(runtime, a.get("msvcrtNeeds", "")) != "older":
+                continue
+            name = a.get("name") or a["url"]
+            if not download or msvcrt_state(download, a.get("msvcrtNeeds", "")) != "older":
+                unreplaced.append(name)
                 continue
             saved = self._install_settings(a["url"])
             if saved.get("msvcrtStillOlder") != runtime:
                 saved["msvcrtStillOlder"] = runtime
                 self._set_install_settings(a["url"], saved)
-                names.append(a.get("name") or a["url"])
-        if names:
-            log.warning("the Visual C++ run-time is %s after its install, still older than %s need", runtime, ", ".join(names))
-        return names
+                closed.append(name)
+        if closed or unreplaced:
+            log.warning("the Visual C++ run-time is %s after its install (Microsoft's download is %s), still older than %s need",
+                        runtime, download or "of no version read", ", ".join(closed + unreplaced))
+        return closed, unreplaced
+
+    def _say_still_older(self, closed: list[str], unreplaced: list[str]) -> None:
+        """The run-time is still older than these apps need, after its install (_msvcrt_left_older's two lists)."""
+        from appkata_core import windows, wording
+        for code, names in ((windows.MSVCRT_NO_NEWER, closed), (windows.MSVCRT_NOT_REPLACED, unreplaced)):
+            if names:
+                who = names[0] if len(names) == 1 else f"{names[0]} and {names[1]}" if len(names) == 2 else f"{len(names)} apps"
+                self._toast.emit("error", wording.say(code, apps=who, many="no" if len(names) == 1 else "yes"))
 
     @Slot()
     def installMsvcrt(self) -> None:
@@ -2587,19 +2634,17 @@ class Backend(QObject):
         def work():
             try:
                 from appkata_core.windows import msvcrt_installed
-                before = msvcrt_installed()
-                meaning = install.install_msvcrt()
+                before, read = msvcrt_installed(), {}
+                meaning = install.install_msvcrt(read)
                 self._audit("you", "app", "installed", "Microsoft Visual C++ Run-time", "", {"from": "Microsoft"})
                 self._toast.emit("info", "Microsoft Visual C++ Run-time installed." +
                                  (" Restart Windows to finish." if meaning == "restart" else ""))
                 # a restart pending, and the DLL as it was: the new one is in place only after it, so nothing is
                 # concluded from this one (P1-5). With the DLL already another, or no restart asked, the usual read
-                waits = self._msvcrt_restart(before, meaning == "restart" and msvcrt_installed() == before)
-                still = [] if waits else self._msvcrt_left_older()
-                if still:
-                    who = still[0] if len(still) == 1 else f"{still[0]} and {still[1]}" if len(still) == 2 else f"{len(still)} apps"
-                    need = "needs" if len(still) == 1 else "need"
-                    self._toast.emit("error", f"Visual C++ run-time still older than {who} {need}: Microsoft's download has no newer one")
+                download = str(read.get("download") or "")
+                waits = self._msvcrt_restart(before, meaning == "restart" and msvcrt_installed() == before, download)
+                if not waits:
+                    self._say_still_older(*self._msvcrt_left_older(download))
             except install.Cancelled:
                 self._toast.emit("info", "Visual C++ run-time: cancelled.")
             except install.InstallError as e:

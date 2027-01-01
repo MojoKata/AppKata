@@ -3174,9 +3174,12 @@ def uninstall(db: DB, url: str, confirmed: bool = False, progress=None, cancel=N
     return left
 
 
-def install_msvcrt() -> str:
+def install_msvcrt(read: dict | None = None) -> str:
     """Download Microsoft's Visual C++ run-time, check it's signed by Microsoft, and install it for
-    everyone (R15.18.3). Returns "ok" or "restart"."""
+    everyone (R15.18.3). Returns "ok" or "restart". `read`, when given, is told the download's own version
+    ("download": the file's, "" where it has none to read), which says what the install could bring at most:
+    where the DLL Windows loads is still older than an app needs after it, that tells a download that is too
+    old from a DLL the install didn't replace (#1107's review, P2-12)."""
     from . import windows
     folder = downloads_dir()
     os.makedirs(folder, exist_ok=True)
@@ -3186,6 +3189,12 @@ def install_msvcrt() -> str:
         status, signer = windows.authenticode(file)
         if status != "Valid" or signer != "Microsoft Corporation":
             raise InstallError("the Visual C++ run-time download isn't signed by Microsoft; nothing was installed")
+        if read is not None:
+            try:
+                read["download"] = windows.file_version(file)
+            except OSError as e:
+                read["download"] = ""
+                log.warning("couldn't read the version of the Visual C++ run-time download: %s", e)
         try:        # with administrator rights: from a copy held to the file whose signature was just read (R15.7.5)
             code = windows.run_elevated(file, got, "/install /quiet /norestart")
         except (OSError, TimeoutError) as e:
