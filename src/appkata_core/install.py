@@ -2305,13 +2305,32 @@ def _undo_portable(db: DB, app: dict, rec: dict, prev: dict, portable: "Portable
         log.exception("couldn't take back all of %s's failed install in %s", app.get("name"), target)
 
 
+def _type_installed(rec: dict) -> str:
+    """The type a Windows install's record is of (R4.9.3): "msix", "msi", "installer" (an installer `.exe`'s),
+    "portable", or "" for a record that is none of them."""
+    if rec.get("msix"):
+        return "msix"
+    if rec.get("installer"):
+        return "msi" if rec["installer"] == "msi" else "installer"
+    return "portable" if rec.get("current") else ""
+
+
+def _type_of_file(kind: str, exe_kind: str) -> str:
+    """The type a Windows file installs as, in :func:`_type_installed`'s words ("" for a kind that is none of
+    them). An `.exe` is what `exe_kind` says, and one nothing classifies is run as an installer."""
+    if kind == "exe":
+        return "portable" if exe_kind == "portable" else "installer"
+    return {"zip": "portable", "msi": "msi", "msix": "msix"}.get(kind, "")
+
+
 def _other_type(prev: dict, kind: str, exe_kind: str) -> bool:
-    """Whether a Windows file of this kind installs as the other type than the installed copy is (`prev`, its
-    record): a portable program where an installer's app is installed, or an installer where a portable
-    program is (R4.9.3). An `.exe` is what `exe_kind` says, and one nothing classifies is run as an installer."""
-    portable = kind == "zip" or (kind == "exe" and exe_kind == "portable")
-    installer = kind == "msi" or (kind == "exe" and not portable)
-    return (bool(prev.get("installer")) and portable) or (bool(prev.get("current")) and installer)
+    """Whether a Windows file of this kind installs as another type than the installed copy is (`prev`, its
+    record), of the four a copy can be: a portable program, an installer `.exe`'s app, an `.msi`'s and an
+    `.msix` package (R4.9.3). Each is installed and removed its own way, so an update from one to another
+    that went on from the old record left the old copy installed with no record of it: an installer's beside
+    the `.msi`'s product, a portable program's folder beside an `.msix` package."""
+    was, now_ = _type_installed(prev), _type_of_file(kind, exe_kind)
+    return bool(was and now_) and was != now_
 
 
 def _was_there(app_id: str, target: str) -> dict:
@@ -2345,10 +2364,11 @@ def install(db: DB, app: dict, asset: Asset, kind: str, assets: list[Asset], pro
     # the install's own id (R6-1): kept across updates, unique among installs for a fresh one
     app_id = prev.get("id") or (app_id_of(prev, app) if prev.get("current") else new_app_id(db, app["url"], app["name"]))
     moving_from = {}
-    if OS == "windows" and prev and not app.get("selfSetup") and (prev.get("scope", "me") != portable.scope
-                                                                  or _other_type(prev, kind, app.get("exeKind") or "")):
-        # For someone else now (R15.4.1), or as the other of a portable program and an installer's app, which the
-        # project's file has become since (R4.9.3): a move, which installs afresh and leaves no old copy. An
+    # (an .msix is for the user alone, whoever the app is asked for: its update is none to another scope)
+    other_scope = prev.get("scope", "me") != portable.scope and not (prev.get("msix") and kind == "msix")
+    if OS == "windows" and prev and not app.get("selfSetup") and (other_scope or _other_type(prev, kind, app.get("exeKind") or "")):
+        # For someone else now (R15.4.1), or as another type than it is installed as, which the project's file
+        # has become since (R4.9.3): a move, which installs afresh and leaves no old copy. An
         # update that changed type went on from the old record: an installer's copy stayed installed with no
         # record of it, beside the portable program, and a portable program's folder, shortcut and links beside
         # the installer's.
@@ -2363,7 +2383,7 @@ def install(db: DB, app: dict, asset: Asset, kind: str, assets: list[Asset], pro
     # was. What #1106 was for is kept another way, the record staying true: where the new install then fails
     # or is declined, the record is deleted and the message says the app is uninstalled (`gone`, below).
     # A portable old copy is a folder of AppKata's own, which a new copy does stand beside: it goes last.
-    old_first = bool(moving_from.get("installer"))
+    old_first = _type_installed(moving_from) in ("installer", "msi", "msix")
     gone = False            # the old copy was removed for the move, and no record of a new one is stored yet
     said = ""               # what the install says of an old copy that stayed
     old_files: list[str] = []
@@ -3280,10 +3300,16 @@ def _remove_portable_windows(rec: dict, name: str) -> None:
 
 
 def _uninstall_for_a_move(name: str, old: dict) -> None:
-    """Uninstall an installer's copy (`old`, its record) ahead of the move's new install (R15.4.1), by its own
-    uninstaller. None is run where the copy's Uninstall entry is gone already (uninstalled from Windows'
+    """Uninstall an installer's copy or an `.msix` package (`old`, its record) ahead of the move's new install
+    (R15.4.1), an installer's by its own uninstaller. None is run where the copy's Uninstall entry is gone already (uninstalled from Windows'
     Settings since): there is no copy to remove, and the move goes on."""
     from . import windows
+    if old.get("msix"):             # a package, which Windows removes (R15.7.4)
+        try:
+            windows.msix_remove(old["msix"])
+        except OSError as e:
+            raise InstallError(f"Windows couldn't remove the package: {e}") from None
+        return
     entry = old.get("entry")
     if entry and windows.entry_id(entry) not in windows.uninstall_entries():
         return

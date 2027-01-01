@@ -8735,15 +8735,51 @@ def test_a_portable_app_whose_exe_became_an_installer_is_installed_and_then_its_
     assert not os.path.lexists(was["target"]) and not os.path.exists(was["shortcuts"][0]["path"])
 
 
-def test_a_type_is_another_only_between_a_portable_program_and_an_installer():
+def test_a_type_is_another_between_any_two_of_a_portable_program_an_installer_an_msi_and_an_msix():
+    import itertools
     from appkata_core import install
-    portable, installed = {"current": {"path": "x"}, "target": "t"}, {"installer": "inno", "entry": {}}
-    other = install._other_type
-    assert [other(installed, kind, ek) for kind, ek in (("exe", "portable"), ("zip", ""))] == [True, True]
-    assert [other(installed, kind, ek) for kind, ek in (("exe", "inno"), ("exe", ""), ("exe", "unknown"), ("msi", ""), ("msix", ""))] == [False] * 5
-    assert [other(portable, kind, ek) for kind, ek in (("exe", "nsis"), ("exe", "installer"), ("exe", "unknown"), ("exe", ""), ("msi", ""))] == [True] * 5
-    assert [other(portable, kind, ek) for kind, ek in (("exe", "portable"), ("zip", ""), ("msix", ""))] == [False] * 3
-    assert not other({"msix": "Demo.Tool"}, "exe", "portable") and not other({}, "exe", "inno")
+    records = {"portable": {"current": {"path": "x"}, "target": "t"}, "installer": {"installer": "inno", "entry": {}},
+               "msi": {"installer": "msi", "entry": {}}, "msix": {"msix": "Demo.Tool", "scope": "me"}}
+    files = {"portable": [("exe", "portable"), ("zip", "")], "msi": [("msi", "")], "msix": [("msix", "")],
+             "installer": [("exe", "inno"), ("exe", "nsis"), ("exe", "installer"), ("exe", "unknown"), ("exe", "")]}
+    assert {t: install._type_installed(r) for t, r in records.items()} == {t: t for t in records}
+    # every pair once: the same type is none, and any other is (the question's cases among them: an installer
+    # .exe to an .msi and back, a portable program to an .msix and back)
+    for was, now_ in itertools.product(records, files):
+        for kind, exe_kind in files[now_]:
+            assert install._other_type(records[was], kind, exe_kind) is (was != now_), (was, kind, exe_kind)
+    assert not install._other_type({}, "exe", "inno") and not install._other_type({"pendingSetup": "x"}, "msi", "")
+    assert not install._other_type(records["portable"], "appimage", "")         # no Windows type
+
+
+@pytest.mark.parametrize("was, now_", [("exe", "msi"), ("msi", "exe"), ("msix", "exe"), ("msix", "zip"), ("zip", "msix"), ("exe", "msix")])
+def test_an_update_to_a_file_of_another_type_leaves_one_copy_the_new_one(registry_road, env, server, tmp_path, monkeypatch, was, now_):
+    import json
+    from appkata_core import install
+    root, base = server
+    packages = []
+    monkeypatch.setattr(w, "msix_install", lambda file: packages.append("Demo.Tool_1") or "Demo.Tool_1", raising=False)
+    monkeypatch.setattr(w, "msix_remove", lambda name: packages.remove(name), raising=False)
+
+    def file_of(kind, version):
+        if kind == "zip":
+            return Asset(_plain_zip(root, version), f"{base}/tool-{version}-win-x64.zip")
+        (root / f"setup-{version}.{kind}").write_bytes(b"MZ, an installer")
+        return Asset(f"setup-{version}.{kind}", f"{base}/setup-{version}.{kind}", 16)
+    p = install.Portable(folder=str(tmp_path / "apps"), command_dir="", scope="me")
+    a1, a2 = file_of(was, "1.0"), file_of(now_, "2.0")
+    first = install.install(env, {**APP, "installVersion": "1.0", "exeKind": "inno"}, a1, was, [a1], portable=p)
+    assert install._type_installed(first) == {"exe": "installer", "zip": "portable"}.get(was, was)
+    registry_road["started"].clear()
+    rec = install.install(env, {**APP, "installVersion": "2.0", "exeKind": "inno"}, a2, now_, [a2], portable=p)
+    stored = json.loads(env.one("SELECT record FROM installs")["record"])
+    assert install._type_installed(stored) == {"exe": "installer", "zip": "portable"}.get(now_, now_) and "note" not in rec
+    # one copy is installed, the one the record holds: no entry, package or folder of the old one is left
+    assert len(registry_road["entries"]) == (now_ in ("exe", "msi")) and len(packages) == (now_ == "msix")
+    assert os.path.isdir(tmp_path / "apps" / "demo-tool") == (now_ == "zip")
+    if was in ("exe", "msi"):       # an installer's old copy went first
+        assert _what_ran(registry_road)[0] == "uninstall"
+    assert env.one("SELECT version, kind FROM installs")["kind"] == now_
 
 
 # ---------------------------------------------------------------- a move removes the old copy alone (pass 2 of #1096's review, P2-3, P2-6, P2-8)
