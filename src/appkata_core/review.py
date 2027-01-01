@@ -377,18 +377,37 @@ def _commit(staged: tuple[SaveResult, str, str], message: str, push: bool = Fals
 
 
 @_one_at_a_time
-def last_commit_of(path: str) -> tuple[str, bool]:
-    """(The id of the last commit that changed the review file, whether it carries a signature): ("", False) where
-    there is none or it can't be read."""
+def last_commit_of(path: str) -> SaveResult:
+    """The last commit that changed the review file, as a commit step answers of its own: its id (`committed`, ""
+    where there is none or it can't be found), whether it carries a signature (`signed`; None, with `why`
+    "signature" and the cause, where that couldn't be read), and whether it is on a branch of a remote (`pushed`),
+    as this repository last heard of it.
+
+    Each is read apart. The id and the signature were read in one `try`, so a signature's read that failed took
+    the id with it: the move that borrows this commit then had none to name, no Audit entry and no message (pass
+    5 of #1096's review, P5-16). And `pushed` was never read: the save that made the commit pushed it under the
+    same turn, and the move's entry of that commit said `"pushed": false` beside the save's own `true` (P5-14).
+    A commit step pushes `origin HEAD`, which sets no upstream, so it is asked of every remote's branches."""
+    res = SaveResult(True)
     try:
         st = repo_state(path)
         if not st.in_repo:
-            return "", False
+            return res
         rel = os.path.relpath(os.path.realpath(path), os.path.realpath(st.top))
-        found = gitsig.git(st.top, "log", "-1", "--format=%H", "--", rel, check=False, env=_THE_FILE).strip()
-        return (found, _signed(st.top, found)) if found else ("", False)
+        res.committed = gitsig.git(st.top, "log", "-1", "--format=%H", "--", rel, check=False, env=_THE_FILE).strip()
     except gitsig.GitError:
-        return "", False
+        return res
+    if not res.committed:
+        return res
+    try:
+        res.signed = _signed(st.top, res.committed)
+    except gitsig.GitError as e:
+        res.signed, res.why, res.cause = None, "signature", str(e)
+    try:
+        res.pushed = bool(gitsig.git(st.top, "branch", "-r", "--contains", res.committed, check=False).strip())
+    except gitsig.GitError as e:
+        log.warning("couldn't read whether commit %s is pushed: %s", res.committed[:7], e)
+    return res
 
 
 def _signed(top: str, commit: str = "HEAD") -> bool:

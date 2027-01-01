@@ -511,10 +511,15 @@ def commit_moved_review(path: str, apps: list[str], push: bool = False) -> revie
     was written after the move and before this step's turn committed the file, which is the whole file, the
     moved row with it. The answer then names that commit, so the move is recorded with the commit that holds
     it: it answered as if nothing had been committed, and the move had no Audit entry (pass 4 of #1096's
-    review, P4-20). That commit is its own step's to push."""
+    review, P4-20). That commit is its own step's to push, and the answer says whether it is pushed, and whether
+    it is signed where that could be read (review.last_commit_of; pass 5, P5-14, P5-16): not read and not
+    pushed is the step's own end "signature", which is said where a push was asked."""
     res = review.commit_file(path, "Review " + ", ".join(apps), push)
     if res.why == "nothing" and not res.committed and not res.error:
-        res.committed, res.signed = review.last_commit_of(path)
+        last = review.last_commit_of(path)
+        res.committed, res.signed, res.pushed = last.committed, last.signed, last.pushed
+        if last.why == "signature" and not last.pushed:
+            res.why, res.cause = "signature", last.cause
     return res
 
 

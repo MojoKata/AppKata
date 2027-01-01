@@ -816,7 +816,8 @@ def test_a_commit_whose_signature_git_cant_check_in_time_is_read_from_the_commit
     monkeypatch.setattr(gitsig, "git", slow_check)
     assert review._signed(str(repo), signed) is True and review._signed(str(repo), plain) is False
     git("update-ref", "HEAD", signed)
-    assert review.last_commit_of(str(path)) == (signed, True)
+    last = review.last_commit_of(str(path))
+    assert (last.committed, last.signed, last.why) == (signed, True, "")
 
 
 # Pass 5 of #1096's review, P5-18 and P5-19. How they slipped past: round 4 made the step's commit from an index of
@@ -949,10 +950,51 @@ def test_the_commit_step_names_the_review_file_to_git_as_the_one_file_it_is(tmp_
     assert git("status", "--porcelain").strip() == "M Reviews1.md"                  # the sibling changed, and not staged
     # the last commit of the file is the review's, whatever was committed of the sibling since
     git("commit", "-q", "-m", "The sibling", "--", "Reviews1.md")
-    assert review.last_commit_of(str(path))[0] == res.committed
+    assert review.last_commit_of(str(path)).committed == res.committed
     assert sync.move_own_review(str(path), old, new).apps == ["Demo"]
     moved = sync.commit_moved_review(str(path), ["Demo"])
     assert moved.committed == git("rev-parse", "HEAD").strip() and git("show", "--name-only", "--format=", "HEAD").strip() == name
+
+
+# Pass 5 of #1096's review, P5-14 and P5-16. How they slipped past: P4-20's test held that the move has a commit to
+# name, and nothing of what else the answer says of it: its `pushed` was the answer's default, and its id came out
+# of one `try` with the signature's read. The class: an answer put together from another step's commit, each fact
+# of which has to be read of that commit. The harness: the save's commit the move borrows, pushed or not, its
+# signature read or not, with the whole answer and the Audit's entry of it.
+@pytest.mark.parametrize("push", [False, True], ids=["the save didn't push", "the save pushed"])
+@pytest.mark.parametrize("read", [True, False], ids=["its signature read", "its signature not read"])
+def test_the_commit_a_move_borrows_is_named_whatever_its_signatures_read_and_says_whether_it_is_pushed(tmp_path, monkeypatch, push, read):
+    from appkata_core import gitsig, sync
+    repo, bare = tmp_path / "reviews", tmp_path / "origin.git"
+    subprocess.run(["git", "init", "-q", "--bare", str(bare)], check=True)
+    subprocess.run(["git", "init", "-q", "-b", "main", str(repo)], check=True)
+
+    def git(*args):
+        return subprocess.run(["git", "-C", str(repo), *args], check=True, capture_output=True, text=True).stdout.strip()
+    for k, v in (("user.name", "You"), ("user.email", "you@example.com"), ("commit.gpgsign", "false")):
+        git("config", k, v)
+    git("remote", "add", "origin", str(bare))
+    path = repo / "AppKata.md"
+    old, new = "https://github.com/example/demo", "https://github.com/example/demo-studio"
+    assert review.save(str(path), "Demo", old, ["foss"], 4, None, "Good.", commit=True).committed
+    # Update URL's write, then a save of another app's review, which commits the whole file (and pushes it, its
+    # commit taken for signed here: no key is needed to see what the move then answers)
+    assert sync.move_own_review(str(path), old, new).apps == ["Demo"]
+    monkeypatch.setattr(review, "_signed", lambda top, commit="HEAD": True)
+    saved = review.save(str(path), "Other", "https://github.com/example/other", [], 3, None, "Fine.", commit=True, push=push)
+    assert saved.committed == git("rev-parse", "HEAD") and saved.pushed is push, saved
+    if not read:
+        def not_read(top, commit="HEAD"):
+            raise gitsig.GitError("git cat-file timed out")
+        monkeypatch.setattr(review, "_signed", not_read)
+    res = sync.commit_moved_review(str(path), ["Demo"], push=True)
+    assert res.committed == saved.committed == git("rev-parse", "HEAD") and not res.error        # no commit of its own: the save's
+    assert res.signed is (True if read else None) and res.pushed is push
+    # not read and not pushed is the step's own end, which the move says; pushed already, there is nothing to say
+    assert (res.why, res.cause) == (("signature", "git cat-file timed out") if not read and not push else ("nothing", ""))
+    subprocess.run(["git", "--git-dir", str(bare), "rev-parse", "--verify", "-q", "main"], capture_output=True)
+    on_remote = subprocess.run(["git", "--git-dir", str(bare), "rev-parse", "--verify", "-q", "main"], capture_output=True, text=True).stdout.strip()
+    assert (on_remote == saved.committed) is push
 
 
 # Pass 4 of #1096's review, question 5 (A). How it slipped past: every signed commit a test made was signed with
@@ -973,7 +1015,8 @@ def test_a_commit_that_carries_a_signature_git_cant_check_is_signed(tmp_path, mo
     path.write_text("# Mine\n", encoding="utf-8")
     git("add", "AppKata.md")
     git("commit", "-q", "-m", "Reviews")
-    assert review._signed(str(repo)) is False and review.last_commit_of(str(path)) == (git("rev-parse", "HEAD").strip(), False)
+    last = review.last_commit_of(str(path))
+    assert review._signed(str(repo)) is False and (last.committed, last.signed, last.pushed) == (git("rev-parse", "HEAD").strip(), False, False)
     # the same commit with an SSH signature in it, as `git commit -S` writes one: git has no allowed-signers file to
     # check it with, and answers N
     plain = git("cat-file", "commit", "HEAD")
@@ -983,7 +1026,8 @@ def test_a_commit_that_carries_a_signature_git_cant_check_is_signed(tmp_path, mo
     git("update-ref", "HEAD", signed)
     real = gitsig.git
     monkeypatch.setattr(gitsig, "git", lambda top, *args, **how: "N\n" if "--format=%G?" in args else real(top, *args, **how))
-    assert review._signed(str(repo)) is True and review.last_commit_of(str(path)) == (signed, True)
+    last = review.last_commit_of(str(path))
+    assert review._signed(str(repo)) is True and (last.committed, last.signed, last.why) == (signed, True, "")
     # a commit step's own commit is read the same way (here, one with no signature)
     res = review.save(str(path), "Demo", "https://github.com/example/demo", ["foss"], 4, None, "Good.", commit=True, push=True)
     assert res.committed and res.signed is False and res.why == "unsigned"
