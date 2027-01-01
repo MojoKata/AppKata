@@ -8704,13 +8704,48 @@ def test_no_uninstaller_is_started_after_a_moves_new_installer_whatever_entry_it
     app = {**APP, "name": "Widget", "repo": "acme/widget", "installVersion": "1.0", "exeKind": "nsis"}
     first = install.install(env, app, a, "exe", [a], portable=install.Portable(scope="me"))
     assert first["scope"] == "everyone" and w.entry_id(first["entry"]) == "HKLM\\AcmeSuite"
-    # Install options, Save with nothing changed: the same version again, asked for Just me
+    # Install options, Save with nothing changed: the same version again, asked for Just me. An installer that
+    # decides its scope itself isn't moved for the scope it wasn't asked (#1104; pass 3's question 1, A): one install
     rec = install.install(env, app, a, "exe", [a], portable=install.Portable(scope="me"))
     ran = _what_ran(registry_road)
-    assert ran == ["install", "uninstall as administrator", "install"]
+    assert ran == ["install", "install"]
     assert not any(x.startswith("uninstall") for x in ran[ran.index("install", 1):])        # the invariant
     assert list(registry_road["entries"]) == ["HKLM\\AcmeSuite"] and w.entry_id(rec["entry"]) == "HKLM\\AcmeSuite"
     assert _installed_by(env) == {"scope": "everyone", "entry": "HKLM\\AcmeSuite"}
+
+
+# #1104 (PR #1096's review, P1-20; pass 3's question 1: A). How it slipped past: the moves' tests ran installers of a
+# kind that can be asked for a scope, so the scope on record was always one AppKata had chosen, and the one test of
+# an installer that decides (above) held that no uninstaller runs after the new installer, with the uninstall before
+# it taken as given. The class is a recorded value compared with an asked one where nothing was asked. The harness:
+# each kind that can't be asked, installed for everyone under Just me as such an installer does, and updated twice.
+@pytest.mark.parametrize("exe_kind", ["nsis", "wix", "installshield", "installer", "unknown"])
+def test_an_installer_that_decides_its_own_scope_is_updated_with_no_uninstall_between(registry_road, env, server, tmp_path, monkeypatch, exe_kind):
+    from appkata_core import install
+    assert w.scopes("exe", exe_kind) == []              # a kind that can't be asked
+    inner = w.shell_execute
+
+    def for_everyone_whatever_is_asked(program, args="", elevate=False, **how):
+        code = inner(program, args, elevate, **how)
+        if w.exit_meaning(code) == "ok" and not os.path.basename(program.replace("\\", "/")).startswith("unins"):
+            registry_road["entries"].clear()
+            registry_road["entries"]["HKLM\\DemoTool"] = {
+                "hive": "HKLM", "key": "DemoTool", "wow32": False, "DisplayName": "Demo Tool",
+                "DisplayVersion": str(len(registry_road["started"])), "UninstallString": '"C:\\HKLM\\Demo Tool\\unins000.exe"'}
+        return code
+    monkeypatch.setattr(w, "shell_execute", for_everyone_whatever_is_asked)
+    a = _installer_of(server, "exe")
+    for version in ("1.0", "1.1", "1.2"):               # installed under the default Just me, and updated twice
+        rec = install.install(env, {**APP, "installVersion": version, "exeKind": exe_kind}, a, "exe", [a], portable=install.Portable(scope="me"))
+        assert rec["scope"] == "everyone" and _installed_by(env) == {"scope": "everyone", "entry": "HKLM\\DemoTool"}
+    assert _what_ran(registry_road) == ["install", "install", "install"]
+    assert env.one("SELECT version FROM installs")["version"] == "1.2" and list(registry_road["entries"]) == ["HKLM\\DemoTool"]
+    # a kind that can be asked is still moved when it is asked for the other scope (R15.4.1)
+    assert install._scope_is_asked("exe", "inno") and install._scope_is_asked("msi", "") and install._scope_is_asked("zip", "")
+    assert not install._scope_is_asked("exe", exe_kind) and not install._scope_is_asked("msix", "")
+    import reqdocs
+    assert ("An installer that decides its scope itself (R15.7.2) is never moved for a scope: what it installed for is recorded and becomes "
+            "the app's setting, and its update is an update.") in " ".join(reqdocs.item("R15.4.1").split())
 
 
 # ---------------------------------------------------------------- an app whose .exe became the other type (R4.9.3; the walk thru of Dec 31, item 57)

@@ -2337,6 +2337,16 @@ def _other_type(prev: dict, kind: str, exe_kind: str) -> bool:
     return bool(was and now_) and was != now_
 
 
+def _scope_is_asked(kind: str, exe_kind: str) -> bool:
+    """Whether Just me or Everyone is AppKata's to choose for a file of this kind (R15.7.2): a portable file's,
+    an `.msi`'s and an installer's that takes an argument for it. Only then is another scope than the installed
+    copy's a move (R15.4.1)."""
+    if OS != "windows":
+        return False
+    from . import windows
+    return "everyone" in windows.scopes(kind, exe_kind)
+
+
 def _was_there(app_id: str, target: str) -> dict:
     """What a first install must leave when it fails (:func:`_undo_portable`): whether the app's
     folder was there before it, and a private home an earlier uninstall kept (R17.14)."""
@@ -2369,7 +2379,14 @@ def install(db: DB, app: dict, asset: Asset, kind: str, assets: list[Asset], pro
     app_id = prev.get("id") or (app_id_of(prev, app) if prev.get("current") else new_app_id(db, app["url"], app["name"]))
     moving_from = {}
     # (an .msix is for the user alone, whoever the app is asked for: its update is none to another scope)
-    other_scope = prev.get("scope", "me") != portable.scope and not (prev.get("msix") and kind == "msix")
+    # ...and neither is the update of an installer that decides its scope itself (windows.scopes gives it no
+    # choice to be asked for): what it installed for is learned from what it did and recorded (R15.7.2), while
+    # the app's options may still hold what was asked. That difference was taken for a move, so every update of
+    # a per-machine NSIS app installed under the default Just me was an elevated uninstall and a fresh install,
+    # two prompts, and one that then failed left the app uninstalled (#1104; PR #1096's review, P1-20; round 2's
+    # move order brought the uninstall back, pass 3's question 1: A).
+    other_scope = (prev.get("scope", "me") != portable.scope and not (prev.get("msix") and kind == "msix")
+                   and _scope_is_asked(kind, app.get("exeKind") or ""))
     if OS == "windows" and prev and not app.get("selfSetup") and (other_scope or _other_type(prev, kind, app.get("exeKind") or "")):
         # For someone else now (R15.4.1), or as another type than it is installed as, which the project's file
         # has become since (R4.9.3): a move, which installs afresh and leaves no old copy. An

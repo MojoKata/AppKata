@@ -2414,6 +2414,14 @@ class Backend(QObject):
                         self._toast.emit("info", f"{a['name']} installed for everyone: its installer installs for no single account")
                         import dataclasses
                         port = dataclasses.replace(port, scope="everyone")
+                    elif rec.get("installer") and rec.get("scope") in ("me", "everyone") and rec["scope"] != port.scope:
+                        # An installer that decides its scope itself (it can't be asked): what it installed for is
+                        # the app's option from now on, as for the one above, so the dialog shows what is
+                        # installed and the next install asks for what it will get (#1104).
+                        from appkata_core import windows as _windows
+                        if "everyone" not in _windows.scopes(ch.kind, ek):
+                            import dataclasses
+                            port = dataclasses.replace(port, scope=rec["scope"])
                     if rec.get("msvcrt"):
                         from appkata_core.windows import msvcrt_installed
                         state = self._msvcrt_state(url, msvcrt_installed(), rec.get("msvcrtNeeds", ""))

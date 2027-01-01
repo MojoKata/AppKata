@@ -27,7 +27,7 @@ when the file supports both. **Install options…** can change it later: AppKata
 installed version to the new place, as below. Trusts don't recommend it
 (R10.3.1), because it describes this computer, not the app.
 
-A move leaves one copy of the app, the new one, and which copy goes first depends on what the old one is.
+A move leaves one copy of the app, the new one, and which copy goes first depends on what the old one is. An installer that decides its scope itself (R15.7.2) is never moved for a scope: what it installed for is recorded and becomes the app's setting, and its update is an update.
 
 An installer's old copy is uninstalled first, by its own uninstaller (an `.msix` package is removed by Windows, R15.7.4), and the new copy is installed after it: an installer finds its earlier install by its own ID, whatever it is asked to install for (Inno Setup's installs over it where it is, or refuses to run beside it), so its two copies can't stand side by side. An uninstaller that fails or is declined ends the move there, with the app as it was. Where the new install then fails or is declined, nothing is installed, AppKata keeps no record of the app, and the message says "<App> uninstalled: its install for everyone didn't run (install it again)" (or "for you alone"). An old copy that is uninstalled already (from Windows' Settings) has no uninstaller run. One AppKata knows no uninstall command for (R15.8.2) can't be removed by it: the move goes on, the old copy stays, and the install says "Earlier copy not removed: no uninstall command is known (uninstall it from Windows Settings → Apps)".
 

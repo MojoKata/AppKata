@@ -8568,6 +8568,14 @@ def test_what_is_learned_of_an_installer_that_installs_for_everyone_outlives_an_
         assert wait(lambda: not be.busy and not be._install_lock.locked() and toasts), toasts
         toasts.clear()
     assert told == ["", "everyone"] and be._install_settings(URL)["installerScope"] == "everyone"
+    # #1104 (pass 3 of #1096's review, question 1: A): an installer that decides its scope itself, which can't be asked,
+    # is recorded as what it installed for, and the app's option follows it, so the next install asks for what is installed
+    be.db.x("DELETE FROM app_settings WHERE url=?", (URL,))
+    handed["rec"] = {"installer": "nsis", "scope": "everyone"}
+    assert be.portable().scope == "me"
+    be.installWith(URL, answer(be._plan(URL, "1.0")["cards"][0]))
+    assert wait(lambda: not be.busy and not be._install_lock.locked() and toasts), toasts
+    assert be._install_settings(URL)["scope"] == "everyone" and "installerScope" not in be._install_settings(URL)
 
 
 # PR #1085's review, P1-18 (the owner's away decision 44). The offered install downloads Microsoft's newest run-time of
