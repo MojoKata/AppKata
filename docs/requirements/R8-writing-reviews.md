@@ -96,8 +96,10 @@ R8.5. **Saving.**
    GitHub reads it (R10.1), and at no other character; a byte-order mark the file starts with is
    passed over, so a table on the first line is found, and a save keeps the mark.
 2. With auto-commit, AppKata commits the file on its own (message: `Review <App>`, or
-   `Review <App> <version>`) and checks
-   the commit with `git verify-commit`.
+   `Review <App> <version>`) and reads
+   whether the commit is signed, which is whether it carries a signature: by git's own reading of
+   it, or, where git can't check one (an SSH signature with no `gpg.ssh.allowedSignersFile` set),
+   by the signature in the commit itself.
 3. If the commit isn't signed, AppKata does **not** push. It says so, and offers **Amend with
    signing** and **How to set up signing**.
 4. If the commit is signed and auto-push is on, AppKata pushes.

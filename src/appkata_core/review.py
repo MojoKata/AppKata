@@ -280,9 +280,8 @@ def _commit(staged: tuple[SaveResult, str, str], message: str, push: bool = Fals
         res.error, res.why, res.cause = f"Commit failed: {e}", "commit", str(e)
         return res
     st = RepoState(True, top)
-    # %G? is N only when there's no signature at all; E/U/G all mean it was signed
     try:
-        res.signed = gitsig.git(st.top, "log", "-1", "--format=%G?", res.committed, check=False).strip() not in ("", "N")
+        res.signed = _signed(st.top, res.committed)
     except gitsig.GitError as e:
         # The commit is made, and whether it is signed wasn't read (the read runs the signature's check, which can
         # wait on a key server or an agent until the run is out of time). That is an end of its own: committed,
@@ -315,10 +314,26 @@ def last_commit_of(path: str) -> tuple[str, bool]:
         if not st.in_repo:
             return "", False
         rel = os.path.relpath(os.path.realpath(path), os.path.realpath(st.top))
-        found = gitsig.git(st.top, "log", "-1", "--format=%H %G?", "--", rel, check=False).split()
+        found = gitsig.git(st.top, "log", "-1", "--format=%H", "--", rel, check=False).strip()
+        return (found, _signed(st.top, found)) if found else ("", False)
     except gitsig.GitError:
         return "", False
-    return (found[0], len(found) > 1 and found[1] != "N") if found else ("", False)
+
+
+def _signed(top: str, commit: str = "HEAD") -> bool:
+    """Whether a commit carries a signature, which is what "signed" is for a review's commit (R8.5, item 2): by
+    git's reading of it (`%G?`, which is N only for a commit it finds no signature on: E, U and G each mean it was
+    signed), or, where git says N, by the commit itself holding one (its `gpgsig` header).
+
+    The two differ for an SSH signature where no `gpg.ssh.allowedSignersFile` is set: git can't check it and
+    prints N. Every review commit of a user who signs with an SSH key was then "not signed": never pushed, and
+    Amend with signing, which signs it again the same way, could not get out of it (pass 4 of #1096's review,
+    question 5: A). Whose signature it is was never asked here, as an OpenPGP one that can't be checked (E)
+    already counted."""
+    if gitsig.git(top, "log", "-1", "--format=%G?", commit, check=False).strip() not in ("", "N"):
+        return True
+    header = gitsig.git(top, "cat-file", "commit", commit, check=False).split("\n\n", 1)[0]
+    return any(line.startswith(("gpgsig ", "gpgsig-sha256 ")) for line in header.split("\n"))
 
 
 @_one_at_a_time
@@ -338,7 +353,7 @@ def amend_signed(path: str) -> SaveResult:
     try:
         gitsig.git(st.top, "commit", "--quiet", "--amend", "--no-edit", "-S", user_waits=True)
         res.committed = gitsig.git(st.top, "rev-parse", "HEAD").strip()
-        res.signed = gitsig.git(st.top, "log", "-1", "--format=%G?", check=False).strip() not in ("", "N")
+        res.signed = _signed(st.top)
     except gitsig.GitError as e:
         res.error = f"Signing failed: {e}"
     return res

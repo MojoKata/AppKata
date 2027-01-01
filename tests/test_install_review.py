@@ -775,6 +775,44 @@ def test_a_commit_whose_signature_read_fails_is_answered_as_committed(tmp_path, 
     assert res.committed and res.committed != head[0] and res.why == "signature" and pushes == []
 
 
+# Pass 4 of #1096's review, question 5 (A). How it slipped past: every signed commit a test made was signed with
+# OpenPGP, whose signature git names even where it can't check it; an SSH signature with no allowed-signers file
+# set is "N" to git, the very letter of a commit with none. The class: another program's verdict taken for a fact
+# about the commit. The harness: a commit that carries a signature git answers N for, through each reader.
+def test_a_commit_that_carries_a_signature_git_cant_check_is_signed(tmp_path, monkeypatch):
+    from appkata_core import gitsig, sync
+    repo = tmp_path / "reviews"
+    repo.mkdir()
+
+    def git(*args, **how):
+        return subprocess.run(["git", "-C", str(repo), *args], check=True, capture_output=True, text=True, **how).stdout
+    subprocess.run(["git", "init", "-q", "-b", "main", str(repo)], check=True)
+    for k, v in (("user.name", "You"), ("user.email", "you@example.com"), ("commit.gpgsign", "false"), ("gpg.format", "ssh")):
+        git("config", k, v)
+    path = repo / "AppKata.md"
+    path.write_text("# Mine\n", encoding="utf-8")
+    git("add", "AppKata.md")
+    git("commit", "-q", "-m", "Reviews")
+    assert review._signed(str(repo)) is False and review.last_commit_of(str(path)) == (git("rev-parse", "HEAD").strip(), False)
+    # the same commit with an SSH signature in it, as `git commit -S` writes one: git has no allowed-signers file to
+    # check it with, and answers N
+    plain = git("cat-file", "commit", "HEAD")
+    head, message = plain.split("\n\n", 1)
+    signature = "gpgsig -----BEGIN SSH SIGNATURE-----\n U1NIU0lHAAAAAQAAADMAAAALc3NoLWVkMjU1MTkAAAAg\n -----END SSH SIGNATURE-----"
+    signed = git("hash-object", "-t", "commit", "-w", "--stdin", input=f"{head}\n{signature}\n\n{message}").strip()
+    git("update-ref", "HEAD", signed)
+    real = gitsig.git
+    monkeypatch.setattr(gitsig, "git", lambda top, *args, **how: "N\n" if "--format=%G?" in args else real(top, *args, **how))
+    assert review._signed(str(repo)) is True and review.last_commit_of(str(path)) == (signed, True)
+    # a commit step's own commit is read the same way (here, one with no signature)
+    res = review.save(str(path), "Demo", "https://github.com/example/demo", ["foss"], 4, None, "Good.", commit=True, push=True)
+    assert res.committed and res.signed is False and res.why == "unsigned"
+    import reqdocs
+    assert ("reads whether the commit is signed, which is whether it carries a signature: by git's own reading of it, or, where git can't "
+            "check one (an SSH signature with no `gpg.ssh.allowedSignersFile` set), by the signature in the commit itself."
+            ) in " ".join(reqdocs.item("R8.5").split())
+
+
 def test_a_linked_review_files_repository_is_the_files_own_for_the_state_the_commit_and_the_amend(tmp_path, monkeypatch):
     from appkata_core import gitsig, sync
     home, repo = tmp_path / "home", tmp_path / "reviews"
