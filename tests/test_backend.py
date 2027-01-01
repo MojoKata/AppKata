@@ -1450,6 +1450,38 @@ def test_a_move_that_left_the_app_uninstalled_is_in_the_audit_as_an_uninstall(be
     assert be.db.one("SELECT COALESCE(MAX(id), 0) AS n FROM audit")["n"] == before
 
 
+# Pass 5 of #1096's review, P5-2. How it slipped past: the test above raised each end with a database that works,
+# and "installed, not recorded" is the end a database that doesn't work gives. The class: a handler of a failure
+# that uses what failed before it says so. The harness: each end of a move that has Audit entries, with the
+# Audit's write failing as the record's did, and what the user is told.
+@pytest.mark.parametrize("ends", ["installed, not recorded", "uninstalled"])
+def test_a_moves_end_is_said_though_the_audit_cant_be_written(be, monkeypatch, caplog, ends):
+    import sqlite3
+    from appkata_core import audit, install, wording
+    source(be, release("1.0", "tool-1.0.AppImage"))
+    end = (install.NotRecorded(wording.say(install.NOT_RECORDED, cause="database or disk is full"), "1.0", "tool-1.0-setup.exe", "1.1", "tool-1.1.msi")
+           if ends == "installed, not recorded" else install.MovedOut(wording.say(install.MOVED_OUT, name="Demo", scope="me"), "1.0", "tool-1.0-setup.exe"))
+    monkeypatch.setattr(install, "install", lambda *a, **k: (_ for _ in ()).throw(end))
+    tried = []
+
+    def full(db, actor, kind, action, subject, url="", detail=None):
+        tried.append(action)
+        raise sqlite3.OperationalError("database or disk is full")
+    monkeypatch.setattr(audit, "record", full)
+    toasts = []
+    be.toast.connect(lambda kind, text: toasts.append((kind, text)))
+    with caplog.at_level("ERROR"):
+        be.install(URL)
+        assert wait(lambda: toasts and not be.busy)
+    assert toasts == [("error", "Demo: installed, not recorded: database or disk is full (uninstall it from Windows Settings → Apps, then "
+                                "install it again)" if ends == "installed, not recorded" else
+                       "Demo uninstalled: its install for you alone didn't run (install it again)")]
+    # each entry was tried, and each that couldn't be written is a line in the log
+    assert tried == (["uninstalled", "installed"] if ends == "installed, not recorded" else ["uninstalled"])
+    assert [r.getMessage().split(" couldn't")[0] for r in caplog.records if "Audit entry" in r.getMessage()] == [
+        f'the Audit entry "{action} Demo"' for action in tried]
+
+
 @linux_files
 def test_every_card_of_a_linux_plan_installs_its_own_file(be, handed):
     """The class on this computer's own files: for every card a plan shows, installing it downloads

@@ -355,6 +355,15 @@ class Backend(QObject):
         audit.record(self.db, actor, kind, action, subject, url, detail)
         self.auditChanged.emit()
 
+    def _audit_after_saying(self, actor: str, kind: str, action: str, subject: str, url: str = "", detail=None) -> None:
+        """An Audit entry of an end that is already said to the user, written where it can be: a write that fails
+        is a line in the log, and never an error of the work that ended. For an end whose own cause may be the
+        database (a move's "installed, not recorded" comes chiefly from a write of it that failed)."""
+        try:
+            self._audit(actor, kind, action, subject, url, detail)
+        except Exception:       # noqa: BLE001 (whatever the database says: the message is said, and the thread ends as it would)
+            log.exception("the Audit entry \"%s %s\" couldn't be written: %s", action, subject, detail)
+
     # ---------------------------------------------------------------- data
     def _ensure_self(self) -> None:
         """AppKata is a built-in Source (R2.11). Run as an AppImage, it adopts that file as
@@ -2495,19 +2504,26 @@ class Backend(QObject):
                 # The install that failed is no Audit entry (R13.3), and the uninstall before it didn't fail: the
                 # Audit's last word on the app was its install, with nothing to say it is gone, or since when
                 # (pass 2 of #1096's review, P2-7). Recorded as Uninstall records one, with why.
-                self._audit("you", "app", "uninstalled", a["name"], url, {"version": e.version, "file": e.file, "why": "its move's new install didn't run"})
+                # It is said first, and each entry is written where it can be: see NotRecorded's end below (P5-2).
                 self._toast.emit("error", str(e))
+                self._audit_after_saying("you", "app", "uninstalled", a["name"], url,
+                                         {"version": e.version, "file": e.file, "why": "its move's new install didn't run"})
             except install.NotRecorded as e:
                 # a move whose new copy is installed and couldn't be recorded (R15.4.1): the old copy was uninstalled
                 # and a new one installed, and the Audit says both, each with why it is there (R13.3). It was a
                 # plain error, which is no entry: the Audit's last word on the app was its old copy's install
                 # (pass 4 of #1096's review, P4-5).
+                # The message is said first, and each entry is written where it can be. The entries came first, plain
+                # writes of the database, and this end comes chiefly from that database failing (locked, a full disk):
+                # the first write raised here, inside the handler, so the thread ended with a traceback and the user,
+                # whose old copy was uninstalled and whose new one has no record, was told nothing: not the one
+                # message that says to uninstall it from Windows Settings first (pass 5 of #1096's review, P5-2).
                 log.warning("install %s %s failed: %s", a["name"], target, e)
-                self._audit("you", "app", "uninstalled", a["name"], url, {"version": e.version, "file": e.file,
-                                                                            "why": "its move's new install was not recorded"})
-                self._audit("you", "app", "installed", a["name"], url, {"version": e.new_version, "from": e.version or None, "file": e.new_file,
-                                                                          "why": "by a move, and not recorded"})
                 self._toast.emit("error", f"{a['name']}: {e}")
+                self._audit_after_saying("you", "app", "uninstalled", a["name"], url,
+                                         {"version": e.version, "file": e.file, "why": "its move's new install was not recorded"})
+                self._audit_after_saying("you", "app", "installed", a["name"], url,
+                                         {"version": e.new_version, "from": e.version or None, "file": e.new_file, "why": "by a move, and not recorded"})
             except install.OwnSetupRefused as e:
                 # said as it is: after the app's name, as below, it read "AppKata: Update not installed: ...", the
                 # name a message leaves out, and not the sentence R2.11.5 gives (PR #970's review, P1-8; the VM run)
