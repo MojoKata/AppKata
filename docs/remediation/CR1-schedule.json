@@ -1432,6 +1432,7 @@
     "tests/test_dialog_contract.py",
     "tests/test_docs_facts.py",
     "tests/test_forges.py",
+    "tests/test_install_review.py",
     "tests/test_messages.py",
     "tests/test_qml_slots.py",
     "tests/test_trust.py",
