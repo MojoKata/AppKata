@@ -88,7 +88,9 @@ R3.3. **Hero image.** AppKata uses the first one it finds:
    `hero*` or `social-preview*` (`.png`, `.jpg`, `.jpeg` or `.webp`). Of items 3 and 4 together,
    the first two files are tried.
 5. An image of the README that is no badge, nor a chart or a counter a service draws (a star
-   history, a count of visits). Markdown images (`![…](…)`) come before HTML ones
+   history, a count of visits): one whose address is a badge service's own (by its host), or whose
+   file is named like one (`badge`, `button` or `visitor` as a whole word of the name, `get-it-on`,
+   `download-on`). Markdown images (`![…](…)`) come before HTML ones
    (`<img>`), wherever each stands. Each is judged by its file's name, the last part of its
    address, and never by the project's name or a folder's: those named like a logo, an icon, an
    avatar, a sponsor's, a diagram, a chart or a counter (the word is a whole word of the name)

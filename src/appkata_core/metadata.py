@@ -6,18 +6,46 @@ import re
 import xml.etree.ElementTree as ET
 from urllib.parse import quote, unquote, urlsplit, urlunsplit
 
-# A badge by its address, which often has no extension, so nothing else tells one from a picture:
-# the services that draw them, and the words they are named by. The charts and counters a README
-# embeds the same way are badges too (a star history, a contributors' chart, a count of visits):
-# once an address needed no image extension, one of them was the hero of a project whose README
-# has no screenshot (PR #1096's review, P1-6).
-BADGE = re.compile(r"shields\.io|badge|travis-ci|circleci|codecov|coveralls|/workflows/|actions/workflow|"
-                   r"poser\.pugx\.org|pepy\.tech|(^|//)hits\.|visitor|goreportcard|pkg\.go\.dev|api\.reuse\.software|sonarcloud\.io/api|"
-                   r"appveyor\.com/api|scrutinizer-ci|bestpractices\.|github-readme-stats|contrib\.rocks|/button(s)?[./]|deploy\.svg|"
-                   r"liberapay\.com/assets|ko-fi|buymeacoffee|opencollective\.com/.+/(backers|sponsors)|"
-                   r"repology|flathub.*badge|get-it-on|download-on|weblate|translate\.|hosted\.weblate|"
-                   r"img\.shields|snapcraft\.io/static|f-droid\.org/badge|github\.com/.+/raw/.+/badges?/|"
-                   r"star-history|starchart\.cc|repobeats|komarev|ghpvc|profile-counter", re.I)
+# A badge by its address, which often has no extension, so nothing else tells one from a picture. The charts
+# and counters a README embeds the same way are badges too (a star history, a contributors' chart, a count of
+# visits): once an address needed no image extension, one of them was the hero of a project whose README has no
+# screenshot (PR #1096's review, P1-6).
+#
+# A badge is known two ways, and by nothing else of its address:
+# - by the service that draws it, which is the address's host (`_BADGE_HOST`), or its host and the start of its
+#   path where the host serves other things too (`_BADGE_AT`);
+# - by its file's name, the last part of the address, as a README image's other words are read (R3.3): a whole
+#   word of it (`_BADGE_WORDS`), or a store button's name (`_BADGE_NAME`).
+# One pattern was searched in the whole address, and several of its entries are names that a project, an owner
+# or a folder has too: Weblate's own repository, Shields', Star History's, Repology's, `acme/visitor-log` and any
+# `docs/badges/` folder lost every README image, a screenshot among them (pass 2 of #1096's review, P2-10).
+_BADGE_HOST = re.compile(
+    r"badge|visitor|shields|github-readme-|weblate|"                                # in the host's name, wherever
+    r"^hits\.|^translate\.|(^|\.)bestpractices\.|"
+    r"(^|\.)(travis-ci\.(org|com)|circleci\.com|codecov\.io|coveralls\.io|poser\.pugx\.org|pepy\.tech|goreportcard\.com|"
+    r"pkg\.go\.dev|api\.reuse\.software|scrutinizer-ci\.com|contrib\.rocks|ko-fi\.com|buymeacoffee\.com|repology\.org|"
+    r"star-history\.com|starchart\.cc|repobeats\.axiom\.co|komarev\.com|profile-counter\.glitch\.me)$", re.I)
+_BADGE_AT = re.compile(r"(^|\.)(sonarcloud\.io/api|appveyor\.com/api|liberapay\.com/assets|snapcraft\.io/static|f-droid\.org/badge|"
+                       r"opencollective\.com/[^/]+/(backers|sponsors))(/|\.|$)", re.I)
+_BADGE_WORDS = frozenset(("badge", "badges", "visitor", "visitors", "button", "buttons"))
+_BADGE_NAME = re.compile(r"get-it-on|download-on|^deploy\.svg$", re.I)
+
+
+def _is_badge(url: str) -> bool:
+    """Whether a README image's address is a badge's, a chart's or a counter's: by the service it is asked of,
+    or by its file's name. An address with no host (a file of the repository) is judged by its name alone."""
+    if re.match(r"(?:[a-z][a-z0-9+.-]*:)?//", url, re.I):
+        try:
+            parts = urlsplit(url)
+            host = parts.hostname or ""
+        except ValueError:
+            return False
+        if host and (_BADGE_HOST.search(host) or _BADGE_AT.search(host + parts.path)):
+            return True
+    name = _file_name(url)
+    return bool(_BADGE_NAME.search(name)) or any(w.lower() in _BADGE_WORDS for w in _WORD.findall(name))
+
+
 IMG_MD = re.compile(r"!\[[^\]]*\]\(\s*<?([^)\s>]+)>?(?:\s+\"[^\"]*\")?\s*\)")
 IMG_HTML = re.compile(r"<img\b[^>]*?\bsrc\s*=\s*[\"']([^\"']+)[\"']", re.I)
 RASTER = re.compile(r"\.(png|jpe?g|webp|gif|svg)(\?.*)?$", re.I)
@@ -122,7 +150,7 @@ def readme_images(markdown: str, hero: bool = True) -> list[str]:
     `sponsorship-tools` or a folder `docs/architecture/` left every image out, and a project named
     `my-app-x` had every image first (PR #1096's review, P1-7)."""
     urls = IMG_MD.findall(markdown or "") + IMG_HTML.findall(markdown or "")
-    out = [u for u in urls if not BADGE.search(u) and _may_be_an_image(u)]
+    out = [u for u in urls if not _is_badge(u) and _may_be_an_image(u)]
     if hero:      # a logo, sponsor badge or diagram isn't a hero image; screenshots are
         out = [u for u in out if _may_be_the_hero(u)]
         out.sort(key=lambda u: (not _FIRST.search(_file_name(u).lower()), _file_name(u).lower().endswith(".svg")))

@@ -2025,6 +2025,42 @@ def test_a_readme_image_is_judged_by_its_files_name_not_its_address(address, a_c
     assert metadata.readme_images(f"# W\n\n![x]({address})\n") == ([address] if a_candidate else [])
 
 
+# Pass 2 of #1096's review, P2-10: P1-7's fix read the logo and diagram words in the file's name, and the badge test
+# beside it still read the whole address, with names among its entries that projects have too. The class is the
+# same one, a rule about a file's name (or a service) run over an address, and the harness the same: each address
+# has a badge word in its owner, project or folder, where it must not count, and each real badge has it in its
+# host or its file's name, where it does.
+@pytest.mark.parametrize("address", [
+    "https://raw.githubusercontent.com/WeblateOrg/weblate/main/docs/images/screenshot.png",
+    "https://raw.githubusercontent.com/badges/shields/master/frontend/static/img/screenshot.png",
+    "https://raw.githubusercontent.com/star-history/star-history/main/shot.png",
+    "https://raw.githubusercontent.com/repology/repology-webapp/master/docs/screenshot.png",
+    "https://github.com/acme/visitor-log/raw/main/docs/screenshot.png", "https://codeberg.org/acme/ko-fi-helper/raw/main/shot.png",
+    "https://github.com/acme/tool/raw/main/docs/badges/screenshot.png", "docs/badges/screenshot.png", "buttons/window.png",
+    "https://gitlab.com/acme/translate.tool/-/raw/main/shot.png", "https://github.com/acme/get-it-on-time/raw/main/window.png",
+    "https://git.example.org/circleci/codecov-viewer/raw/main/screenshot.png?badge=1#visitor",
+])
+def test_a_readme_image_is_a_badge_by_its_service_or_its_files_name_never_by_its_project_or_folder(address):
+    assert metadata.readme_images(f"# W\n\n![x]({address})\n") == [address]
+
+
+@pytest.mark.parametrize("address", [
+    "https://img.shields.io/github/v/release/o/r", "https://github.com/o/r/actions/workflows/ci.yml/badge.svg", "https://github.com/o/r/workflows/CI/badge.svg?branch=main",
+    "https://api.travis-ci.org/o/r.svg", "https://circleci.com/gh/o/r.svg?style=svg", "https://coveralls.io/repos/github/o/r/badge.svg",
+    "https://sonarcloud.io/api/project_badges/measure?project=x&metric=alert_status", "https://ci.appveyor.com/api/projects/status/abc?svg=true",
+    "https://www.bestpractices.dev/projects/1/badge", "https://github-readme-stats.vercel.app/api?username=o", "https://contrib.rocks/image?repo=o/r",
+    "https://liberapay.com/assets/widgets/donate.svg", "https://ko-fi.com/img/githubbutton_sm.svg", "https://cdn.buymeacoffee.com/buttons/v2/default-yellow.png",
+    "https://opencollective.com/o/backers.svg?width=890", "https://repology.org/badge/vertical-allrepos/r.svg", "https://hosted.weblate.org/widget/r/svg-badge.svg",
+    "https://translate.example.org/widgets/r/-/multi-auto.svg", "https://snapcraft.io/static/images/badges/en/snap-store-black.svg",
+    "https://f-droid.org/badge/get-it-on.png", "https://fdroid.gitlab.io/artwork/badge/get-it-on.png", "https://flathub.org/assets/badges/flathub-badge-en.png",
+    "https://www.herokucdn.com/deploy/button.svg", "https://www.netlify.com/img/deploy/button.svg", "https://vercel.com/button",
+    "https://visitor-badge.laobi.icu/badge?page_id=o.r", "https://hits.seeyoufarm.com/api/count/incr/badge.svg?url=x", "https://badge.fury.io/py/tool.svg",
+    "art/get-it-on-flathub.png", "docs/download-on-the-app-store.svg", "art/build-badge.svg", "art/Badges.png", "assets/deploy.svg", "a/visitors.svg",
+])
+def test_a_badge_in_a_readme_is_none_of_its_images(address):
+    assert metadata.readme_images(f"# W\n\n![x]({address})\n", hero=False) == []
+
+
 def test_a_readme_image_comes_first_by_its_files_name_alone():
     base = "https://raw.githubusercontent.com/acme/my-app-preview/main/"       # a project named like a screenshot ranks nothing
     md = "".join(f"![x]({base}{p})\n" for p in ("art/window.png", "demo/second.png", "docs/main-screen.png", "app.demo/other.jpg", "a/ui-dark.png",
