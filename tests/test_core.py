@@ -2581,12 +2581,48 @@ def test_a_readme_image_is_no_badge_for_its_hosts_first_label_on_a_pages_host_or
     assert metadata.readme_images(f"# W\n\n![x]({address})\n") == [address]
     import reqdocs
     said = " ".join(reqdocs.item("R3.3").split())
-    assert ("A badge is one whose address is a badge service's own (by its host, or its host and the start of its path: AppKata keeps a list "
-            "of such services, and takes a host whose first label is `badge`, `badges`, `hits` or `translate` for one, unless that label is a "
-            "project's or an owner's name, as on `github.io`); or one with a folder named `badge`, `badges`, `button` or `buttons` in its "
-            "path, where the address is no file of a repository (a relative address, or a forge's address of a file) and the file isn't "
-            "named like a screenshot; or one whose file is named like one (`badge`, `button` or `visitor`, or their plurals, as a whole word "
+    assert ("A badge is one whose address is a badge service's own (by its host, or its host and a part of its path: AppKata keeps a list "
+            "of such services, and takes a host whose first label is `badge`, `badges`, `hits`, `translate` or `bestpractices`, or has "
+            "`badge` or `badges` as a part between hyphens, for one, unless the host is one where the first label is a project's or an "
+            "owner's name: `github.io`, `gitlab.io`, `readthedocs.io`, `netlify.app`, `pages.dev` or `codeberg.page`); or one with a folder "
+            "in its path that is named `badge`, `badges`, `button` or `buttons`, or has one of them as a whole word of its name "
+            "(`project_badges`), where the address is no file of a repository (a relative address, a forge's address of a file, or a copy "
+            "of a repository's file on jsDelivr, githack or Statically) and the file's name has none of `screen`, `shot`, `preview`, `demo` "
+            "and `showcase`; or one whose file is named like one (`badge`, `button` or `visitor`, or their plurals, as a whole word "
             "of the name, `get-it-on`, `download-on`, `deploy.svg`).") in said
+
+
+# Pass 4 of #1096's review, P4-16 and P4-31. How they slipped past: round 3's test quoted R3.3's sentence, which
+# holds the sentence to the document and nothing to the code, and the sentence was written from the finding's
+# cases where the code had been written wider (two more first labels, five more pages hosts) and, for the folder
+# rule's exception, narrower (the five words, where "named like a screenshot" two lines on also counts a `ui` or
+# `app` prefix). The class: a requirement and its code each held by tests of their own. The harness: every host
+# label, pages host and screenshot word the sentence names, read from the sentence and run through the code, and
+# the code's own lists held to it.
+def test_r3_3s_sentence_on_badges_names_what_the_code_takes_for_one():
+    import reqdocs
+    said = " ".join(reqdocs.item("R3.3").split())
+    sentence = said[said.index("A badge is one whose address"):said.index("or one whose file is named like one")]
+    labels, pages, rest = sentence.partition("unless the host is one")[0], sentence.partition("unless the host is one")[2].partition(");")[0], \
+        sentence.partition(");")[2]
+    named = lambda text: set(re.findall(r"`([^`]+)`", text))
+    assert named(labels) == metadata._BADGE_LABELS | metadata._BADGE_LABEL
+    assert {host.replace(".", "\\.") for host in named(pages)} == set(metadata._PAGES_HOST.pattern[3:-2].split("|"))
+    assert named(rest.partition("where the address")[0]) == metadata._BADGE_FOLDERS | {"project_badges"}
+    assert named(rest.partition("the file's name has none of")[2]) == set(metadata._A_SCREENSHOT.pattern.split("|"))
+    badge = lambda address: metadata.readme_images(f"# W\n\n![x]({address})\n", hero=False) == []
+    for label in metadata._BADGE_LABELS | metadata._BADGE_LABEL:
+        assert badge(f"https://{label}.example.org/window.png")
+        for host in named(pages):           # ...but for a host where that label is a project's or an owner's name
+            assert not badge(f"https://{label}.{host}/window.png")
+    assert badge("https://visitor-badges.example.org/window.png") and badge("https://my-badge-maker.example.org/window.png")
+    assert not badge("https://acme.vercel.app/window.png") and not badge("https://mybadges.example.org/window.png")
+    # the folder rule's exception is the five words, and no `ui` or `app` prefix: a store's button under a `buttons`
+    # folder is a badge (P4-31), and a screenshot there is an image
+    for word in metadata._A_SCREENSHOT.pattern.split("|"):
+        assert not badge(f"https://example.org/buttons/main-{word}.png")
+    for name in ("app-main.png", "ui-main.png", "app-store.svg", "app.dark.png"):
+        assert badge(f"https://example.org/buttons/{name}")
 
 
 def test_a_readme_image_comes_first_by_its_files_name_alone():

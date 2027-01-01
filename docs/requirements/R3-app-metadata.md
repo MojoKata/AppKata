@@ -92,11 +92,15 @@ R3.3. **Hero image.** AppKata uses the first one it finds:
    the first two files are tried.
 5. An image of the README that is no badge, nor a chart or a counter a service draws (a star
    history, a count of visits). A badge is one whose address is a badge service's own (by its host,
-   or its host and the start of its path: AppKata keeps a list of such services, and takes a host
-   whose first label is `badge`, `badges`, `hits` or `translate` for one, unless that label is a
-   project's or an owner's name, as on `github.io`); or one with a folder named `badge`, `badges`,
-   `button` or `buttons` in its path, where the address is no file of a repository (a relative
-   address, or a forge's address of a file) and the file isn't named like a screenshot; or one whose
+   or its host and a part of its path: AppKata keeps a list of such services, and takes a host
+   whose first label is `badge`, `badges`, `hits`, `translate` or `bestpractices`, or has `badge` or
+   `badges` as a part between hyphens, for one, unless the host is one where the first label is a
+   project's or an owner's name: `github.io`, `gitlab.io`, `readthedocs.io`, `netlify.app`,
+   `pages.dev` or `codeberg.page`); or one with a folder in its path that is named `badge`, `badges`,
+   `button` or `buttons`, or has one of them as a whole word of its name (`project_badges`), where
+   the address is no file of a repository (a relative address, a forge's address of a file, or a
+   copy of a repository's file on jsDelivr, githack or Statically) and the file's name has none of
+   `screen`, `shot`, `preview`, `demo` and `showcase`; or one whose
    file is named like one (`badge`, `button` or `visitor`, or their plurals, as a whole word of the
    name, `get-it-on`, `download-on`, `deploy.svg`). Markdown images (`![…](…)`) come before HTML ones
    (`<img>`), wherever each stands. Each is judged by its file's name, the last part of its
