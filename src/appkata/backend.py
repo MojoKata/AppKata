@@ -2113,13 +2113,7 @@ class Backend(QObject):
                            "command": self._app_id(url), "commandRefusal": self._command_link_refusal(url), "keep": p.keep}
         # "This app updates itself" (R4.10.3): the app's own saved answer, else what the Trust whose recommendations
         # these are says for this version, which a pick in the dialog changes with every other value (Q2-2)
-        says = catalog.recommender(self.db, url, OS, version)
-        if "autoUpdate" in saved and catalog.live_pick(url) is None:
-            out["autoUpdate"], out["autoUpdateBy"] = bool(saved["autoUpdate"]), "you"
-        elif says and "autoUpdate" in says["options"]:
-            out["autoUpdate"], out["autoUpdateBy"] = bool(says["options"]["autoUpdate"]), says["trust"]
-        else:
-            out["autoUpdate"], out["autoUpdateBy"] = False, ""
+        out["autoUpdate"], out["autoUpdateBy"] = self._auto_update_said(url, saved, version)
         # the Sandbox card (R17.3, C11): the chosen template, its live summary, and the disk cost of
         # unpacking an AppImage when it's sandboxed (R17.7).
         chosen_card = out["cards"][out["chosen"]] if out["cards"] else {}
@@ -2511,7 +2505,8 @@ class Backend(QObject):
                     # when that option was only Settings' default
                     ck = self._install_settings(url).get("cliKind")
                     rec = install.install(self.db, {**a, "date": rel["date"], "installVersion": target, "exeKind": ek,
-                                                    "autoUpdate": self._updates_itself(a, sbx), "selfSetup": bool(a.get("self")),
+                                                    "autoUpdate": self._updates_itself({"autoUpdate": self._auto_update_said(url, self._install_settings(url), target)[0]}, sbx),
+                                                    "selfSetup": bool(a.get("self")),
                                                     "sandbox": sbx, "confirmed": confirmed, "addFlathub": add_flathub,
                                                     "sandbox_for_kind": lambda is_cli, k=ch.kind: self._sandbox_for_install(url, kind=k, is_cli=is_cli),
                                                     "menuFromDefault": self._menu_from_default(url, choice, a, target),
@@ -3679,6 +3674,21 @@ class Backend(QObject):
                            # settings" as the dialog opens then leaves it as it is, and nothing becomes the user's own
                            "strictIsShown": not sandbox.differs(sandbox.normalize(resolved["grants"]), merged) if resolved.get("grants") else False}
         return out
+
+    def _auto_update_said(self, url: str, saved: dict, version: str) -> tuple[bool, str]:
+        """Whether the app updates itself, and who said so (R4.10.3), for the install of `version`: the app's own
+        saved answer ("you"), else the `Auto update` line of the Trust whose recommendations apply, as its review
+        has it for that version (its name), else no and nobody. The plan and the install both read it here. The
+        install read the catalog's row, which has the line for the installed version, else the newest: an update
+        with no dialog to a version whose review says "yes" was laid out in version folders, as an app AppKata
+        updates, under a plan that said it updates itself (#1107's review, P3-20)."""
+        from appkata_core.platform import OS
+        if "autoUpdate" in saved and catalog.live_pick(url) is None:
+            return bool(saved["autoUpdate"]), "you"
+        says = catalog.recommender(self.db, url, OS, version)
+        if says and "autoUpdate" in says["options"]:
+            return bool(says["options"]["autoUpdate"]), says["trust"]
+        return False, ""
 
     @staticmethod
     def _updates_itself(a: dict, sbx: dict | None) -> bool:

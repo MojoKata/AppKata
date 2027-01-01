@@ -8923,6 +8923,45 @@ def test_a_trusts_options_are_read_at_the_version_being_installed_by_the_plan_th
 
 # ...and whose recommendations they are: one Trust's, picked in the dialog's first line, "Settings recommended by".
 @linux_files
+# #1107's review, P3-20: round 2 made the plan read "This app updates itself" for the version being installed, and
+# left the install reading the catalog's row, which has the line for the installed version, else the newest review.
+# How it slipped past: the round's test asserted the plan and the row, never what an install is given. The class is
+# P1-1's, one value with two readers of different versions; the plan and the install read it in one place now.
+def test_an_install_with_no_dialog_lays_the_app_out_by_updates_itself_as_the_review_has_it_for_the_version_it_installs(be, windows, monkeypatch):
+    from appkata_core import install
+    files = win_files
+    source(be, *(release(v, *files(v)) for v in ("3.0", "1.0")))
+    reviews_over_versions(be, "Zed", "## Demo::Settings\n\n- Auto update: no\n\n## Demo[3.0]\n\n### Demo[3.0]::Settings\n\n- Auto update: yes\n", score=5)
+
+    def said(plan):
+        return plan["autoUpdate"], plan["autoUpdateBy"]
+    assert said(be._plan(URL, "1.0")) == (False, "Zed") and said(be._plan(URL, "3.0")) == (True, "Zed")
+    given, toasts = [], []
+    be.toast.connect(lambda kind, text: toasts.append(text))
+    monkeypatch.setattr(install, "install", lambda db, app, asset, kind, *a, **k: given.append((app["installVersion"], app["autoUpdate"])) or {"scope": "me"})
+
+    def installs(version):
+        del toasts[:]
+        be._install(URL, version)
+        assert wait(lambda: toasts and not be.busy and not be._install_lock.locked()), toasts
+        return given[-1]
+    assert installs("1.0") == ("1.0", False)
+    # 1.0 is installed, and its row reads 1.0's line; the update to 3.0, with no dialog, is laid out by 3.0's
+    be.db.x("INSERT INTO installs(url, name, version, kind, record, installed_at) VALUES(?,?,?,?,?,?)",
+            (URL, "Demo", "1.0", "zip", json.dumps({"scope": "me"}), now()))
+    be.db.x("DELETE FROM app_settings WHERE url=?", (URL,))
+    be.reload()
+    assert (be._app(URL)["autoUpdate"], be._app(URL)["updateTo"]) == (False, "3.0")
+    assert installs("") == ("3.0", True), toasts
+    # ...and the user's own saved answer stands before the Trust's, for the install as for the plan
+    be._set_install_settings(URL, {"autoUpdate": False})
+    be.reload()
+    assert said(be._plan(URL, "3.0")) == (False, "you") and installs("") == ("3.0", False)
+    be._set_install_settings(URL, {"autoUpdate": True})
+    be.reload()
+    assert said(be._plan(URL, "1.0")) == (True, "you") and installs("1.0") == ("1.0", True)
+
+
 def test_the_install_dialogs_values_are_one_trusts_recommendations_the_picked_one_and_the_pick_is_kept(be, windows, monkeypatch):
     import reqdocs
     from appkata_core import catalog, install
