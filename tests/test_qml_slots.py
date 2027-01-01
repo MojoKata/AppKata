@@ -339,6 +339,49 @@ def test_a_move_to_an_address_that_is_synced_already_leaves_no_image_of_the_old_
     assert os.listdir(old) == ["notes.txt"]            # the two files the old row named are gone, and nothing else
 
 
+# Pass 3 of #1096's review, P3-8. How it slipped past: the tests of the move's images held the row and the two cache
+# folders, and the moved app of each was not installed, so nothing else named the file that was removed. The class
+# is P1-17's, a file kept by a key that changed, seen from its other holder: every holder of the file's path is
+# held to a file that is there, in both branches of the move.
+@pytest.mark.parametrize("synced_already, row_has_an_icon", [(False, True), (True, True), (True, False)],
+                         ids=["copied", "the-new-address-has-its-own", "the-new-address-has-none"])
+def test_an_installed_apps_menu_entry_names_an_icon_that_is_there_after_update_url(be, threads, monkeypatch, tmp_path, synced_already, row_has_an_icon):
+    from appkata_core import sync
+    from appkata_core.install import desktop_value
+    from appkata_core.platform import data_dir
+    moved_source(be)
+    old, new = sync.cache_dir(URL), sync.cache_dir(MOVED)
+    with open(os.path.join(old, "icon.svg"), "wb") as f:
+        f.write(b"<svg/>")
+    be.db.x("UPDATE apps SET icon=? WHERE url=?", (os.path.relpath(os.path.join(old, "icon.svg"), data_dir()), URL))
+    if synced_already:
+        theirs = ""
+        if row_has_an_icon:
+            with open(os.path.join(new, "icon.png"), "wb") as f:
+                f.write(b"PNG theirs")
+            theirs = os.path.relpath(os.path.join(new, "icon.png"), data_dir())
+        be.db.x("INSERT INTO apps(url, name, icon) VALUES(?,?,?)", (MOVED, "Demo Studio", theirs))
+    entry = tmp_path / "applications" / "appkata-demo-studio.desktop"
+    entry.parent.mkdir()
+    body = "[Desktop Entry]\nType=Application\nName=Demo Studio\nExec=/bin/sh /menu/demo-studio %U\n{icon}Categories=Utility;\nX-AppKata=true\n"
+    entry.write_text(body.format(icon=f"Icon={desktop_value(os.path.join(old, 'icon.svg'))}\n"), encoding="utf-8")
+    os.chmod(entry, 0o600)
+    be.db.x("INSERT INTO installs(url, name, version, date, asset, kind, record, installed_at) VALUES(?,?,?,?,?,?,?,?)",
+            (URL, "Demo Studio", "1.0", "", "demo.AppImage", "appimage", json.dumps({"id": "demo-studio", "files": [str(entry)]}), ""))
+    monkeypatch.setattr(sync, "sync_app", lambda *a, **k: None)
+    be.updateSourceUrl(URL)
+    assert be.db.one("SELECT 1 FROM installs WHERE url=?", (MOVED,))
+    (named,) = [line[len("Icon="):] for line in entry.read_text(encoding="utf-8").split("\n") if line.startswith("Icon=")]
+    assert os.path.isfile(named), named                 # the entry's icon is a file that is there
+    row = be.db.one("SELECT icon FROM apps WHERE url=?", (MOVED,))["icon"]
+    if row_has_an_icon:                                 # ...the one the row names now, and the old file is gone
+        assert named == os.path.join(data_dir(), row) and os.path.dirname(named) == new and os.listdir(old) == []
+        assert entry.read_text(encoding="utf-8") == body.format(icon=f"Icon={desktop_value(named)}\n")
+    else:                                               # ...or, where the row names none, the file it had, which stays
+        assert named == os.path.join(old, "icon.svg") and os.listdir(old) == ["icon.svg"]
+    assert os.stat(entry).st_mode & 0o777 == 0o600 and os.listdir(entry.parent) == [entry.name]
+
+
 def test_a_moved_apps_icon_and_hero_move_to_its_new_addresss_cache_folder(be, threads, monkeypatch):
     """PR #1096's review, P1-17: the moved row kept naming files of the old address's cache folder, which a Sync of
     another project at the old address may empty. How it slipped past: the moved app of the tests had no image. The
