@@ -5,11 +5,17 @@ import "."
 // Install options (R4.9): shown on an app's first install when the release offers both
 // portable and system-package files, a Windows .exe AppKata can't classify, or, on Linux, package
 // channels (Flathub, the distribution; R16.3). The answer is saved for updates. Also opens from the
-// App Detail ⋯ menu ("Install options…").
+// App Detail ⋯ menu ("Install options…"). It opens with no sentence saying why it asks: the cards and
+// rows shown are what there is to decide (R4.9.2; the owner's decision, #1156).
 Dialog {
     id: root
     property var plan: ({})
+    // the card chosen, by its place; -1 while none is: a close call's dialog opens with no card chosen, and Install
+    // waits for one (R4.9.1, `plan.undecided`)
     property int sel: 0
+    readonly property bool hasCard: sel >= 0 && sel < cands.length
+    // the card clicked in a close call, by its file: a Trust picked after it shows the plan again, and the card stays
+    property string keepCard: ""
     // "portable" | "installer": the answer to "This file is" for the card shown, an .exe nothing classifies or one
     // the user answered before (`answered`), whose kept answer it starts at, to keep or to change (R4.9.2's "You
     // can change this later"). Only a card nothing classifies was asked about, and a kept answer made its card
@@ -110,6 +116,7 @@ Dialog {
     dialogWidth: 680
     function openWith(p, changing) {
         exePicked = ({})                // the answers to "This file is" are of one opening: a pick's plan keeps them
+        keepCard = ""                   // (and so is the card chosen in a close call)
         show(p, changing)
         ownFirst = !!p.valuesOwn
         open()
@@ -119,7 +126,9 @@ Dialog {
         if (ask && ask.atOpening) { asking = { plan: null, opening: true, stricter: ask }; question.ask(ask, false) }
     }
     function show(p, changing) {
-        plan = p; change = !!changing; sel = p.chosen || 0; exeAs = exeAnswer(cur); picked = false; picking = null
+        plan = p; change = !!changing
+        sel = !p.undecided ? p.chosen || 0 : keepCard === "" ? -1 : cands.findIndex(c => c.name === keepCard)
+        exeAs = exeAnswer(cur); picked = false; picking = null
         sandboxPut = null; sandboxAnswered = null; asking = null; pickFailed = ""
         // a question still up is of the plan before: it goes with it, as no answer and no Cancel. Another app's plan
         // arriving over an open question (a second Install click's) left the first app's question on screen over
@@ -180,6 +189,7 @@ Dialog {
     // the pick made: the plan shown, with the card as it was (`put` null) or as an answer put it
     function picked_(p, put, answered) {
         const card = { tpl: sandboxTpl, touched: sandboxTouched, saved: savedSbx, put: sandboxPut, answered: sandboxAnswered }
+        keepCard = plan.undecided && hasCard ? cur.name || "" : ""
         show(p, change)
         picked = !p.valuesOwn           // ("You" again: no pick, and what the app's options kept before stays kept)
         // the card as it was, where it holds a choice (a template picked on it, an answer's settings, what the Sandbox
@@ -252,25 +262,6 @@ Dialog {
         width: parent.width; wrapMode: Text.WrapAtWordBoundaryOrAnywhere; color: Theme.err; font.pixelSize: 13
         textFormat: Text.PlainText          // (it names a Trust, and a cause that may be a forge's words)
         text: root.pickFailed
-    }
-    Text {
-        // why the dialog asks (R4.9.1). With nothing to ask, as Install options… of most apps has it,
-        // it says nothing: it said "AppKata couldn't tell whether…" of every such app
-        objectName: "why"; visible: text !== ""
-        width: parent.width; wrapMode: Text.WordWrap; color: Theme.text; font.pixelSize: 14
-        textFormat: Text.PlainText          // (it names the app, whose name is a Trust file's or a forge's word)
-        readonly property var words: ["", "", "two", "three", "four", "five", "six"]
-        text: (root.plan.reasons || []).indexOf("channels") >= 0
-              ? (root.plan.name || "It") + " can be installed " + (words[root.cands.length] || root.cands.length) + " ways on "
-                + (root.plan.os || "this computer") + ". Choose one; updates keep to it."
-              : (root.plan.reasons || []).indexOf("both") >= 0
-              ? "This release can be installed " + (words[root.cands.length] || root.cands.length) + " ways on " + (root.plan.os || "this computer") + ". Choose one; updates keep to it."
-              // a close call (R4.9.1): files of one kind that rank the same, each on a card
-              : (root.plan.reasons || []).indexOf("close") >= 0
-              ? "Their names don't tell which of this release's files for " + (root.plan.os || "this computer") + " is the one to install. Choose one; updates keep to it."
-              : (root.plan.reasons || []).indexOf("exe") >= 0
-              ? "Whether this download is a portable program or an installer couldn't be told."
-              : ""
     }
     Text {
         // A review's line moved who the chosen card's installer is installed for (R4.9.1): said before any prompt
@@ -552,8 +543,8 @@ Dialog {
             }
         }
     }
-    Rectangle {     // who it's for, on Windows (R15.4)
-        visible: !!root.win
+    Rectangle {     // who it's for, on Windows (R15.4): of the card chosen
+        visible: !!root.win && root.hasCard
         width: parent.width; height: scopeCol.height + 24; radius: 12; color: Theme.input; border.color: Theme.border
         Column {
             id: scopeCol
@@ -649,7 +640,7 @@ Dialog {
         FButton {
             objectName: "save"                                   // the dialog contract test presses it
             text: root.change ? "Save" : "Install"; icon: root.change ? "" : "download"; primary: true
-            enabledButton: root.curCategory !== "unknown" && !root.cur.unavailable && !root.picking
+            enabledButton: root.hasCard && root.curCategory !== "unknown" && !root.cur.unavailable && !root.picking
             onClicked: {
                 const c = root.cur
                 if (root.chan) {      // a package channel (R16.3)

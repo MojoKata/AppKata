@@ -1608,13 +1608,11 @@ function reviewFileScene(T) {        // first review: choose where AppKata.md go
 }
 function exeChoiceDialog(T) {        // Windows: an .exe AppKata couldn't classify (R4.2.1, R4.9.2)
   let s = catalogView(T, { detail: 'kdenlive' }) + scrim(T);
-  const dw = 680, dh = 360, dx = (W - dw) / 2, dy = (H - dh) / 2, x0 = dx + 30, iw = dw - 60, a = APPS.kdenlive;
+  const dw = 680, dh = 316, dx = (W - dw) / 2, dy = (H - dh) / 2, x0 = dx + 30, iw = dw - 60, a = APPS.kdenlive;
   s += rect(dx, dy, dw, dh, 20, T.surface, { filter: 'lift' });
   s += appIconArt(x0, dy + 28, 40, a, T) + text(x0 + 54, dy + 55, 'Install Kdenlive 25.08.1', { size: 20, weight: 700, fill: T.text });
   s += iconBtn(x0 + iw - 12, dy + 48, 'x', T);
   let y = dy + 92;
-  s += text(x0, y + 22, 'Whether this download is a portable program or an installer couldn’t be told.', { size: 14, fill: T.text });
-  y += 44;
   s += rect(x0, y, iw, 76, 12, T.accentSoft, { stroke: T.accent, sw: 2 });
   s += `<circle cx="${x0 + 26}" cy="${y + 38}" r="10" fill="${T.accent}"/><circle cx="${x0 + 26}" cy="${y + 38}" r="4" fill="#ffffff"/>`;
   s += text(x0 + 50, y + 24, '.exe', { size: 14, weight: 700, fill: T.text });
@@ -2167,7 +2165,7 @@ function recommendedByLine(T, x0, y, o = {}) {
 function installDialog(T, o = {}) {
   let s = catalogView(T, { detail: 'krita' });
   s += scrim(T);
-  const a = APPS.krita, dw = 680, dh = 602 + (o.sandbox ? 112 : 0), dx = (W - dw) / 2, dy = (H - dh) / 2, x0 = dx + 30, iw = dw - 60;
+  const a = APPS.krita, dw = 680, dh = 558 + (o.sandbox ? 112 : 0), dx = (W - dw) / 2, dy = (H - dh) / 2, x0 = dx + 30, iw = dw - 60;
   s += rect(dx, dy, dw, dh, 20, T.surface, { filter: 'lift' });
   s += appIconArt(x0, dy + 28, 40, a, T);
   s += text(x0 + 54, dy + 55, 'Install Krita 5.2.11', { size: 20, weight: 700, fill: T.text });
@@ -2177,8 +2175,7 @@ function installDialog(T, o = {}) {
   const byOpen = o.recommended && o.recommended.open ? recommendedByLine(T, x0, y, o.recommended) : '';     // (drawn last, over the cards)
   s += byLine;
   y += 40;
-  s += para(x0, y + 14, iw, 'This release can be installed two ways on Linux x86_64. Choose one; updates keep to it.', T, { size: 14, lh: 20, fill: T.text }).s;
-  y += 52;
+  y += 8;         // (no sentence says why the dialog asks: the cards are what there is to decide, R4.9.2)
   const cards = [
     ['AppImage', 'Portable', 'Runs from your install folder; no admin password. Updates replace the file.', 'krita-5.2.11-x86_64.AppImage', '312 MB', true],
     ['.deb package', 'System package', 'Installed for all users with apt; needs your admin password.', 'krita_5.2.11_amd64.deb', '201 MB', false]];
@@ -2264,7 +2261,7 @@ function sandboxQuestion(T, o) {
 function installDialogWindows(T, o = {}) {
   const first = !!o.scopeWarning;
   let s = (first ? catalogView(T, { detail: 'keepassxc' }) : appsView(T, { detail: 'keepassxc' })) + scrim(T);
-  const a = APPS.keepassxc, dw = 680, dh = first ? 622 : 790, dx = (W - dw) / 2, dy = (H - dh) / 2, x0 = dx + 30, iw = dw - 60;
+  const a = APPS.keepassxc, dw = 680, dh = first ? 580 : 748, dx = (W - dw) / 2, dy = (H - dh) / 2, x0 = dx + 30, iw = dw - 60;
   s += rect(dx, dy, dw, dh, 20, T.surface, { filter: 'lift' });
   s += appIconArt(x0, dy + 28, 40, a, T);
   s += text(x0 + 54, dy + 55, first ? 'Install KeePassXC 2.7.10' : 'Install options for KeePassXC', { size: 20, weight: 700, fill: T.text });
@@ -2272,8 +2269,7 @@ function installDialogWindows(T, o = {}) {
   let y = dy + 86;
   s += recommendedByLine(T, x0, y, o.recommended || {});      // ("You" in Install options…: the app's own saved options, R4.9.2)
   y += 40;
-  s += para(x0, y + 14, iw, 'This release can be installed two ways on Windows x86_64. Choose one; updates keep to it.', T, { size: 14, lh: 20, fill: T.text }).s;
-  y += 50;
+  y += 8;
   if (first) {        // the review's sentence, on a line of its own whatever else the dialog asks (R4.9.1)
     s += text(x0, y + 2, o.scopeWarning + '. Check who it is installed for.', { size: 14, fill: T.text });
     y += 22;
@@ -2373,14 +2369,13 @@ function radio(x, cy, on, T) {
 function installChannelsDialog(T) {
   let s = catalogView(T, { detail: 'localsend' });
   s += scrim(T);
-  const a = APPS.localsend, dw = 700, dh = 640, dx = (W - dw) / 2, dy = (H - dh) / 2, x0 = dx + 30, iw = dw - 60;
+  const a = APPS.localsend, dw = 700, dh = 596, dx = (W - dw) / 2, dy = (H - dh) / 2, x0 = dx + 30, iw = dw - 60;
   s += rect(dx, dy, dw, dh, 20, T.surface, { filter: 'lift' });
   s += appIconArt(x0, dy + 28, 40, a, T);
   s += text(x0 + 54, dy + 55, 'Install LocalSend 1.18.2', { size: 20, weight: 700, fill: T.text });
   s += iconBtn(x0 + iw - 12, dy + 48, 'x', T);
   let y = dy + 92;
-  s += para(x0, y + 14, iw, 'LocalSend can be installed three ways on Ubuntu 24.04 (x86_64). Choose one; updates keep to it.', T, { size: 14, lh: 20, fill: T.text }).s;
-  y += 52;
+  y += 8;
   const cards = [
     { kind: 'Flathub', pills: [['Flatpak', T.track, T.muted], ['Verified', T.okSoft, T.ok, 'shieldCheck'], ['Recommended', T.surface, T.accent]], size: '48 MB', on: true,
       mono: 'org.localsend.localsend_app · 1.18.2',

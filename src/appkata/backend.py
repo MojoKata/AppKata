@@ -2201,6 +2201,7 @@ class Backend(QObject):
         # since: the dialog then opens as a first install's does (R16.3.3; P1-3)
         of_choice = self._saved_card(saved, out["cards"], bool(a.get("installed")))
         out["chosen"] = next((i for i, c in enumerate(out["cards"]) if c is of_choice), None)
+        answered_for = out["chosen"] is not None        # the card is the one of the user's own saved answer
         if out["chosen"] is None:
             # the card of the saved answer's file, which is the file an install takes (R4.9.3). By
             # its kind alone, Install options… of an app installed from the installer .exe opened
@@ -2209,8 +2210,15 @@ class Backend(QObject):
             # card, or in a later release the card whose file is most like it (assets.best)
             takes = catalog.choose_with(source, assets, OS, arch(), linux_family(), "", file).asset if file else None
             mine = (lambda c: same_card(file, c.get("name") or "")) if file else (lambda c: want and c.get("kind") == want)
-            out["chosen"] = next((i for i, c in enumerate(out["cards"]) if takes and mine(c) and c.get("name") == takes.name),
-                                 next((i for i, c in enumerate(out["cards"]) if mine(c)), 0))
+            kept = next((i for i, c in enumerate(out["cards"]) if takes and mine(c) and c.get("name") == takes.name),
+                        next((i for i, c in enumerate(out["cards"]) if mine(c)), None))
+            answered_for = kept is not None
+            out["chosen"] = 0 if kept is None else kept
+        # No card is chosen as the dialog opens where the call is close and no answer of the user's says which
+        # (R4.9.1: "AppKata picks none of them by itself"): `undecided`, and Install waits for a card to be picked.
+        # `chosen` stays the card the rest of the plan is made for (its Sandbox card, who updates it). The first of
+        # the tied cards was chosen, so Install took a file nothing had decided on (the owner's decision, #1156)
+        out["undecided"] = not answered_for and bool(out["cards"][out["chosen"]].get("close"))
         # An install that would show no dialog opens it where a review's line moved who the chosen file is
         # installed for (R4.9.1): the row's warning, with the Trust's name, is then seen before any prompt of
         # Windows for administrator rights. Only a review's line: what this computer recorded is its own. The

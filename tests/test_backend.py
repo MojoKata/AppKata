@@ -1688,6 +1688,7 @@ def test_a_first_install_between_two_files_that_rank_the_same_asks_and_keeps_to_
     plan = be._plan(URL, "1.0")
     assert [(c["name"], c["close"]) for c in plan["cards"]] == [(APPIMAGE, True), (QT6, True), (TARBALL, False)]
     assert plan["ask"] and plan["reasons"] == ["close"] and plan["chosen"] == 0
+    assert plan["undecided"] is True            # no card is chosen as the dialog opens (R4.9.1, #1156)
     assert not any(c.get("recommended") for c in plan["cards"])
     handed.ends = True
     be.install(URL)                                     # the first Install: the dialog, and nothing installed meanwhile
@@ -1703,6 +1704,7 @@ def test_a_first_install_between_two_files_that_rank_the_same_asks_and_keeps_to_
         assert file_chosen(apps) == card["name"]
     for again in (be._plan(URL, "1.0"), be.planFor(URL)):                           # Install options… opens on that card
         assert again["chosen"] == picked and again["cards"][picked]["name"] == card["name"]
+        assert again["undecided"] is False      # (the user's own answer decides: its card is the one chosen)
     # the next release, its files in another order: the file most like the one picked, with no dialog
     synced(be.db, release("1.1", *(n.replace("1.0", "1.1") for n in reversed(files))), release("1.0", *files))
     be.reload()
@@ -1722,7 +1724,7 @@ def test_files_that_rank_the_same_and_arent_the_first_cards_ask_nothing(be, inst
     source(be, release("1.0", APPIMAGE, TARBALL, musl))
     plan = be._plan(URL, "1.0")                 # the AppImage is what an install takes, and nothing ranks the same as it
     assert [(c["name"], c["close"]) for c in plan["cards"]] == [(APPIMAGE, False), (TARBALL, False)]
-    assert not plan["ask"] and plan["reasons"] == [] and plan["chosen"] == 0
+    assert not plan["ask"] and plan["reasons"] == [] and plan["chosen"] == 0 and plan["undecided"] is False
     be.install(URL)
     assert wait(lambda: installs)
     assert installs == [(True, (URL, "", plan["candidates"][0]))]
@@ -1743,10 +1745,12 @@ def test_no_card_of_a_close_call_is_recommended(be, a_flatpak_link):
         be.db.x("INSERT OR REPLACE INTO sources(url, settings, added_at) VALUES(?,?,?)", (URL, json.dumps({"flatpak": "org.example.Demo"}), now()))
         be.reload()
         plan = be._plan(URL, "1.0")
-        return [(c.get("name") or c["channel"], bool(c.get("close")), c["recommended"]) for c in plan["cards"]], plan["reasons"], plan["chosen"]
+        return ([(c.get("name") or c["channel"], bool(c.get("close")), c["recommended"]) for c in plan["cards"]], plan["reasons"],
+                -1 if plan["undecided"] else plan["chosen"])
+    # (the Recommended card is the one chosen where there is one; in a close call none is, and none is chosen: #1156)
     assert cards(APPIMAGE, TARBALL) == ([(APPIMAGE, False, True), (TARBALL, False, False), ("flatpak", False, False)], ["channels"], 0)
     assert cards(APPIMAGE, QT6, TARBALL) == ([(APPIMAGE, True, False), (QT6, True, False), (TARBALL, False, False), ("flatpak", False, False)],
-                                             ["channels", "close"], 0)
+                                             ["channels", "close"], -1)
 
 
 @linux_files
@@ -8300,12 +8304,8 @@ _MOCKUP_TEXTS = {
         ["A regular expression for the file name. Leave it empty for the default choice. Other platforms keep their own filter."],
     "AppKata.md is looked for in the root or docs/ folder. The commit that last changed it must be signed (GPG or SSH).":
         ["AppKata.md is looked for in the root or docs/ folder. The commit that last changed it must be signed (GPG or SSH)."],
-    "Whether this download is a portable program or an installer couldn't be told.": ["Whether this download is a portable program or an installer couldn't be told."],
     "Keeps checking for updates; closing the window always leaves it in the tray.": ["Keeps checking for updates; closing the window always leaves it in the tray."],
     "A short command per app (e.g. localsend.cmd) in a folder that is added to your PATH.": ["A short command per app (e.g. localsend.cmd) in a folder that is added to your PATH."],
-    "This release can be installed two ways on Linux x86_64. Choose one; updates keep to it.": ["This release can be installed ", " ways on ", ". Choose one; updates keep to it."],
-    "This release can be installed two ways on Windows x86_64. Choose one; updates keep to it.": ["This release can be installed ", " ways on ", ". Choose one; updates keep to it."],
-    "LocalSend can be installed three ways on Ubuntu 24.04 (x86_64). Choose one; updates keep to it.": [" can be installed ", " ways on ", ". Choose one; updates keep to it."],
     "It is installed and its new releases are shown, but updating is left to the app. An app's own updater can't be turned off.":
         ["It is installed and its new releases are shown, but updating is left to the app. An app's own updater can't be turned off."],
     "Runs from your install folder; no admin password. Updates replace the file.": ["Runs from your install folder; no admin password. Updates replace the file."],
@@ -10369,7 +10369,8 @@ def test_the_install_dialog_shows_whose_settings_they_are_warns_of_a_choice_and_
         assert named("scope-me").property("note") == not_me and named("scope-everyone").property("note") == ""
         icons = {o.parent().parent().objectName(): o.property("visible") for o in _items(dlg) if o.objectName() == "scopeWarning"}
         assert icons == {"scope-me": True, "scope-everyone": False}
-        assert named("why").property("text") == "" and named("scopeWhy").property("text") == not_me + ". Check who it is installed for."
+        assert not [o for o in _items(dlg) if o.objectName() == "why"]           # (no sentence says why it asks: #1156)
+        assert named("scopeWhy").property("text") == not_me + ". Check who it is installed for."
         root.grabWindow().save(str(tmp_path / "install-for-warning.png"))
         # the tour's Windows screen of this row (W07) shows the warning's tooltip with no pointer over it: the
         # tooltip of the choice the tour names, with the warning's words, and no other
@@ -10421,9 +10422,14 @@ def test_the_install_dialog_shows_whose_settings_they_are_warns_of_a_choice_and_
         plan = be._plan(URL, "1.0")
         assert plan["reasons"] == ["close", "scope"] and [c["name"] for c in plan["cards"]] == [one, two]
         opened(plan)
-        assert named("why").property("visible") is True and named("why").property("text").startswith("Their names don't tell which")
+        # (#1156: a close call opens with no card chosen and Install off; the row and the review's line are the
+        # chosen card's, so they come with the card clicked)
+        assert plan["undecided"] is True and says("sel") == -1 and named("save").property("enabledButton") is False
+        assert named("scopeWhy").property("visible") is False
+        first = next(o for o in _items(dlg) if o.objectName() == "cardArea" and _prop(o.parentItem(), "c")["name"] == one)
+        click(first)
+        assert wait(lambda: says("sel") == 0) and named("save").property("enabledButton") is True
         assert named("scopeWhy").property("visible") is True and named("scopeWhy").property("text") == not_me + ". Check who it is installed for."
-        assert named("scopeWhy").property("y") > named("why").property("y")
         root.grabWindow().save(str(tmp_path / "install-for-close-call.png"))
         # Just me, the warned choice, is clicked: it is the choice, and stays it when another card is chosen and the
         # first again; Install sends it, with the Trust picked here, and the installer is asked for it (P2-6)

@@ -1146,7 +1146,7 @@ def test_the_card_of_a_flatpak_bundle_says_it_is_a_per_user_package_installed_fo
     assert not any("flatpak --user" in t for t in seen), seen
     assert {t for t in seen if t.startswith("Installed for all users")} \
         == ({"Installed for all users with apt; needs your admin password."} if "System package" in cards else set())
-    assert f"This release can be installed {ways} ways on Linux x86_64. Choose one; updates keep to it." in seen
+    assert ways and _says_why(seen) == [], seen                 # the cards say what there is to choose: no sentence (#1156)
     import reqdocs
     req = reqdocs.section(4)
     r492 = " ".join(req[req.index("R4.9.2. "):req.index("R4.9.3. ")].split())                # the dialog's words are R4.9.2's
@@ -1189,58 +1189,87 @@ def test_the_dialog_of_a_close_call_shows_a_card_for_each_file_and_installs_the_
     plan = _plan_with(be, monkeypatch, files)
     close = [c["name"] for c in plan["cards"] if c["close"]]
     assert len(close) == 2 and set(close) <= set(files) and plan["ask"] and "close" in plan["reasons"] and plan["chosen"] == 0
+    assert plan["undecided"] is True and heading in ("close", "kinds")
     sent = []
     monkeypatch.setattr(be, "installWith", lambda *a: sent.append(_plain(a[1])))
     dlg = _dialog(ui, "install")
     _call(dlg, "openWith", plan, False)
     seen = _seen(dlg)
-    says = (f"Their names don't tell which of this release's files for {plan['os']} is the one to install. "
-            "Choose one; updates keep to it.")
-    if heading == "close":
-        assert says in seen, seen
-    else:           # asked about R4.2.1's kinds too: that is what the dialog says, and the close files still have their cards
-        assert "This release can be installed three ways on Linux x86_64. Choose one; updates keep to it." in seen and says not in seen
+    # The owner's decision of Jan 1 (#1156): no sentence, in any case, and no card chosen where the names don't
+    # decide: the first of the tied cards was chosen as the dialog opened, so Install took a file nothing had
+    # decided on. Install waits for a card, as it waits for the answer to an unknown .exe's "This file is".
+    from PySide6.QtCore import QObject
+    assert _says_why(seen) == [], seen
+    save = dlg.findChild(QObject, "save")
+
+    def chosen():
+        return [_prop(a.parentItem(), "c")["name"] for a in _items(dlg) if a.objectName() == "cardArea" and a.parentItem().property("on")]
+    assert (_prop(dlg, "sel"), _prop(dlg, "hasCard"), chosen(), save.property("enabledButton")) == (-1, False, [], False)
+    assert not any(t in seen for t in ("Sandbox", "Add to the app menu", "Install for"))      # (a card's own rows wait for the card)
     shown = [_prop(a.parentItem(), "c")["name"] for a in _items(dlg) if a.objectName() == "cardArea"]
     assert sorted(shown) == sorted(c["name"] for c in plan["cards"]) and all(name in seen for name in files)        # a card each, by its file's name
     assert "Recommended" not in seen
     import reqdocs
     r4 = reqdocs.section(4)
-    assert '"' + says.replace(plan["os"], "<OS> <arch>") + '"' in " ".join(r4[r4.index("R4.9.2. "):r4.index("R4.9.3. ")].split())
-    for i, name in enumerate(close):            # the first of them is the one chosen as the dialog opens; either is sent as its own file
+    r492 = " ".join(r4[r4.index("R4.9.2. "):r4.index("R4.9.3. ")].split())
+    assert "no card is chosen as the dialog opens, and **Install** stays disabled until one is picked" in r492
+    assert "The dialog opens with no sentence saying why it asks" in r492 and not _says_why([r492])
+    for i, name in enumerate(close):            # none of them is chosen as the dialog opens; either, once chosen, is sent as its own file
+        assert (_prop(dlg, "sel"), save.property("enabledButton")) == (-1, False)
         dlg.setProperty("sel", plan["cards"].index(next(c for c in plan["cards"] if c["name"] == name)))
-        assert _prop(dlg, "cur")["name"] == name
+        assert _prop(dlg, "cur")["name"] == name and chosen() == [name] and save.property("enabledButton") is True
         _press(dlg, "save")
         assert len(sent) == i + 1 and (sent[-1]["file"], sent[-1]["kind"]) == (name, plan["cards"][0]["kind"])
         _call(dlg, "openWith", plan, False)
+    # a card chosen in a close call stays chosen when the plan is shown again in the same opening (a Trust picked):
+    # the pick's plan is undecided too, and the user's click is the answer it lacks
+    dlg.setProperty("sel", 1)
+    _call(dlg, "picked_", plan, None, None)
+    assert (_prop(dlg, "sel"), _prop(dlg, "cur")["name"], save.property("enabledButton")) == (1, plan["cards"][1]["name"], True)
+    _call(dlg, "openWith", plan, False)         # ...and a new opening starts with none again
+    assert _prop(dlg, "sel") == -1
+    # where the answer is the user's own, saved with the app, its card is the one chosen (R4.9.3), and a plan that
+    # is certain opens on its card
+    _call(dlg, "openWith", {**plan, "undecided": False, "chosen": 1}, True)
+    assert (_prop(dlg, "sel"), chosen(), save.property("enabledButton")) == (1, [plan["cards"][1]["name"]], True)
     _call(dlg, "close")
 
 
-CANT_TELL_WHICH = "Their names don't tell which of this release's files for Linux x86_64 is the one to install. Choose one; updates keep to it."
-CANT_TELL_WHAT = "Whether this download is a portable program or an installer couldn't be told."
-TWO_WAYS = "This release can be installed two ways on Linux x86_64. Choose one; updates keep to it."
+
+# The sentences the dialog opened with, each saying why it asks (R4.9's, until #1156): none is shown in any case
+SAID_WHY = ("Choose one; updates keep to it.", " ways on ", "Their names don't tell which",
+            "Whether this download is a portable program or an installer couldn't be told.")
 
 
-@pytest.mark.parametrize("reasons, says", [([], ""), (["exe"], CANT_TELL_WHAT), (["close"], CANT_TELL_WHICH), (["close", "exe"], CANT_TELL_WHICH),
-                                           (["both"], TWO_WAYS), (["both", "close"], TWO_WAYS), (["both", "exe", "close"], TWO_WAYS),
-                                           (["channels", "close"], "Demo can be installed two ways on Linux x86_64. Choose one; updates keep to it.")],
-                         ids=lambda v: "+".join(v) or "nothing to ask" if isinstance(v, list) else None)
-def test_the_install_dialog_says_why_it_asks_and_nothing_when_it_has_nothing_to_ask(ui, be, reasons, says):
+def _says_why(seen):
+    return [t for t in seen if any(part in t for part in SAID_WHY)]
+
+
+@pytest.mark.parametrize("reasons", [[], ["exe"], ["close"], ["close", "exe"], ["both"], ["both", "close"], ["both", "exe", "close"],
+                                     ["channels", "close"], ["scope"], ["sandbox"]],
+                         ids=lambda v: "+".join(v) or "nothing to ask")
+def test_the_install_dialog_opens_with_no_sentence_whatever_it_asks(ui, be, reasons):
     # With no reason to ask, which is how Install options… opens for most apps, the dialog's first
     # line was the unclassified .exe's: "AppKata couldn't tell whether this download is a portable
-    # program or an installer", of an AppImage. Found while a close call got its own line (R4.9.2).
-    # How it slipped past: no test read the line with nothing to ask.
+    # program or an installer", of an AppImage (CR1 #496, its first point). It then had a sentence
+    # for each reason and none with nothing to ask. The owner's decision of Jan 1 (#1156): the
+    # options shown make clear what there is to decide, so no sentence in any case, and the line
+    # itself is gone. Each reason the plan can give is opened here, a first install's and Install
+    # options…, and none of the sentences is on screen.
     from PySide6.QtCore import QObject
     from test_sandbox_ui_surfaces import _seen
     card = {"channel": "release", "category": "portable", "kind": "appimage", "label": "AppImage", "close": "close" in reasons}
-    plan = {**_plan(be), "reasons": reasons, "os": "Linux x86_64",
+    plan = {**_plan(be), "reasons": reasons, "os": "Linux x86_64", "undecided": "close" in reasons,
             "cards": [{**card, "name": "Demo-1.0-x86_64.AppImage"}, {**card, "name": "Demo-1.0-x86_64-qt6.AppImage"}]}
     dlg = _dialog(ui, "install")
     for changing in (False, True):              # a first install's dialog, and Install options…
         _call(dlg, "openWith", plan, changing)
-        why = dlg.findChild(QObject, "why")
-        assert (why.property("visible"), why.property("text")) == (bool(says), says)
-        assert [t for t in _seen(dlg) if t in (CANT_TELL_WHICH, CANT_TELL_WHAT, TWO_WAYS) or " ways on " in t] == [says] * bool(says)
+        assert dlg.findChild(QObject, "why") is None and _says_why(_seen(dlg)) == []
+        assert "Demo-1.0-x86_64.AppImage" in _seen(dlg)                 # (the dialog is up, with its cards)
+        assert _prop(dlg, "sel") == (-1 if "close" in reasons else 0)
         _call(dlg, "close")
+    with open(os.path.join(os.path.dirname(__file__), "..", "src", "appkata", "qml", "InstallDialog.qml"), encoding="utf-8") as f:
+        assert not _says_why([f.read()])
 
 
 def _plain(v):
