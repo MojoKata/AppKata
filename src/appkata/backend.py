@@ -3015,7 +3015,9 @@ class Backend(QObject):
             for a in info["alone"]:
                 self.db.x("INSERT OR IGNORE INTO sources(url, input_url, added_at) VALUES(?,?,?)", (a["url"], a["url"], now()))
                 self._audit("you", "source", "added", a["name"], a["url"], {"kept from": info["name"]})
-        self.db.x("DELETE FROM trusts WHERE id=?", (tid,))
+        with self.db.tx() as db:         # the Trust and every app's pick of it, together (catalog.forget_picks)
+            catalog.forget_picks(db.c, tid)
+            db.c.execute("DELETE FROM trusts WHERE id=?", (tid,))
         left = sync.remove_clone(info["url"]) if cloned else ""
         if info["name"]:
             self._audit("you", "trust", "removed", info["name"], info["url"],

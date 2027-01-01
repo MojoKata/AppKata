@@ -9441,3 +9441,37 @@ def test_explores_results_draw_what_a_service_says_as_text_and_fetch_nothing(be,
         escaped = lambda t: t.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")       # noqa: E731
         assert len(styled) == 1 and escaped(address.replace("https://", "")) + "</font> · from its " + escaped(words(6)) + " data" in styled[0], styled
         drawn_as_text_and_nothing_fetched(root, [words(4), words(5)], asked, at)
+
+
+def test_a_removed_trusts_pick_is_no_other_trusts_and_not_its_own_when_it_is_added_again(be, monkeypatch):
+    """P2-1: the kept pick ("Settings recommended by") names a Trust by its row's id, and SQLite gave a removed
+    Trust's id to the next one added where it was the newest; removing a Trust cleared no app's pick. So a Trust
+    added later, or the same one added again, became the app's pick, though nobody picked it: its Download filter
+    chose the file over the user's own review. The newest Trust picked, then removed by the real removeTrust: no
+    app keeps the pick, another Trust added after gets an id of its own, and "your review" decides."""
+    monkeypatch.setattr(catalog, "OS", "windows")
+    monkeypatch.setattr("appkata_core.platform.OS", "windows")
+    monkeypatch.setattr(sync, "remove_clone", lambda url: "")
+    source(be, release("1.0", "tool-1.0-setup.exe", "tool-1.0-win-x64.zip"))
+    mine = reviews_over_versions(be, "Mine", "## Demo::Settings\n\n- Command link: yes\n", own=1)
+    amy = reviews_over_versions(be, "Amy", "## Demo::Settings\n\n- Download filter (windows): `zip`\n")
+    be._set_install_settings(URL, {"appMenu": True, catalog.OPTIONS_FROM: amy})
+    be._set_install_settings("https://example.org/other/app", {catalog.OPTIONS_FROM: amy, "kind": "zip"})
+    be._set_install_settings("https://example.org/third/app", {catalog.OPTIONS_FROM: mine})
+    be.reload()
+    assert catalog.saved_pick(be.db, URL) == amy and catalog.recommended_for(be.db, URL, "windows")[1] == {"assetFilter": "Amy"}
+    be.removeTrust(amy, False)
+    assert be._install_settings(URL) == {"appMenu": True} and be._install_settings("https://example.org/other/app") == {"kind": "zip"}
+    assert be._install_settings("https://example.org/third/app") == {catalog.OPTIONS_FROM: mine}         # another Trust's pick stays
+    stranger = reviews_over_versions(be, "Stranger", "## Demo::Settings\n\n- Download filter (windows): `setup`\n")
+    assert stranger != amy and stranger > amy                               # a removed Trust's id is never given again
+    assert catalog.saved_pick(be.db, URL) is None
+    assert catalog.recommended_for(be.db, URL, "windows") == ({"commandLink": True}, {"commandLink": "you"})
+    # ...and the same Trust added again is a new Trust: its old pick isn't its own
+    again = reviews_over_versions(be, "Amy", "## Demo::Settings\n\n- Download filter (windows): `zip`\n")
+    assert again not in (amy, stranger) and catalog.saved_pick(be.db, URL) is None
+    assert catalog.recommended_for(be.db, URL, "windows")[1] == {"commandLink": "you"}
+    # an id kept by an app from before (a pick of a Trust that is gone) is none of the Trusts there
+    be._set_install_settings(URL, {catalog.OPTIONS_FROM: amy})
+    assert catalog.recommended_for(be.db, URL, "windows")[1] == {"commandLink": "you"}
+

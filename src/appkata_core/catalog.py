@@ -411,8 +411,28 @@ def _first_line(text: str) -> str:
 
 # An app's own option (app_settings.install) that names the Trust whose recommendations it takes, by the Trust's
 # id: the install dialog's "Settings recommended by" pick (R4.9.2), kept so Install options… and later updates
-# read the same Trust's.
+# read the same Trust's. An id names one Trust for good: the table never gives a removed Trust's id to another
+# (db.SCHEMA's AUTOINCREMENT), and a Trust's removal drops the picks of it (forget_picks). Without either, the
+# Trust added after the newest one was removed got its id, and with it every pick of the removed one, though
+# nobody picked it (#1107's review, P2-1).
 OPTIONS_FROM = "optionsFrom"
+
+
+def forget_picks(cursor, trust: int) -> list[str]:
+    """Drop every app's pick of a Trust (OPTIONS_FROM), for its removal: the apps' addresses. On the cursor of the
+    transaction that deletes the Trust, so no app keeps a pick of a Trust that is gone (R4.3.1.6: it counts as
+    none)."""
+    dropped = []
+    for url, text in cursor.execute("SELECT url, install FROM app_settings WHERE install LIKE ?", (f'%"{OPTIONS_FROM}"%',)).fetchall():
+        try:
+            saved = json.loads(text or "{}")
+        except ValueError:
+            continue
+        if isinstance(saved, dict) and saved.get(OPTIONS_FROM) == trust:
+            del saved[OPTIONS_FROM]
+            cursor.execute("UPDATE app_settings SET install=? WHERE url=?", (json.dumps(saved), url))
+            dropped.append(url)
+    return dropped
 
 
 def reviewers(rows: list[tuple[str, dict]], os_name: str, version: str | None = None, dates: dict | None = None) -> list[dict]:
