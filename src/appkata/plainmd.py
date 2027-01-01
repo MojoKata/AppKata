@@ -81,8 +81,12 @@ _PUNCTUATION = re.compile(r"""([!-/:-@\[-`{-~])""")
 def _lines(text: str):
     """(is code, lines) for each run of lines that is a code block, or is not: a fenced block with its fences,
     wherever its fence is indented or quoted (a list's, a quote's), to its closing fence or the end; and lines
-    indented as code after a blank line. More is taken for code here than Markdown takes, never less: code is
-    kept whole, and the guard holds its rules in it too."""
+    indented as code after a blank line. This reads no list and no quote, so it and Markdown differ on what is
+    code, both ways (#1107's review, P4-5): a paragraph indented inside a list item, and a span taken across a
+    heading, are code here and text to Markdown, so their tags stay as characters; an indented block inside a
+    quote, and a fence closed by a look-alike line (indented four, or in a quote the fence isn't in), are code to
+    Markdown and text here, so their tags are dropped. Either way only words are drawn differently: the guard
+    holds its rules in code and in text alike, and nothing is fetched (tests/test_plainmd_qt.py has the cases)."""
     runs, fence, indented, blank = [], None, False, True
     for line in text.split("\n"):
         code = False

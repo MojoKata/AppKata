@@ -39,7 +39,9 @@ them. That holds for every place such words show: a row, a tile, a title, a pill
 placeholder. Markdown (a README, release notes, a review) is drawn without images and without HTML:
 an image, a comment, and a style or a script with what it holds are left out; an HTML element's tags
 are left out and its words kept; anything else written between `<` and `>` is drawn as it is
-written, and code is drawn character for character. What is drawn is the same text however many
+written, and code is drawn character for character where AppKata's reading and Markdown's agree on
+what is code (they differ inside a list item and a quote, where a tag may then show as its characters
+or be left out of code). What is drawn is the same text however many
 times it is reduced. The first 60,000 characters of one are read.
 
 R5.2.3. **Nothing is fetched for what the window draws.** The window reads only AppKata's own files.

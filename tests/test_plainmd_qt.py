@@ -115,6 +115,25 @@ def test_qt_reads_generated_text_reduced_as_words(seed):
     assert sum(1 for text in texts if qt_reads(text)) > 50, "the generated texts read as HTML or an image to Qt were too few to test anything"
 
 
+@pytest.mark.parametrize("text", [
+    "1. Step one\n\n    ![screenshot](https://h.example/x.png)",
+    "- item\n\n    para <b>bold</b> and ![i](https://h.example/u.png)",
+    "a `span\n# Heading <img src=https://h.example/p.png>\nmore` end",
+    ">     if a<b && <b>c</b> then ![x](https://h.example/y.png)",
+    "```\ncode <b>\n    ```\n<img src=https://h.example/p.png>\n![x](https://h.example/y.png)",
+    "> ```\n> code\n```\n<div style=\"background-image: url(https://h.example/p.png)\">x</div>",
+], ids=["a list item's paragraph", "a bullet's paragraph", "a span across a heading", "a quote's indented block", "a fence closed by an indented line",
+        "a fence closed outside its quote"])
+def test_where_the_reduction_and_qt_differ_on_what_is_code_qt_still_reads_only_words(text):
+    """P4-5: the reduction tracks no list and no quote, so it and Qt's reader differ on what is code in these
+    shapes, each way. R5.2.2 says so; what must hold of them is that Qt reads no image and no HTML in what
+    comes out, and that the result is a fixed point."""
+    read_as_words(text)
+    import reqdocs
+    assert ("code is drawn character for character where AppKata's reading and Markdown's agree on what is code (they differ inside a list item "
+            "and a quote, where a tag may then show as its characters or be left out of code)") in " ".join(reqdocs.item("R5.2.2").split())
+
+
 def test_the_wall_draws_as_plain_words_a_text_qt_still_reads_html_or_an_image_in(monkeypatch, caplog):
     """The wall doesn't rest on the reduction: with a reduction that lets everything through, a text Qt reads an
     image or HTML in is drawn as its plain words, in which Qt reads neither, and the log says why; a text of
