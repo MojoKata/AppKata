@@ -667,9 +667,59 @@ def test_the_review_file_is_written_through_its_link_with_its_mode_and_nothing_l
     # ...and a link that leads nowhere is no review to move, and a save makes the file it leads to
     os.remove(real)
     if written is _by_the_move:
-        assert sync.move_own_review(str(link), URL, MOVED) is False
+        assert not sync.move_own_review(str(link), URL, MOVED)
     else:
         assert written(link) and os.path.islink(link) and "Demo Studio" in real.read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("auto_commit, auto_push", [(False, False), (False, True), (True, False), (True, True)],
+                         ids=["neither", "push-alone", "commit", "commit-and-push"])
+def test_update_urls_moved_review_follows_auto_commit_and_auto_push_as_a_save_does(ui, be, threads, monkeypatch, tmp_path, auto_commit, auto_push):
+    """R2.10.1, R8.5 (the walk thru of Dec 31, item 18: C). The move left the file written and never committed,
+    whatever the settings: a user whose reviews repository is always committed found it changed."""
+    import subprocess
+    from appkata_core import review, sync
+    moved_source(be)
+    path = own_reviews(be, tmp_path)
+    repo, bare = path.parent, tmp_path / "origin.git"
+
+    def git(*args, at=repo):
+        return subprocess.run(["git", "-C", str(at), *args], check=True, capture_output=True, text=True).stdout
+    subprocess.run(["git", "init", "-q", "--bare", str(bare)], check=True)
+    subprocess.run(["git", "init", "-q", "-b", "main", str(repo)], check=True)
+    for k, v in (("user.name", "You"), ("user.email", "you@example.com"), ("commit.gpgsign", "false")):
+        git("config", k, v)
+    git("remote", "add", "origin", str(bare))
+    git("add", "AppKata.md")
+    git("commit", "-q", "-m", "Reviews")
+    be._prefs["autoCommit"], be._prefs["autoPush"] = auto_commit, auto_push
+    monkeypatch.setattr(sync, "sync_app", lambda *a, **k: None)
+    asked, step = [], review.commit_file
+    monkeypatch.setattr(review, "commit_file", lambda p, message, push=False: asked.append((message, push)) or step(p, message, push))
+    toasts = []
+    be.toast.connect(lambda kind, text: toasts.append((kind, text)))
+    be.updateSourceUrl(URL)
+    assert path.read_text(encoding="utf-8") == OWN_REVIEWS.format(url=MOVED)          # written at once, whatever the settings
+    for thread in list(threads):        # the commit's own thread, which a quit waits for, and the Sync's
+        thread.run()
+    subjects = git("log", "--format=%s").split("\n")[:-1]
+    pushed = subprocess.run(["git", "--git-dir", str(bare), "log", "--format=%s", "main"], capture_output=True, text=True).stdout
+    moves = [json.loads(x["detail"]) for x in be.db.all("SELECT detail FROM audit WHERE kind='review' AND action='moved'")]
+    if not auto_commit:                 # left written: no commit, whatever Auto-push says
+        assert subjects == ["Reviews"] and asked == [] and toasts == [] and moves == [] and git("status", "--porcelain").strip() == "M AppKata.md"
+    else:                               # the save's own step, with the user's Auto-push; an unsigned commit is never pushed (R8.5)
+        assert subjects == ["Review Demo Studio", "Reviews"] and asked == [("Review Demo Studio", auto_push)] and pushed == ""
+        sha = git("rev-parse", "HEAD").strip()[:7]
+        assert toasts == ([("error", f"Commit {sha} isn't signed, so it wasn't pushed.")] if auto_push else [])
+        assert moves == [{"commit": sha, "signed": False, "pushed": False}] and git("status", "--porcelain").strip() == ""
+    said = " ".join(reqdocs_item("R2.10.1").split())
+    assert ("and then follows your Auto-commit and Auto-push settings exactly as a save does (R8.5): it is committed as `Review <App>` with "
+            "auto-commit on, pushed only if that commit is signed and auto-push is on, and left written otherwise") in said
+
+
+def reqdocs_item(name):
+    import reqdocs
+    return reqdocs.item(name)
 
 
 def test_update_url_says_a_read_only_review_file_wasnt_written(ui, be, threads, monkeypatch, tmp_path):

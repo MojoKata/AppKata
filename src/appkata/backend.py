@@ -2938,7 +2938,30 @@ class Backend(QObject):
             return False
         if moved:
             sync.sync_own(self.db, sync.own_trust(self.db, path))
-        return moved
+            if self._prefs.get("autoCommit"):
+                self._commit_moved_review(path, moved.apps, new, bool(self._prefs.get("autoPush")))
+        return bool(moved)
+
+    def _commit_moved_review(self, path: str, apps: list, url: str, push: bool) -> None:
+        """Commit, and push, the review file after Update URL moved a review in it, as a review's save does with
+        the user's Auto-commit and Auto-push settings (R2.10.1, R8.5): by the save's own step, on a thread of its
+        own that a quit waits for, as a save's is (its git may ask the user, and is never run on the window's
+        thread). What it ends with is recorded in the Audit, and its error, a save's own words, is said."""
+        name = ", ".join(apps)
+
+        def work():
+            try:
+                res = sync.commit_moved_review(path, apps, push)
+            except Exception:       # noqa: BLE001
+                log.exception("the moved review of %s wasn't committed", name)
+                return
+            self._audit("you", "review", "moved", name, url, {"commit": res.committed[:7] or None,
+                                                              "signed": res.signed if res.committed else None, "pushed": res.pushed})
+            if res.error:
+                log.warning("the moved review of %s: %s", name, res.error)
+                self._toast.emit("error", res.error)
+        if not self._start_held(f"the saving of the moved review of {name}", f"{name} (Saving its review…)", work):
+            log.info("the moved review of %s is written and not committed: %s", name, self._closing_says())
 
     @Slot(str, result="QVariant")
     def trustsListing(self, url: str):

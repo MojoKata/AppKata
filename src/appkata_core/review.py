@@ -114,9 +114,18 @@ def save(path: str, app: str, source: str, tags: list[str], trust: int | None, r
     commit only AppKata.md; push only if that commit is signed."""
     text = trustfile.set_review(read(path), app, source, tags, trust, rating, section, settings, version, details, dates)
     write(path, text)
-    res = SaveResult(True)
     if not commit:
-        return res
+        return SaveResult(True)
+    return commit_file(path, f"Review {app} {version}" if version else f"Review {app}", push)
+
+
+def commit_file(path: str, message: str, push: bool = False) -> SaveResult:
+    """The commit step of a written review file (R8.5, items 2 to 4): commit only that file, with `message`, and
+    push only if that commit is signed and `push` is asked. The one step, for a review's save and for a review
+    that Update URL moved (sync.move_own_review; the walk thru of Dec 31, item 18). The file is the one the
+    path names, through a link (:func:`write`)."""
+    res = SaveResult(True)
+    path = os.path.realpath(path)
     st = repo_state(path)
     if not st.in_repo:
         res.error = "The file isn't in a git repository, so it wasn't committed."
@@ -128,7 +137,7 @@ def save(path: str, app: str, source: str, tags: list[str], trust: int | None, r
             return res                                     # nothing changed
         # (the save's commit and its push are what the user asked for and waits for: a program that signs, or the
         # remote's sign-in, may ask them, R1.3)
-        gitsig.git(st.top, "commit", "--quiet", "-m", f"Review {app} {version}" if version else f"Review {app}", "--", rel, user_waits=True)
+        gitsig.git(st.top, "commit", "--quiet", "-m", message, "--", rel, user_waits=True)
         res.committed = gitsig.git(st.top, "rev-parse", "HEAD").strip()
     except gitsig.GitError as e:
         res.error = f"Commit failed: {e}"

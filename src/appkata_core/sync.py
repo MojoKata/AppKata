@@ -421,23 +421,46 @@ REVIEW_NOT_MOVED = "review-not-moved"
 REVIEW_AT_BOTH = "review-not-moved-at-both"
 
 
-def move_own_review(path: str, old: str, new: str) -> bool:
+@dataclass
+class ReviewMove:
+    """What :func:`move_own_review` did: the apps whose review moved, by name (none where there was no review to
+    move, which makes it false), and the commit step's answer where it was asked for."""
+    apps: list[str] = field(default_factory=list)
+    saved: review.SaveResult | None = None
+
+    def __bool__(self) -> bool:
+        return bool(self.apps)
+
+
+def commit_moved_review(path: str, apps: list[str], push: bool = False) -> review.SaveResult:
+    """Commit the review file after a move of these apps' review, by the save's own commit step
+    (review.commit_file): as `Review <App>`, pushed only if that commit is signed and `push` is asked (R8.5)."""
+    return review.commit_file(path, "Review " + ", ".join(apps), push)
+
+
+def move_own_review(path: str, old: str, new: str, commit: bool = False, push: bool = False) -> ReviewMove:
     """Move the user's own review of the app at `old` to `new`, its Source's new address (R2.10.1's Update
     URL), in the review file at `path`: the file is written by the writer a review's save has (review.write),
-    and is not committed, which a save does only where the user asks. A path with nothing at it, a link that
-    leads nowhere too, has no review.
-    Whether there was a review to move. An OSError, or a ValueError for a file that isn't UTF-8, when the
+    and with `commit` committed, and with `push` pushed, by a save's own step and its rules
+    (:func:`commit_moved_review`), which are the user's Auto-commit and Auto-push settings: it was left written
+    and never committed, whatever they were (the walk thru of Dec 31, item 18). A path with nothing at it, a link
+    that leads nowhere too, has no review.
+    What moved (false where there was no review to move). An OSError, or a ValueError for a file that isn't UTF-8, when the
     file can't be read or written: it is then as it was. A trustfile.ReviewAtBoth where the file has a review
     at the new address already: both stay. It is no part of :func:`move_source`'s
     transaction: the caller moves the Source first, and a review that can't follow leaves it moved."""
     if not path or not os.path.exists(path):
-        return False
+        return ReviewMove()
     with open(path, encoding="utf-8", newline="") as f:        # as review.read reads it: its line endings as they are
-        text = trustfile.move_review(f.read(), old, new)
+        was = f.read()
+    text = trustfile.move_review(was, old, new)
     if text is None:
-        return False
+        return ReviewMove()
     review.write(path, text)
-    return True
+    out = ReviewMove([r.app for r in trustfile.parse(was).rows if r.url == old])
+    if commit:
+        out.saved = commit_moved_review(path, out.apps, push)
+    return out
 
 
 def _failed(db: DB, url: str, repo: urls.Repo, error: str, code: str, extra: dict) -> None:

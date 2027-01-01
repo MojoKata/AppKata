@@ -82,7 +82,7 @@ AUDIT_WORDS = {
     "registered appkata:// links": "appkata://", "imported settings from": "imported", "exported settings to": "exported",
     "enabled system sandbox support": "sandbox support", "removed AppKata's AppArmor profile": "AppArmor",
     "put off system sandbox support": "put off with Not now", "sandboxed": "an app sandboxed by a setup",
-    "rewrote the launcher of": "a launcher rewritten at AppKata's start",
+    "rewrote the launcher of": "a launcher rewritten at AppKata's start", "moved": "moved with its Source's URL",
 }
 SANDBOX_ACTIONS = {"set the sandbox of", "kept the sandbox of", "enabled system sandbox support", "removed AppKata's AppArmor profile",
                    "put off system sandbox support", "sandboxed", "rewrote the launcher of"}
