@@ -1174,7 +1174,7 @@ WINDOWS_RESERVED_COMMANDS = frozenset({
     "rename", "rmdir", "set", "setlocal", "shift", "start", "time", "title", "type", "ver", "verify", "vol",
     "cmd", "powershell", "pwsh", "explorer", "winget", "msiexec", "reg", "regedit", "schtasks", "where", "tar", "curl",
     "wscript", "cscript", "rundll32", "regsvr32", "runas", "icacls", "takeown", "net", "sc",
-    "ssh", "scp", "sftp", "ssh-keygen", "ssh-agent", "wsl", "bash", "wt",
+    "ssh", "scp", "sftp", "ssh-keygen", "ssh-agent", "ssh-add", "ssh-keyscan", "wsl", "wslconfig", "wslg", "bash", "wt",
     "con", "prn", "aux", "nul", *(f"com{n}" for n in range(1, 10)), *(f"lpt{n}" for n in range(1, 10))})
 
 
