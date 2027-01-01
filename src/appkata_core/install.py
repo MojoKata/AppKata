@@ -2388,6 +2388,42 @@ def _scope_is_asked(kind: str, exe_kind: str) -> bool:
     return "everyone" in windows.scopes(kind, exe_kind)
 
 
+def _kind_for_a_scope(prev: dict, kind: str, exe_kind: str) -> str:
+    """The installer kind by which "can its scope be asked" is decided before the download: the file's, as it
+    was worked out (`exe_kind`), or, where nothing says what an `.exe` is, that of the installer the installed
+    copy was installed by (`prev`, its record).
+
+    "Nothing says" is "unknown", and a probe that failed is that too: the ranged read of the file's first
+    megabyte answers nothing for a timeout, a broken connection or a refused range, and logs none of it. An
+    Inno Setup installer whose name says nothing was then "one that decides its scope itself": a change of
+    Install for was no move, the installer ran as one AppKata doesn't know, with its wizard and no argument for
+    a scope, and the scope it took was saved over the one the user had just chosen (pass 4 of #1096's review,
+    P4-9). What the file itself is, is read from the download before it is run (:func:`_kind_of_the_download`)."""
+    if kind == "exe" and (exe_kind or "unknown") == "unknown" and (prev.get("installer") or "unknown") not in ("msi", "unknown"):
+        return prev["installer"]
+    return exe_kind
+
+
+def _kind_of_the_download(exe_kind: str, file: str, name: str, names: list[str]) -> str:
+    """What an installer `.exe` is run as: what was worked out before its download (`exe_kind`), or, where that
+    is nothing ("unknown"), what the downloaded file's own first megabyte says by the same markers (R4.2.1). The
+    probe before the download reads that megabyte over the network and can fail; the file on disk can't be
+    missed, and is the very file that is run."""
+    if (exe_kind or "unknown") != "unknown":
+        return exe_kind
+    from .assets import exe_type
+    try:
+        with open(file, "rb") as f:
+            found = exe_type(name, f.read(1 << 20), names)
+    except OSError as e:
+        log.warning("couldn't read %s to see which installer it is: %s", file, e)
+        return "unknown"
+    if found in ("unknown", "portable", "installer"):       # (its name said nothing before, and says nothing new)
+        return "unknown"
+    log.info("%s is %s's installer by its own bytes; nothing said so before its download", name, found)
+    return found
+
+
 def _was_there(app_id: str, target: str) -> dict:
     """What a first install must leave when it fails (:func:`_undo_portable`): whether the app's
     folder was there before it, and a private home an earlier uninstall kept (R17.14)."""
@@ -2427,7 +2463,7 @@ def install(db: DB, app: dict, asset: Asset, kind: str, assets: list[Asset], pro
     # two prompts, and one that then failed left the app uninstalled (#1104; PR #1096's review, P1-20; round 2's
     # move order brought the uninstall back, pass 3's question 1: A).
     other_scope = (prev.get("scope", "me") != portable.scope and not (prev.get("msix") and kind == "msix")
-                   and _scope_is_asked(kind, app.get("exeKind") or ""))
+                   and _scope_is_asked(kind, _kind_for_a_scope(prev, kind, app.get("exeKind") or "")))
     if OS == "windows" and prev and not app.get("selfSetup") and (other_scope or _other_type(prev, kind, app.get("exeKind") or "")):
         # For someone else now (R15.4.1), or as another type than it is installed as, which the project's file
         # has become since (R4.9.3): a move, which installs afresh and leaves no old copy. An
@@ -2620,7 +2656,8 @@ def install(db: DB, app: dict, asset: Asset, kind: str, assets: list[Asset], pro
         elif kind in ("exe", "msi") and OS == "windows":     # an installer (R15.7)
             # the manifest's silent arguments are said of one file of the release, as its type is (R2.7.1)
             declared = manifest.silent(app.get("manifest") or {}, asset.name, [x.name for x in assets], arch())
-            rec.update(_run_installer(app, file, got, kind, app.get("exeKind") or "unknown", portable, prev, tmpdir, declared,
+            exe_kind = _kind_of_the_download(app.get("exeKind") or "unknown", file, asset.name, [x.name for x in assets]) if kind == "exe" else ""
+            rec.update(_run_installer(app, file, got, kind, exe_kind or "unknown", portable, prev, tmpdir, declared,
                                       installed=lambda: placed.append(kind)))
         elif kind == "msix" and OS == "windows":            # R15.7.4
             # In two steps, the add and then the question of the package's full name, which the record keeps: the

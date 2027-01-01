@@ -8748,6 +8748,40 @@ def test_an_installer_that_decides_its_own_scope_is_updated_with_no_uninstall_be
             "the app's setting, and its update is an update.") in " ".join(reqdocs.item("R15.4.1").split())
 
 
+# Pass 4 of #1096's review, P4-9. How it slipped past: every test hands the install the kind of its `.exe`, as if the
+# probe before the download always read the file; the probe answers nothing for every failure, and "nothing" is
+# the kind #1104 made "decides its own scope". The class: a failed read taken for a reading. The harness: the
+# kind a failed probe gives ("unknown"), over an installed Inno Setup copy, with a file whose bytes say what it is.
+@pytest.mark.parametrize("bytes_say", ["inno", "nothing"])
+def test_a_scope_change_of_an_app_whose_installer_the_probe_couldnt_read_is_still_a_move(registry_road, env, server, tmp_path, monkeypatch,
+                                                                                        bytes_say):
+    import json
+    from appkata_core import install
+    root, base = server
+    (root / "DemoTool-2.0.exe").write_bytes(b"MZ" + b"\0" * 64 + (b"Inno Setup Setup Data (6.2.0)" if bytes_say == "inno" else b"a program"))
+    a, old = Asset("DemoTool-2.0.exe", f"{base}/DemoTool-2.0.exe"), _installer_of(server, "exe")
+    install.install(env, {**APP, "installVersion": "1.0", "exeKind": "inno"}, old, "exe", [old], portable=install.Portable(scope="me"))
+    assert _installed_by(env) == {"scope": "me", "entry": "HKCU\\DemoTool_is1"}
+    # Install options, Everyone, Save: the probe of the new file failed, so nothing says what it is
+    rec = install.install(env, {**APP, "installVersion": "2.0", "exeKind": "unknown"}, a, "exe", [a], portable=install.Portable(scope="everyone"))
+    # a move, as for the Inno Setup app it is: the copy for Just me is uninstalled, and none stands beside the new one
+    assert _what_ran(registry_road)[:2] == ["install", "uninstall"] and len(registry_road["started"]) == 3
+    assert list(registry_road["entries"]) == ([w.entry_id(rec["entry"])] if rec.get("entry") else [])
+    stored = json.loads(env.one("SELECT record FROM installs")["record"])
+    if bytes_say == "inno":         # run as what its own bytes say: silently, for the scope the user chose
+        assert stored["installer"] == "inno" and _installed_by(env) == {"scope": "everyone", "entry": "HKLM\\DemoTool_is1"}
+        assert _what_ran(registry_road) == ["install", "uninstall", "install as administrator"]
+    else:                           # one nothing classifies, run as such
+        assert stored["installer"] == "unknown"
+    assert install._kind_for_a_scope({"installer": "inno"}, "exe", "unknown") == "inno"
+    assert install._kind_for_a_scope({"installer": "inno"}, "exe", "nsis") == "nsis"
+    assert install._kind_for_a_scope({"installer": "msi"}, "exe", "unknown") == "unknown"
+    assert install._kind_for_a_scope({"current": {}}, "exe", "") == "" and install._kind_for_a_scope({"installer": "inno"}, "msi", "") == ""
+    import reqdocs
+    assert ("where that read fails and nothing else says what the file is, an installer is run as what the downloaded file's own first "
+            "megabyte shows") in " ".join(reqdocs.item("R4.2.1").split())
+
+
 @pytest.mark.parametrize("new, said", [("msix", "you alone"), ("msi", "everyone")])
 def test_a_move_whose_new_install_doesnt_run_says_whom_the_new_install_was_for(registry_road, env, server, tmp_path, monkeypatch, new, said):
     """R15.4.1 (pass 3 of #1096's review, P3-26): the scope the app was asked for was said, "for everyone" of a
