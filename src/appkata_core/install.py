@@ -3465,8 +3465,13 @@ def _remove_earlier_copy(name: str, old: dict, new: dict, old_files: list[str]) 
     for x in old.get("shortcuts", []):
         if x not in new.get("shortcuts", []) and _still_starts(x):
             _remove_shortcut(x, target)
-    links = [(x, windows.remove_shim) for x in old.get("shims", []) if x not in new.get("shims", [])] + \
-            [(l, windows.remove_link) for l in old.get("links", []) if l not in new.get("links", [])]
+    # (the same file under another spelling of its folder is the same file: other letters' case, a junction or a
+    # `subst` drive to the command links folder. Compared as text, the old path was "not the new copy's", and the
+    # file the new record names was deleted with nothing said: what still held of P2-8 at pass 3)
+    where = lambda path: os.path.normcase(os.path.realpath(path))
+    theirs = {where(x) for x in new.get("shims", []) + new.get("links", [])}
+    links = [(x, windows.remove_shim) for x in old.get("shims", []) if where(x) not in theirs] + \
+            [(l, windows.remove_link) for l in old.get("links", []) if where(l) not in theirs]
     for path, remove in links:
         try:
             remove(path)

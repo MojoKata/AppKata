@@ -9102,6 +9102,29 @@ def test_a_portable_copys_own_shortcut_goes_with_it_where_the_installer_writes_n
     assert "note" not in rec and not os.path.lexists(shortcut["path"]) and not os.path.lexists(was["target"])
 
 
+def test_a_moved_apps_command_link_stays_where_its_folder_is_named_another_way(everyone_road, env, server, tmp_path):
+    """What still held of P2-8 at pass 3: the command links folder under another spelling (a junction, here a link
+    to it) is the same folder, and the link the new record names there was deleted as the old copy's."""
+    import dataclasses
+    import json
+    from appkata_core import install
+    root, base = server
+    a = Asset(_plain_zip(root, "1.0"), f"{base}/tool-1.0-win-x64.zip")
+    links, alias = tmp_path / "bin", tmp_path / "bin-alias"
+    me = install.Portable(folder=str(tmp_path / "apps"), folder_everyone=str(tmp_path / "Programs"), scope="me", command_dir=str(links))
+    app = {**APP, "name": "Tool", "installVersion": "1.0"}
+    first = install.install(env, app, a, "zip", [a], portable=me)
+    assert first["shims"] and all(os.path.isfile(s) for s in first["shims"])
+    try:
+        os.symlink(links, alias, target_is_directory=True)
+    except OSError:
+        pytest.skip("this account may not make a link")
+    rec = install.install(env, app, a, "zip", [a], portable=dataclasses.replace(me, scope="everyone", command_dir=str(alias)))
+    stored = json.loads(env.one("SELECT record FROM installs")["record"])
+    assert stored["shims"] and all(s.startswith(str(alias)) for s in stored["shims"]) and stored["shims"] != first["shims"]
+    assert all(os.path.isfile(s) for s in stored["shims"]) and "note" not in rec
+
+
 def test_a_portable_app_moved_to_everyone_and_back_keeps_its_command_link(everyone_road, env, server, tmp_path):
     import dataclasses
     import json
