@@ -170,6 +170,13 @@ def test_code_and_what_is_no_html_keep_every_character():
     assert shown("1. Run:\n\n   ```\n   a\n\n\n   b\n   ```\n\n\n\nDone.") == "1. Run:\n\n   ```\n   a\n\n\n   b\n   ```\n\nDone."
     assert shown("Run:\n\n    a\n\n\n    b\n\n\nDone.") == "Run:\n\n    a\n\n\n    b\n\nDone."
     assert shown("~~~\na\n \n\t\n\nb") == "~~~\na\n \n\t\n\nb" and shown("Words.\n\n\n \nMore.") == "Words.\n\nMore."
+    # P4-7: a <script> or <style> inside a line, or closed in itself, is a tag like any other and holds nothing:
+    # every word after `Add a <script> tag` was lost, to the end or to a closing tag paragraphs away
+    assert held("Add a <script> tag to\nyour page.\n\nThis paragraph stays.") == "Add a  tag to\nyour page.\n\nThis paragraph stays."
+    assert held('Include <script src="a.js"/> now.\n\nMore text') == "Include  now.\n\nMore text"
+    assert held("Use a <style> element.\n\nLater words.") == "Use a  element.\n\nLater words."
+    assert held("Say <script> here.\n\nKept.\n\n</script> and after") == "Say  here.\n\nKept.\n\n and after"
+    assert held('<script src="a.js"/>\nwords\n\n  <style>\nb { }\n</style>after') == "words\n\n  after"
     assert held(None) == "" and held("") == "" and held("\n\n  \n") == ""
     assert held("a\u2028b\r\nc\rd") == "a\nb\nc\nd"
 

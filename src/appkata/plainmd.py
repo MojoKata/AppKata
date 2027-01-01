@@ -166,7 +166,10 @@ def _words(text: str, out: list) -> None:
             else:
                 tag = _TAG.match(text, at, min(size, at + TAG_SPAN))
                 name = (tag[1] or tag[2]).lower() if tag else ""
-                if tag and name in HOLDS_NO_WORDS and tag[1]:
+                if tag and name in HOLDS_NO_WORDS and tag[1] and not tag[0].endswith("/>") and not text[text.rfind("\n", 0, at) + 1:at].strip():
+                    # at a line's start it is a block that runs to its closing tag, or to the end (as Markdown
+                    # reads it); inside a line, or closed in itself, it is a tag like any other and holds nothing:
+                    # `Add a <script> tag to your page.` lost every word after the tag (P4-7)
                     closing = None if name in no_more else _CLOSES[name].search(text, tag.end())
                     if not closing:
                         no_more.add(name)
