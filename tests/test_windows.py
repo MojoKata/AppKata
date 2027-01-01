@@ -8748,6 +8748,31 @@ def test_an_installer_that_decides_its_own_scope_is_updated_with_no_uninstall_be
             "the app's setting, and its update is an update.") in " ".join(reqdocs.item("R15.4.1").split())
 
 
+@pytest.mark.parametrize("new, said", [("msix", "you alone"), ("msi", "everyone")])
+def test_a_move_whose_new_install_doesnt_run_says_whom_the_new_install_was_for(registry_road, env, server, tmp_path, monkeypatch, new, said):
+    """R15.4.1 (pass 3 of #1096's review, P3-26): the scope the app was asked for was said, "for everyone" of a
+    package, which installs for the user alone."""
+    from appkata_core import install
+    setup = _installer_of(server, "exe")
+    everyone = install.Portable(scope="everyone")
+    install.install(env, {**APP, "installVersion": "1.0", "exeKind": "inno"}, setup, "exe", [setup], portable=everyone)
+    root, base = server
+    (root / f"tool-2.0.{new}").write_bytes(b"MZ, or a package")
+    a = Asset(f"tool-2.0.{new}", f"{base}/tool-2.0.{new}")
+    # its next release is of another type, asked for everyone as the app is: the package can't be installed (an
+    # untrusted signer), and the `.msi`'s own prompt is declined
+    monkeypatch.setattr(w, "msix_install", lambda file: (_ for _ in ()).throw(OSError(1, "the package's signer isn't trusted")), raising=False)
+    registry_road["answers"] = [0, 1223]
+    with pytest.raises(install.MovedOut) as e:
+        install.install(env, {**APP, "installVersion": "2.0", "exeKind": ""}, a, new, [a], portable=everyone)
+    assert str(e.value) == f"Demo Tool uninstalled: its install for {said} didn't run (install it again)"
+    assert registry_road["entries"] == {} and _installed_by(env) == {}
+    # (an installer of a kind that is for the user alone, or that is known to install for everyone, is said the same way)
+    assert install._scope_of_the_new_copy({"exeKind": "squirrel"}, "exe", everyone) == "me"
+    assert install._scope_of_the_new_copy({"exeKind": "inno", "installerScope": "everyone"}, "exe", install.Portable(scope="me")) == "everyone"
+    assert install._scope_of_the_new_copy({"exeKind": "portable"}, "exe", everyone) == "everyone"
+
+
 # ---------------------------------------------------------------- an app whose .exe became the other type (R4.9.3; the walk thru of Dec 31, item 57)
 # How it slipped past: an update was only ever tested with the type its app was installed as (the saved kind made
 # sure of it), so no test installed over a record of the other type, and nothing asked what became of the old

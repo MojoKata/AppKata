@@ -2640,16 +2640,16 @@ def install(db: DB, app: dict, asset: Asset, kind: str, assets: list[Asset], pro
         # doing: the `.part` and its validator are still there. A stop past the download finds a whole file,
         # which goes with the rest below.
         if gone:
-            _moved_out(db, app, portable, "stopped by a quit")
+            _moved_out(db, app, _scope_of_the_new_copy(app, kind, portable), "stopped by a quit")
         raise
     except Cancelled:
         ok = True                               # download() already removed the partial file
         if gone:
-            _moved_out(db, app, portable, "cancelled or declined")
+            _moved_out(db, app, _scope_of_the_new_copy(app, kind, portable), "cancelled or declined")
         raise
     except Exception as e:      # noqa: BLE001
         if gone:
-            _moved_out(db, app, portable, e)
+            _moved_out(db, app, _scope_of_the_new_copy(app, kind, portable), e)
         raise
     finally:
         if undo:
@@ -3345,14 +3345,30 @@ def _uninstall_for_a_move(name: str, old: dict) -> None:
     _uninstall_windows(name, old)
 
 
-def _moved_out(db: DB, app: dict, portable: "Portable", why: object) -> None:
+def _scope_of_the_new_copy(app: dict, kind: str, portable: "Portable") -> str:
+    """Whom a move's new copy is installed for, which is what is said of one that didn't run (R15.4.1): a
+    package is the user's alone (R15.7.4), an installer's is the scope :func:`_run_installer` runs it for (Just me
+    for a kind that can't be asked for Everyone), and a portable copy's is the one asked. The scope the app was
+    asked for was said of all three: "its install for everyone didn't run" of an `.msix`, which installs for the
+    user alone (pass 3 of #1096's review, P3-26)."""
+    exe_kind = app.get("exeKind") or "unknown"
+    if OS != "windows" or kind not in ("exe", "msi", "msix") or (kind == "exe" and exe_kind == "portable"):
+        return portable.scope
+    from . import windows
+    asked = windows.scopes(kind, exe_kind)
+    if app.get("installerScope") == "everyone" and "everyone" in asked:
+        return "everyone"
+    return portable.scope if portable.scope in asked else "me"
+
+
+def _moved_out(db: DB, app: dict, scope: str, why: object) -> None:
     """End a move whose old copy was uninstalled and whose new install then didn't run (R15.4.1): nothing of the
     app is installed, so no record says it is, and the message says what is so, in place of the install's own
-    error (`why`, which the log keeps)."""
+    error (`why`, which the log keeps). `scope` is the new install's (:func:`_scope_of_the_new_copy`)."""
     log.warning("%s is uninstalled: its old copy was removed for the move, and the new install didn't run: %s", app["name"], why)
     was = db.one("SELECT version, asset FROM installs WHERE url=?", (app["url"],)) or {}
     db.x("DELETE FROM installs WHERE url=?", (app["url"],))
-    raise MovedOut(wording.say(MOVED_OUT, name=app["name"], scope=portable.scope), was.get("version") or "", was.get("asset") or "") from None
+    raise MovedOut(wording.say(MOVED_OUT, name=app["name"], scope=scope), was.get("version") or "", was.get("asset") or "") from None
 
 
 def _names_in(folder: str) -> list[str]:
