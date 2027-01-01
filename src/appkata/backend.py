@@ -1246,18 +1246,22 @@ class Backend(QObject):
         app.py), which reaches this AppKata, still open: the user who pressed Restart AppKata is told.
         The setup still waits, so the button is there to press again (R2.11.5; CR1, #671).
 
-        The App log names the reason where it has a reason's form (install.setup_reason_named), known here or
-        not, and says of anything else only that it is one it doesn't know, as the line of the hand-over does
-        (app.brought). The reason is whatever came
-        over AppKata's socket, and it was written as it came: any process that reaches the socket could put a
-        line of its choosing into the App log, as long as it liked and with line breaks of its own, each one
-        starting a line that reads as AppKata's (CR1 #1016)."""
+        A reason has a reason's form (install.setup_reason_named; R2.11.5), known here or not, and the App log
+        names it by its word. A value of another form is no reason, and changes nothing here: nothing is told,
+        and the wait for the setup's exit code goes on. The hand-over's line has said its kind already
+        (app.brought). The slot holds that itself, whoever calls it: it took any value as a reason this version
+        doesn't know, ended the wait and told the user the sentence for one, with the form held only by
+        its one caller (#1107's review, P4-22). What came over AppKata's socket was once written as it came:
+        any process that reaches the socket could put a line of its choosing into the App log, as long as it
+        liked and with line breaks of its own, each one starting a line that reads as AppKata's (CR1 #1016)."""
+        named = install.setup_reason_named(why)
+        if not named:
+            return
         with self.db.lock:              # the worker's own note for a Quit that waits, if it comes, comes before this one
             self._setup_said = True
         self._setup_reason.set()
-        named = install.setup_reason_named(why)
         log.warning("AppKata's setup installed nothing: %s", named if named in install.SETUP_STOPPED else
-                    "a reason this version doesn't know" + (f" ({named})" if named else ""))
+                    f"a reason this version doesn't know ({named})")
         self._tell(install.setup_stopped_says(named))           # (the one sentence for a reason this version doesn't know: P2-30)
 
     @Property(str, constant=True)

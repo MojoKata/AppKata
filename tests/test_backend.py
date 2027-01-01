@@ -5996,6 +5996,24 @@ def test_a_setups_reason_this_version_knows_is_in_the_app_log_by_its_name(be, ca
     assert "AppKata's setup installed nothing: other-account" in [r.getMessage() for r in caplog.records]
 
 
+def test_the_slot_that_takes_a_setups_reason_takes_no_value_of_another_form(be, caplog):
+    """P4-22: the form of a setup's reason was held by the hand-over's reader alone, and the slot itself, which a
+    window's QML can call too, took any text as "a reason this version doesn't know": it ended the wait for the
+    setup's exit code and told "setup ended without installing". A value of another form changes nothing
+    there; a word it doesn't know is still a reason, named in the log."""
+    import logging
+    told = []
+    be.toast.connect(lambda kind, text: told.append(text))
+    with caplog.at_level(logging.DEBUG):
+        for no_reason in ("a.b", "", "two words", "x" * 65, "line\nbreak"):
+            be.setupStopped(no_reason)
+        assert told == [] and not be._setup_reason.is_set() and not be._setup_said
+        assert not [r for r in caplog.records if "setup installed nothing" in r.getMessage()]
+        be.setupStopped("held-by-a-thing-of-2028")
+    assert be._setup_reason.is_set() and told == ["Update not installed: setup ended without installing. Restart to try again"]
+    assert "AppKata's setup installed nothing: a reason this version doesn't know (held-by-a-thing-of-2028)" in [r.getMessage() for r in caplog.records]
+
+
 def test_a_hand_over_with_a_reason_of_its_own_says_that_one_and_a_start_of_the_users_says_what_was_kept(be, monkeypatch):
     """The other side of Q4-5: a reason with the form is said by itself, the later one, and what was kept isn't said
     over it; a start of the user's ("" or no key, as AppKata's own start sends) says what was kept, as before."""
