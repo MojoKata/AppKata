@@ -593,7 +593,11 @@ Dialog {
             Text { textFormat: Text.PlainText; width: parent.width; wrapMode: Text.WordWrap; color: Theme.muted; font.pixelSize: 12
                    text: "It is installed and its new releases are shown, but updating is left to the app. An app's own updater can't be turned off."
                          + (root.sbx && root.sandboxTpl !== "off" ? " While it runs sandboxed it can't update itself, so its updates are installed for it." : "") }
-            Text { textFormat: Text.PlainText; visible: !!root.plan.autoUpdateBy && root.plan.autoUpdateBy !== "you"; color: Theme.accent; font.pixelSize: 12
+            // who said so, where a Trust says the app updates itself. Where the Trust whose recommendations these are
+            // says it doesn't, the unticked box is its value and no line is drawn: it read "<Trust> says it updates
+            // itself" under a box that Trust's "no" had left unticked (the owner's question Q3-12, A; P3-22's first case)
+            Text { objectName: "updatesItselfBy"; textFormat: Text.PlainText; color: Theme.accent; font.pixelSize: 12
+                   visible: !!root.plan.autoUpdate && !!root.plan.autoUpdateBy && root.plan.autoUpdateBy !== "you"
                    text: (root.plan.autoUpdateBy || "") + " says it updates itself" }
         }
     }

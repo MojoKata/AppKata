@@ -2115,6 +2115,23 @@ def test_the_tours_step_on_the_install_dialog_chooses_the_card_of_its_kind_and_n
     dlg.close()
 
 
+def test_the_install_dialog_names_who_says_the_app_updates_itself_only_where_a_trust_says_it_does(ui, be):
+    """The owner's question Q3-12 (A), P3-22's first case: where the Trust whose recommendations apply says
+    `- Auto update: no`, the dialog drew "Amy says it updates itself" under the box her "no" had left unticked.
+    The line is drawn only where a Trust says yes; a "no" is the unticked box alone, and the user's own answer
+    has no line."""
+    from PySide6.QtCore import QObject
+    dlg = _dialog(ui, "install")
+    line = dlg.findChild(QObject, "updatesItselfBy")
+    for says, by, drawn in ((True, "Amy", True), (False, "Amy", False), (True, "you", False), (False, "you", False), (False, "", False)):
+        plan = _plan(be)
+        plan["autoUpdate"], plan["autoUpdateBy"] = says, by
+        _call(dlg, "openWith", plan, False)
+        assert (bool(_prop(dlg, "autoUpdate")), line.property("visible")) == (says, drawn), (says, by)
+        assert not drawn or line.property("text") == "Amy says it updates itself"
+        dlg.close()
+
+
 # "Customize…" after an answered question (found by #1107's round 2): the Sandbox dialog opened from the card's
 # template alone, so a suggestion of "Standard, without the network, with ~/Notes" opened as plain Standard, and
 # its Save replaced the card's settings with that. It opens on what the card shows.
