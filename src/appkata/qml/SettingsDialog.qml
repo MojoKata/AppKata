@@ -21,6 +21,7 @@ Dialog {
     function home(path) { return loc.windows ? (path || "") : (path || "").replace(loc.home, "~") }
 
     component Section: Text {
+        textFormat: Text.PlainText
         color: Theme.faint; font.bold: true; font.pixelSize: 11; font.letterSpacing: 1.2; topPadding: 14; bottomPadding: 2
     }
     // one setting: a label (and hint) on the left, its control on the right
@@ -33,8 +34,8 @@ Dialog {
         Column {
             id: labels
             anchors.verticalCenter: parent.verticalCenter; width: 300; spacing: 3
-            Text { text: sr.label; color: Theme.text; font.pixelSize: 14; font.bold: true; width: parent.width; wrapMode: Text.WordWrap }
-            Text { visible: sr.hint !== ""; text: sr.hint; color: Theme.muted; font.pixelSize: 12; width: parent.width; wrapMode: Text.WordWrap }
+            Text { textFormat: Text.PlainText; text: sr.label; color: Theme.text; font.pixelSize: 14; font.bold: true; width: parent.width; wrapMode: Text.WordWrap }
+            Text { textFormat: Text.PlainText; visible: sr.hint !== ""; text: sr.hint; color: Theme.muted; font.pixelSize: 12; width: parent.width; wrapMode: Text.WordWrap }
         }
         Item { id: slot; anchors.right: parent.right; anchors.verticalCenter: parent.verticalCenter; width: col.width - 320; height: childrenRect.height }
     }
@@ -107,7 +108,7 @@ Dialog {
                     Row { x: 3; y: 3
                         Repeater { model: [["system", "Match system"], ["dark", "Dark"], ["light", "Light"]]
                             Rectangle { width: 108; height: 26; radius: 7; color: parent.parent.mode === modelData[0] ? Theme.segOn : "transparent"
-                                Text { anchors.centerIn: parent; text: modelData[1]; font.bold: true; font.pixelSize: 12
+                                Text { textFormat: Text.PlainText; anchors.centerIn: parent; text: modelData[1]; font.bold: true; font.pixelSize: 12
                                        color: parent.parent.parent.mode === modelData[0] ? Theme.text : Theme.muted }
                                 MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: backend.setPref("theme", modelData[0]) } } } }
                 }
@@ -148,7 +149,7 @@ Dialog {
                     Text { text: "days"; color: Theme.muted; font.pixelSize: 13; anchors.verticalCenter: parent.verticalCenter } } }
 
             Section { id: secPortable; text: "PORTABLE APPS" }
-            Text { width: col.width; wrapMode: Text.WordWrap; color: Theme.muted; font.pixelSize: 12; bottomPadding: 4
+            Text { textFormat: Text.PlainText; width: col.width; wrapMode: Text.WordWrap; color: Theme.muted; font.pixelSize: 12; bottomPadding: 4
                    text: (root.loc.windows ? "Portable .zip and .exe apps, which run without installing." : "AppImages, tarballs and other apps that run without installing.")
                          + " New installs take these settings. An app already installed stays in its folder and keeps the options it was installed with (its Install options change them); the command links folder and Keep older versions apply to it at its next update." }
             SettingRow { label: "Install apps for"; visible: !!root.loc.windows     // R15.4
@@ -182,21 +183,21 @@ Dialog {
             Section { id: secSandbox; text: "SANDBOX"; visible: !root.loc.windows }
             Column {
                 visible: !root.loc.windows; width: col.width; spacing: 4
-                                Text { width: col.width; wrapMode: Text.WordWrap; color: Theme.muted; font.pixelSize: 12; bottomPadding: 4
+                                Text { textFormat: Text.PlainText; width: col.width; wrapMode: Text.WordWrap; color: Theme.muted; font.pixelSize: 12; bottomPadding: 4
                        text: "Runs portable apps and AppImages in a sandbox (bubblewrap): their own home folder, their files read-only, and "
                              + "only the folders and network you allow. Flatpaks have their own sandbox." }
                 Rectangle {     // the session-type warning (R17.9), shown prominently
                     visible: !!(root.sb.sessionWarning && root.sb.sessionWarning.text)
                     width: col.width; height: swTxt.height + 20; radius: 10; color: Theme.warnSoft
                     Icon { x: 12; y: 12; name: "warn"; size: 15; color: Theme.warn; lineWidth: 1.6 }
-                    Text { id: swTxt; x: 38; y: 11; width: parent.width - 50; wrapMode: Text.WordWrap; color: Theme.warn; font.pixelSize: 12
+                    Text { textFormat: Text.PlainText; id: swTxt; x: 38; y: 11; width: parent.width - 50; wrapMode: Text.WordWrap; color: Theme.warn; font.pixelSize: 12
                            text: (root.sb && root.sb.sessionWarning && root.sb.sessionWarning.text) || "" }
                 }
                 Rectangle {     // an abstract session bus: the network grant reaches it unfiltered (R17.9, R3-8)
                     visible: !!(root.sb.busWarning && root.sb.busWarning.text)
                     width: col.width; height: bwTxt.height + 20; radius: 10; color: Theme.warnSoft
                     Icon { x: 12; y: 12; name: "warn"; size: 15; color: Theme.warn; lineWidth: 1.6 }
-                    Text { id: bwTxt; x: 38; y: 11; width: parent.width - 50; wrapMode: Text.WordWrap; color: Theme.warn; font.pixelSize: 12
+                    Text { textFormat: Text.PlainText; id: bwTxt; x: 38; y: 11; width: parent.width - 50; wrapMode: Text.WordWrap; color: Theme.warn; font.pixelSize: 12
                            text: (root.sb && root.sb.busWarning && root.sb.busWarning.text) || "" }
                 }
                 SettingRow { label: "System support"
@@ -246,7 +247,7 @@ Dialog {
                     hint: "Standard · Offline editor · Online app · Messenger · Media player · Developer tool · Command-line tool · Strict. Each app picks one, then tweaks." }
                 SettingRow { label: "Sandbox home folders"; hint: "Each sandboxed app's settings and files."
                     Row { anchors.right: parent.right; spacing: 8
-                        Text { width: root.slotWidth() - 44; elide: Text.ElideMiddle; horizontalAlignment: Text.AlignRight
+                        Text { textFormat: Text.PlainText; width: root.slotWidth() - 44; elide: Text.ElideMiddle; horizontalAlignment: Text.AlignRight
                                text: root.home(root.loc.sandboxDir); color: Theme.muted; font.pixelSize: 12; font.family: Theme.mono
                                anchors.verticalCenter: parent.verticalCenter }
                         TipButton { icon: "folder"; tip: "Open folder"; onClicked: backend.openFolder(root.loc.sandboxDir) } } }
@@ -259,8 +260,8 @@ Dialog {
                 model: backend.tokenHosts
                 Item { width: col.width; height: 36
                     Icon { name: "key"; color: Theme.muted; anchors.verticalCenter: parent.verticalCenter }
-                    Text { x: 26; anchors.verticalCenter: parent.verticalCenter; text: modelData.host; color: Theme.text; font.bold: true; font.pixelSize: 13 }
-                    Text { x: 200; anchors.verticalCenter: parent.verticalCenter; text: modelData.hint; color: Theme.muted; font.pixelSize: 12; font.family: Theme.mono }
+                    Text { textFormat: Text.PlainText; x: 26; anchors.verticalCenter: parent.verticalCenter; text: modelData.host; color: Theme.text; font.bold: true; font.pixelSize: 13 }
+                    Text { textFormat: Text.PlainText; x: 200; anchors.verticalCenter: parent.verticalCenter; text: modelData.hint; color: Theme.muted; font.pixelSize: 12; font.family: Theme.mono }
                     TipButton { anchors.right: parent.right; anchors.verticalCenter: parent.verticalCenter; icon: "trash"; danger: true; tip: "Remove"
                                 onClicked: root.confirmAction("removeToken", { host: modelData.host }) } }
             }
@@ -277,7 +278,7 @@ Dialog {
             Repeater {
                 model: root.p.relays || []
                 Item { width: col.width; height: 32
-                    Text { anchors.verticalCenter: parent.verticalCenter; text: modelData; color: Theme.text; font.pixelSize: 13; font.family: Theme.mono }
+                    Text { textFormat: Text.PlainText; anchors.verticalCenter: parent.verticalCenter; text: modelData; color: Theme.text; font.pixelSize: 13; font.family: Theme.mono }
                     TipButton { anchors.right: parent.right; anchors.verticalCenter: parent.verticalCenter; icon: "trash"; danger: true; tip: "Remove"
                                 onClicked: root.confirmAction("removeRelay", { relay: modelData }) } }
             }
@@ -291,13 +292,13 @@ Dialog {
             Section { id: secData; text: "DATA" }
             SettingRow { label: "Database"; hint: "Sources, Trusts, the Audit and the cache."
                 Row { anchors.right: parent.right; spacing: 8
-                    Text { width: root.slotWidth() - 88; elide: Text.ElideMiddle; text: root.home(root.loc.database); color: Theme.muted; font.pixelSize: 12
+                    Text { textFormat: Text.PlainText; width: root.slotWidth() - 88; elide: Text.ElideMiddle; text: root.home(root.loc.database); color: Theme.muted; font.pixelSize: 12
                            font.family: Theme.mono; anchors.verticalCenter: parent.verticalCenter; horizontalAlignment: Text.AlignRight }
                     Item { width: 32; height: 32 }
                     TipButton { icon: "folder"; tip: "Open folder"; onClicked: backend.openFolder(root.loc.dataDir) } } }
             SettingRow { label: "App log"; hint: "AppKata.log and AppKata-prev.log, 2 MB each."
                 Row { anchors.right: parent.right; spacing: 8
-                    Text { width: root.slotWidth() - 88; elide: Text.ElideMiddle; text: root.home(root.loc.logDir); color: Theme.muted; font.pixelSize: 12
+                    Text { textFormat: Text.PlainText; width: root.slotWidth() - 88; elide: Text.ElideMiddle; text: root.home(root.loc.logDir); color: Theme.muted; font.pixelSize: 12
                            font.family: Theme.mono; anchors.verticalCenter: parent.verticalCenter; horizontalAlignment: Text.AlignRight }
                     TipButton { icon: "open"; tip: "Show"; onClicked: backend.showAppLog() }
                     TipButton { icon: "folder"; tip: "Open folder"; onClicked: backend.openFolder(root.loc.logDir) } } }

@@ -60,12 +60,12 @@ Dialog {
         default property alias control: slot.data
         width: parent.width; height: Math.max(40, labels.height + 8)
         Column { id: labels; width: r2.width - slot.width - 24; spacing: 3; anchors.verticalCenter: parent.verticalCenter
-            Text { text: r2.label; color: Theme.text; font.bold: true; font.pixelSize: 14 }
-            Text { visible: r2.hint !== ""; text: r2.hint; width: parent.width; wrapMode: Text.WordWrap; color: Theme.muted; font.pixelSize: 12 } }
+            Text { textFormat: Text.PlainText; text: r2.label; color: Theme.text; font.bold: true; font.pixelSize: 14 }
+            Text { textFormat: Text.PlainText; visible: r2.hint !== ""; text: r2.hint; width: parent.width; wrapMode: Text.WordWrap; color: Theme.muted; font.pixelSize: 12 } }
         Item { id: slot; anchors.right: parent.right; anchors.verticalCenter: parent.verticalCenter; width: childrenRect.width; height: childrenRect.height }
     }
 
-    Text { text: root.url; color: Theme.muted; font.pixelSize: 12; font.family: Theme.mono; width: parent.width; elide: Text.ElideMiddle }
+    Text { textFormat: Text.PlainText; text: root.url; color: Theme.muted; font.pixelSize: 12; font.family: Theme.mono; width: parent.width; elide: Text.ElideMiddle }
     Row2 {
         label: "Forge"; hint: "Which API to use for this project. Detection is right for almost every host."
         Select {
@@ -89,7 +89,7 @@ Dialog {
                 Repeater {
                     model: [[null, "Default (" + (root.s.prereleasesDefault ? "On" : "Off") + ")"], [true, "Yes"], [false, "No"]]
                     Rectangle { width: 108; height: 26; radius: 7; color: root.prereleases === modelData[0] ? Theme.segOn : "transparent"
-                        Text { anchors.centerIn: parent; text: modelData[1]; font.bold: true; font.pixelSize: 12
+                        Text { textFormat: Text.PlainText; anchors.centerIn: parent; text: modelData[1]; font.bold: true; font.pixelSize: 12
                                color: root.prereleases === modelData[0] ? Theme.text : Theme.muted }
                         MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: root.prereleases = modelData[0] } } } }
         }
@@ -106,7 +106,7 @@ Dialog {
     }
     Column {    // R2.6.4
         width: parent.width; spacing: 8
-        Text { text: "Download filter for " + (root.s.platform || "this computer"); color: Theme.text; font.bold: true; font.pixelSize: 14 }
+        Text { textFormat: Text.PlainText; text: "Download filter for " + (root.s.platform || "this computer"); color: Theme.text; font.bold: true; font.pixelSize: 14 }
         Text { width: parent.width; wrapMode: Text.WordWrap; color: Theme.muted; font.pixelSize: 12
                text: "A regular expression for the file name. Leave it empty for the default choice. Other platforms keep their own filter." }
         Field {
@@ -122,17 +122,17 @@ Dialog {
             readonly property bool good: !!root.preview.file
             Rectangle { width: 20; height: 20; radius: 10; color: parent.good ? Theme.okSoft : Theme.warnSoft; anchors.verticalCenter: parent.verticalCenter
                         Icon { anchors.centerIn: parent; name: parent.parent.good ? "check" : "warn"; size: 11; lineWidth: 2; color: parent.parent.good ? Theme.ok : Theme.warn } }
-            Text { anchors.verticalCenter: parent.verticalCenter; color: parent.good ? Theme.text : Theme.warn; font.pixelSize: 12
+            Text { textFormat: Text.PlainText; anchors.verticalCenter: parent.verticalCenter; color: parent.good ? Theme.text : Theme.warn; font.pixelSize: 12
                    font.family: parent.good ? Theme.mono : Qt.application.font.family
                    text: parent.good ? root.preview.file : (root.preview.note || "") }
         }
-        Text { visible: !!root.preview.file
+        Text { textFormat: Text.PlainText; visible: !!root.preview.file
                text: filterField.text.trim() ? "Picked by your filter from the latest release"
                      : root.preview.recommended ? "Picked by the filter " + root.preview.by + " recommends, from the latest release"
                      : "The default choice from the latest release"
                color: Theme.faint; font.pixelSize: 11 }
     }
-    footerLeft: Text { width: 240; wrapMode: Text.WordWrap; color: Theme.faint; font.pixelSize: 12
+    footerLeft: Text { textFormat: Text.PlainText; width: 240; wrapMode: Text.WordWrap; color: Theme.faint; font.pixelSize: 12
                        text: root.pending ? "Saved with the Source when you add it." : "Saving checks the project again." }
     footer: [
         FButton { text: "Cancel"; onClicked: root.close() },

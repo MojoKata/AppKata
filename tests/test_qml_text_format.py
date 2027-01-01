@@ -43,9 +43,6 @@ MARKDOWN = {
     ("AppDetail.qml", 'root.d.readme || root.d.summary || ""'): "the README, reduced by backend.detail; a summary is drawn as plain text",
     ("ReviewDialog.qml", "backend.reviewShown(editorArea.text)"): "the preview of the user's own review, reduced as a follower's view of it is",
 }
-# The files whose items are not yet held: each goes as its commit names the format on its items.
-PENDING = ("LaunchCommandDialog.qml", "RemoveSourceDialog.qml", "SelfInstallDialog.qml", "SettingsDialog.qml",
-           "SourceSettingsDialog.qml", "SourcesView.qml")                                                             # the rest of the tree
 
 
 def _listed(item, table):
@@ -72,9 +69,8 @@ def _names_outside_as_text(expression: str) -> set:
 def test_every_item_that_shows_words_from_elsewhere_names_plain_text():
     everything = qmltext.tree()
     assert len([i for i in everything if i.kind in qmltext.TEXT_TYPES]) > 300, "the tree's Text items were not read"
-    found = [i for i in everything if i.file not in PENDING]
     unheld = []
-    for item in qmltext.unformatted(found):
+    for item in qmltext.unformatted(everything):
         styled, markdown = _listed(item, STYLED), _listed(item, MARKDOWN)
         if item.kind == "MarkdownText" or item.file == "MarkdownText.qml":
             if len(markdown) != 1:
@@ -90,8 +86,6 @@ def test_every_item_that_shows_words_from_elsewhere_names_plain_text():
     # every entry of the lists is an item of the tree, once: no entry outlives its item
     for table in (STYLED, MARKDOWN):
         for key in table:
-            if key[0] in PENDING:
-                continue
             hits = [i for i in everything if i.file == key[0] and i.kind in qmltext.TEXT_TYPES and not i.plain and not qmltext.is_literal(i.text)
                     and key[1] in (i.text or "")]
             assert len(hits) == 1, (key, hits)
