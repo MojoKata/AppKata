@@ -8447,9 +8447,9 @@ def scope_cards(be, version="1.0"):
 
 
 @pytest.fixture
-def installs(be, monkeypatch):
+def scope_installs(be, monkeypatch):
     """Installs that place nothing: each is kept as (the file, the scope its installer is asked for), and ends with
-    the record `installs.rec`. `installs.run(how)` makes one and waits for what it says."""
+    the record `scope_installs.rec`. `scope_installs.run(how)` makes one and waits for what it says."""
     from appkata_core import install
 
     class Installs(list):
@@ -8474,7 +8474,7 @@ def installs(be, monkeypatch):
 
 
 @linux_files
-def test_what_this_computer_saw_an_installer_do_is_kept_with_the_apps_options_and_decides_the_rows_warnings(be, windows, installs, monkeypatch):
+def test_what_this_computer_saw_an_installer_do_is_kept_with_the_apps_options_and_decides_the_rows_warnings(be, windows, scope_installs, monkeypatch):
     import appkata_core.platform as platform
     setup, archive = win_files("1.0")
     source(be, release("1.0", setup, archive))
@@ -8482,9 +8482,9 @@ def test_what_this_computer_saw_an_installer_do_is_kept_with_the_apps_options_an
     assert scope_cards(be) == {archive: nothing, setup: nothing} and be._installer_did(URL) == {} and be._installer_scope_learned(URL) == ""
     cards = {c["name"]: c for c in be._plan(URL, "1.0")["cards"]}
     # asked for Just me, it installed for everyone: said, kept, and the app's option follows what is installed
-    installs.rec = {"scope": "everyone", "installerDid": {"me": "everyone"}}
-    said = installs.run(lambda: be.installWith(URL, answer(cards[setup])))
-    assert installs == [(setup, "me")] and said[0] == "Demo installed for everyone: its installer installs for no single account"
+    scope_installs.rec = {"scope": "everyone", "installerDid": {"me": "everyone"}}
+    said = scope_installs.run(lambda: be.installWith(URL, answer(cards[setup])))
+    assert scope_installs == [(setup, "me")] and said[0] == "Demo installed for everyone: its installer installs for no single account"
     assert be._installer_did(URL) == {"me": "everyone"} and be._installer_scope_learned(URL) == "everyone"
     assert be._install_settings(URL)["scope"] == "everyone"
     # both choices stay; Just me has the warning, and the portable file's row has none
@@ -8498,10 +8498,10 @@ def test_what_this_computer_saw_an_installer_do_is_kept_with_the_apps_options_an
     assert scope_cards(be) == {archive: (both, {}, "me"), setup: (both, warned, "everyone")}
     plan = be._plan(URL, "1.0")
     assert "scope" not in plan["reasons"]                       # (what this computer learned opens no dialog)
-    del installs[:]
-    installs.rec = {"scope": "everyone", "installerDid": {"everyone": "everyone"}}
-    installs.run(lambda: be._install(URL, "", cards[setup]))
-    assert installs == [(setup, "everyone")] and be._installer_did(URL) == {"me": "everyone", "everyone": "everyone"}
+    del scope_installs[:]
+    scope_installs.rec = {"scope": "everyone", "installerDid": {"everyone": "everyone"}}
+    scope_installs.run(lambda: be._install(URL, "", cards[setup]))
+    assert scope_installs == [(setup, "everyone")] and be._installer_did(URL) == {"me": "everyone", "everyone": "everyone"}
     # it outlives an uninstall, which deletes the install's record (P1-8)
     be.db.x("INSERT INTO installs(url, name, version, kind, record, installed_at) VALUES(?,?,?,?,?,?)",
             (URL, "Demo", "1.0", "exe", json.dumps({"installer": "inno", "scope": "everyone"}), now()))
@@ -8510,22 +8510,22 @@ def test_what_this_computer_saw_an_installer_do_is_kept_with_the_apps_options_an
     assert be._installer_scope_learned(URL) == "everyone" and scope_cards(be)[setup][1] == warned
     # the choice with the warning can still be picked: the installer is asked for it, and what it does now is learned
     # over what it did before
-    del installs[:]
-    installs.rec = {"scope": "me", "installerDid": {"me": "me"}}
-    said = installs.run(lambda: be.installWith(URL, answer(cards[setup])))
-    assert installs == [(setup, "me")] and not [t for t in said if "installed for" in t]
+    del scope_installs[:]
+    scope_installs.rec = {"scope": "me", "installerDid": {"me": "me"}}
+    said = scope_installs.run(lambda: be.installWith(URL, answer(cards[setup])))
+    assert scope_installs == [(setup, "me")] and not [t for t in said if "installed for" in t]
     assert be._installer_did(URL) == {"me": "me", "everyone": "everyone"} and be._installer_scope_learned(URL) == ""
     assert scope_cards(be)[setup][1] == {}
     # the other way round: asked for everyone, it installed for one account
-    del installs[:]
-    installs.rec = {"scope": "me", "installerDid": {"everyone": "me"}}
-    said = installs.run(lambda: be.installWith(URL, {**answer(cards[setup]), "scope": "everyone"}))
-    assert installs == [(setup, "everyone")] and said[0] == "Demo installed for you only: its installer doesn't install for everyone"
+    del scope_installs[:]
+    scope_installs.rec = {"scope": "me", "installerDid": {"everyone": "me"}}
+    said = scope_installs.run(lambda: be.installWith(URL, {**answer(cards[setup]), "scope": "everyone"}))
+    assert scope_installs == [(setup, "everyone")] and said[0] == "Demo installed for you only: its installer doesn't install for everyone"
     assert be._installer_scope_learned(URL) == "me" and be._install_settings(URL)["scope"] == "me"
     assert scope_cards(be)[setup][1] == {"everyone": "This installer installed for just you when asked for everyone"}
     # a run that reports nothing (an entry it didn't write, a kind that can't be asked) changes nothing kept
-    installs.rec = {"scope": "me"}
-    installs.run(lambda: be.installWith(URL, answer(cards[setup])))
+    scope_installs.rec = {"scope": "me"}
+    scope_installs.run(lambda: be.installWith(URL, answer(cards[setup])))
     assert be._installer_did(URL) == {"me": "me", "everyone": "me"}
     # what was learned is what a saved review says of the app, as Windows' line; nothing on another system
     assert be.reviewData(URL)["installSettings"]["installsFor"] == "me"
@@ -8546,7 +8546,7 @@ def test_what_this_computer_saw_an_installer_do_is_kept_with_the_apps_options_an
 # acted on as one's own. So a review's line warns and moves where the row starts, in the Trust's name; the dialog
 # opens where that changes an install that would show none; and what this computer saw stands over it.
 @linux_files
-def test_a_reviews_installs_for_line_warns_of_a_choice_in_the_trusts_name_and_opens_the_dialog_where_it_moves_the_start(be, windows, installs,
+def test_a_reviews_installs_for_line_warns_of_a_choice_in_the_trusts_name_and_opens_the_dialog_where_it_moves_the_start(be, windows, scope_installs,
                                                                                                                         tmp_path, monkeypatch):
     import appkata_core.platform as platform
     import reqdocs
@@ -8569,7 +8569,7 @@ def test_a_reviews_installs_for_line_warns_of_a_choice_in_the_trusts_name_and_op
     assert plan() == (True, ["scope"], not_me, (both, {"me": not_me}, "everyone"))
     assert be._recommended(URL) == {}                           # (it is no option)
     be.install(URL)
-    assert wait(lambda: plans or quick) and len(plans) == 1 and quick == [] and installs == []
+    assert wait(lambda: plans or quick) and len(plans) == 1 and quick == [] and scope_installs == []
     assert plans[0]["reasons"] == ["scope"] and plans[0]["scopeWhy"] == not_me
     # ...and the other way: it starts where Settings has it, so nothing is moved and no dialog is needed
     reviews_over_versions(be, "Desk", "## Demo::Settings\n\n- Installs for (windows): me\n")
@@ -8607,17 +8607,17 @@ def test_a_reviews_installs_for_line_warns_of_a_choice_in_the_trusts_name_and_op
     # the user's own choice for the app stands: the row starts on it, with its warning, and no dialog is forced; an
     # install asks the installer for it
     card = be._plan(URL, "1.0")["cards"][0]
-    installs.rec = {"scope": "me"}
-    installs.run(lambda: be.installWith(URL, answer(card)))     # the dialog's answer: Just me, the choice with the warning
-    assert installs == [(setup, "me")] and be._install_settings(URL)["scope"] == "me"
+    scope_installs.rec = {"scope": "me"}
+    scope_installs.run(lambda: be.installWith(URL, answer(card)))     # the dialog's answer: Just me, the choice with the warning
+    assert scope_installs == [(setup, "me")] and be._install_settings(URL)["scope"] == "me"
     assert plan() == (False, [], "", (both, {"me": not_me}, "me"))
     assert "installerDid" not in be._install_settings(URL) and "installsFor" not in be.reviewData(URL)["installSettings"]   # a line alone is not passed on
     # the pick in the dialog asks the Trust's again, over that choice
     assert be.planPicked(URL, "1.0", str(desk))["cards"][0]["scopeStart"] == "everyone"
     # what this computer saw stands over the line: the installer did install for this account here when asked to
-    del installs[:]
-    installs.rec = {"scope": "me", "installerDid": {"me": "me"}}
-    installs.run(lambda: be.installWith(URL, answer(card)))
+    del scope_installs[:]
+    scope_installs.rec = {"scope": "me", "installerDid": {"me": "me"}}
+    scope_installs.run(lambda: be.installWith(URL, answer(card)))
     be._set_install_settings(URL, {"installerDid": be._installer_did(URL)})
     be.reload()
     assert be._installer_did(URL) == {"me": "me"} and plan() == (False, [], "", (both, {}, "me"))
@@ -8844,6 +8844,73 @@ def test_the_install_dialogs_values_are_one_trusts_recommendations_the_picked_on
     assert ("The first line, \"Settings recommended by\" with a picker, lists every Trust with a review that applies to this "
             "version (R10.3.5), the user's own first, as \"your review\", then by Score, then name.") in rule
     assert "With no such review the line is \"No reviews found for this application or version\", dimmed" in rule
+
+
+# ...and the dialog itself, in a real window, with the real plan: the picker's line, the icon on the choice a review
+# warns of, the row on the other choice, the reason in the dialog's first words, and a pick that changes every value.
+# (The tests above read the plan and the dialog's text; nothing had opened the dialog on a plan with a warning.)
+@linux_files
+def test_the_install_dialog_shows_whose_settings_they_are_warns_of_a_choice_and_follows_a_pick(be, windows, tmp_path):
+    from PySide6.QtCore import Q_ARG, QCoreApplication, QEvent, QMetaObject, QObject, Qt, QUrl
+    from PySide6.QtQml import QQmlApplicationEngine, QQmlExpression, qmlContext
+    from test_sandbox_ui_surfaces import _items
+    setup = win_files("1.0")[0]
+    source(be, release("1.0", setup))
+    desk = reviews_over_versions(be, "Desk", "## Demo::Settings\n\n- Installs for (windows): everyone\n- App menu: no\n", score=4)
+    zed = reviews_over_versions(be, "<b>Zed</b>", "## Demo::Settings\n\n- Stable name link: no\n", score=1)
+    plan = be._plan(URL, "1.0")
+    assert plan["reasons"] == ["scope"] and plan["reviewer"] == desk
+    engine = QQmlApplicationEngine()
+    for name, value in (("backend", be), ("appVersion", "test"), ("themeOverride", ""), ("tourMode", False), ("platformOs", "windows")):
+        engine.rootContext().setContextProperty(name, value)
+    engine.loadData(b'import QtQuick\nimport QtQuick.Controls.Basic\nimport "../src/appkata/qml"\n'
+                    b'ApplicationWindow { width: 1920; height: 1040; visible: true; InstallDialog { objectName: "install" } }',
+                    QUrl.fromLocalFile(os.path.join(os.path.dirname(os.path.abspath(__file__)), "install-for.qml")))
+    assert engine.rootObjects(), "the window did not load"
+    root = engine.rootObjects()[0]
+
+    def named(name):
+        found = [o for o in _items(dlg) if o.objectName() == name]
+        assert len(found) == 1, (name, len(found))
+        return found[0]
+
+    def says(expression):
+        return QQmlExpression(qmlContext(dlg), dlg, expression).evaluate()[0]
+    try:
+        dlg = root.findChild(QObject, "install")
+        QMetaObject.invokeMethod(dlg, "openWith", Qt.ConnectionType.DirectConnection, Q_ARG("QVariant", plan), Q_ARG("QVariant", False))
+        assert wait(lambda: dlg.property("opened"))
+        not_me = "Desk says this installer doesn't install only for you"
+        # whose settings: the picker's line, with both Trusts; the options are Desk's
+        assert named("reviewerSelect").property("visible") is True and named("reviewerSelect").property("label") == "Desk"
+        assert named("noReviews").property("visible") is False and says("appMenu") is False and says("stableName") is True
+        # the row: both choices, the icon on Just me with the Trust's words, and it starts on Everyone
+        assert says("scope") == "everyone" and says("scopes.length") == 2
+        assert named("scope-me").property("note") == not_me and named("scope-everyone").property("note") == ""
+        icons = {o.parent().parent().objectName(): o.property("visible") for o in _items(dlg) if o.objectName() == "scopeWarning"}
+        assert icons == {"scope-me": True, "scope-everyone": False}
+        assert named("why").property("text") == not_me + ". Check who it is installed for."
+        root.grabWindow().save(str(tmp_path / "install-for-warning.png"))
+        # the warned choice can be picked, and stays picked
+        QMetaObject.invokeMethod(dlg, "pick", Qt.ConnectionType.DirectConnection, Q_ARG("QVariant", str(desk)))
+        assert says("picked") is True and says("scope") == "everyone"
+        # another Trust picked: every value is that Trust's, the row's too, and the answer will say which
+        QMetaObject.invokeMethod(dlg, "pick", Qt.ConnectionType.DirectConnection, Q_ARG("QVariant", str(zed)))
+        assert wait(lambda: says("plan.reviewer") == zed)
+        assert named("reviewerSelect").property("label") == "<b>Zed</b>"           # (a Trust's name, as its characters)
+        assert says("appMenu") is True and says("stableName") is False and says("scope") == "me" and says("keptPick") == zed
+        assert named("scope-me").property("note") == "" and named("why").property("text") == ""
+        # no review of the app: the dim line, and no picker
+        be.db.x("DELETE FROM reviews")
+        be.reload()
+        QMetaObject.invokeMethod(dlg, "openWith", Qt.ConnectionType.DirectConnection, Q_ARG("QVariant", be._plan(URL, "1.0")), Q_ARG("QVariant", False))
+        assert wait(lambda: named("noReviews").property("visible") is True)
+        assert named("reviewerSelect").property("visible") is False and named("noReviews").property("text") == "No reviews found for this application or version"
+        assert says("keptPick") is None and says("scope") == "me"
+    finally:
+        root.deleteLater()
+        engine.deleteLater()
+        QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)      # before the backend goes
 
 
 # PR #1085's review, P1-18 (the owner's away decision 44). The offered install downloads Microsoft's newest run-time of
