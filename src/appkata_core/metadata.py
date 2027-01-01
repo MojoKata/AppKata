@@ -11,38 +11,70 @@ from urllib.parse import quote, unquote, urlsplit, urlunsplit
 # visits): once an address needed no image extension, one of them was the hero of a project whose README has no
 # screenshot (PR #1096's review, P1-6).
 #
-# A badge is known two ways, and by nothing else of its address:
-# - by the service that draws it, which is the address's host (`_BADGE_HOST`), or its host and the start of its
-#   path where the host serves other things too (`_BADGE_AT`);
+# A badge is known three ways, and by nothing else of its address:
+# - by the service that draws it, which is the address's host (`_BADGE_HOST`, `_badge_host`), or its host and the
+#   start of its path where the host serves other things too (`_BADGE_AT`): a list, which misses the next service;
+# - by a folder of its path named `badge`, `badges`, `button` or `buttons` (`_BADGE_FOLDERS`), which is how the
+#   services not listed route theirs (GitLab's own pipeline badge, Woodpecker's and Drone's `/api/badges/`,
+#   Zenodo's, Codacy's, Code Climate's, a store's buttons), where the address is no file of a repository and
+#   its file isn't named like a screenshot;
 # - by its file's name, the last part of the address, as a README image's other words are read (R3.3): a whole
 #   word of it (`_BADGE_WORDS`), or a store button's name (`_BADGE_NAME`).
 # One pattern was searched in the whole address, and several of its entries are names that a project, an owner
 # or a folder has too: Weblate's own repository, Shields', Star History's, Repology's, `acme/visitor-log` and any
 # `docs/badges/` folder lost every README image, a screenshot among them (pass 2 of #1096's review, P2-10).
+# That fix then searched its words anywhere in the host, which carries a project's or an owner's name as often
+# (`badgerteam.github.io`, `shieldsup.gitlab.io`, `visitor-log.readthedocs.io`, Weblate's own `weblate.org`), and
+# read nothing of the path, so the badges routed by a folder became hero candidates (pass 3, P3-15 and P3-14);
+# Azure Pipelines' status badge, which has no image extension and no badge word, had been one since an address
+# needed no extension (P3-29).
 _BADGE_HOST = re.compile(
-    r"badge|visitor|shields|github-readme-|weblate|"                                # in the host's name, wherever
-    r"^hits\.|^translate\.|(^|\.)bestpractices\.|"
-    r"(^|\.)(travis-ci\.(org|com)|circleci\.com|codecov\.io|coveralls\.io|poser\.pugx\.org|pepy\.tech|goreportcard\.com|"
+    r"(^|\.)(shields\.io|badgen\.net|visitorbadge\.io|bestpractices\.dev|coreinfrastructure\.org|"
+    r"travis-ci\.(org|com)|circleci\.com|codecov\.io|coveralls\.io|poser\.pugx\.org|pepy\.tech|goreportcard\.com|"
     r"pkg\.go\.dev|api\.reuse\.software|scrutinizer-ci\.com|contrib\.rocks|ko-fi\.com|buymeacoffee\.com|repology\.org|"
-    r"star-history\.com|starchart\.cc|repobeats\.axiom\.co|komarev\.com|profile-counter\.glitch\.me)$", re.I)
+    r"star-history\.com|starchart\.cc|repobeats\.axiom\.co|komarev\.com|profile-counter\.glitch\.me|deps\.rs|builds\.sr\.ht)$|"
+    r"^hosted\.weblate\.org$|^github-readme-[a-z0-9-]+\.(vercel\.app|herokuapp\.com)$", re.I)
+# (a host whose first label is the name of whoever publishes there: no word of it says what the host serves)
+_PAGES_HOST = re.compile(r"\.(github\.io|gitlab\.io|readthedocs\.io|netlify\.app|pages\.dev|codeberg\.page)$", re.I)
+_BADGE_LABEL = frozenset("badge badges".split())        # a `-` part of a service's first label (`visitor-badge.laobi.icu`)
+_BADGE_LABELS = frozenset("hits translate bestpractices".split())       # a service's whole first label (`hits.sh`)
 _BADGE_AT = re.compile(r"(^|\.)(sonarcloud\.io/api|appveyor\.com/api|liberapay\.com/assets|snapcraft\.io/static|f-droid\.org/badge|"
-                       r"opencollective\.com/[^/]+/(backers|sponsors))(/|\.|$)", re.I)
+                       r"opencollective\.com/[^/]+/(backers|sponsors)|"
+                       r"(dev\.azure\.com|visualstudio\.com)/.+/_apis/build/status)(/|\.|$)", re.I)
+_BADGE_FOLDERS = frozenset("badge badges button buttons".split())
+# (a forge's address of a file of a repository: what its path holds are the repository's own names)
+_A_REPOSITORYS_FILE = re.compile(r"/(raw|blob|media)/", re.I)
 _BADGE_WORDS = frozenset("badge badges visitor visitors button buttons".split())
 _BADGE_NAME = re.compile(r"get-it-on|download-on|^deploy\.svg$", re.I)
 
 
+def _badge_host(host: str) -> bool:
+    """Whether a host is a badge service's own: one of the list, or one named as such a service by its first
+    label (`badge.fury.io`, `badges.gitter.im`, `hits.sh`, `translate.example.org`), unless the host is one whose
+    first label is a project's or an owner's name (`badgerteam.github.io`)."""
+    if _BADGE_HOST.search(host):
+        return True
+    first = host.split(".")[0].lower()
+    return not _PAGES_HOST.search(host) and (first in _BADGE_LABELS or bool(_BADGE_LABEL & set(first.split("-"))))
+
+
 def _is_badge(url: str) -> bool:
     """Whether a README image's address is a badge's, a chart's or a counter's: by the service it is asked of,
-    or by its file's name. An address with no host (a file of the repository) is judged by its name alone."""
+    by a badge folder of a service's path, or by its file's name. An address with no host (a file of the
+    repository) is judged by its name alone."""
+    name = _file_name(url)
     if re.match(r"(?:[a-z][a-z0-9+.-]*:)?//", url, re.I):
         try:
             parts = urlsplit(url)
             host = parts.hostname or ""
         except ValueError:
             return False
-        if host and (_BADGE_HOST.search(host) or _BADGE_AT.search(host + parts.path)):
+        if host and (_badge_host(host) or _BADGE_AT.search(host + parts.path)):
             return True
-    name = _file_name(url)
+        folders = {unquote(part).lower() for part in parts.path.split("/")[:-1]}
+        if (host and folders & _BADGE_FOLDERS and host.lower() != "raw.githubusercontent.com"
+                and not _A_REPOSITORYS_FILE.search(parts.path) and not _A_SCREENSHOT.search(name.lower())):
+            return True
     return bool(_BADGE_NAME.search(name)) or any(w.lower() in _BADGE_WORDS for w in _WORD.findall(name))
 
 

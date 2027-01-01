@@ -2333,9 +2333,50 @@ def test_a_readme_image_is_a_badge_by_its_service_or_its_files_name_never_by_its
     "https://www.herokucdn.com/deploy/button.svg", "https://www.netlify.com/img/deploy/button.svg", "https://vercel.com/button",
     "https://visitor-badge.laobi.icu/badge?page_id=o.r", "https://hits.seeyoufarm.com/api/count/incr/badge.svg?url=x", "https://badge.fury.io/py/tool.svg",
     "art/get-it-on-flathub.png", "docs/download-on-the-app-store.svg", "art/build-badge.svg", "art/Badges.png", "assets/deploy.svg", "a/visitors.svg",
+    # the badges a service routes by a folder of its path, with no badge word in its host or its file's name (P3-14)
+    "https://gitlab.com/o/r/badges/main/pipeline.svg", "https://gitlab.com/o/r/badges/main/coverage.svg", "https://gitlab.com/o/r/-/badges/release.svg",
+    "https://gitlab.gnome.org/GNOME/r/badges/main/pipeline.svg", "https://ci.codeberg.org/api/badges/123/status.svg",
+    "https://cloud.drone.io/api/badges/o/r/status.svg", "https://zenodo.org/badge/DOI/10.5281/zenodo.1234.svg", "https://zenodo.org/badge/123456.svg",
+    "https://app.codacy.com/project/badge/Grade/0123abcd", "https://api.codeclimate.com/v1/badges/0123abcd/maintainability",
+    "https://developer.apple.com/assets/elements/badges/download-on-the-app-store.svg",
+    "https://developer.microsoft.com/store/badges/images/English_get-it-from-MS.png", "https://gitpod.io/button/open-in-gitpod.svg",
+    "https://acme.github.io/app/badges/ui.png",
+    # a CI status badge with no image extension and no badge word, and two more services' (P3-29)
+    "https://dev.azure.com/org/project/_apis/build/status/pipeline?branchName=main",
+    "https://org.visualstudio.com/project/_apis/build/status/pipeline", "https://builds.sr.ht/~o/r/commits/main/.build.yml.svg",
+    "https://deps.rs/repo/github/o/r/status.svg", "https://badges.gitter.im/o/r.svg", "https://raster.shields.io/github/stars/o/r.png",
+    "https://github-readme-streak-stats.herokuapp.com/?user=o", "https://api.visitorbadge.io/api/visitors?path=o%2Fr",
 ])
 def test_a_badge_in_a_readme_is_none_of_its_images(address):
     assert metadata.readme_images(f"# W\n\n![x]({address})\n", hero=False) == []
+
+
+# Pass 3 of #1096's review, P3-15 and P3-14's caveat. How they slipped past: P2-10's harness put a badge word in the
+# owner, project and folder of a path, and never in the one part of a host that is a project's or an owner's name
+# too, its first label on a pages host; and its real badges all had the word in their host or file's name. The
+# class is still a rule about a service run over an address: each address here has a badge word where a project's
+# own name or folder is.
+@pytest.mark.parametrize("address", [
+    "https://shieldsup.gitlab.io/app/shot.png", "https://badgerteam.github.io/app/window.png", "https://visitor-log.readthedocs.io/en/latest/_images/main.png",
+    "https://weblate.org/static/img/window.png", "https://badges.github.io/app/window.png", "https://hits.pages.dev/window.png",
+    "https://translate.codeberg.page/app/window.png", "https://docs.weblate.org/en/latest/_images/window.png",
+    "https://myshields.example.org/window.png", "https://visitor.example.org/window.png", "https://github-readme-app.example.org/window.png",
+    # a project's own pages, a badge folder of its own with a screenshot in it; and a forge's file addresses
+    "https://acme.github.io/app/badges/screenshot.png", "https://example.org/docs/buttons/preview-main.png",
+    "https://gitlab.com/badges/app/-/raw/main/window.png", "https://github.com/acme/buttons/blob/main/window.png?raw=true",
+    "https://codeberg.org/acme/badge/media/branch/main/window.png", "https://raw.githubusercontent.com/acme/app/main/docs/button/window.png",
+    "https://dev.azure.com/org/project/_git/repo?path=/docs/window.png",
+])
+def test_a_readme_image_is_no_badge_for_its_hosts_first_label_on_a_pages_host_or_a_folder_of_a_repository(address):
+    assert metadata.readme_images(f"# W\n\n![x]({address})\n") == [address]
+    import reqdocs
+    said = " ".join(reqdocs.item("R3.3").split())
+    assert ("A badge is one whose address is a badge service's own (by its host, or its host and the start of its path: AppKata keeps a list "
+            "of such services, and takes a host whose first label is `badge`, `badges`, `hits` or `translate` for one, unless that label is a "
+            "project's or an owner's name, as on `github.io`); or one with a folder named `badge`, `badges`, `button` or `buttons` in its "
+            "path, where the address is no file of a repository (a relative address, or a forge's address of a file) and the file isn't "
+            "named like a screenshot; or one whose file is named like one (`badge`, `button` or `visitor`, or their plurals, as a whole word "
+            "of the name, `get-it-on`, `download-on`, `deploy.svg`).") in said
 
 
 def test_a_readme_image_comes_first_by_its_files_name_alone():

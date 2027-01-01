@@ -88,9 +88,14 @@ R3.3. **Hero image.** AppKata uses the first one it finds:
    `hero*` or `social-preview*` (`.png`, `.jpg`, `.jpeg` or `.webp`). Of items 3 and 4 together,
    the first two files are tried.
 5. An image of the README that is no badge, nor a chart or a counter a service draws (a star
-   history, a count of visits): one whose address is a badge service's own (by its host), or whose
-   file is named like one (`badge`, `button` or `visitor` as a whole word of the name, `get-it-on`,
-   `download-on`). Markdown images (`![…](…)`) come before HTML ones
+   history, a count of visits). A badge is one whose address is a badge service's own (by its host,
+   or its host and the start of its path: AppKata keeps a list of such services, and takes a host
+   whose first label is `badge`, `badges`, `hits` or `translate` for one, unless that label is a
+   project's or an owner's name, as on `github.io`); or one with a folder named `badge`, `badges`,
+   `button` or `buttons` in its path, where the address is no file of a repository (a relative
+   address, or a forge's address of a file) and the file isn't named like a screenshot; or one whose
+   file is named like one (`badge`, `button` or `visitor`, or their plurals, as a whole word of the
+   name, `get-it-on`, `download-on`, `deploy.svg`). Markdown images (`![…](…)`) come before HTML ones
    (`<img>`), wherever each stands. Each is judged by its file's name, the last part of its
    address, and never by the project's name or a folder's: those named like a logo, an icon, an
    avatar, a sponsor's, a diagram, a chart or a counter (the word is a whole word of the name)
