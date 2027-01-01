@@ -2198,8 +2198,22 @@ class Backend(QObject):
         if c.get("sandbox") is not None:         # the Sandbox card's choice, when the user changed it (R17.11)
             saved["sandbox"] = dict(c["sandbox"])
             # the dialog asks about the reviewers' suggestion where it isn't what the card shows, so this choice
-            # was made knowing it: the review badge must not greet the user after the install (R17.11)
-            saved["sandboxReviewSeen"] = self._review_suggestion_summary(url)
+            # was made knowing it: the review badge must not greet the user after the install (R17.11).
+            # The suggestion known is the one the dialog showed, which is the plan's version's (planFor's, the
+            # version an install of it installs); read here with no version it was the installed version's, and
+            # where a review's Sandbox line differs by version the badge was raised at once after the very
+            # install the user answered (#1107's review, P3-33). Save alone, with an update waiting, applies to
+            # the installed copy: the badge compares at the installed version until the update is made, so that
+            # version's suggestion is the marker, and the one the dialog showed is kept for after the update.
+            row = self._app(url) or {}
+            shown = row.get("updateTo") or row.get("version") or ""
+            with catalog.at_version(url, shown):
+                seen_shown = self._review_suggestion_summary(url)
+            if c.get("install", True) or not row.get("installed") or shown == row.get("installed"):
+                saved["sandboxReviewSeen"] = seen_shown
+            else:
+                saved["sandboxReviewSeen"] = self._review_suggestion_summary(url)
+                saved["sandboxReviewSeenAt"] = {"version": shown, "terms": seen_shown}
         if isinstance(c.get("sandboxAnswered"), dict):
             # the dialog's question about a Trust whose sandbox isn't the strictest was answered, for what the
             # Trusts suggest now: kept with the pick, so it isn't asked again until a suggestion changes (R4.9.2)
@@ -4076,7 +4090,7 @@ class Backend(QObject):
                 "reviewBadge": bool(self._prefs.get("sandboxReviewBadge", True)
                                     and self._prefs.get("followReviewerSandbox", True) and suggested is not None
                                     and sandbox.differs(given, offered)
-                                    and sandbox.grant_terms(suggested) != self._install_settings(url).get("sandboxReviewSeen")),
+                                    and not self._review_seen(url, sandbox.grant_terms(suggested))),
                 # a suggestion that differs from what's in force: the dialog offers to adopt it
                 "hasSuggestion": suggested is not None and sandbox.differs(given, offered),
                 "reviewBy": self._sandbox_reviewer(url),
@@ -4214,6 +4228,17 @@ class Backend(QObject):
             return
         self._audit("you", "app", "set the sandbox of", a["name"] if a else url, url, self._sandbox_detail(url, before, r))
         self.reload()
+
+    def _review_seen(self, url: str, terms: list) -> bool:
+        """Whether the user has acted on the reviews' suggestion `terms` (sandbox.grant_terms) for this app: it is
+        the one their last choice was made knowing (`sandboxReviewSeen`), or the one Install options… showed them
+        for the version that is installed now (`sandboxReviewSeenAt`, kept by a Save made while that version was
+        an update still waiting)."""
+        kept = self._install_settings(url)
+        at = kept.get("sandboxReviewSeenAt")
+        installed = self.db.one("SELECT version FROM installs WHERE url=?", (url,))
+        return terms == kept.get("sandboxReviewSeen") or bool(isinstance(at, dict) and installed and at.get("version") == installed["version"]
+                                                               and at.get("terms") == terms)
 
     def _review_suggestion_summary(self, url: str) -> list | None:
         """The merged reviews' suggestion in the terms the badge compares (sandbox.grant_terms), or None

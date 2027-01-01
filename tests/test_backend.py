@@ -8923,6 +8923,64 @@ def test_a_trusts_options_are_read_at_the_version_being_installed_by_the_plan_th
 
 # ...and whose recommendations they are: one Trust's, picked in the dialog's first line, "Settings recommended by".
 @linux_files
+# #1107's review, P3-33: the dialog's answer recorded the reviews' sandbox suggestion "the user chose knowing" with no
+# version set, so the installed version's, while the dialog had shown the plan's version's (round 2 moved the dialog
+# and not this line). Where a Trust's Sandbox line differs by version the two differ, and the review badge greeted
+# the user at once after the install they had answered. The class is P1-1's again: one value, two readers of
+# different versions.
+@linux_files
+def test_a_sandbox_chosen_in_the_dialog_is_chosen_knowing_the_suggestion_of_the_version_the_dialog_showed(be, monkeypatch):
+    import sys
+    if sys.platform != "linux":
+        pytest.skip("the sandbox is Linux's")
+    from appkata_core import catalog
+    source(be, release("3.0", "demo-3.0-x86_64.AppImage"), release("1.0", APPIMAGE))
+    reviews_over_versions(be, "Bob", "## Demo::Settings\n\n- Sandbox (linux): strict\n\n"
+                                     "## Demo[3.0]\n\n### Demo[3.0]::Settings\n\n- Sandbox (linux): developer\n", score=4)
+    monkeypatch.setattr(be, "_install", lambda *a, **k: None)
+    monkeypatch.setattr(be, "_apply_sandbox", lambda *a, **k: True)
+    own = {"kind": "appimage", "file": "demo-3.0-x86_64.AppImage", "sandbox": {"template": "online-app", "overrides": {}}}
+
+    def terms_at(version):
+        with catalog.at_version(URL, version):
+            return be._review_suggestion_summary(URL)
+
+    def now_installed(version):
+        be.db.x("DELETE FROM installs WHERE url=?", (URL,))
+        be.db.x("INSERT INTO installs(url, name, version, date, asset, kind, record, installed_at) VALUES(?,?,?,?,?,?,?,?)",
+                (URL, "Demo", version, "2026-01-01T00:00:00Z", f"demo-{version}-x86_64.AppImage", "appimage", "{}", now()))
+        be.reload()
+    assert terms_at("1.0") != terms_at("3.0") and terms_at("1.0")[0] == "strict"
+    # 1.0 installed, the update to 3.0 answered in its dialog with a sandbox of the user's own, and installed
+    now_installed("1.0")
+    assert be.planFor(URL)["version"] == "3.0"
+    be.installWith(URL, dict(own))
+    assert be._install_settings(URL)["sandboxReviewSeen"] == terms_at("3.0") and "sandboxReviewSeenAt" not in be._install_settings(URL)
+    now_installed("3.0")
+    assert be._review_suggestion_summary(URL) == terms_at("3.0")
+    assert be.sandboxInfo(URL)["reviewBadge"] is False, "the badge greets the user after the install they answered"
+    # a first install, answered in its dialog: the newest release's, which it installs
+    be.db.x("DELETE FROM installs WHERE url=?", (URL,))
+    be.db.x("DELETE FROM app_settings WHERE url=?", (URL,))
+    be.reload()
+    be.installWith(URL, dict(own))
+    assert be._install_settings(URL)["sandboxReviewSeen"] == terms_at("3.0")
+    # Save alone in Install options… with the update waiting: it applies to the installed copy, so the marker is
+    # the installed version's (no badge now), and the update's, which the dialog showed, is kept for after it
+    be.db.x("DELETE FROM app_settings WHERE url=?", (URL,))
+    now_installed("1.0")
+    be.installWith(URL, dict(own, install=False))
+    kept = be._install_settings(URL)
+    assert kept["sandboxReviewSeen"] == terms_at("1.0") and kept["sandboxReviewSeenAt"] == {"version": "3.0", "terms": terms_at("3.0")}
+    assert be.sandboxInfo(URL)["reviewBadge"] is False
+    now_installed("3.0")
+    assert be.sandboxInfo(URL)["reviewBadge"] is False
+    # ...and a suggestion the user was never shown still raises it
+    reviews_over_versions(be, "Bob", "## Demo::Settings\n\n- Sandbox (linux): strict\n\n"
+                                     "## Demo[3.0]\n\n### Demo[3.0]::Settings\n\n- Sandbox (linux): media-player\n", score=4)
+    assert be.sandboxInfo(URL)["reviewBadge"] is True
+
+
 # #1107's review, P3-21: round 2's tests of "a Trust's lines are read for the version being installed" set the
 # version themselves (catalog.at_version around their own reads), so they held that the readers take a version, not
 # that the plan and the install's worker set it: with both lines taken out, every test passed, and the plan for 1.0
