@@ -2346,6 +2346,20 @@ def test_a_review_text_that_only_looks_like_a_heading_of_the_files_structure_is_
     assert trustfile.review_for(tf.settings["Demo"], {"trust": row.trust, "rating": row.rating, "tags": row.tags}, version or "9.9", "linux")["trust"] == 0
 
 
+def test_a_heading_and_the_app_cell_are_compared_as_they_are_written():
+    """Pass 5 of #1096's review, question 10 (A): a heading's text and the App cell are compared as the file
+    writes them, which R10.3 now says; GitHub shows `Bar \\#` and `Bar #` as the same words, and a `\\|` in a cell
+    as `|`. Each mismatch has R10.3's warning, so it is never silent."""
+    table = "| App | Source | Tags | Trust | Rating |\n|---|---|---|---|---|\n"
+    for cell, heading, same in (("Bar #", "Bar \\#", False), ("A \\| B", "A \\| B", False), ("Bar \\#", "Bar \\#", True), ("Bar", "Bar", True)):
+        tf = trustfile.parse(f"{table}| {cell} | https://github.com/example/bar | foss | 4 | |\n\n# {heading}\n\nMine.\n")
+        assert (list(tf.sections) == [tf.rows[0].app]) == same, (cell, heading, tf.rows[0].app)
+        assert tf.warnings == ([] if same else [f"Section “# {heading}” has no row in the table; it's ignored."])
+    import reqdocs
+    assert ("The heading text must exactly match the App column, each as it is written in the file and not as GitHub shows it: "
+            "`# Bar \\#` is no section of the row `| Bar # |`.") in " ".join(reqdocs.item("R10.3").split())
+
+
 # Pass 5 of #1096's review, P5-20 (and P5-21, latent, which the same rule closes). How it slipped past: round 4's
 # harness held each fence and heading line at the file's top level, and allowing a heading three spaces of indent
 # is what made a list item's indented code lines headings: the two rules met in a case neither test had. The
