@@ -9382,3 +9382,28 @@ def test_a_trusts_name_in_a_line_of_the_windows_own_markup_is_shown_as_its_chara
         assert any(t == f"You added <b>{escaped}</b>" for t in lines), lines
         assert not any("<img" in t or "<font color=\"#2e7d32\">" in t for t in lines), lines
         drawn_as_text_and_nothing_fetched(root, [], asked, at)
+
+
+def test_a_reviews_sandbox_folders_are_drawn_as_text_on_the_install_dialogs_chips_and_in_the_sandbox_dialog(be, image_host):
+    """P2-26: a review's `- Sandbox folders:` entry is kept as written and became a chip's words on the install
+    dialog and a row of the Sandbox dialog's list, both in Qt's default format. The real reading of such a line:
+    the chip and the row draw the path whole as text, and nothing is asked of its image's host."""
+    from PySide6.QtCore import QObject
+    at, asked = image_host
+    path = f'~/<b>Docs</b><img src="{at}/folder.png">'
+    folders = sandbox.parse_folders(f"{path}:ro, ~/Media")
+    assert folders == {path: "ro", "~/Media": "rw"}                          # (kept as the review wrote it)
+    chips = [[f"{path} · read-only", "folder", ""], *sandbox.refused_chips([(path, "not a folder of yours")])]
+    plan = {"url": URL, "name": "Demo", "version": "1.0", "chosen": 0, "ask": True, "reasons": ["both"], "portable": {},
+            "cards": [{"channel": "release", "name": APPIMAGE, "kind": "appimage", "category": "portable", "label": "AppImage", "size": 1, "scopes": ["me"]}],
+            "sandbox": {"applicable": True, "template": "standard", "level": "standard", "chips": chips, "templates": [{"key": "standard", "label": "Standard", "chips": chips}]}}
+    with window_of(be, '    InstallDialog { objectName: "install" }\n    SandboxDialog { objectName: "sandbox" }', "sandbox-folders-as-text") as root:
+        install, box = root.findChild(QObject, "install"), root.findChild(QObject, "sandbox")
+        QMetaObject_invoke(install, "openWith", plan, False)
+        box.setProperty("info", {"templates": [], "grants": {}})
+        box.setProperty("gs", {"level": "standard", "folders": folders})
+        box.setProperty("tpl", "custom")
+        box.setProperty("expanded", True)
+        box.open()
+        drawn_as_text_and_nothing_fetched(root, [f"{path} · read-only", f"{path} · refused: not a folder of yours", path], asked, at)
+        assert (path, True) in texts_shown(root)                            # the Sandbox dialog's row is the path alone
