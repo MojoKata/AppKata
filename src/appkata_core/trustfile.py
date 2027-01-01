@@ -564,6 +564,7 @@ def _is_sep(line: str) -> bool:
 
 # Where a line of the file ends: the one rule, for every reader and writer of it (:func:`_lines`, :func:`_kept`).
 _LINE_END = r"\r\n|\n|\r"
+_MARK = "\ufeff"           # a byte-order mark, which a file may start with
 
 
 def _lines(text: str) -> list[str]:
@@ -583,8 +584,13 @@ def _lines(text: str) -> list[str]:
     Nothing is made per line but the string itself: a Trust's file is parsed at Add trust's Check and at each
     Sync, and a line that was an object with its ending (:class:`_Line`) cost about twenty times the memory, 650
     MB for a file of four million blank lines where it had been 33 (pass 3, P3-10). Only a writer, which works
-    on the user's own file, keeps the endings."""
-    lines = re.split(_LINE_END, text or "")
+    on the user's own file, keeps the endings.
+
+    A byte-order mark the file starts with is no part of its first line, as GitHub passes it over: a file saved
+    with one (Windows' Notepad wrote one in UTF-8 before 2019) whose table comes first had a first cell of
+    U+FEFF and so no table, a Trust of it gave none of its verdicts, and a save of the user's own put a second
+    table before the first (pass 3, P3-31). A writer keeps it as the file's first bytes (:func:`_kept`)."""
+    lines = re.split(_LINE_END, (text or "").removeprefix(_MARK))
     if not lines[-1]:               # what follows the last line ending, where nothing does
         lines.pop()
     return lines
@@ -597,10 +603,13 @@ class _Line(str):
     end = ""
 
 
-def _kept(text: str) -> list[str]:
-    """A file's lines for a writer of it, each with the ending it had (:class:`_Line`), split by the readers'
-    one rule (:func:`_lines`): what :func:`_text` makes the file of again."""
-    parts = re.split(f"({_LINE_END})", text or "")
+def _kept(text: str) -> tuple[str, list[str]]:
+    """(the byte-order mark a file starts with, or "", and its lines for a writer of it, each with the ending it
+    had: :class:`_Line`), split by the readers' one rule (:func:`_lines`): what :func:`_text` makes the file of
+    again, the mark first whatever lines a change put before the first."""
+    text = text or ""
+    mark = _MARK if text.startswith(_MARK) else ""
+    parts = re.split(f"({_LINE_END})", text[len(mark):])
     out = []
     for i in range(0, len(parts), 2):
         line = _Line(parts[i])
@@ -608,7 +617,7 @@ def _kept(text: str) -> list[str]:
         out.append(line)
     if out and not out[-1] and not out[-1].end:
         out.pop()
-    return out
+    return mark, out
 
 
 def _written(text: str) -> list[str]:
@@ -619,15 +628,16 @@ def _written(text: str) -> list[str]:
     return _lines(text)
 
 
-def _text(lines: list[str]) -> str:
-    """The file of these lines (R8.5): each line read from it with the ending it had, and each line written with
+def _text(lines: list[str], mark: str = "") -> str:
+    """The file of these lines (R8.5), after the byte-order mark it started with (:func:`_kept`): each line read
+    from it with the ending it had, and each line written with
     the file's own, its first line's (a line feed for a file that had none). The file always ends in a line
     ending: a last line that had none gets the file's. A save and a move wrote every line with a line feed and
     the file with one final newline, so a file with Windows' line endings came back changed in every line, and
     one with blank lines at its end without them (pass 2 of #1096's review, question 6: A, and the owner's
     change to it of Dec 31: a final newline is added where it is missing)."""
     own = next((l.end for l in lines if getattr(l, "end", "")), "\n")
-    return "".join(str(l) + (getattr(l, "end", "") or own) for l in lines)
+    return mark + "".join(str(l) + (getattr(l, "end", "") or own) for l in lines)
 
 
 def _find_table(lines: list[str]) -> tuple[int, int] | None:
@@ -777,7 +787,7 @@ def move_review(text: str, old: str, new: str) -> str | None:
     skipped row that named the new address kept the user's review at the old one with nothing said, and a
     skipped row at the old address was moved, and audited as a review that moved (pass 2 of #1096's review,
     P2-18)."""
-    lines = _kept(text)
+    mark, lines = _kept(text)
     rows = parse(text or "").rows
     mine = [r.line - 1 for r in rows if r.url == old]
     if not mine:
@@ -793,7 +803,7 @@ def move_review(text: str, old: str, new: str) -> str | None:
         moved = _Line(lines[n][:a + 1] + cell.replace(cell.strip(), _cell(_source_at(_cells(lines[n])[1], old, new)), 1) + lines[n][b:])
         moved.end = lines[n].end        # the line is the one it was, but for its Source
         lines[n] = moved
-    return _text(lines)
+    return _text(lines, mark)
 
 
 def _section_span(lines: list[str], app: str) -> tuple[int | None, int]:
@@ -843,7 +853,7 @@ def set_review(text: str, app: str, source: str, tags: list[str], trust: int | N
 
     "As it was" is byte for byte (:func:`_kept`, :func:`_text`): every line the review isn't keeps its text and
     its line ending, blank lines at the file's end and another app's heading as it is written among them."""
-    lines = _kept(text)
+    mark, lines = _kept(text)
     url = try_normalize(source)
     tags = [t.lower() for t in tags]
     span = _find_table(lines)
@@ -928,4 +938,4 @@ def set_review(text: str, app: str, source: str, tags: list[str], trust: int | N
             lines.insert(span[1], row)
         else:
             lines[hit] = row
-    return _text(lines)
+    return _text(lines, mark)

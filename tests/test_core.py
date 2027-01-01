@@ -2114,6 +2114,37 @@ def test_a_save_of_what_the_reader_gave_back_changes_no_byte_of_it(ending):
     assert saved_as_read(once) == once
 
 
+# Pass 3 of #1096's review, P3-31 (latent). How it slipped past: every review file a test wrote started with a
+# title, so the table was never the file's first line, and none started with the mark Windows' editors wrote. The
+# class is P3-1's: what GitHub shows as the table is one here. The harness: a file whose first bytes are the mark
+# and whose first line is the table, through the reader, a save and the move, as a Trust's file and as the user's.
+@pytest.mark.parametrize("ending", ["\n", "\r\n"], ids=["lf", "crlf"])
+def test_a_byte_order_mark_before_the_table_is_passed_over_and_kept_as_the_files_first_bytes(tmp_path, ending):
+    from appkata_core import review, sync
+    table = TRUSTS_FILE[TRUSTS_FILE.index("| App |"):].replace("\n", ending)
+    text = "\ufeff" + table
+    tf = trustfile.parse(text)
+    assert [(r.app, r.trust, r.line) for r in tf.rows] == [("Demo", 0, 3), ("Other", 4, 4)] and not tf.warnings
+    assert tf.sections == {"Other": "Fine."}
+    path = tmp_path / "AppKata.md"
+    path.write_bytes(text.encode("utf-8"))
+    assert path.read_bytes().startswith(b"\xef\xbb\xbf| App |")
+    assert review.current(str(path), "Demo", "https://github.com/example/demo")["trust"] == 0      # the dialog sees the review
+    assert review.save(str(path), "New App", "https://github.com/example/new", ["foss"], 3, None, "Fine.").saved
+    after = path.read_bytes()
+    assert after.startswith(b"\xef\xbb\xbf| App |") and after.count(b"| App | Source |") == 1 and after.count(b"\xef\xbb\xbf") == 1
+    assert [r.app for r in trustfile.parse(after.decode("utf-8")).rows] == ["Demo", "Other", "New App"]
+    assert after.decode("utf-8").startswith(text[:text.index(ending * 2) + len(ending)])      # the table's lines as they were, the new row after them
+    assert sync.move_own_review(str(path), "https://github.com/example/demo", "https://github.com/example/demo-studio").apps == ["Demo"]
+    assert path.read_bytes() == after.replace(b"example/demo |", b"example/demo-studio |")
+    # a file of the mark alone, and one with the mark and no table, get their table after the mark
+    for was in ("\ufeff", "\ufeffNotes of mine." + ending):
+        made = trustfile.set_review(was, "Demo", "https://github.com/example/demo", [], 2, None, "")
+        assert made.startswith("\ufeff") and made.count("\ufeff") == 1 and [r.app for r in trustfile.parse(made).rows] == ["Demo"]
+    import reqdocs
+    assert "a byte-order mark the file starts with is passed over" in " ".join(reqdocs.item("R10.1").split())
+
+
 def test_parsing_a_review_file_makes_nothing_per_line_but_the_line(tmp_path):
     """Pass 3 of #1096's review, P3-10: each line was an object with a dict of its own for its ending, about
     twenty times a plain line's memory, in the parse of a Trust's file, whose size nothing bounds. The bound
