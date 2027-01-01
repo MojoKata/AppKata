@@ -19,7 +19,7 @@ QML_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "qml")
 
 
 def parser() -> argparse.ArgumentParser:
-    from appkata_core.install import SETUP_STOPPED
+    from appkata_core.install import setup_reason
     ap = argparse.ArgumentParser(prog="appkata", description="AppKata: a FOSS app store built on git.")
     ap.add_argument("--data-dir", help="use this folder for the database and caches (tests and demos)")
     ap.add_argument("--theme", choices=["system", "dark", "light"], help="override the saved theme for this run")
@@ -28,7 +28,7 @@ def parser() -> argparse.ArgumentParser:
     ap.add_argument("--tour-only", default="", metavar="NAMES", help="with --tour: only these screens (comma-separated)")
     ap.add_argument("--install-self", action="store_true",
                     help="install this AppImage into the install folder and the app menu, then exit (R2.11.3.1)")
-    ap.add_argument("--setup-stopped", choices=sorted(SETUP_STOPPED), metavar="WHY",
+    ap.add_argument("--setup-stopped", type=setup_reason, metavar="WHY",     # (any word: a later setup's reason too, R2.11.5)
                     help="say why AppKata's own setup installed nothing: the setup starts AppKata with it (R2.11.5)")
     ap.add_argument("--after-update", action="store_true",
                     help="open no window if Quit was confirmed while AppKata's own setup ran: the setup starts AppKata with it (R2.11.5)")
@@ -162,11 +162,11 @@ def setup_stopped_unheard(why: str, running: bool = False) -> int:
     opening of its window says it once more from the record: twice rather than never."""
     import logging
     from appkata_core.db import DB
-    from appkata_core.install import SETUP_STOPPED
+    from appkata_core.install import setup_stopped_says
     from appkata_core.platform import data_dir
     from .backend import keep_setup_note
     os.makedirs(data_dir(), exist_ok=True)
-    kept = keep_setup_note(DB(os.path.join(data_dir(), "appkata.db")), SETUP_STOPPED[why])
+    kept = keep_setup_note(DB(os.path.join(data_dir(), "appkata.db")), setup_stopped_says(why))
     logging.getLogger("appkata").warning("AppKata's setup installed nothing: %s. %s: %s", why,
                                          "The AppKata that is open didn't answer" if running else "No AppKata is open",
                                          "it is said at the next start" if kept else "AppKata has no record to keep it in")
@@ -348,7 +348,7 @@ def starts_that_never_ended(db=None) -> None:
     took, before it keeps its own reason. A start that is taken leaves them to the AppKata that
     took it."""
     import logging
-    from appkata_core.install import SETUP_STOPPED
+    from appkata_core.install import setup_stopped_says
     log = logging.getLogger("appkata")
     try:
         left = ended_starts()
@@ -358,11 +358,11 @@ def starts_that_never_ended(db=None) -> None:
     for why, how, path in left:
         try:
             log.warning("a start of AppKata didn't end by itself: %s", how or "it was ended from outside, at its hand-over")
-            if why in SETUP_STOPPED:
+            if why:                     # (a setup's reason, one this version doesn't know too)
                 from appkata_core.db import DB
                 from appkata_core.platform import data_dir
                 from .backend import keep_setup_note
-                kept = keep_setup_note(db or DB(os.path.join(data_dir(), "appkata.db")), SETUP_STOPPED[why])
+                kept = keep_setup_note(db or DB(os.path.join(data_dir(), "appkata.db")), setup_stopped_says(why))
                 log.warning("AppKata's setup installed nothing: %s. The start that came to say so didn't end by itself: %s", why,
                             "it is said when the window next opens" if kept else "AppKata has no record to keep it in")
             os.remove(path)
@@ -381,12 +381,12 @@ def one_at_a_time(a, link: str):
     holds it an AppKata is there, whatever its socket says: a start asks again until it is
     answered or the lock is its own."""
     import logging
-    from appkata_core.install import SETUP_CLOSED_APPKATA
+    from appkata_core.install import setup_may_have_closed_appkata
     from .single import ASK_AGAIN_S, TAKEN, ask_again, be_first, hand_over, let_go, start_id
     msg = {"link": link, "tray": bool(a.tray), "setupStopped": a.setup_stopped or "", "start": start_id()}
     # The setup's own start after it had closed AppKata and then failed (CR1, #869): as a start of the user's
     # below, it opens AppKata when none is there, with its reason kept for the window to say.
-    reopens = a.setup_stopped in SETUP_CLOSED_APPKATA
+    reopens = setup_may_have_closed_appkata(a.setup_stopped or "")
     with last_resort(a.setup_stopped or ""):
         first = be_first()
         if first is None:
@@ -437,12 +437,12 @@ def setup_closed_appkata(why: str) -> bool:
     next start, and the note of the Quit is dropped, as every start drops it."""
     import logging
     from appkata_core.db import DB
-    from appkata_core.install import SETUP_STOPPED
+    from appkata_core.install import setup_stopped_says
     from appkata_core.platform import data_dir
     from .backend import keep_setup_note, take_quit_waited
     os.makedirs(data_dir(), exist_ok=True)
     db = DB(os.path.join(data_dir(), "appkata.db"))
-    kept = keep_setup_note(db, SETUP_STOPPED[why])
+    kept = keep_setup_note(db, setup_stopped_says(why))
     quit_waited = take_quit_waited(db)
     logging.getLogger("appkata").warning(
         "AppKata's setup installed nothing: %s. It had closed AppKata: %s%s", why,

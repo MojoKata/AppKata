@@ -2075,6 +2075,34 @@ SETUP_STOPPED = {
 # reason by hand-over, and only with none there does the start open one. "other-account" is no such reason,
 # which is why they are two: the one is found after the pass, the other before it.
 SETUP_CLOSED_APPKATA = frozenset({"failed", "held-by-another-account"})
+# What AppKata says of a reason it doesn't know. The setup that sends a reason is the new version's, and the
+# AppKata it starts is the installed, older one: a reason new in a release is one the AppKata that hears it first
+# has never heard of. Its option took only the reasons it knew, so that start ended at its own argument, with
+# "setup failed" half a minute later or AppKata left closed where the setup had closed it (#1107's review,
+# question 6). So the option takes any word, and a word this version doesn't know is said in these words, as a
+# reason of a setup that may have closed AppKata: its start opens AppKata again where none is there.
+SETUP_STOPPED_UNKNOWN = "Update not installed: setup ended without installing. Restart to try again"
+
+
+def setup_reason(word: str) -> str:
+    """The reason of `--setup-stopped=<why>` as its option reads it: any word of letters, digits, "-" and "_",
+    64 characters at most, known here or not. Anything else is no reason a setup sends (ValueError)."""
+    if not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", word or ""):
+        raise ValueError("a setup's reason is one word of letters, digits, - and _")
+    return word
+
+
+def setup_stopped_says(why: str) -> str:
+    """What the user is told of the setup's reason `why` (R2.11.5): its sentence, or the one for a reason this
+    version doesn't know."""
+    return SETUP_STOPPED.get(why, SETUP_STOPPED_UNKNOWN)
+
+
+def setup_may_have_closed_appkata(why: str) -> bool:
+    """Whether the start that brings the setup's reason `why` opens AppKata again where none is there: a reason of
+    a setup that stopped after it may have closed AppKata (SETUP_CLOSED_APPKATA), or one this version doesn't
+    know, of which nothing says the setup hadn't."""
+    return bool(why) and (why in SETUP_CLOSED_APPKATA or why not in SETUP_STOPPED)
 
 
 def _note_msvcrt(rec: dict) -> None:

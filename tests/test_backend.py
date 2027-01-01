@@ -3334,6 +3334,41 @@ def test_the_setup_says_when_windows_runs_more_programs_than_its_list_holds():
     assert read < said < iss.index("for I := 0 to Count - 1 do", read) and "TProcessIds = array[0..8191] of DWORD;" in iss
 
 
+# PR #1107's review, question 6 (A, the owner's). The setup that sends a reason is the new version's, and the AppKata
+# it starts is the installed, older one, whose --setup-stopped took only the reasons it knew (argparse's choices):
+# a reason new in a release ended that start at its own argument (exit 2), so "setup failed" came half a minute
+# later, or AppKata stayed closed where the setup had closed it (#869 again). How it slipped past: every test gives
+# the option a reason of the version it tests. The class is a message between two versions read by the older one's
+# list. So the option takes any word, and a word this version doesn't know has its own sentence and counts as a
+# reason of a setup that may have closed AppKata.
+def test_a_setups_reason_this_version_doesnt_know_is_taken_and_said_and_its_start_opens_appkata_where_none_is():
+    import reqdocs
+    from appkata import app
+    from appkata_core import install
+    later = "held-by-a-thing-of-2028"
+    assert app.parser().parse_args([f"--setup-stopped={later}"]).setup_stopped == later
+    for known in install.SETUP_STOPPED:
+        assert app.parser().parse_args([f"--setup-stopped={known}"]).setup_stopped == known
+    assert app.parser().parse_args([]).setup_stopped is None
+    for no_word in ("", "two words", "a/b", "x" * 65, "né", "-"[:0] + "a;b"):
+        with pytest.raises(SystemExit):
+            app.parser().parse_args([f"--setup-stopped={no_word}"])
+    unknown = "Update not installed: setup ended without installing. Restart to try again"
+    assert install.setup_stopped_says(later) == install.SETUP_STOPPED_UNKNOWN == unknown
+    assert all(install.setup_stopped_says(why) == words for why, words in install.SETUP_STOPPED.items())
+    # which starts open AppKata where none is there: a failure's, the held file's, and any this version doesn't know
+    assert [why for why in (*install.SETUP_STOPPED, later, "") if install.setup_may_have_closed_appkata(why)] == \
+        ["failed", "held-by-another-account", later]
+    with open(app.__file__, encoding="utf-8") as f:
+        code = f.read()
+    assert 'reopens = setup_may_have_closed_appkata(a.setup_stopped or "")' in code and "choices=sorted(SETUP_STOPPED)" not in code
+    assert code.count("keep_setup_note(") - code.count("def keep_setup_note(") == code.count("setup_stopped_says(why))") == 3
+    rule = " ".join(reqdocs.item("R2.11.5").split())
+    assert ("The option takes any one word as its reason: the setup is the new version's and the AppKata it starts the installed one, so a "
+            "reason that AppKata doesn't know is said as \"Update not installed: setup ended without installing. Restart to try again\", "
+            "and counts as one of a setup that may have closed AppKata: with no AppKata open its start opens AppKata.") in rule
+
+
 def test_the_comments_on_the_setups_reasons_say_what_a_reason_of_the_set_means():
     """#1107's review, P1-11: one comment read as cut off, and the other said the waiting AppKata "is gone" for every
     reason of SETUP_CLOSED_APPKATA, while with "held-by-another-account" it is most often still open."""
