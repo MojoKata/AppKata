@@ -1834,6 +1834,23 @@ def test_runtime_on_real_programs(tmp_path):
         assert said == net_says(carried) and w.msvcrt_state(said, "%d.%d" % made) == "", (said, made)
 
 
+# PR #1107's review, P1-9. The end-to-end script, which runs on a real Windows, held the DLL's version to the
+# redistributable's own record of its install, all three numbers: the equality item 26 says doesn't always hold. On
+# a computer with a vcruntime140.dll and no such record, or a DLL with no version, a correct AppKata failed, and the
+# script's first failure ends its run, so no later app was reached. How it slipped past: it was written beside the
+# one VM it ran on, where the two agree. It runs only there, so here its text: the check is against Windows' own
+# reading of the same file, and the record decides at most its first two numbers, where there is one.
+def test_the_end_to_end_script_holds_the_run_times_version_to_windows_reading_of_the_dll_not_to_the_redistributables_record():
+    here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    with open(os.path.join(here, "scripts", "windows_e2e.py"), encoding="utf-8") as f:
+        script = f.read()
+    assert 'said = windows_reads(os.path.join(windows.system_folder(), "vcruntime140.dll"))' in script
+    assert 'check(read == (said if said and said != "0.0.0.0" else "present"),' in script
+    assert "tuple(int(n) for n in numbers.groups()) == recorded," not in script          # (all three numbers, or the run ended)
+    assert "== recorded[:2]," in script and 'print("      skip: the redistributable recorded no version of its own' in script
+    compile(script, "windows_e2e.py", "exec")
+
+
 # PR #1107's review, P1-6. The rules file_version decides (the structure's signature, a version of all zeros, a block
 # too short, the split into four numbers) were in one body with its three calls into Windows, so they ran only on
 # Windows, where one test reads real files: none of all zeros, none with another signature. Returning "0.0.0.0" for

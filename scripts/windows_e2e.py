@@ -55,10 +55,21 @@ def microsoft_reachable() -> bool:
         return False
 
 
+def windows_reads(file: str) -> str:
+    """A file's version as Windows' own tools read it (PowerShell's VersionInfo, four numbers): what AppKata's
+    reading of the same file is held to, as tests/test_windows.py's test of real programs holds it."""
+    said = subprocess.run([os.path.join(windows.system_folder(), "WindowsPowerShell", "v1.0", "powershell.exe"), "-NoProfile", "-Command",
+                           "$v = (Get-Item -LiteralPath $env:READ).VersionInfo; "
+                           "'{0}.{1}.{2}.{3}' -f $v.FileMajorPart, $v.FileMinorPart, $v.FileBuildPart, $v.FilePrivatePart"],
+                          env={**os.environ, "READ": file}, capture_output=True, text=True, timeout=120)
+    return said.stdout.strip()
+
+
 def redistributable_version() -> tuple[int, ...] | None:
     """The version Microsoft's redistributable recorded of its own install (major, minor, build), or None
-    where it recorded none. Read here only to check AppKata's reading against it: AppKata itself reads the
-    DLL Windows loads, never this key (R15.18.2)."""
+    where it recorded none. Read here only to print beside AppKata's reading, and to hold its first two numbers
+    to it where there is one: AppKata itself reads the DLL Windows loads, never this key (R15.18.2), and the
+    two are records of different things that need not agree past the release."""
     import winreg
     try:
         with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\Microsoft\VisualStudio\14.0\VC\Runtimes\x64", 0,
@@ -129,11 +140,21 @@ def main() -> int:
                         check(not windows.msvcrt_installed(), "nothing was installed")
                         uninstall_after(db, repo.url, rec)
                         continue
-                # the version AppKata reads, from System32's DLL, is the installed redistributable's own
+                # The version AppKata reads is the one of the DLL Windows loads, as Windows reads that file. It was held
+                # to the redistributable's own record, the equality item 26 says doesn't always hold: a DLL another
+                # product put there, one with no version, or a servicing build whose record differs, failed a correct
+                # AppKata, and a failed check ends the whole run (#1107's review, P1-9). The record is printed, and its
+                # first two numbers held where there is one.
                 read, recorded = windows.msvcrt_installed(), redistributable_version()
-                numbers = re.match(r"(\d+)\.(\d+)\.(\d+)", read)
-                check(numbers is not None and tuple(int(n) for n in numbers.groups()) == recorded,
-                      f"the run-time's version is read from the DLL Windows loads ({read}); the redistributable recorded {recorded}")
+                said = windows_reads(os.path.join(windows.system_folder(), "vcruntime140.dll"))
+                check(read == (said if said and said != "0.0.0.0" else "present"),
+                      f"the run-time's version is read from the DLL Windows loads ({read}), as Windows reads that file ({said or 'no version'})")
+                if recorded is None:
+                    print("      skip: the redistributable recorded no version of its own (no run-time key in the registry)", flush=True)
+                else:
+                    numbers = re.match(r"(\d+)\.(\d+)", read)
+                    check(numbers is None or tuple(int(n) for n in numbers.groups()) == recorded[:2],
+                          f"the redistributable recorded {'.'.join(map(str, recorded))}, the same release as the DLL's {read}")
             else:
                 check(not rec.get("msvcrt"), "doesn't need the Visual C++ run-time")
             out = subprocess.run(["cmd", "/c", shim, "--version"], capture_output=True, text=True)
