@@ -149,9 +149,10 @@ install folder is refused for its name: a `%` in it, which an entry must write a
 menus (Cinnamon, GNOME, MATE, Xfce) take the app for one that isn't installed. Nor does a `%` in
 the path of AppKata's own folder keep an app out of the menu, and an app starts from the menu where
 that folder is on a mount that runs no programs (`noexec`), since the script is only read. Started
-from the menu, the app has its own path as its name, as it
-does started any other way, so a program that finds its files beside itself starts. The script
-goes with the entry.
+from the menu, the app has its own path as its name, as it does started any other way, so a program
+that finds its files beside itself starts. The script goes with the entry, and so does the entry's
+icon: a file of its own beside the script, copied from the app's icon (R3.2) when the entry is
+written, so a Sync or Update URL (R2.10.1) takes nothing from the menu.
 
 R4.3.1.2. **Stable name.** When on (the default), the current version also gets a link with a
 stable name next to it: `LocalSend.AppImage` → `LocalSend-1.18.2-x86_64.AppImage`, or

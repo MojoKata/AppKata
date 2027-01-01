@@ -4456,6 +4456,63 @@ def test_what_an_option_made_goes_when_it_is_turned_off_and_nothing_outlasts_uni
     assert _changed(nothing, _left(tmp_path, env)) == {}
 
 
+# Pass 4 of #1096's review, P4-12 and P4-33. How it slipped past: every install of the tests had no icon (APP's is
+# ""), so no test held the entry's `Icon=` to a file at all, and the entry named a file of the cache, which is the
+# Sync's to remove. The class: a file with two holders and one owner. The harness: the entry's icon through an
+# install's life (a Sync that changes the image's kind, an update, a sandbox change, a failed first install, the
+# uninstall), held each time to a file that is there, the install's own, and to nothing left after.
+@linux_only
+def test_an_apps_menu_entry_has_an_icon_file_of_its_own_written_and_removed_with_it(env, server, tmp_path, monkeypatch):
+    import reqdocs
+    from appkata_core import sync
+    cache, menu = tmp_path / "cache" / "0a1b", tmp_path / "data" / "menu"
+    cache.mkdir(parents=True)
+    (cache / "icon.png").write_bytes(b"PNG one")
+    entry = tmp_path / "xdg" / "applications" / "appkata-demo-tool.desktop"
+    p = install.Portable(folder=str(tmp_path / "apps"))
+
+    def icon_named():
+        return [line[len("Icon="):] for line in entry.read_text(encoding="utf-8").split("\n") if line.startswith("Icon=")]
+    # a first install that fails once its menu files are written leaves no icon either
+    a = _appimage(server, "Tool-1.0-x86_64.AppImage", b"1.0")
+    with monkeypatch.context() as m:
+        m.setattr(install, "_desktop_entry", lambda *args, **k: (_ for _ in ()).throw(OSError(28, "No space left on device")))
+        with pytest.raises(OSError):
+            install.install(env, {**APP, "installVersion": "1.0", "icon": str(cache / "icon.png")}, a, "appimage", [a], portable=p)
+    assert not entry.exists() and (not menu.exists() or os.listdir(menu) == [])
+    rec = install.install(env, {**APP, "installVersion": "1.0", "icon": str(cache / "icon.png")}, a, "appimage", [a], portable=p)
+    own = menu / "demo-tool.png"
+    assert icon_named() == [str(own)] and own.read_bytes() == b"PNG one" and str(own) in rec["files"]
+    assert sorted(os.listdir(menu)) == ["demo-tool", "demo-tool.png"]
+    # a Sync whose icon comes back as another kind drops the cache's earlier file (P4-33): the entry's is there
+    (cache / "icon.svg").write_bytes(b"<svg/>")
+    sync._drop_older(str(cache / "icon.svg"), str(cache), "icon")
+    assert os.listdir(cache) == ["icon.svg"] and os.path.isfile(icon_named()[0])
+    # the next update writes the entry again, with the icon the row names now: the earlier copy goes
+    a = _appimage(server, "Tool-2.0-x86_64.AppImage", b"2.0")
+    rec = install.install(env, {**APP, "installVersion": "2.0", "icon": str(cache / "icon.svg")}, a, "appimage", [a], portable=p)
+    own = menu / "demo-tool.svg"
+    assert icon_named() == [str(own)] and own.read_bytes() == b"<svg/>" and str(own) in rec["files"]
+    assert sorted(os.listdir(menu)) == ["demo-tool", "demo-tool.svg"] and not any(f.endswith(".png") for f in rec["files"])
+    # a launcher's rewrite (a sandbox change) that fails puts back the entry and its icon, and leaves no other
+    (cache / "icon.png").write_bytes(b"PNG two")
+    with monkeypatch.context() as m:
+        m.setattr(install, "_desktop_entry", lambda *args, **k: (_ for _ in ()).throw(OSError(28, "No space left on device")))
+        with pytest.raises(OSError):
+            install.rewrite_launcher(env, {**APP, "icon": str(cache / "icon.png")}, p)
+    assert icon_named() == [str(own)] and own.read_bytes() == b"<svg/>" and sorted(os.listdir(menu)) == ["demo-tool", "demo-tool.svg"]
+    # ...and one for a row that names no icon that is there writes an entry with none, and the copy goes
+    rec = install.rewrite_launcher(env, {**APP, "icon": str(cache / "gone.png")}, p)
+    assert icon_named() == [] and os.listdir(menu) == ["demo-tool"] and not any(f.endswith(".svg") for f in rec["files"])
+    rec = install.rewrite_launcher(env, {**APP, "icon": str(cache / "icon.png")}, p)
+    assert icon_named() == [str(menu / "demo-tool.png")] and rec == json.loads(env.one("SELECT record FROM installs")["record"])
+    # the uninstall removes it with the entry
+    install.uninstall(env, APP["url"])
+    assert not entry.exists() and os.listdir(menu) == [] and sorted(os.listdir(cache)) == ["icon.png", "icon.svg"]
+    assert ("and so does the entry's icon: a file of its own beside the script, copied from the app's icon (R3.2) when the entry is "
+            "written, so a Sync or Update URL (R2.10.1) takes nothing from the menu.") in " ".join(reqdocs.item("R4.3.1.1").split())
+
+
 @linux_only
 def test_an_update_that_shows_the_app_to_be_a_command_line_tool_takes_its_menu_entry_away(env, server, tmp_path):
     # CR1.3-14's other road: the option came from Settings' default, and the new version's program

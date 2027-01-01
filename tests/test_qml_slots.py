@@ -343,10 +343,14 @@ def test_a_move_to_an_address_that_is_synced_already_leaves_no_image_of_the_old_
 # folders, and the moved app of each was not installed, so nothing else named the file that was removed. The class
 # is P1-17's, a file kept by a key that changed, seen from its other holder: every holder of the file's path is
 # held to a file that is there, in both branches of the move.
+#
+# Pass 4, P4-12: P3-8's fix kept the old file for an entry that still named it, and nothing removed it after (the
+# third case here held it to stay). The entry has an icon file of its own now (install._write_menu_icon), so it is
+# no holder of a cache file: the move writes no entry and keeps no file, in every case.
 @pytest.mark.parametrize("synced_already, row_has_an_icon", [(False, True), (True, True), (True, False)],
                          ids=["copied", "the-new-address-has-its-own", "the-new-address-has-none"])
 def test_an_installed_apps_menu_entry_names_an_icon_that_is_there_after_update_url(be, threads, monkeypatch, tmp_path, synced_already, row_has_an_icon):
-    from appkata_core import sync
+    from appkata_core import install, sync
     from appkata_core.install import desktop_value
     from appkata_core.platform import data_dir
     moved_source(be)
@@ -361,25 +365,27 @@ def test_an_installed_apps_menu_entry_names_an_icon_that_is_there_after_update_u
                 f.write(b"PNG theirs")
             theirs = os.path.relpath(os.path.join(new, "icon.png"), data_dir())
         be.db.x("INSERT INTO apps(url, name, icon) VALUES(?,?,?)", (MOVED, "Demo Studio", theirs))
+    # the entry as an install writes it: its icon a copy of the row's, beside its script
+    own = install._write_menu_icon("demo-studio", os.path.join(old, "icon.svg"))
+    assert own == os.path.join(data_dir(), "menu", "demo-studio.svg") and os.path.dirname(own) not in (old, new)
     entry = tmp_path / "applications" / "appkata-demo-studio.desktop"
     entry.parent.mkdir()
-    body = "[Desktop Entry]\nType=Application\nName=Demo Studio\nExec=/bin/sh /menu/demo-studio %U\n{icon}Categories=Utility;\nX-AppKata=true\n"
-    entry.write_text(body.format(icon=f"Icon={desktop_value(os.path.join(old, 'icon.svg'))}\n"), encoding="utf-8")
+    body = ("[Desktop Entry]\nType=Application\nName=Demo Studio\nExec=/bin/sh /menu/demo-studio %U\n"
+            f"Icon={desktop_value(own)}\nCategories=Utility;\nX-AppKata=true\n")
+    entry.write_text(body, encoding="utf-8")
     os.chmod(entry, 0o600)
     be.db.x("INSERT INTO installs(url, name, version, date, asset, kind, record, installed_at) VALUES(?,?,?,?,?,?,?,?)",
-            (URL, "Demo Studio", "1.0", "", "demo.AppImage", "appimage", json.dumps({"id": "demo-studio", "files": [str(entry)]}), ""))
+            (URL, "Demo Studio", "1.0", "", "demo.AppImage", "appimage", json.dumps({"id": "demo-studio", "files": [own, str(entry)]}), ""))
     monkeypatch.setattr(sync, "sync_app", lambda *a, **k: None)
     be.updateSourceUrl(URL)
     assert be.db.one("SELECT 1 FROM installs WHERE url=?", (MOVED,))
-    (named,) = [line[len("Icon="):] for line in entry.read_text(encoding="utf-8").split("\n") if line.startswith("Icon=")]
-    assert os.path.isfile(named), named                 # the entry's icon is a file that is there
-    row = be.db.one("SELECT icon FROM apps WHERE url=?", (MOVED,))["icon"]
-    if row_has_an_icon:                                 # ...the one the row names now, and the old file is gone
-        assert named == os.path.join(data_dir(), row) and os.path.dirname(named) == new and os.listdir(old) == []
-        assert entry.read_text(encoding="utf-8") == body.format(icon=f"Icon={desktop_value(named)}\n")
-    else:                                               # ...or, where the row names none, the file it had, which stays
-        assert named == os.path.join(old, "icon.svg") and os.listdir(old) == ["icon.svg"]
+    # the entry is as it was, and its icon is a file that is there
+    assert entry.read_text(encoding="utf-8") == body and open(own, "rb").read() == b"<svg/>"
     assert os.stat(entry).st_mode & 0o777 == 0o600 and os.listdir(entry.parent) == [entry.name]
+    # ...and the old address's folder keeps nothing for it: the row's file moved, or went with the row (P4-12)
+    assert os.listdir(old) == []
+    row = be.db.one("SELECT icon FROM apps WHERE url=?", (MOVED,))["icon"]
+    assert (os.path.dirname(os.path.join(data_dir(), row)) == new and os.path.isfile(os.path.join(data_dir(), row))) if row_has_an_icon else row == ""
 
 
 def test_a_moved_apps_icon_and_hero_move_to_its_new_addresss_cache_folder(be, threads, monkeypatch):

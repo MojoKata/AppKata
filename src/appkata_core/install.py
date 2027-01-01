@@ -897,6 +897,38 @@ def _write_menu_link(target: str, app_id: str) -> str:
     return _write_whole(path, os.fsencode(f'#!/bin/sh\nexec {shlex.quote(target)} "$@"\n'), 0o755)
 
 
+def _menu_icon_path(app_id: str, icon: str) -> str:
+    """Where an app's menu entry keeps its own icon (:func:`_write_menu_icon`): beside its script in AppKata's
+    own folder, named after the app's id with the image's own ending, which a desktop reads the image's kind
+    from. An id has no dot (:func:`slug`), so the name is no app's script."""
+    ending = os.path.splitext(icon)[1].lower()
+    return os.path.join(_menu_links_dir(), app_id + (ending if re.fullmatch(r"\.[a-z0-9]{1,5}", ending) else ".icon"))
+
+
+def _write_menu_icon(app_id: str, icon: str) -> str:
+    """Give an app's menu entry an icon file of its own: a copy of `icon`, the image the app's row names (a file
+    of the cache), written whole (:func:`_write_whole`) at :func:`_menu_icon_path`. Returns the copy's path, or
+    "" where the row names no icon or its file can't be read: the entry then names none.
+
+    The entry named the cache's file by its own path, and the cache is the Sync's: a Sync whose icon came back
+    as another kind removed the file the entry named (pass 4 of #1096's review, P4-33), and Update URL, which
+    moves the images to the new address's folder, either rewrote the entry or kept the old file for it, which
+    nothing then ever removed (P4-12). The copy is the install's: listed in its record with the entry, written
+    again with it (an update, a sandbox change, a kept version), and removed with it, by the uninstall or when
+    the entry goes or names another."""
+    if not icon:
+        return ""
+    try:
+        with open(icon, "rb") as f:
+            data = f.read()
+    except OSError as e:
+        log.info("no icon for the app-menu entry of %s: %s", app_id, e)
+        return ""
+    path = _menu_icon_path(app_id, icon)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    return _write_whole(path, data, 0o644)
+
+
 def _write_whole(path: str, data: bytes, mode: int) -> str:
     """Write `data` to `path` whole or not at all: to a file beside it, then renamed over it, as a
     launcher is (sandbox.write_launcher), so a reader (the menu, an `sh` running the file) finds the
@@ -922,7 +954,8 @@ def _write_whole(path: str, data: bytes, mode: int) -> str:
 
 def _is_menu_file(path: str) -> bool:
     """Whether `path`, named in an install's record, is one of its app-menu files: an entry (AppKata's
-    own, by name and folder) or the script it starts (:func:`_write_menu_link`)."""
+    own, by name and folder), the script it starts (:func:`_write_menu_link`) or the icon it names
+    (:func:`_write_menu_icon`), which is beside the script."""
     folder = os.path.dirname(path)
     return (folder == desktop_dir() and os.path.basename(path).startswith("appkata-")) or folder == _menu_links_dir()
 
@@ -1597,7 +1630,11 @@ def _activate_linux(rec: dict, app: dict, portable: "Portable", target: str) -> 
         pass
     elif portable.app_menu:               # the entry starts the app through a script in AppKata's own folder (#685)
         rec["files"].append(_write_menu_link(launch_target, app_id))
-        rec["files"].append(_desktop_entry(app_id, app["name"], _menu_link_path(app_id), app.get("icon") or "",
+        # the entry's icon is a file of its own, beside its script: never the cache's, which a Sync may remove (P4-33)
+        icon = _write_menu_icon(app_id, app.get("icon") or "")
+        if icon:
+            rec["files"].append(icon)
+        rec["files"].append(_desktop_entry(app_id, app["name"], _menu_link_path(app_id), icon,
                                            app.get("summary", ""), launcher=launch_target != run))
     for old in entries:
         if old not in rec["files"]:
@@ -2294,7 +2331,8 @@ def _undo_portable(db: DB, app: dict, rec: dict, prev: dict, portable: "Portable
                     windows.remove_link(l)
             else:
                 _remove_links(rec.get("links", []), (portable.root, os.path.dirname(target)))
-                for menu in (_menu_entry_path(app_id), _menu_link_path(app_id)):
+                made = [f for f in rec.get("files", []) if _is_menu_file(f)]       # with the entry's icon, whatever its name
+                for menu in dict.fromkeys([_menu_entry_path(app_id), _menu_link_path(app_id), *made]):
                     if not prev.get("selfInstalled") and menu not in prev.get("files", []):
                         _remove_path(menu)
                 if rec.get("launcher") and rec["launcher"] != prev.get("launcher"):
@@ -3211,6 +3249,9 @@ def _put_back(kept: dict, rec: dict, prev: dict, app_id: str, portable: "Portabl
         step(part(link), lambda link=link: _remove_links([link], own))
     for path, k in kept["files"].items():
         step(part(path), lambda path=path, k=k: restore(path, k))
+    # a menu file the change made under a name nothing kept: the entry's icon, where the row names another kind now
+    for path in [f for f in rec.get("files", []) if _is_menu_file(f) and f not in kept["files"]]:
+        step(part(path), lambda path=path: _remove_path(path))
     for link, to in kept["links"].items():
         step(part(link), lambda link=link, to=to: _relink(link, to))
     home = sandbox.sandbox_home(app_id)

@@ -94,7 +94,12 @@ def _drop_older(kept: str, folder: str, which: str) -> None:
     the app's row names the one kept. One that can't be removed stays, and is no error of the Sync's.
     `which` is the image, "icon" or "hero", in the app's cache `folder`. With none kept (the row
     names no image any more) every file of it goes: a hero that became none left its file in the
-    cache with no row naming it (PR #1096's review, P1-9)."""
+    cache with no row naming it (PR #1096's review, P1-9).
+
+    The row is the only holder of these files' names. An installed app's menu entry was another, by the cache
+    file's own path: a Sync whose icon came back as another kind (`icon.png`, now `icon.svg`) removed the file
+    the entry named, and the menu showed a missing icon until the app's next update. The entry has an icon
+    file of its own now (install._write_menu_icon; pass 4 of #1096's review, P4-33)."""
     name = os.path.basename(kept) if kept and os.path.dirname(os.path.abspath(kept)) == os.path.abspath(folder) else ""
     if kept and not name:       # the row names a file of another folder (a moved app's, R2.10.1): nothing here is known to be older
         return
@@ -400,53 +405,6 @@ def _images_at(db: DB, old: str, new: str, root: str | None) -> tuple[dict, list
     return named, copied
 
 
-def _menu_entries_name(db: DB, url: str, images: list[str], root: str | None = None) -> set[str]:
-    """Give the menu entries of the app installed at `url` the icon its row names now, where they name one of
-    `images`, files about to be removed; and the ones of `images` an entry still names after that (the row
-    names no icon that is there, or the entry couldn't be written), which are then not removed.
-
-    A portable app's app-menu entry names its icon by the cache file's own path, as it was at the install
-    (install._desktop_entry), and is written again only by the app's next install or update. Update URL removed
-    that file, once the row named its copy at the new address or the new address's own image: the installed
-    app showed the desktop's missing-icon image in the app menu until its next update (pass 3 of #1096's review,
-    P3-8)."""
-    from .install import desktop_value
-    row = db.one("SELECT record FROM installs WHERE url=?", (url,))
-    app = db.one("SELECT icon FROM apps WHERE url=?", (url,)) or {}
-    now_ = os.path.join(root or data_dir(), app["icon"]) if app.get("icon") else ""
-    still = set()
-    try:
-        files = json.loads(row["record"] or "{}").get("files", []) if row else []
-    except ValueError:
-        files = []
-    for entry in (f for f in files if isinstance(f, str) and f.endswith(".desktop")):
-        try:
-            with open(entry, encoding="utf-8", newline="") as f:
-                text = f.read()
-        except (OSError, ValueError):
-            continue
-        named = [p for p in images if f"Icon={desktop_value(p)}\n" in text]
-        if not named:
-            continue
-        if not now_ or not os.path.isfile(now_) or now_ in images:
-            still.update(named)
-            continue
-        for p in named:
-            text = text.replace(f"Icon={desktop_value(p)}\n", f"Icon={desktop_value(now_)}\n")
-        tmp = entry + ".appkata-tmp"
-        try:
-            with open(tmp, "w", encoding="utf-8", newline="") as f:
-                f.write(text)
-            shutil.copymode(entry, tmp)
-            os.replace(tmp, entry)
-        except OSError as e:
-            log.warning("couldn't give the menu entry %s its icon's new place: %s", entry, e)
-            with contextlib.suppress(OSError):
-                os.remove(tmp)
-            still.update(named)
-    return still
-
-
 def move_source(db: DB, old: str, new: str, root: str | None = None) -> None:
     """Give a Source its project's new URL (R2.10's Update URL), as one transaction: the Source
     itself with its settings, and everything kept of the app by its URL (its pins and install
@@ -491,10 +449,10 @@ def move_source(db: DB, old: str, new: str, root: str | None = None) -> None:
     for which in ("icon", "hero") if images else ():
         if images[which]:
             _drop_older(os.path.join(root or data_dir(), images[which]), _cache_path(new, root), which)
-    still = _menu_entries_name(db, new, left, root) if left else set()
+    # (An installed app's menu entry names none of them: its icon is a file of its own, install._write_menu_icon.
+    # While it named the cache's file, that file was kept here for it where the row had no other, and then never
+    # removed by anything: pass 4 of #1096's review, P4-12.)
     for path in left:
-        if path in still:           # ...but for one an installed app's menu entry still names
-            continue
         try:
             os.remove(path)
         except OSError as e:
