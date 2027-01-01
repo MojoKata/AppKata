@@ -1810,17 +1810,44 @@ def test_runtime_on_real_programs(tmp_path):
     import subprocess
     kernel = os.path.join(w.system_folder(), "kernel32.dll")
     assert re.fullmatch(r"\d+\.\d+\.\d+\.\d+", w.file_version(kernel)) and w.file_version(kernel) == net_says(kernel)
-    # a file that is no program (cut short), and one that isn't there: "" only where Windows says "no version
-    # resource" of it, and any other error is raised, which msvcrt_installed reads as no run-time (P1-7)
-    (tmp_path / "plain.dll").write_bytes(b"MZ" + b"\0" * 200)
-    for odd in ("plain.dll", "missing.dll"):
-        try:
-            assert w.file_version(str(tmp_path / odd)) == "", odd
-        except OSError as e:
-            assert not w.no_version_resource(e.errno), (odd, e)
-            assert w.version_or_present(str(tmp_path / odd), w.file_version) == "", odd
-    with pytest.raises(OSError):
+    # P2-13, each file held to the one answer. Of a file that is no whole program (kernel32.dll and this Python's
+    # run-time, each damaged every way damaged_copies has), Windows itself says "no version resource", as recorded
+    # on the VM on Jan 1 2027: that is why AppKata reads the file's headers first, raises, and counts such a
+    # run-time as missing. The try/except that took either answer is gone
+    carried_runtime = os.path.join(home, "vcruntime140.dll")
+    for source in [kernel] + ([carried_runtime] if os.path.isfile(carried_runtime) else []):
+        with open(source, "rb") as f:
+            data = f.read()
+        stem = os.path.basename(source)[:-4]
+        headers, sections = pe_parts(data)
+        resources = next(start + size for name, start, size in sections if name == ".rsrc")
+        assert resources < len(data) and {"before-rsrc.dll", "mid-rsrc.dll"} <= set(damaged_copies(data))
+        for name, cut in damaged_copies(data).items():
+            path = str(tmp_path / (stem + "-" + name))
+            with open(path, "wb") as f:
+                f.write(cut)
+            if len(cut) >= resources:           # (cut past its resources: Windows still reads the version there)
+                assert name in ("before-last.dll", "mid-last.dll", "less-one.dll") and sections[-1][0] != ".rsrc", path
+                assert w.windows_file_version(path) == w.windows_file_version(source) != "", path
+            else:
+                assert w.windows_file_version(path) == "", (path, "Windows' own answer of it is no longer \"no version resource\"")
+            with pytest.raises(OSError) as e:
+                w.file_version(path)
+            assert e.value.errno == 193 and "not a whole program" in e.value.strerror, (path, e.value)
+            assert w.version_or_present(path, w.file_version) == "", path
+        # ...and a copy that lost only what follows its last section (a signature) is whole, with the file's version
+        if len(data) > sections[-1][1] + sections[-1][2]:
+            path = str(tmp_path / (stem + "-no-signature.dll"))
+            with open(path, "wb") as f:
+                f.write(data[:sections[-1][1] + sections[-1][2]])
+            assert w.file_version(path) == w.file_version(source) != "", path
+    # a whole program with no version resource, made here: Windows says so, and it is "present", which serves any app
+    make_pe(tmp_path / "made.dll", ["KERNEL32.dll", "VCRUNTIME140.dll"])
+    made = str(tmp_path / "made.dll")
+    assert w.windows_file_version(made) == "" and w.file_version(made) == "" and w.version_or_present(made, w.file_version) == "present"
+    with pytest.raises(OSError) as e:       # a file that isn't there
         w.file_version(str(tmp_path / "missing.dll"))
+    assert e.value.errno == 2 and w.version_or_present(str(tmp_path / "missing.dll"), w.file_version) == ""
     system = os.path.join(w.system_folder(), "vcruntime140.dll")
     if os.path.isfile(system):          # (Windows' own reading of the same file is the check: the line before it repeated the code)
         assert w.msvcrt_installed() == w.reading_expected(net_says(system))      # ("present" where Windows prints 0.0.0.0: P2-14)
@@ -1931,8 +1958,103 @@ def test_a_runtime_dll_whose_version_windows_cant_read_counts_as_missing_and_one
     with open(w.__file__, encoding="utf-8") as f:
         code = f.read()
     assert "    return version_or_present(dll, file_version)\n" in code and "return unread()" in code       # (what runs on Windows only)
-    assert ("A DLL whose version Windows can't read for another reason (a damaged file) counts as missing, and the log says why."
+    assert ("A DLL that isn't a whole program (it has no program's headers, or one of its sections ends past the file's end, as after "
+            "a copy cut short), or whose version Windows can't read for another reason, counts as missing, and the log says why; "
+            "Windows itself reports a file cut short as one with no version resource, so AppKata reads the file's headers for it."
             in " ".join(reqdocs.item("R15.18.2").split()))
+
+
+def pe_parts(data):
+    """(Where a program's headers end, [(a section's name, where its bytes start, how many)])."""
+    import struct
+    pe = struct.unpack_from("<I", data, 0x3C)[0]
+    count, optional = struct.unpack_from("<H", data, pe + 6)[0], struct.unpack_from("<H", data, pe + 20)[0]
+    table = pe + 24 + optional
+    return table + 40 * count, [(data[at:at + 8].rstrip(b"\0").decode("ascii"), *struct.unpack_from("<II", data, at + 16)[::-1])
+                                for at in range(table, table + 40 * count, 40)]
+
+
+def damaged_copies(data):
+    """A program's bytes damaged each way a cut-short copy or a wrong file is: {name: bytes}. Where the cut takes
+    any of the program's resources (its `.rsrc` section) or more, Windows 10 22H2 answers a version read of the
+    copy as it answers one of a whole program with no version resource (recorded on the VM, Jan 1 2027, for
+    kernel32.dll and vcruntime140.dll: 1812 of the first three here, 1813 of the rest); where the cut is past the
+    resources, it still reads the version."""
+    headers, sections = pe_parts(data)
+    first, last = sections[0], sections[-1]
+    out = {"zeros.dll": b"MZ" + b"\0" * 200, "empty.dll": b"", "text.dll": b"not a program\r\n" * 40,
+           "headers.dll": data[:headers], "half.dll": data[:(last[1] + last[2]) // 2],
+           "mid-first.dll": data[:first[1] + first[2] // 2], "before-last.dll": data[:last[1]],
+           "mid-last.dll": data[:last[1] + last[2] // 2], "less-one.dll": data[:last[1] + last[2] - 1]}
+    for name, start, size in sections:
+        if name == ".rsrc":
+            out.update({"before-rsrc.dll": data[:start], "mid-rsrc.dll": data[:start + size // 2]})
+    return out
+
+
+# #1107's review, P2-13. P1-7's fix rested on one assumption, that Windows reports a file it can't read as a program
+# with an error other than its three "no version resource" ones, and the one Windows test of a damaged file took
+# either answer. Recorded on the VM (Windows 10 22H2, Jan 1 2027), the assumption is false: Windows answers 1812 of
+# "MZ" and zeros, of an empty file and of text, and 1813 of a library cut to its headers, to half its length, or
+# before or within its resources, which is what it answers of a whole program with no version resource. So a
+# vcruntime140.dll cut short by a failed copy was still "present", a run-time that serves every app. How it
+# slipped past: the fix was written from the documentation, which names none of the function's errors, and proven
+# with a made-up error; the test that met a real damaged file accepted both outcomes. The class is a rule about
+# another system's answer that no run on that system decided. Whole is told by the file now (pe_damage), on any
+# system, and the Windows test (test_runtime_on_real_programs) holds each file to the one answer.
+def test_a_runtime_dll_that_is_no_whole_program_counts_as_missing_whatever_windows_says_of_its_version(tmp_path, monkeypatch, caplog):
+    make_pe(tmp_path / "whole.dll", ["KERNEL32.dll", "VCRUNTIME140.dll"], delay=["MSVCP140.dll"])
+    whole = (tmp_path / "whole.dll").read_bytes()
+    headers, sections = pe_parts(whole)
+    assert len(sections) == 1 and sections[0][1] + sections[0][2] == len(whole) and w.pe_damage(whole, len(whole)) == ""
+    assert w.pe_head(str(tmp_path / "whole.dll")) == (whole[:headers] if headers > 4096 else whole[:4096], len(whole))
+    # what follows the last section (a signature) is not asked for, and a program of no section is whole
+    assert w.pe_damage(whole[:headers], len(whole) + 4096) == ""
+    none = bytearray(whole[:headers])
+    none[none.index(b"PE\0\0") + 6] = 0
+    assert w.pe_damage(bytes(none), len(none)) == ""
+    asked = []
+
+    def windows_says(path):             # Windows' recorded answer of each of these files: no version resource
+        asked.append(os.path.basename(path))
+        return ""
+    monkeypatch.setattr(w, "windows_file_version", windows_says)
+    copies = damaged_copies(whole)
+    why = {"zeros.dll": "it has no program's header (PE)", "empty.dll": "it has no program's header (MZ)",
+           "text.dll": "it has no program's header (MZ)", "headers.dll": "its .idata section ends at byte",
+           "half.dll": "its headers end past the file's end", "mid-first.dll": "its .idata section ends at byte",
+           "before-last.dll": "its .idata section ends at byte", "mid-last.dll": "its .idata section ends at byte",
+           "less-one.dll": f"its .idata section ends at byte {len(whole)}, past the file's end at {len(whole) - 1}"}
+    assert sorted(why) == sorted(copies)
+    for name, data in copies.items():
+        path = tmp_path / name
+        path.write_bytes(data)
+        assert w.pe_damage(*w.pe_head(str(path))).startswith(why[name]), (name, w.pe_damage(*w.pe_head(str(path))))
+        with pytest.raises(OSError) as e:
+            w.file_version(str(path))
+        assert e.value.errno == 193 and e.value.strerror.startswith("not a whole program: " + why[name]), (name, e.value)
+        caplog.clear()
+        with caplog.at_level("WARNING"):
+            assert w.version_or_present(str(path), w.file_version) == "" and w.msvcrt_state("", "14.0") == "missing", name
+        assert "the Visual C++ run-time counts as missing" in caplog.text and "not a whole program" in caplog.text, name
+    assert asked == []                  # (Windows isn't asked of a file that is no whole program)
+    # a whole program: what Windows reads of it decides, a version, or none ("present", which serves any app)
+    assert w.file_version(str(tmp_path / "whole.dll")) == "" and w.version_or_present(str(tmp_path / "whole.dll"), w.file_version) == "present"
+    monkeypatch.setattr(w, "windows_file_version", lambda path: "14.44.35211.0")
+    assert w.version_or_present(str(tmp_path / "whole.dll"), w.file_version) == "14.44.35211.0"
+    # a section table past the first 4096 bytes is read too, and a file that isn't there raises as before
+    far = bytearray(whole)
+    far[0x3C:0x40] = (8192).to_bytes(4, "little")
+    moved = bytes(far[:0x40]) + b"\0" * (8192 - 0x40) + whole[0x40:]
+    (tmp_path / "far.dll").write_bytes(moved)
+    data, size = w.pe_head(str(tmp_path / "far.dll"))
+    assert size == len(moved) and len(data) == 8192 + headers - 0x40 and w.pe_damage(data, size) == ""
+    with pytest.raises(OSError) as e:
+        w.file_version(str(tmp_path / "missing.dll"))
+    assert e.value.errno == 2
+    with open(w.__file__, encoding="utf-8") as f:
+        code = f.read()
+    assert "    cut = pe_damage(*pe_head(path))\n    if cut:\n        raise OSError(193," in code
 
 
 # ---------------------------------------------------------------- an installer run with administrator rights (R15.7.5; CR1, #327)

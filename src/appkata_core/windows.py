@@ -2811,7 +2811,10 @@ def fixed_file_version(block: bytes) -> str | None:
 
 # Windows' errors for a program or library that has no version resource: ERROR_RESOURCE_DATA_NOT_FOUND,
 # ERROR_RESOURCE_TYPE_NOT_FOUND and ERROR_RESOURCE_NAME_NOT_FOUND. Every other error of a version read is a file
-# Windows couldn't read as a program (damaged, cut short, held, gone), which says nothing of a version.
+# Windows couldn't read (held, gone), which says nothing of a version. They are also what Windows answers of a
+# file that is no program, or is one cut short (1812 of "MZ" and zeros, of an empty file and of text; 1813 of a
+# library cut to its headers, to half its length or before its resources; recorded on Windows 10 22H2, Jan 1
+# 2027): so whether the file is a whole program is told by the file itself (pe_damage), before Windows is asked.
 NO_VERSION_RESOURCE = frozenset({1812, 1813, 1814})
 
 
@@ -2820,10 +2823,71 @@ def no_version_resource(error: int) -> bool:
     return error in NO_VERSION_RESOURCE
 
 
+def pe_damage(data: bytes, size: int) -> str:
+    """What is missing of a Windows program or library for it to be a whole file, "" where nothing is: `data`
+    is the file's first bytes, with its headers and section table where the file has them (pe_head), and
+    `size` the file's length. Whole is: the two headers of a program (MZ, PE), the section table, and every
+    section's bytes within the file's length. A file cut short by a failed copy ends before one of its
+    sections does; what follows the last section (a signature) is not asked for. Pure, so every system's
+    tests hold it (#1107's review, P2-13)."""
+    import struct
+    if len(data) < 0x40 or data[:2] != b"MZ":
+        return "it has no program's header (MZ)"
+    pe = struct.unpack_from("<I", data, 0x3C)[0]
+    if pe + 24 > len(data) or data[pe:pe + 4] != b"PE\0\0":
+        return "it has no program's header (PE)"
+    count, optional = struct.unpack_from("<H", data, pe + 6)[0], struct.unpack_from("<H", data, pe + 20)[0]
+    table = pe + 24 + optional
+    if table + 40 * count > len(data):
+        return "its headers end past the file's end"
+    for i in range(count):
+        at = table + 40 * i
+        name = data[at:at + 8].rstrip(b"\0").decode("ascii", "replace") or "section %d" % (i + 1)
+        raw, pointer = struct.unpack_from("<II", data, at + 16)
+        if raw and pointer + raw > size:
+            return f"its {name} section ends at byte {pointer + raw}, past the file's end at {size}"
+    return ""
+
+
+def pe_head(path: str) -> tuple[bytes, int]:
+    """(A file's first bytes, its length), for pe_damage: the bytes up to the end of its section table, where
+    it is a program and has that many; its first 4096 otherwise. OSError for a file that can't be read."""
+    import struct
+    size = os.path.getsize(path)
+    with open(path, "rb") as f:
+        data = f.read(4096)
+        if len(data) >= 0x40 and data[:2] == b"MZ":
+            pe = struct.unpack_from("<I", data, 0x3C)[0]
+            if len(data) < pe + 24 <= size:
+                f.seek(0)
+                data = f.read(pe + 24)
+            if pe + 24 <= len(data):
+                end = pe + 24 + struct.unpack_from("<H", data, pe + 20)[0] + 40 * struct.unpack_from("<H", data, pe + 6)[0]
+                if len(data) < end <= size:
+                    f.seek(0)
+                    data = f.read(end)
+    return data, size
+
+
 def file_version(path: str) -> str:
-    """A Windows program's or library's own version, as "14.44.35211.0": the file version of its version
-    resource's fixed part (VS_FIXEDFILEINFO), read by Windows (GetFileVersionInfoW, VerQueryValueW) and made
-    into words by `fixed_file_version`. "" for a file with no version resource, or with one that names no
+    """A Windows program's or library's own version, as "14.44.35211.0" (windows_file_version: Windows' reading
+    of its version resource); "" for a whole file with no version resource, or with one that names no version.
+    A file that is no whole program raises OSError (193, Windows' number for a file that is no valid program,
+    with what is missing of it: pe_damage), and so does one Windows can't read the resources of for another
+    reason, with Windows' error. Windows alone doesn't tell: of a file cut short it answers what it answers
+    of a whole one with no version resource, so a `vcruntime140.dll` cut short by a failed copy was still a
+    run-time that serves every app (#1107's review, P2-13, and P1-7 before it)."""
+    cut = pe_damage(*pe_head(path))
+    if cut:
+        raise OSError(193, "not a whole program: " + cut, path)
+    return windows_file_version(path)
+
+
+def windows_file_version(path: str) -> str:
+    """Windows' own reading of a program's or library's version, as "14.44.35211.0": the file version of its
+    version resource's fixed part (VS_FIXEDFILEINFO), read by Windows (GetFileVersionInfoW, VerQueryValueW) and
+    made into words by `fixed_file_version`. "" where Windows says the file has no version resource (which it
+    also says of a file that is no whole program: file_version asks the file first), or has one that names no
     version (all zeros). A file Windows can't read the resources of for any other reason raises OSError
     with Windows' error: "" for those too made a damaged `vcruntime140.dll` a run-time that serves every app
     (#1107's review, P1-7)."""
@@ -2867,8 +2931,9 @@ def msvcrt_installed() -> str:
     for one of a version nothing says, or "" when there is none. The one source is the DLL Windows loads for
     an app, `vcruntime140.dll` in Windows' system folder, and its own version resource (file_version): no
     DLL is no run-time, and a DLL with no version resource still serves any app (msvcrt_state). A DLL that
-    Windows can't read the version of for another reason (a file cut short by a failed copy, which Windows
-    can't load either) is none: the install is offered, which puts a whole file there, and the log says why.
+    isn't a whole program (a file cut short by a failed copy, which Windows can't load either), or that Windows
+    can't read the version of for another reason, is none: the install is offered, which puts a whole file
+    there, and the log says why.
 
     The registry's run-time key (`VC\\Runtimes\\x64`) was read first, and the DLL only looked for without it: the key
     is the redistributable's own record of its last install, which a copy another product put in System32,
