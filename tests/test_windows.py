@@ -255,7 +255,8 @@ def test_an_installer_that_installs_for_everyone_when_asked_for_just_me_is_remem
         dialog = f.read()
     assert 'root.scopes[0] === "everyone" ? "Everyone: this installer installs for everyone"' in dialog
     assert '(root.portableChoice || root.scopes.length <= 1 ? "" : " An installer that installs only for everyone still asks for them.")' in dialog
-    assert 'root.scopes.length === 1 ? root.scopes[0] : root.scope) : undefined,' in dialog and 'root.scopes.length === 1 ? "me"' not in dialog
+    assert 'scopes.length > 1 ? scope : scopes.length === 1 ? scopes[0]' in dialog and 'scope: root.win ? root.scopeAsked : undefined,' in dialog
+    assert 'root.scopes.length === 1 ? "me"' not in dialog
     with open(os.path.join(here, "src", "appkata", "backend.py"), encoding="utf-8") as f:
         backend = f.read()
     assert 'if "everyone" in offered and cat == "system" and self._installer_scope(url) == "everyone":\n                offered = ["everyone"]' in backend
