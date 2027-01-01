@@ -8809,6 +8809,37 @@ def test_an_error_after_a_moves_new_installer_ran_is_not_an_uninstall(registry_r
     monkeypatch.undo()
 
 
+@pytest.mark.parametrize("refused", ["the command link's place", "the folder for everyone"])
+def test_a_refusal_of_the_new_portable_copy_known_beforehand_stops_the_move_before_the_old_copy_is_uninstalled(registry_road, env, server,
+                                                                                                             tmp_path, monkeypatch, refused):
+    """R15.4.1, R15.4.3, R15.6 (pass 3 of #1096's review, P3-24): the installer's copy was uninstalled first, and the
+    refusal that followed left the app uninstalled, with "uninstalled: its install didn't run" in place of its words."""
+    import json
+    from appkata_core import install
+    setup, program = _installer_of(server, "exe"), _portable_exe_of(server)
+    links = tmp_path / "bin"
+    p = install.Portable(folder=str(tmp_path / "apps"), folder_everyone=str(tmp_path / "Programs"), command_dir=str(links), scope="me")
+    install.install(env, {**APP, "installVersion": "1.0", "exeKind": "inno"}, setup, "exe", [setup], portable=p)
+    was, record = _installed_by(env), env.one("SELECT record FROM installs")["record"]
+    if refused == "the command link's place":           # a file of the user's own, where the link would go
+        links.mkdir()
+        (links / "demo-tool.cmd").write_text("@echo mine\n")
+        names = str(links / "demo-tool.cmd")
+    else:                                               # for everyone now, in a Programs folder that is a link
+        (tmp_path / "elsewhere").mkdir()
+        os.symlink(tmp_path / "elsewhere", tmp_path / "Programs", target_is_directory=True)
+        p = dataclasses_replace(p, scope="everyone")
+        monkeypatch.setattr(w, "link_problem", lambda path: "it is a link" if os.path.islink(path) else "")
+        monkeypatch.setattr(w, "drive_problem", lambda path: "")
+        names = str(tmp_path / "Programs")
+    with pytest.raises(install.InstallError) as e:
+        install.install(env, {**APP, "installVersion": "2.0", "exeKind": "portable"}, program, "exe", [program], portable=p)
+    assert not isinstance(e.value, install.MovedOut) and names in str(e.value), str(e.value)
+    # no uninstaller was started, and the app is as it was
+    assert _what_ran(registry_road) == ["install"] and _installed_by(env) == was and list(registry_road["entries"]) == [was["entry"]]
+    assert env.one("SELECT record FROM installs")["record"] == record and json.loads(record)["installer"] == "inno"
+
+
 # ---------------------------------------------------------------- an app whose .exe became the other type (R4.9.3; the walk thru of Dec 31, item 57)
 # How it slipped past: an update was only ever tested with the type its app was installed as (the saved kind made
 # sure of it), so no test installed over a record of the other type, and nothing asked what became of the old
