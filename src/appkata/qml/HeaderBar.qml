@@ -42,7 +42,7 @@ Rectangle {
                     Row {
                         anchors.centerIn: parent; spacing: 6
                         Icon { name: modelData[1]; color: parent.parent.on ? Theme.text : Theme.muted; anchors.verticalCenter: parent.verticalCenter }
-                        Text { text: modelData[2]; color: parent.parent.on ? Theme.text : Theme.muted; font.pixelSize: 13; font.bold: true; anchors.verticalCenter: parent.verticalCenter }
+                        Text { textFormat: Text.PlainText; text: modelData[2]; color: parent.parent.on ? Theme.text : Theme.muted; font.pixelSize: 13; font.bold: true; anchors.verticalCenter: parent.verticalCenter }
                         Icon {           // an install in progress (R4.8.1)
                             visible: modelData[0] === "apps" && backend.installing
                             name: "sync"; size: 14; color: Theme.accent; anchors.verticalCenter: parent.verticalCenter
@@ -52,7 +52,7 @@ Rectangle {
                             visible: modelData[0] === "apps" && backend.updateCount > 0
                             width: Math.max(20, cnt.implicitWidth + 10); height: 18; radius: 9; color: Theme.accent
                             anchors.verticalCenter: parent.verticalCenter
-                            Text { id: cnt; anchors.centerIn: parent; text: backend.updateCount; color: "#ffffff"; font.bold: true; font.pixelSize: 11 }
+                            Text { textFormat: Text.PlainText; id: cnt; anchors.centerIn: parent; text: backend.updateCount; color: "#ffffff"; font.bold: true; font.pixelSize: 11 }
                         }
                     }
                     MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: root.viewSelected(modelData[0]) }
@@ -67,6 +67,7 @@ Rectangle {
         anchors.right: dotsBtn.left; anchors.rightMargin: 22; anchors.verticalCenter: parent.verticalCenter
         spacing: 8
         Text {
+            textFormat: Text.PlainText
             anchors.verticalCenter: parent.verticalCenter
             text: backend.syncing ? "Syncing " + backend.syncDone + " / " + Math.max(backend.syncTotal, backend.syncDone)
                   : backend.lastSync ? "Synced " + Theme.ago(backend.lastSync) : "Not synced yet"
@@ -94,7 +95,7 @@ Rectangle {
         background: Rectangle { radius: 12; color: Theme.raised; border.color: Theme.border }
         contentItem: Column {
             spacing: 10
-            Text { text: "Syncing " + backend.syncCurrent; color: Theme.text; font.pixelSize: 13; width: 232; elide: Text.ElideMiddle }
+            Text { textFormat: Text.PlainText; text: "Syncing " + backend.syncCurrent; color: Theme.text; font.pixelSize: 13; width: 232; elide: Text.ElideMiddle }
             FButton { text: "Cancel"; onClicked: { backend.cancelSync(); syncPop.close() } }
         }
     }

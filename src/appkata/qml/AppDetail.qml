@@ -113,9 +113,9 @@ Rectangle {
                 Column {
                     id: avCol
                     x: 42; y: parent.av ? 12 : 14; width: parent.width - 56; spacing: 6
-                    Text { width: parent.width; wrapMode: Text.WordWrap; color: Theme.err; font.bold: true; font.pixelSize: 13
+                    Text { textFormat: Text.PlainText; width: parent.width; wrapMode: Text.WordWrap; color: Theme.err; font.bold: true; font.pixelSize: 13
                            text: parent.parent.av ? "A trusted reviewer says to avoid the version you have (" + root.d.installed + ")" : "A trusted reviewer says to avoid this app" }
-                    Text { visible: !!parent.parent.av; width: parent.width; wrapMode: Text.WordWrap; color: Theme.text; font.pixelSize: 12
+                    Text { textFormat: Text.PlainText; visible: !!parent.parent.av; width: parent.width; wrapMode: Text.WordWrap; color: Theme.text; font.pixelSize: 12
                            text: parent.parent.av ? (parent.parent.av.own ? "You" : parent.parent.av.by) + " · Avoid" + (parent.parent.av.from ? " from " + parent.parent.av.from : "")
                                  + (parent.parent.av.note ? " · “" + parent.parent.av.note + "”" : "") : "" }
                     FButton { visible: !!parent.parent.av && !!root.d.avoidUpdateTo && !root.busy; text: "Update to " + (root.d.avoidUpdateTo || ""); icon: "update"; primary: true
@@ -128,7 +128,7 @@ Rectangle {
                 Icon { x: 14; y: 14; name: "shield"; color: Theme.accent; lineWidth: 1.7 }
                 Column { id: rbCol; x: 42; y: 12; width: parent.width - 56 - 108; spacing: 5
                     Text { width: parent.width; wrapMode: Text.WordWrap; text: "Reviewers suggest a sandbox change"; color: Theme.accent; font.bold: true; font.pixelSize: 13 }
-                    Text { width: parent.width; wrapMode: Text.WordWrap; color: Theme.text; font.pixelSize: 12
+                    Text { textFormat: Text.PlainText; width: parent.width; wrapMode: Text.WordWrap; color: Theme.text; font.pixelSize: 12
                            text: root.sbx ? root.sbx.reviewBadgeText || "" : "" } }
                 Column { id: rbButtons; anchors.right: parent.right; anchors.rightMargin: 12; y: 14; spacing: 6
                     FButton { anchors.right: parent.right; text: "Review…"; primary: true; implicitHeight: 30; onClicked: root.openSandbox(root.url) }
@@ -141,9 +141,9 @@ Rectangle {
                 width: parent.width; height: cfCol.height + 24; radius: 11; color: Theme.warnSoft; border.color: Theme.warn
                 Icon { x: 14; y: 14; name: "warn"; color: Theme.warn; lineWidth: 1.7 }
                 Column { id: cfCol; x: 42; y: 12; width: parent.width - 56 - 96; spacing: 5
-                    Text { text: root.sbx && root.sbx.active ? "Can't start — AppArmor needs a repair" : "Not sandboxed — AppArmor needs a repair"
+                    Text { textFormat: Text.PlainText; text: root.sbx && root.sbx.active ? "Can't start — AppArmor needs a repair" : "Not sandboxed — AppArmor needs a repair"
                            color: Theme.warn; font.bold: true; font.pixelSize: 13 }
-                    Text { width: parent.width; wrapMode: Text.WordWrap; color: Theme.text; font.pixelSize: 12
+                    Text { textFormat: Text.PlainText; width: parent.width; wrapMode: Text.WordWrap; color: Theme.text; font.pixelSize: 12
                            text: "The AppArmor profile set up before this system's upgrade now conflicts with the system's own, so no sandbox can start. Repair removes the old one (asks for your password once)."
                                  + (root.sbx && root.sbx.active ? " Until then it can't start; set its sandbox to Off to run it unsandboxed." : "") } }
                 FButton { anchors.right: parent.right; anchors.rightMargin: 12; y: 14; text: "Repair…"; primary: true; implicitHeight: 30
@@ -154,9 +154,9 @@ Rectangle {
                 width: parent.width; height: snCol.height + 24; radius: 11; color: Theme.warnSoft; border.color: Theme.warn
                 Icon { x: 14; y: 14; name: "warn"; color: Theme.warn; lineWidth: 1.7 }
                 Column { id: snCol; x: 42; y: 12; width: parent.width - 56 - 96; spacing: 5
-                    Text { text: root.sbx && root.sbx.active ? "Can't start — system setup needed" : "Not sandboxed — system setup needed"
+                    Text { textFormat: Text.PlainText; text: root.sbx && root.sbx.active ? "Can't start — system setup needed" : "Not sandboxed — system setup needed"
                            color: Theme.warn; font.bold: true; font.pixelSize: 13 }
-                    Text { width: parent.width; wrapMode: Text.WordWrap; color: Theme.text; font.pixelSize: 12
+                    Text { textFormat: Text.PlainText; width: parent.width; wrapMode: Text.WordWrap; color: Theme.text; font.pixelSize: 12
                            text: "This system blocks the sandbox until a one-time setup (asks for your password once; it lets programs use bubblewrap to create user namespaces again). "
                                  + (root.sbx && root.sbx.active ? "Until then it can't start; set its sandbox to Off to run it unsandboxed." : "Until then it runs unsandboxed.")
                                  + (root.sbx && root.sbx.support && root.sbx.support.waitingNote ? " " + root.sbx.support.waitingNote : "") } }
@@ -199,8 +199,8 @@ Rectangle {
             }
             Column {
                 width: parent.width; spacing: 4
-                Text { text: root.d.name || ""; color: Theme.text; font.pixelSize: 24; font.bold: true; width: parent.width; elide: Text.ElideRight }
-                Text { text: (root.d.host || "") + "/" + (root.d.repo || ""); color: Theme.muted; font.pixelSize: 12; font.family: Theme.mono; width: parent.width; elide: Text.ElideMiddle }
+                Text { textFormat: Text.PlainText; text: root.d.name || ""; color: Theme.text; font.pixelSize: 24; font.bold: true; width: parent.width; elide: Text.ElideRight }
+                Text { textFormat: Text.PlainText; text: (root.d.host || "") + "/" + (root.d.repo || ""); color: Theme.muted; font.pixelSize: 12; font.family: Theme.mono; width: parent.width; elide: Text.ElideMiddle }
             }
             Flow {       // From: origins, linking to Source and Trusts (R5.7.3, R2.9.5)
                 width: parent.width; spacing: 6
@@ -219,13 +219,14 @@ Rectangle {
                         height: 22; width: tRow.implicitWidth + 16; radius: 11; color: Theme.track
                         Row { id: tRow; anchors.centerIn: parent; spacing: 5
                             Avatar { person: modelData.avatars[0]; size: 15; ring: Theme.track; anchors.verticalCenter: parent.verticalCenter }
-                            Text { text: modelData.short; color: Theme.accent; font.bold: true; font.pixelSize: 12; anchors.verticalCenter: parent.verticalCenter }
+                            Text { textFormat: Text.PlainText; text: modelData.short; color: Theme.accent; font.bold: true; font.pixelSize: 12; anchors.verticalCenter: parent.verticalCenter }
                             Icon { name: "chevRight"; size: 11; lineWidth: 1.8; color: Theme.accent; anchors.verticalCenter: parent.verticalCenter } }
                         MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: root.openTrust(modelData.id) }
                     }
                 }
             }
             Text {      // the installer's own record disagrees (R15.8.3)
+                textFormat: Text.PlainText
                 visible: !!root.d.reportedVersion; width: parent.width; wrapMode: Text.WordWrap; color: Theme.warn; font.pixelSize: 12
                 text: "Windows reports version " + (root.d.reportedVersion || "") + "."
             }
@@ -316,8 +317,9 @@ Rectangle {
                     Rectangle { width: parent.width * (root.busy ? root.busy.progress : 0); height: 5; radius: 2.5
                                 color: root.busy && root.busy.phase === "Waiting" ? Theme.faint : Theme.accent }
                 }
-                Text { visible: !!root.busy && Theme.busyDetail(root.busy) !== ""; text: Theme.busyDetail(root.busy); color: Theme.muted; font.pixelSize: 12 }
+                Text { textFormat: Text.PlainText; visible: !!root.busy && Theme.busyDetail(root.busy) !== ""; text: Theme.busyDetail(root.busy); color: Theme.muted; font.pixelSize: 12 }
                 Text {      // the app updates itself (R4.10)
+                    textFormat: Text.PlainText
                     visible: root.selfUpdating; width: parent.width; wrapMode: Text.WordWrap; color: Theme.muted; font.pixelSize: 12
                     text: "Its releases are tracked" + (root.d.newer ? " (" + root.d.version + " is out)" : "") + ", and updating is left to the app. "
                           + (root.d.autoUpdateBy === "you" ? "You marked it as updating itself in Install options." : root.d.autoUpdateBy ? root.d.autoUpdateBy + " says it updates itself; change this in Install options." : "")
@@ -327,6 +329,7 @@ Rectangle {
                     text: "It would update itself, but it runs sandboxed and can't change its own files, so its updates are installed for it. Switched Off, it updates itself again."
                 }
                 Text {      // a channel install: who updates it, and versions (R16.5, R16.7.2)
+                    textFormat: Text.PlainText
                     visible: !!root.ch && !root.busy; width: parent.width; wrapMode: Text.WordWrap; color: Theme.muted; font.pixelSize: 12
                     text: !root.ch ? "" : [
                         root.ch.updates === "system" ? (root.ch.updatesBy || "The system") + " updates this " + (root.ch.kind === "flatpak" ? "Flatpak" : "package")
@@ -341,18 +344,21 @@ Rectangle {
                         root.d.uninstallBlocker ? root.d.uninstallBlocker + ", so it isn't uninstalled here." : ""].filter(x => x).join(" ")
                 }
                 Text {
+                    textFormat: Text.PlainText
                     visible: !!root.d.foreign; width: parent.width; wrapMode: Text.WordWrap; color: Theme.muted; font.pixelSize: 12
                     text: "Found: " + (root.d.foreign || "") + (root.d.foreignVersion ? " (" + root.d.foreignVersion + ")" : "") + ". "
                           + (root.d.adoptable ? "It matches this app's package exactly: Adopt tracks it without reinstalling."
                                               : "Uninstall the existing copy first to manage it here.")
                 }
                 Text {
+                    textFormat: Text.PlainText
                     visible: !root.installed && !root.d.foreign && !root.d.asset && !!root.d.version
                     width: parent.width; wrapMode: Text.WordWrap; color: Theme.muted; font.pixelSize: 12
                     text: "No download for this computer in " + (root.d.version || "") + "."
                 }
-                Text { visible: !!root.d.error; width: parent.width; wrapMode: Text.WordWrap; color: Theme.warn; font.pixelSize: 12; text: root.d.error || "" }
+                Text { textFormat: Text.PlainText; visible: !!root.d.error; width: parent.width; wrapMode: Text.WordWrap; color: Theme.warn; font.pixelSize: 12; text: root.d.error || "" }
                 Text {      // AppKata itself (R2.11)
+                    textFormat: Text.PlainText
                     visible: !!root.d.self; width: parent.width; wrapMode: Text.WordWrap; color: Theme.muted; font.pixelSize: 12
                     text: root.d.restartNeeded ? "AppKata " + root.d.installed + " is installed. Restart to finish updating; you're running " + appVersion + "."
                           : root.d.selfManaged ? "AppKata updates itself like any portable app and keeps older versions for a quick rollback."
@@ -373,9 +379,9 @@ Rectangle {
                     model: parent.boxes
                     Rectangle {
                         width: (col.width - 16) / 3; height: 62; radius: 12; color: Theme.input
-                        Text { x: 14; y: 12; width: parent.width - 20; elide: Text.ElideRight; text: modelData[0]; font.pixelSize: 17; font.bold: true
+                        Text { textFormat: Text.PlainText; x: 14; y: 12; width: parent.width - 20; elide: Text.ElideRight; text: modelData[0]; font.pixelSize: 17; font.bold: true
                                color: index === 2 && root.d.state === "update" ? Theme.accent : Theme.text }
-                        Text { x: 14; y: 38; width: parent.width - 20; elide: Text.ElideRight; text: modelData[1]; color: Theme.muted; font.pixelSize: 12 }
+                        Text { textFormat: Text.PlainText; x: 14; y: 38; width: parent.width - 20; elide: Text.ElideRight; text: modelData[1]; color: Theme.muted; font.pixelSize: 12 }
                     }
                 }
             }
@@ -421,7 +427,7 @@ Rectangle {
                              && !!root.sbx.support && root.sbx.support.status === "unsupported"
                     width: parent.width; spacing: 8
                     Icon { name: "warn"; size: 14; color: Theme.warn; anchors.top: parent.top; anchors.topMargin: 1 }
-                    Text { width: parent.width - 24; wrapMode: Text.WordWrap; color: Theme.text; font.pixelSize: 12
+                    Text { textFormat: Text.PlainText; width: parent.width - 24; wrapMode: Text.WordWrap; color: Theme.text; font.pixelSize: 12
                            text: root.sbx && root.sbx.support && (root.sbx.active ? root.sbx.support.brokenHint : root.sbx.support.appToolsHint)
                                  || "Running unsandboxed: bubblewrap isn't installed. Install it and restart AppKata to sandbox it." }
                 }
@@ -430,7 +436,7 @@ Rectangle {
                              && !!root.sbx.support && root.sbx.support.busFilter === false && !!root.sbx.support.appToolsHint
                     width: parent.width; spacing: 8
                     Icon { name: "warn"; size: 14; color: Theme.warn; anchors.top: parent.top; anchors.topMargin: 1 }
-                    Text { width: parent.width - 24; wrapMode: Text.WordWrap; color: Theme.text; font.pixelSize: 12
+                    Text { textFormat: Text.PlainText; width: parent.width - 24; wrapMode: Text.WordWrap; color: Theme.text; font.pixelSize: 12
                            text: root.sbx && root.sbx.support ? root.sbx.support.appToolsHint : "" }
                 }
                 Row {     // Password service granted, and a launch here starts the app without it (R17.5.1; PR #694's review, P3-1)
@@ -438,7 +444,7 @@ Rectangle {
                     visible: note !== ""
                     width: parent.width; spacing: 8
                     Icon { name: "warn"; size: 14; color: Theme.warn; anchors.top: parent.top; anchors.topMargin: 1 }
-                    Text { width: parent.width - 24; wrapMode: Text.WordWrap; color: Theme.text; font.pixelSize: 12; text: parent.note }
+                    Text { textFormat: Text.PlainText; width: parent.width - 24; wrapMode: Text.WordWrap; color: Theme.text; font.pixelSize: 12; text: parent.note }
                 }
                 Row {     // Chromium/Electron without their own sandbox under the system's bwrap profile (R17.10.2)
                     visible: !!root.sbx && root.sbx.level !== "off" && !!root.sbx.active && !!root.sbx.ownSandbox
@@ -452,14 +458,14 @@ Rectangle {
                     visible: !!root.sbx && root.sbx.level !== "off" && !!(root.sbx.sessionWarning && root.sbx.sessionWarning.text)
                     width: parent.width; spacing: 8
                     Icon { name: "info"; size: 14; color: Theme.faint; anchors.top: parent.top; anchors.topMargin: 1 }
-                    Text { width: parent.width - 24; wrapMode: Text.WordWrap; color: Theme.faint; font.pixelSize: 12
+                    Text { textFormat: Text.PlainText; width: parent.width - 24; wrapMode: Text.WordWrap; color: Theme.faint; font.pixelSize: 12
                            text: (root.sbx && root.sbx.sessionWarning && root.sbx.sessionWarning.text) || "" }
                 }
                 Row {     // an abstract session bus, for an app with the network grant (R17.9, R3-8)
                     visible: !!root.sbx && root.sbx.level !== "off" && !!(root.sbx.busWarning && root.sbx.busWarning.text)
                     width: parent.width; spacing: 8
                     Icon { name: "warn"; size: 14; color: Theme.warn; anchors.top: parent.top; anchors.topMargin: 1 }
-                    Text { width: parent.width - 24; wrapMode: Text.WordWrap; color: Theme.warn; font.pixelSize: 12
+                    Text { textFormat: Text.PlainText; width: parent.width - 24; wrapMode: Text.WordWrap; color: Theme.warn; font.pixelSize: 12
                            text: (root.sbx && root.sbx.busWarning && root.sbx.busWarning.text) || "" }
                 }
             }
@@ -473,8 +479,8 @@ Rectangle {
                         spacing: 8
                         Pill { text: modelData.label; icon: modelData.verified ? "shieldCheck" : ""; u: 0.92
                                color: modelData.verified ? Theme.okSoft : Theme.track; fg: modelData.verified ? Theme.ok : Theme.muted }
-                        Text { text: modelData.value; font.family: Theme.mono; font.pixelSize: 12; color: Theme.muted; anchors.verticalCenter: parent.verticalCenter }
-                        Text { anchors.verticalCenter: parent.verticalCenter; font.pixelSize: 12
+                        Text { textFormat: Text.PlainText; text: modelData.value; font.family: Theme.mono; font.pixelSize: 12; color: Theme.muted; anchors.verticalCenter: parent.verticalCenter }
+                        Text { textFormat: Text.PlainText; anchors.verticalCenter: parent.verticalCenter; font.pixelSize: 12
                                color: modelData.check === "mismatch" ? Theme.warn : Theme.faint
                                text: modelData.check === "matches" ? "· matches the project" : modelData.check === "mismatch" ? "· " + (modelData.detail || "doesn't match the project")
                                      : "· unchecked" }
@@ -514,7 +520,7 @@ Rectangle {
                             }
                             Row {
                                 x: 30; anchors.verticalCenter: parent.verticalCenter; spacing: 8
-                                Text { text: modelData.version; font.family: Theme.mono; font.pixelSize: 13; font.bold: modelData.installed || modelData.newest
+                                Text { textFormat: Text.PlainText; text: modelData.version; font.family: Theme.mono; font.pixelSize: 13; font.bold: modelData.installed || modelData.newest
                                        color: modelData.installed ? Theme.ok : Theme.text }
                                 Icon { visible: modelData.newest; name: "star"; size: 13; color: Theme.star; anchors.verticalCenter: parent.verticalCenter }
                                 Pill { visible: modelData.kept; text: "Kept"; color: Theme.track; fg: Theme.muted; u: 0.78; anchors.verticalCenter: parent.verticalCenter }
@@ -523,10 +529,10 @@ Rectangle {
                                 visible: modelData.trust !== null && modelData.trust !== undefined || !!modelData.avoided
                                 anchors.right: vdate.left; anchors.rightMargin: 12; anchors.verticalCenter: parent.verticalCenter; spacing: 4
                                 Icon { name: modelData.avoided ? "warn" : "shield"; size: 13; color: modelData.avoided ? Theme.err : Theme.ok; anchors.verticalCenter: parent.verticalCenter }
-                                Text { text: modelData.avoided ? "Avoid" : Number(modelData.trust || 0).toFixed(1); color: modelData.avoided ? Theme.err : Theme.muted
+                                Text { textFormat: Text.PlainText; text: modelData.avoided ? "Avoid" : Number(modelData.trust || 0).toFixed(1); color: modelData.avoided ? Theme.err : Theme.muted
                                        font.pixelSize: 12; font.bold: !!modelData.avoided }
                             }
-                            Text { id: vdate; anchors.right: act.left; anchors.rightMargin: 12; anchors.verticalCenter: parent.verticalCenter
+                            Text { textFormat: Text.PlainText; id: vdate; anchors.right: act.left; anchors.rightMargin: 12; anchors.verticalCenter: parent.verticalCenter
                                    text: Theme.shortDate(modelData.date) + (modelData.date ? ", " + new Date(modelData.date).getFullYear() : "")
                                    color: Theme.faint; font.pixelSize: 12 }
                             Item {
@@ -557,6 +563,7 @@ Rectangle {
                         }
                     }
                     Text {        // R5.7.5.1
+                        textFormat: Text.PlainText
                         visible: (root.d.versions || []).length > root.versionsShown
                         x: 30; height: 30; verticalAlignment: Text.AlignVCenter
                         text: "Show next " + Math.min(5, (root.d.versions || []).length - root.versionsShown) + " older"
@@ -565,7 +572,7 @@ Rectangle {
                     }
                 }
             }
-            Text { visible: versionsHead.visible && !!root.d.installed && !root.d.pinned && !root.selfUpdating; width: parent.width; wrapMode: Text.WordWrap
+            Text { textFormat: Text.PlainText; visible: versionsHead.visible && !!root.d.installed && !root.d.pinned && !root.selfUpdating; width: parent.width; wrapMode: Text.WordWrap
                    text: root.ch ? "The project's releases. " + (root.ch.kind === "flatpak" ? "Flathub builds them on its own schedule." : "The distribution decides which version it ships.")
                                  : "Installing an older version pins the app there until you unpin it. Kept versions reinstall without downloading."
                    color: Theme.faint; font.pixelSize: 11 }
@@ -588,11 +595,12 @@ Rectangle {
                     Row {
                         x: 104; y: 9; width: parent.width - 104 - 156; spacing: 6; clip: true
                         Text {
+                            textFormat: Text.PlainText
                             width: Math.min(implicitWidth, parent.width - (rvVer.visible ? rvVer.implicitWidth + 6 : 0)); elide: Text.ElideRight
                             text: modelData.name; color: modelData.own ? Theme.text : Theme.accent; font.bold: true; font.pixelSize: 13
                             MouseArea { anchors.fill: parent; enabled: !modelData.own; cursorShape: Qt.PointingHandCursor; onClicked: root.openTrust(modelData.trustId) }
                         }
-                        Text { id: rvVer; visible: !!modelData.reviewedVersion; text: "· reviewed " + modelData.reviewedVersion   // R10.6.5
+                        Text { textFormat: Text.PlainText; id: rvVer; visible: !!modelData.reviewedVersion; text: "· reviewed " + modelData.reviewedVersion   // R10.6.5
                                color: Theme.faint; font.pixelSize: 12; anchors.baseline: parent.children[0].baseline }
                     }
                     Row {
@@ -603,7 +611,7 @@ Rectangle {
                         anchors.right: parent.right; anchors.rightMargin: 34; y: 17; spacing: 5
                         readonly property bool zero: modelData.trust === 0
                         Icon { name: "shield"; size: 15; color: parent.zero ? Theme.err : Theme.ok; anchors.verticalCenter: parent.verticalCenter }
-                        Text { text: modelData.trust === null || modelData.trust === undefined ? "–" : parent.zero ? "Avoid" : modelData.trust
+                        Text { textFormat: Text.PlainText; text: modelData.trust === null || modelData.trust === undefined ? "–" : parent.zero ? "Avoid" : modelData.trust
                                color: parent.zero ? Theme.err : Theme.text; font.bold: true; font.pixelSize: 13; anchors.verticalCenter: parent.verticalCenter; width: 34 }
                         Stars { value: modelData.rating || 0; r: 4.6; anchors.verticalCenter: parent.verticalCenter }
                     }
@@ -628,7 +636,7 @@ Rectangle {
                         Row {        // the Trust's other reviews of the app, collapsed (R10.6.5)
                             visible: (modelData.others || []).length > 0; spacing: 6
                             Icon { name: rv.earlier ? "chevUp" : "chevDown"; size: 12; color: Theme.accent; anchors.verticalCenter: parent.verticalCenter }
-                            Text { text: modelData.othersLabel || ""; color: Theme.accent; font.bold: true; font.pixelSize: 12
+                            Text { textFormat: Text.PlainText; text: modelData.othersLabel || ""; color: Theme.accent; font.bold: true; font.pixelSize: 12
                                    MouseArea { anchors.fill: parent; anchors.margins: -4; cursorShape: Qt.PointingHandCursor; onClicked: rv.earlier = !rv.earlier } }
                         }
                         Repeater {
@@ -636,9 +644,9 @@ Rectangle {
                             Column {
                                 width: extra.width; spacing: 4
                                 Row { spacing: 8
-                                    Text { text: modelData.version; font.family: Theme.mono; font.bold: true; font.pixelSize: 12; color: Theme.text }
-                                    Text { visible: !!modelData.date; text: modelData.date; color: Theme.faint; font.pixelSize: 12 }
-                                    Text { text: modelData.trust === 0 ? "Avoid" : modelData.trust === null || modelData.trust === undefined ? "" : "Trust " + modelData.trust
+                                    Text { textFormat: Text.PlainText; text: modelData.version; font.family: Theme.mono; font.bold: true; font.pixelSize: 12; color: Theme.text }
+                                    Text { textFormat: Text.PlainText; visible: !!modelData.date; text: modelData.date; color: Theme.faint; font.pixelSize: 12 }
+                                    Text { textFormat: Text.PlainText; text: modelData.trust === 0 ? "Avoid" : modelData.trust === null || modelData.trust === undefined ? "" : "Trust " + modelData.trust
                                            color: modelData.trust === 0 ? Theme.err : Theme.muted; font.pixelSize: 12; font.bold: modelData.trust === 0 }
                                     Stars { visible: modelData.rating !== null && modelData.rating !== undefined; value: modelData.rating || 0; r: 4; anchors.verticalCenter: parent.verticalCenter }
                                 }
@@ -662,7 +670,7 @@ Rectangle {
                 // six whole lines by a pixel and a line after a heading through its middle (#1042's review, P1-301, P1-302).
                 // It is asked again when the notes change too: notes as high as the last ones kept their fold (P2-1).
                 readonly property real fold: backend.markdownFold(notesText, 6, notesText.implicitHeight, notesText.width, notesText.text)
-                Text { text: "What's new in " + (root.d.version || ""); color: Theme.text; font.bold: true; font.pixelSize: 14 }
+                Text { textFormat: Text.PlainText; text: "What's new in " + (root.d.version || ""); color: Theme.text; font.bold: true; font.pixelSize: 14 }
                 MarkdownText {
                     id: notesText; objectName: "notesText"
                     width: parent.width; text: root.d.notes || ""; wrapMode: Text.WordWrap
@@ -670,7 +678,7 @@ Rectangle {
                     color: Theme.muted; font.pixelSize: 13; linkColor: Theme.accent; onLinkActivated: l => backend.openLink(l)
                 }
                 // (notes of six lines or fewer are whole already, and have nothing more to show)
-                Text { objectName: "notesMore"; visible: parent.fold > 0
+                Text { textFormat: Text.PlainText; objectName: "notesMore"; visible: parent.fold > 0
                        text: parent.more ? "Show less" : "Show more"; color: Theme.accent; font.bold: true; font.pixelSize: 12
                        MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: parent.parent.more = !parent.parent.more } }
             }

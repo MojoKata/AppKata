@@ -20,6 +20,7 @@ Item {
 
     Text { id: title; x: 32; y: 30; text: "Apps"; color: Theme.text; font.pixelSize: 28; font.bold: true }
     Text {
+        textFormat: Text.PlainText
         anchors.left: title.right; anchors.leftMargin: 14; anchors.baseline: title.baseline
         text: root.all.length + " installed" + (backend.updateCount ? " · " + backend.updateCount + " update" + (backend.updateCount === 1 ? "" : "s") : "")
         color: Theme.muted; font.pixelSize: 14
@@ -47,14 +48,14 @@ Item {
         Column {
             id: list
             x: 32; width: root.rightEdge - 32; spacing: 8
-            Text { visible: root.updates.length > 0; text: "UPDATES · " + root.updates.length; color: Theme.accent; font.bold: true; font.pixelSize: 11; font.letterSpacing: 1.2; topPadding: 4; bottomPadding: 4 }
+            Text { textFormat: Text.PlainText; visible: root.updates.length > 0; text: "UPDATES · " + root.updates.length; color: Theme.accent; font.bold: true; font.pixelSize: 11; font.letterSpacing: 1.2; topPadding: 4; bottomPadding: 4 }
             Repeater {
                 model: root.updates
                 AppRow { width: list.width; app: modelData; selected: modelData.url === root.selected; trashTip: root.hoverTrash === modelData.url
                          onClicked: root.openApp(modelData.url); onUninstall: root.confirmUninstall(modelData.url) }
             }
             Item { visible: root.updates.length > 0; width: 1; height: 8 }
-            Text { visible: root.rest.length > 0; text: "INSTALLED · " + root.rest.length; color: Theme.faint; font.bold: true; font.pixelSize: 11; font.letterSpacing: 1.2; topPadding: 4; bottomPadding: 4 }
+            Text { textFormat: Text.PlainText; visible: root.rest.length > 0; text: "INSTALLED · " + root.rest.length; color: Theme.faint; font.bold: true; font.pixelSize: 11; font.letterSpacing: 1.2; topPadding: 4; bottomPadding: 4 }
             Repeater {
                 model: root.rest
                 AppRow { width: list.width; app: modelData; selected: modelData.url === root.selected; trashTip: root.hoverTrash === modelData.url

@@ -177,6 +177,7 @@ ApplicationWindow {
             anchors.centerIn: parent; spacing: 14; width: Math.min(parent.width - 80, 560)
             Text { text: "AppKata is quitting"; color: Theme.text; font.pixelSize: 22; font.bold: true; anchors.horizontalCenter: parent.horizontalCenter }
             Text {
+                textFormat: Text.PlainText
                 objectName: "quittingSays"
                 text: backend.quittingSays; color: Theme.muted; font.pixelSize: 14
                 width: parent.width; wrapMode: Text.WordWrap; horizontalAlignment: Text.AlignHCenter
@@ -201,7 +202,7 @@ ApplicationWindow {
                 Image { source: "assets/appkata.svg"; width: 64; height: 64; sourceSize: Qt.size(128, 128) }
                 Column { anchors.verticalCenter: parent.verticalCenter; spacing: 4
                     Text { text: "AppKata"; color: Theme.text; font.pixelSize: 22; font.bold: true }
-                    Text { text: "Version " + appVersion; color: Theme.muted; font.pixelSize: 13 } } }
+                    Text { textFormat: Text.PlainText; text: "Version " + appVersion; color: Theme.muted; font.pixelSize: 13 } } }
             Text { width: 384; wrapMode: Text.WordWrap; color: Theme.text; font.pixelSize: 13; topPadding: 6
                    text: "A FOSS app store built on git. Apps come from your Sources and from Trusts." }
             Grid {
@@ -209,7 +210,7 @@ ApplicationWindow {
                 Text { text: "License"; color: Theme.faint; font.pixelSize: 12 }
                 Text { text: "GNU GPL, version 3 or later"; color: Theme.text; font.pixelSize: 12 }
                 Text { text: "Project"; color: Theme.faint; font.pixelSize: 12 }
-                Text { text: backend.selfUrl.replace("https://", ""); color: Theme.accent; font.pixelSize: 12; font.bold: true
+                Text { textFormat: Text.PlainText; text: backend.selfUrl.replace("https://", ""); color: Theme.accent; font.pixelSize: 12; font.bold: true
                        MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: backend.openLink(backend.selfUrl) } }
                 Text { text: "Runs on"; color: Theme.faint; font.pixelSize: 12 }
                 Text { text: "Linux, macOS, and Windows 10 and later"; color: Theme.text; font.pixelSize: 12 }

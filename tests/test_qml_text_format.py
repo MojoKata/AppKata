@@ -44,8 +44,7 @@ MARKDOWN = {
     ("ReviewDialog.qml", "backend.reviewShown(editorArea.text)"): "the preview of the user's own review, reduced as a follower's view of it is",
 }
 # The files whose items are not yet held: each goes as its commit names the format on its items.
-PENDING = ("AppDetail.qml", "AppsView.qml", "CatalogView.qml", "ConfirmDialog.qml", "HeaderBar.qml", "Main.qml",      # P2-22
-           "AddSourceDialog.qml", "AuditView.qml", "InstallDialog.qml", "TrustPanel.qml",                              # P2-24, P2-25, P2-31
+PENDING = ("AddSourceDialog.qml", "AuditView.qml", "InstallDialog.qml", "TrustPanel.qml",                              # P2-24, P2-25, P2-31
            "SandboxDialog.qml",                                                                                       # P2-26
            "ExploreDialog.qml",                                                                                       # P2-32
            "LaunchCommandDialog.qml", "RemoveSourceDialog.qml", "SelfInstallDialog.qml", "SettingsDialog.qml",

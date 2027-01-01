@@ -9253,3 +9253,49 @@ def test_a_reviews_text_is_drawn_without_an_image_or_html_that_names_an_address_
         assert wait(lambda: {f"/raw-{form}.png" for form in FETCHED} <= set(asked), 30), asked
         assert all(a.startswith("/raw-") for a in asked), asked
 
+
+def test_a_trust_files_words_for_an_app_are_drawn_as_text_in_the_lists_the_apps_page_and_the_dialogs_titles(be, image_host):
+    """P2-22: the words a Trust file's author writes for an app (its name in the App cell, a version review's
+    label, the review's first line beside a veto) reached the Catalog's tile, the row, App Detail and every
+    dialog's title in Qt's default format, so an image in them was fetched from any host when the list drew. The
+    real parser's reading of such a file, as a sync stores it: each of those places draws the words whole as
+    text, and a host that an item with no format does reach is asked for nothing."""
+    from PySide6.QtCore import QObject
+    from appkata_core import trustfile
+    at, asked = image_host
+
+    def words(n):
+        return f'<b>w{n}</b><img src="{at}/c{n}.png">'
+    name, label = "Editor " + words(1), "1.0 " + words(2)
+    read = trustfile.parse(f"| App | Source | Tags | Trust | Rating |\n|---|---|---|---|---|\n| {name} | {URL} | foss | 0 | 4 |\n\n"
+                           f"# {name}\n\n{words(3)} is why.\n\n## {name}[{label}]\n\n{words(4)} too.\n")
+    assert read.warnings == [] and read.rows[0].app == name, (read.warnings, read.rows)
+    source(be, release("1.0", APPIMAGE))
+    tid = be.db.x("INSERT INTO trusts(url, name, own, verified_commit, score) VALUES(?,?,?,?,?)", ("https://example.org/trust", "Desk", 0, "abc", 3)).lastrowid
+    sync._store_reviews(be.db, tid, read)
+    installed(be, "1.0")
+    detail = be.detail(URL)
+    item = next(a for a in be.installedItems if a["url"] == URL)
+    assert detail["name"] == name and item["name"] == name                      # the reviewer's name for the app is the one shown (R10.1.1)
+    assert detail["reviews"][0]["reviewedVersion"] == label and words(4) in (item["avoid"] or {}).get("note", ""), (detail["reviews"], item["avoid"])
+    body = ('    AppRow { objectName: "row"; width: 900 }\n    AppTile { objectName: "tile"; y: 80; width: 300; height: 200 }\n'
+            '    AppDetail { objectName: "detail"; x: 1000; width: 560; height: 880 }\n'
+            '    ConfirmDialog { objectName: "confirm" }\n    InstallDialog { objectName: "install" }')
+    with window_of(be, body, "an-apps-words-as-text") as root:
+        for key in ("row", "tile"):
+            root.findChild(QObject, key).setProperty("app", item)
+        page = root.findChild(QObject, "detail")
+        page.setProperty("d", detail)
+        page.setProperty("url", URL)
+        confirm = root.findChild(QObject, "confirm")
+        confirm.setProperty("a", item)
+        confirm.setProperty("kind", "uninstall")
+        confirm.open()
+        install = root.findChild(QObject, "install")
+        install.setProperty("plan", {"url": URL, "name": name, "version": label, "candidates": [], "cards": [], "reasons": []})
+        install.open()
+        shown = lambda: [t or "" for t, _ in texts_shown(root)]                 # noqa: E731
+        assert wait(lambda: all(any(t == want for t in shown()) for want in (name, f"Uninstall {name}?", f"Install {name} {label}", "· reviewed " + label))), shown()
+        assert any(words(4) in t and "Avoid from " + label in t for t in shown()), shown()    # the veto's banner: its version and the review's first line
+        drawn_as_text_and_nothing_fetched(root, [name], asked, at)
+
