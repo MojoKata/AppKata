@@ -1974,14 +1974,14 @@ def _moved(text):
 
 
 @pytest.mark.parametrize("write", [_saved, _moved], ids=["a-save", "the-move"])
-@pytest.mark.parametrize("ending", ["\n", "\r\n"], ids=["lf", "crlf"])
+@pytest.mark.parametrize("ending", ["\n", "\r\n", "\r"], ids=["lf", "crlf", "cr"])
 @pytest.mark.parametrize("final", ["", "one", "blank lines"])
 def test_a_save_and_a_move_keep_every_byte_of_the_review_file_they_werent_asked_to_change(write, ending, final):
     tail = {"": "", "one": ending, "blank lines": ending * 3}[final]
     text = REVIEW_FILE.rstrip("\n").replace("\n", ending) + tail
     after = write(text)
     # the line endings are the file's own, in every line, the ones written too; and the file ends in one
-    assert after.count("\n") == after.count(ending) and ("\r" in after) == (ending == "\r\n") and after.endswith(ending)
+    assert set(re.findall(r"\r\n|\n|\r", after)) == {ending} and after.endswith(ending)
     before, now_ = text.split(ending), after.split(ending)
     if write is _moved:         # one line changed, and only in its Source
         changed = [n for n, (a, b) in enumerate(zip(before, now_)) if a != b]
@@ -2009,6 +2009,9 @@ def test_a_review_file_of_mixed_line_endings_keeps_each_lines_own_and_writes_new
     path = tmp_path / "AppKata.md"
     path.write_bytes(text.encode("utf-8"))
     assert review.read(str(path)) == text                       # read as it is on the disk, on any OS
+    # the lone carriage return after the table's second line is a line of its own, an empty one, which ends the
+    # table as GitHub ends it there (R10.1; pass 3 of #1096's review, P3-1): the rows after it are no reviews
+    assert trustfile.parse(text).has_table and trustfile.parse(text).rows == []
     assert review.save(str(path), "New App", "https://github.com/example/new", ["foss"], 3, None, "Fine.").saved
     after = path.read_bytes().decode("utf-8")
     # every line that was there is there, in its place among the others, with its own ending (the last, which had
@@ -2021,6 +2024,7 @@ def test_a_review_file_of_mixed_line_endings_keeps_each_lines_own_and_writes_new
     for line in was:            # each line of the file, in order
         assert line in written, line
         del written[:written.index(line) + 1]
+    assert [r.app for r in trustfile.parse(after).rows] == ["New App"]       # the new row is in the table, whose end the lone CR is
     added = [l for l in now_ if l not in was]
     assert "Fine.\r\n" in added and "# New App\r\n" in added and all(l.endswith("\r\n") for l in added), added
     import reqdocs
@@ -2030,6 +2034,84 @@ def test_a_review_file_of_mixed_line_endings_keeps_each_lines_own_and_writes_new
             "last line that has none gets one.") in said
     assert "nothing else of it changes, its line endings included, but that a file with no newline at its end gets one (R8.5)" in " ".join(
         reqdocs.item("R2.10.1").split())
+
+
+# Pass 3 of #1096's review, P3-1 (and P3-32, the same rule's other half). How it slipped past: P2-21's fix named the
+# characters that must not end a line and wrote the rule as "a line feed, and nowhere else", and the harness above
+# had line feeds with and without a carriage return before them, so a file whose lines end in a carriage return
+# alone (which GitHub shows as the table it is) was in no test; and the review a save is given was split by another
+# rule than the file it goes into. The class: one file read by more than one rule for where a line ends. The
+# harness: the three line endings CommonMark has through every reader and writer (above, "cr"), a Trust's file and
+# the user's own read by what the application reads them with, and a save of what the reader gave back.
+TRUSTS_FILE = ("# A Trust\n\n| App | Source | Tags | Trust | Rating |\n|---|---|---|---|---|\n"
+               "| Demo | https://github.com/example/demo | malware | 0 | |\n"
+               "| Other | https://github.com/example/other | foss | 4 | 4 |\n\n"
+               "# Other\n\nFine.\n\n## Other::Settings\n\n- Download filter: `AppImage$`\n")
+
+
+def test_a_lone_carriage_return_ends_a_line_of_a_review_file_as_github_ends_it():
+    # every line ending a lone CR: the file GitHub shows as a table is one here, its Avoid verdict among its rows
+    tf = trustfile.parse(TRUSTS_FILE.replace("\n", "\r"))
+    assert [(r.app, r.trust, r.line) for r in tf.rows] == [("Demo", 0, 5), ("Other", 4, 6)] and not tf.warnings
+    assert tf.sections == {"Other": "Fine."} and tf.settings == {"Other": {"assetFilter": "AppImage$"}}
+    # one row ended by a lone CR among line feeds is a row, and so is the one after it
+    tf = trustfile.parse(TRUSTS_FILE.replace("| malware | 0 | |\n", "| malware | 0 | |\r"))
+    assert [(r.app, r.trust) for r in tf.rows] == [("Demo", 0), ("Other", 4)] and not tf.warnings
+    # and a Settings heading ended by one is a heading: its recommended options are read
+    tf = trustfile.parse(TRUSTS_FILE.replace("## Other::Settings\n", "## Other::Settings\r"))
+    assert tf.settings == {"Other": {"assetFilter": "AppImage$"}} and tf.sections == {"Other": "Fine."}
+    # the two together are one line ending, never two: no empty line between the table's lines
+    assert [(r.app, r.line) for r in trustfile.parse(TRUSTS_FILE.replace("\n", "\r\n")).rows] == [("Demo", 5), ("Other", 6)]
+    import reqdocs
+    assert ("a line ends at a line feed, at a carriage return, or at the two together, as GitHub reads it"
+            in " ".join(reqdocs.item("R10.1").split()))
+
+
+def test_the_users_own_review_file_has_one_reader_for_the_catalog_the_dialog_a_save_and_the_move(tmp_path):
+    from appkata_core import review, sync
+    from appkata_core.db import DB
+    text = REVIEW_FILE.replace("\n", "\r")
+    path = tmp_path / "AppKata.md"
+    path.write_bytes(text.encode("utf-8"))
+    db = DB(str(tmp_path / "a.db"))
+    tid = sync.own_trust(db, str(path))
+    sync.sync_own(db, tid)
+    listed = lambda: sorted((r["app"], r["trust"], r["section"]) for r in db.all("SELECT * FROM reviews WHERE trust_id=?", (tid,)))
+    # the catalog and the dialog read the same reviews
+    assert listed() == [("Demo", 4, "Good."), ("Other", 3, OTHERS_TEXT)]
+    assert review.current(str(path), "Demo", "https://github.com/example/demo")["section"] == "Good."
+    # a save of another app adds its row to the one table, and every review that was there is there
+    assert review.save(str(path), "New App", "https://github.com/example/new", ["foss"], 3, None, "Fine.").saved
+    after = path.read_bytes().decode("utf-8")
+    assert after.count("| App | Source |") == 1 and "\n" not in after and after.startswith(text[:text.index("| Demo |")])
+    sync.sync_own(db, tid)
+    assert listed() == [("Demo", 4, "Good."), ("New App", 3, "Fine."), ("Other", 3, OTHERS_TEXT)]
+    # and Update URL's move finds the row
+    assert sync.move_own_review(str(path), "https://github.com/example/demo", "https://github.com/example/demo-studio").apps == ["Demo"]
+    assert path.read_bytes().decode("utf-8") == after.replace("example/demo |", "example/demo-studio |")
+
+
+@pytest.mark.parametrize("ending", ["\n", "\r\n", "\r"], ids=["lf", "crlf", "cr"])
+def test_a_save_of_what_the_reader_gave_back_changes_no_byte_of_it(ending):
+    # the review's own words and a Settings value hold characters `str.splitlines` ends a line at: the reader
+    # keeps each inside its line (P2-21), and the writer of the review it is given must too (P3-32)
+    rx = "tool\x0c[a-z]+\u2028x$"
+    text = (REVIEW_FILE + "\n## Demo::Settings\n\n- Download filter: `" + rx + "`\n\n# Last\n\nKept.\n").replace("\n", ending)
+    reviews = (("Other", "https://github.com/example/other", 3, None), ("Demo", "https://github.com/example/demo", 4, 5))
+
+    def saved_as_read(text):
+        for app, url, trust, rating in reviews:
+            tf = trustfile.parse(text)
+            opts = {k: v for k, v in tf.settings.get(app, {}).items() if not k.startswith("_")}
+            text = trustfile.set_review(text, app, url, ["foss"], trust, rating, tf.sections[app], opts)
+        return text
+
+    once = saved_as_read(text)          # each review written as a save writes it (its Settings hold its verdict, R8.4.7)
+    lines = once.split(ending)
+    assert OTHERS_TEXT in lines and "- Download filter: `" + rx + "`" in lines and set(re.findall(r"\r\n|\n|\r", once)) == {ending}
+    tf = trustfile.parse(once)
+    assert tf.sections["Other"] == OTHERS_TEXT and tf.settings["Demo"]["assetFilter"] == rx
+    assert saved_as_read(once) == once
 
 
 def test_the_moves_writer_keeps_a_crlf_file_with_no_final_newline_but_for_its_row_and_a_newline(tmp_path):

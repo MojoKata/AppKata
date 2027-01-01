@@ -451,8 +451,7 @@ def move_own_review(path: str, old: str, new: str, commit: bool = False, push: b
     transaction: the caller moves the Source first, and a review that can't follow leaves it moved."""
     if not path or not os.path.exists(path):
         return ReviewMove()
-    with open(path, encoding="utf-8", newline="") as f:        # as review.read reads it: its line endings as they are
-        was = f.read()
+    was = review.read(path)         # the one reader: its line endings as they are
     text = trustfile.move_review(was, old, new)
     if text is None:
         return ReviewMove()
@@ -935,11 +934,10 @@ def own_trust(db: DB, path: str) -> int:
 
 def sync_own(db: DB, tid: int) -> None:
     t = db.one("SELECT * FROM trusts WHERE id=?", (tid,))
-    try:
-        with open(t["path"], encoding="utf-8") as f:
-            content = f.read()
-    except OSError:
-        content = ""
+    # by the review file's one reader (review.read), as the dialog, a save and Update URL's move read it: it was
+    # read here with universal newlines, so the catalog and the dialog could disagree on which line is which
+    # (pass 3 of #1096's review, P3-1)
+    content = review.read(t["path"])
     tf = trustfile.parse(content) if content else trustfile.TrustFile()
     with db.tx():
         _store_reviews(db, tid, tf)

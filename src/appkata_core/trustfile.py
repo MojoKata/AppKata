@@ -564,18 +564,24 @@ def _is_sep(line: str) -> bool:
 
 class _Line(str):
     """A line of a file as it was read: its text, and in `end` the line ending it had there ("\\n", "\\r\\n",
-    or "" for a last line with none). A line a change writes is a plain `str`, which has none of its own."""
+    "\\r", or "" for a last line with none). A line a change writes is a plain `str`, which has none of its own."""
     end = ""
 
 
 def _lines(text: str) -> list[str]:
     """A file's lines, each with the ending it had (:class:`_Line`): the one reader of the file's lines, for what
-    reads it (:func:`parse`) and what writes it (:func:`set_review`, :func:`move_review`), so the three agree on
-    which line is which. A line ends at a line feed, with or without a carriage return before it, and nowhere
-    else: `str.splitlines` also ends one at a form feed, a vertical tab, U+0085, U+2028, U+2029 and U+001C to
-    U+001E, so a save turned such a character inside another review's paragraph into a line break (pass 2 of
-    #1096's review, P2-21)."""
-    parts = re.split(r"(\r\n|\n)", text or "")
+    reads it (:func:`parse`, of the user's own file and of a Trust's alike) and what writes it
+    (:func:`set_review`, :func:`move_review`, and the review a save is given: :func:`_written`), so all agree on
+    which line is which.
+
+    A line ends where CommonMark, and so GitHub-flavored Markdown (R10.1), ends one: at a line feed, at a
+    carriage return, or at the two together, and nowhere else. `str.splitlines` also ends one at a form feed,
+    a vertical tab, U+0085, U+2028, U+2029 and U+001C to U+001E, so a save turned such a character inside
+    another review's paragraph into a line break (pass 2 of #1096's review, P2-21). That fix then took a line
+    feed alone, and a file whose lines end in a lone carriage return (as GitHub shows it, a table) was one line
+    with no table: a Trust of that file lost every verdict, and the user's own had two readers that disagreed
+    (pass 3, P3-1)."""
+    parts = re.split(r"(\r\n|\n|\r)", text or "")
     out = []
     for i in range(0, len(parts), 2):
         line = _Line(parts[i])
@@ -584,6 +590,14 @@ def _lines(text: str) -> list[str]:
     if out and not out[-1] and not out[-1].end:         # what follows the last line ending, where nothing does
         out.pop()
     return out
+
+
+def _written(text: str) -> list[str]:
+    """The lines of a text a save writes (the review's own words, its Settings), by the file's one rule for
+    where a line ends (:func:`_lines`), each to take the file's own ending (:func:`_text`). They were split
+    with `str.splitlines`, so a U+2028 or a form feed the reader had kept inside a paragraph or a Download
+    filter became a line break at every save (pass 3 of #1096's review, P3-32)."""
+    return [str(l) for l in _lines(text)]
 
 
 def _text(lines: list[str]) -> str:
@@ -816,7 +830,7 @@ def set_review(text: str, app: str, source: str, tags: list[str], trust: int | N
     span = _find_table(lines)
     if not span:
         intro = ["# AppKata reviews", ""] if not any(l.strip() for l in lines) else []
-        lines = intro + HEADER.splitlines() + [""] + lines
+        lines = intro + _written(HEADER) + [""] + lines
         span = _find_table(lines)
     hit = None
     for n in range(span[0] + 2, span[1]):
@@ -837,14 +851,14 @@ def set_review(text: str, app: str, source: str, tags: list[str], trust: int | N
     blocks = _section_blocks(app, sec)
     have = [v for k, v, _, _ in blocks if k == "version" and v]
     verdict = verdict_lines(trust, rating, tags)
-    body = (section or "").strip("\n").splitlines()
+    body = _written((section or "").strip("\r\n"))
     if not version:
         mine = [b for b in blocks if b[0] in ("app", "appsettings") or (b[0] == "text" and b[1] == "")]
         keep = [l for i, l in enumerate(sec) if not any(s0 <= i < e0 for _, _, s0, e0 in mine)]
         head = body + [""]
         st = format_settings(app, settings or {}, verdict)
         if st:
-            head += st.splitlines() + [""]
+            head += _written(st) + [""]
         sec = head + keep
         newest = not have
     else:
@@ -865,7 +879,7 @@ def set_review(text: str, app: str, source: str, tags: list[str], trust: int | N
             group += [f"### {app}[{version}]::Details"] + old_details + [""]
         st = format_settings(app, settings or {}, verdict, version)
         if st:
-            group += st.splitlines() + [""]
+            group += _written(st) + [""]
         rest[at:at] = [""] + group
         sec = rest
         if not have and old_row:          # the first version review: the app review keeps its values (R8.5)
