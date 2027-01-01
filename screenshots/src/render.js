@@ -2232,7 +2232,8 @@ function installDialog(T, o = {}) {
 }
 
 // A question of the install dialog about the sandbox (R4.9.2), one of a series, each in a dialog of its own over the
-// install dialog: its words, what the answer changes as lines, Cancel and its answers, and Back after a first one.
+// install dialog: its words, what the answer changes as lines, and its answers alone (no Cancel, no Back, no close
+// button: a choice inside the open dialog).
 function sandboxQuestion(T, o) {
   let s = installDialog(T, { sandbox: true, recommended: o.recommended }) + scrim(T);
   const dw = 560, x0 = (W - dw) / 2 + 30, iw = dw - 60;
@@ -2240,7 +2241,6 @@ function sandboxQuestion(T, o) {
   const dh = 88 + words.length * 20 + (lines.length ? 10 + lines.length * 22 : 0) + 84, dx = (W - dw) / 2, dy = (H - dh) / 2;
   s += rect(dx, dy, dw, dh, 20, T.surface, { filter: 'lift' });
   s += text(x0, dy + 55, 'Sandbox settings', { size: 20, weight: 700, fill: T.text });
-  s += iconBtn(x0 + iw - 12, dy + 48, 'x', T);
   let y = dy + 100;
   s += para(x0, y, iw, o.text, T, { size: 14, lh: 20, fill: T.text }).s;
   y += words.length * 20 + 10;
@@ -2248,8 +2248,6 @@ function sandboxQuestion(T, o) {
   const by = dy + dh - 58;
   let bx = x0 + iw;
   o.answers.slice().reverse().forEach(([label, primary]) => { const b = button(bx, by, label, T, { primary, anchor: 'end' }); s += b.s; bx -= b.w + 10; });
-  s += button(bx, by, 'Cancel', T, { anchor: 'end' }).s;
-  if (o.back) s += button(x0, by, 'Back', T).s;
   return s;
 }
 
@@ -2698,10 +2696,10 @@ const SCREENS = [
   ['C14-sandbox-replace', T => sandboxQuestion(T, { recommended: { by: 'desk-collective / apps' },
     text: 'Replace the sandbox settings? desk-collective / apps suggests Standard, without notifications, with ~/Pictures (read-write)',
     answers: [['Yes', true], ['No', false]] }), ['dark', 'light']],
-  ['C15-sandbox-less-strict-one', T => sandboxQuestion(T, { recommended: { by: 'desk-collective / apps' }, back: true,
+  ['C15-sandbox-less-strict-one', T => sandboxQuestion(T, { recommended: { by: 'desk-collective / apps' },
     text: 'desk-collective / apps’s sandbox settings are not as strict as mara-dev / foss-picks’s. The difference:',
     lines: ['Without the network'], answers: [['Use desk-collective / apps', false], ['Use mara-dev / foss-picks', true]] }), ['dark', 'light']],
-  ['C16-sandbox-less-strict-several', T => sandboxQuestion(T, { recommended: { by: 'desk-collective / apps' }, back: true,
+  ['C16-sandbox-less-strict-several', T => sandboxQuestion(T, { recommended: { by: 'desk-collective / apps' },
     text: 'desk-collective / apps’s sandbox settings are not as strict as those of mara-dev / foss-picks and Kenji’s app reviews together. The difference:',
     lines: ['Without the network and sound', 'With ~/Pictures (read-only)'],
     answers: [['Use desk-collective / apps', false], ['Use stricter settings', true]] }), ['dark', 'light']],

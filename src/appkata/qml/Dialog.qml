@@ -12,6 +12,9 @@ Popup {
     // a body taller than the window scrolls, so the footer stays in the dialog (review 3, R3-22); the
     // dialogs that scroll a part of their own body (Settings, Sandbox) turn it off
     property bool scrollBody: true
+    // false for a choice that is one of an open dialog's own controls (QuestionDialog): it ends by one of its
+    // answers alone, so it has no close button and Escape doesn't close it
+    property bool closable: true
     default property alias body: bodyCol.data
     property alias footer: footerRow.data
     property alias footerLeft: footerLeftItem.data
@@ -20,7 +23,7 @@ Popup {
     anchors.centerIn: Overlay.overlay
     width: dialogWidth
     padding: 30
-    closePolicy: Popup.CloseOnEscape
+    closePolicy: closable ? Popup.CloseOnEscape : Popup.NoAutoClose
     Overlay.modal: Rectangle { color: Theme.scrim }
     background: Rectangle { radius: 20; color: Theme.surface; border.color: Theme.border }
     contentItem: Column {
@@ -39,7 +42,8 @@ Popup {
                     Text { textFormat: Text.PlainText; text: root.title; color: Theme.text; font.bold: true; font.pixelSize: 20 }
                 }
             }
-            IconButton { anchors.right: parent.right; anchors.verticalCenter: parent.verticalCenter; round: true; icon: "x"; onClicked: root.close() }
+            IconButton { objectName: "dialogClose"; visible: root.closable
+                         anchors.right: parent.right; anchors.verticalCenter: parent.verticalCenter; round: true; icon: "x"; onClicked: root.close() }
         }
         Flickable {
             id: bodyFlick

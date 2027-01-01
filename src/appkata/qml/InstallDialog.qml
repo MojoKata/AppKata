@@ -136,9 +136,9 @@ Dialog {
         ownFirst = !!p.valuesOwn
         open()
         // as it opens: the Trust whose recommendations these are suggests a sandbox that isn't the strictest of
-        // the user's Trusts, and that wasn't answered yet (R4.9.2). Cancel there closes this dialog too
+        // the user's Trusts, and that wasn't answered yet (R4.9.2)
         const ask = p.sandbox && p.sandbox.applicable && p.sandbox.ask ? p.sandbox.ask.stricter : null
-        if (ask && ask.atOpening) { asking = { plan: null, opening: true, stricter: ask }; question.ask(ask, false) }
+        if (ask && ask.atOpening) { asking = { plan: null, opening: true, stricter: ask }; question.ask(ask) }
     }
     function show(p, changing) {
         plan = p; change = !!changing
@@ -170,7 +170,7 @@ Dialog {
     // as a first opening shows one; Install then keeps the pick with the app's options. Every value follows the
     // pick but the Sandbox card, which is asked about first (R4.9.2): "Replace the sandbox settings?", and after
     // a Yes, where that Trust's sandbox isn't the strictest of the user's Trusts, which of the two to use. The
-    // pick is made when the series is answered; Cancel leaves the dialog as it was.
+    // pick is made when the series is answered, and each question ends by one of its answers alone (#1157).
     // The plan is made off the window's thread (it reads each .exe's first bytes from its host again, which
     // on a slow host froze the window at every pick; #1107's review, P2-8) and comes back by backend.pickedPlan:
     // its arrival is where the questions start. Until then the picker names the Trust picked and Install waits,
@@ -198,7 +198,7 @@ Dialog {
     function pickPlanned(p) {
         if (!p || !p.url || p.error) return
         const ask = p.sandbox && p.sandbox.applicable && p.sandbox.ask ? p.sandbox.ask : null
-        if (ask && ask.replace) { asking = { plan: p, opening: false, replace: ask.replace, stricter: ask.stricter }; question.ask(ask.replace, false) }
+        if (ask && ask.replace) { asking = { plan: p, opening: false, replace: ask.replace, stricter: ask.stricter }; question.ask(ask.replace) }
         else picked_(p, null, null)
     }
     // the pick made: the plan shown, with the card as it was (`put` null) or as an answer put it
@@ -227,7 +227,7 @@ Dialog {
             sandboxAnswered = a.stricter.of; asking = null
         } else if (!a.second) {         // "Replace the sandbox settings?"
             if (index !== 0) { asking = null; picked_(a.plan, null, null) }
-            else if (a.stricter) { asking = Object.assign({}, a, { second: true }); question.ask(a.stricter, true) }
+            else if (a.stricter) { asking = Object.assign({}, a, { second: true }); question.ask(a.stricter) }
             else { asking = null; picked_(a.plan, a.replace, null) }
         } else {                        // after its Yes: that Trust's, or the stricter settings
             asking = null
@@ -237,9 +237,8 @@ Dialog {
     QuestionDialog {
         id: question; objectName: "sandboxQuestion"
         onAnswered: index => root.answeredQuestion(index)
-        onBack: { const a = root.asking; root.asking = Object.assign({}, a, { second: false }); question.ask(a.replace, false) }
-        onCancelled: { const opening = root.asking && root.asking.opening; root.asking = null; if (opening) root.close() }
     }
+    onClosed: { asking = null; question.leave() }       // (a question never outlives the dialog it is a control of)
     property bool picked: false         // a Trust was picked here: the answer says which
     property bool ownFirst: false       // the dialog opened on the app's own values ("You"), which a pick can come back to
     // the Trust the app's options keep: the one picked here, else the one they kept before (none: the default order)
@@ -258,9 +257,9 @@ Dialog {
             objectName: "reviewerSelect"; visible: parent.found.length > 0; anchors.verticalCenter: parent.verticalCenter
             // "You" where the values are the app's own saved options (Install options…, before any pick): the Trusts
             // stay in the list to switch to, and "You" to come back to
-            // ...and the pick while its plan is made and while its questions are asked: Cancel there puts the Trust
-            // before back (the owner's question Q3-7, B; it named the Trust before under the pick's own questions,
-            // then the pick: one pick read Alice, Bob, Alice)
+            // ...and the pick while its plan is made and while its questions are asked (the owner's question Q3-7,
+            // B; it named the Trust before under the pick's own questions, then the pick: one pick read Alice, Bob,
+            // Alice)
             readonly property var asked: root.asking && root.asking.plan ? root.asking.plan : null
             label: root.picking ? (root.picking.trust === "" ? "You" : (parent.found.find(r => String(r.id) === root.picking.trust) || { label: "" }).label)
                    : asked ? (asked.valuesOwn ? "You" : (parent.found.find(r => r.id === asked.reviewer) || { label: "" }).label)

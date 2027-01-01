@@ -1966,7 +1966,11 @@ def test_what_a_picked_trust_suggests_for_the_sandbox_is_asked_and_the_merge_sta
 
 
 # ...and the dialog: the question as it opens, the series after a pick, each answer's effect on the card and on what
-# Install sends, Back and Cancel. The Sandbox card names no Trust.
+# Install sends. The Sandbox card names no Trust.
+# The owner's decision of Jan 1 (#1157): a question has its answers and nothing else. Each had Cancel, and the second
+# Back, from the form of a question that confirms a lasting action; these confirm none (nothing changes until Install
+# or Save), so each is a control of the open dialog: no Cancel, no Back, no close button, and Escape doesn't close it.
+# `only_answers` reads that of each question as it is asked.
 def test_the_install_dialog_asks_about_a_trusts_sandbox_as_it_opens_and_after_a_pick_and_sends_what_was_answered(ui, be, monkeypatch):
     from PySide6.QtCore import QObject
     monkeypatch.setattr(be, "_app", lambda url: {"url": URL, "name": "Demo", "installed": ""})
@@ -2000,13 +2004,30 @@ def test_the_install_dialog_asks_about_a_trusts_sandbox_as_it_opens_and_after_a_
     def shown():
         return _prop(ask, "question")["text"] if ask.property("opened") else None
 
+    def only_answers(*texts):
+        from PySide6.QtQuick import QQuickItem
+        from test_sandbox_ui_surfaces import _seen
+        buttons = [o for o in _items(ask) if isinstance(o, QQuickItem) and o.isVisible() and o.metaObject().indexOfSignal("clicked()") >= 0
+                   and o.objectName() != "dialogClose" and o.property("text") is not None]
+        assert sorted(o.property("text") for o in buttons) == sorted(texts), [o.property("text") for o in buttons]
+        assert not any(t in ("Cancel", "Back", "Next") for t in _seen(ask))
+        assert not [o for o in _items(ask) if o.objectName() in ("questionCancel", "questionBack")]
+        [x] = [o for o in _items(ask) if o.objectName() == "dialogClose"]
+        assert x.property("visible") is False and ask.property("closable") is False
+        from PySide6.QtQml import QQmlExpression, qmlContext
+        escape = [bool(QQmlExpression(qmlContext(d), d, "(closePolicy & Popup.CloseOnEscape) !== 0").evaluate()[0]) for d in (ask, dlg)]
+        assert escape == [False, True]                   # (Escape closes the install dialog alone)
+        return True
+
     def card():
         put = _prop(dlg, "sandboxPut")
         return (_prop(dlg, "sandboxTpl"), bool(_prop(dlg, "sandboxTouched")), put["config"] if put else None, [list(c) for c in _prop(dlg, "sbxChips")])
     less = "Alice's sandbox settings are not as strict as Bob's. The difference:"
-    # as it opens on Alice, whose sandbox isn't the strictest: the second question alone, with no Back
+    # as it opens on Alice, whose sandbox isn't the strictest: the second question alone
     _call(dlg, "openWith", plan(alice), False)
-    assert dlg.property("opened") and shown() == less and ask.property("hasBack") is False
+    assert dlg.property("opened") and shown() == less and only_answers("Use Alice", "Use Bob")
+    [x] = [o for o in _items(dlg) if o.objectName() == "dialogClose" and o not in _items(ask)]
+    assert x.property("visible") is True and dlg.property("closable") is True            # (the install dialog keeps its own way out)
     lines = ask.findChild(QObject, "questionLines")
     assert lines.property("visible") is True and _prop(ask, "question")["lines"][0] == "Strict instead of Standard"
     assert sorted(o.property("text") for o in _items(ask) if o.objectName() == "questionLine") == sorted(_prop(ask, "question")["lines"])
@@ -2032,17 +2053,20 @@ def test_the_install_dialog_asks_about_a_trusts_sandbox_as_it_opens_and_after_a_
     assert installs[-1][2]["sandbox"] == {"template": "standard", "overrides": {}} and be._install_settings(URL)["sandbox"]["template"] == "standard"
     assert be._resolved_sandbox(URL, kind="appimage")["source"] == "user"
     be._set_install_settings(URL, {})
-    # Cancel as it opens: the dialog closes with it, and nothing is sent
+    # as it opens, an answer is the only way on: then the install dialog's own Cancel, and nothing is sent
     sends = len(installs)
     _call(dlg, "openWith", plan(alice), False)
-    answer("questionCancel")
-    assert not ask.property("opened") and not dlg.property("opened") and len(installs) == sends
+    assert only_answers("Use Alice", "Use Bob")
+    answer("answer-1")
+    assert not ask.property("opened") and dlg.property("opened")
+    dlg.close()
+    assert not dlg.property("opened") and len(installs) == sends and "sandboxAnswered" not in be._install_settings(URL)
     # a pick: opened on Bob, whose sandbox is the strictest, so nothing is asked as it opens
     _call(dlg, "openWith", plan(bob), False)
     assert shown() is None and card() == ("custom", False, None, strict_chips)
     # Alice picked: "Replace the sandbox settings?" first; No keeps the card, and the pick is made
     _pick_trust(dlg, str(alice))
-    assert shown() == "Replace the sandbox settings? Alice suggests Standard" and ask.property("hasBack") is False
+    assert shown() == "Replace the sandbox settings? Alice suggests Standard" and only_answers("Yes", "No")
     assert [button(f"answer-{i}").property("text") for i in (0, 1)] == ["Yes", "No"]
     assert _prop(dlg, "plan")["reviewer"] == bob                 # (not made until the series is answered)
     answer("answer-1")
@@ -2053,17 +2077,21 @@ def test_the_install_dialog_asks_about_a_trusts_sandbox_as_it_opens_and_after_a_
     assert shown() == "Replace the sandbox settings? Bob suggests Strict"
     answer("answer-0")
     assert shown() is None and _prop(dlg, "plan")["reviewer"] == bob and card()[:3] == ("strict", True, {"template": "strict", "overrides": {}})
-    # Alice again, Yes: the second question, with Back, which returns to the first
+    # Alice again, Yes: the second question, its two answers alone
     _pick_trust(dlg, str(alice))
     answer("answer-0")
-    assert shown() == less and ask.property("hasBack") is True and _prop(dlg, "plan")["reviewer"] == bob
-    answer("questionBack")
-    assert shown() == "Replace the sandbox settings? Alice suggests Standard" and ask.property("hasBack") is False
-    answer("answer-0")
-    assert shown() == less
-    # Cancel there: the pick isn't made, and the card is as it was
-    answer("questionCancel")
-    assert shown() is None and dlg.property("opened") and _prop(dlg, "plan")["reviewer"] == bob and card()[0] == "strict"
+    assert shown() == less and only_answers("Use Alice", "Use Bob") and _prop(dlg, "plan")["reviewer"] == bob
+    # the plan shown again under it (another Install click's): the question goes with the plan it was of, and the
+    # pick isn't made
+    _call(dlg, "openWith", plan(bob), False)
+    assert running(lambda: shown() is None, 5)[0] and dlg.property("opened") and _prop(dlg, "plan")["reviewer"] == bob
+    assert _prop(dlg, "asking") is None and card() == ("custom", False, None, strict_chips)
+    # ...and a question never outlives its dialog
+    _pick_trust(dlg, str(alice))
+    assert shown() is not None
+    dlg.close()
+    assert running(lambda: shown() is None and not ask.property("visible"), 5)[0] and _prop(dlg, "asking") is None
+    _call(dlg, "openWith", plan(bob), False)
     # ...answered "Use Bob": the strictest settings on the card, as the user's own, and the answer with them
     _pick_trust(dlg, str(alice))
     answer("answer-0")
@@ -2158,9 +2186,8 @@ def test_the_install_dialog_takes_a_picked_trusts_plan_when_it_comes_and_only_it
     # both plans came: Dee's is left unused, and Alice's arrival starts her sandbox's questions
     # (the picker names the pick while its questions are asked, as mockups C14 to C16 draw it: Q3-7, B, P3-15)
     assert state() == (None, bob, "Alice", True, "Replace the sandbox settings? Alice suggests Standard")
-    [cancel] = [o for o in __import__("test_sandbox_ui_surfaces")._items(ask) if o.objectName() == "questionCancel"]
-    cancel.clicked.emit()               # Cancel: the pick unmade, and the Trust before is back
-    assert state() == (None, bob, "Bob", True, None)
+    _call(dlg, "openWith", plan(bob), False)        # the plan shown again: the pick unmade, and the Trust before is back
+    assert running(lambda: state() == (None, bob, "Bob", True, None), 5)[0]
     gate.clear()
     _call(dlg, "pick", str(alice))
     gate.set()
@@ -2342,7 +2369,8 @@ def test_the_question_dialogs_buttons_lie_inside_it_and_apart_whatever_the_lengt
     names ("Use desk-collective / apps", "Use mara-dev / foss-picks") the row left Back 7 px and Back lay under
     Cancel; with two 40-character names it ran out of the dialog's left edge. Short answers stand in the footer
     as before; where the row doesn't fit they are stacked under the words, each inside the dialog, a name longer
-    than the dialog cut with its tip the whole. Measured where each is drawn."""
+    than the dialog cut with its tip the whole. Measured where each is drawn. Since #1157 the row holds the answers
+    alone (no Back, no Cancel), so C15's names fit it."""
     from PySide6.QtCore import QObject, QPointF
     from PySide6.QtQuick import QQuickItem
     from test_sandbox_ui_surfaces import _items
@@ -2350,10 +2378,10 @@ def test_the_question_dialogs_buttons_lie_inside_it_and_apart_whatever_the_lengt
     ask = dlg.findChild(QObject, "sandboxQuestion")
     _call(dlg, "openWith", _plan(be), False)        # (the question is the install dialog's own, and is asked over it)
 
-    def drawn(with_back, *answers):
+    def drawn(*answers):
         q = {"code": "question.test", "text": "A question of several words?", "lines": ["One line"],
              "answers": [{"code": "answer.test", "text": a, "primary": n == 1} for n, a in enumerate(answers)]}
-        _call(ask, "ask", q, with_back)
+        _call(ask, "ask", q)
         assert running(lambda: ask.property("opened"), 5)[0]
 
         def laid_out():
@@ -2379,18 +2407,20 @@ def test_the_question_dialogs_buttons_lie_inside_it_and_apart_whatever_the_lengt
             for b in buttons[n + 1:]:
                 assert a[2] <= b[0] or b[2] <= a[0] or a[3] <= b[1] or b[3] <= a[1], (a[4].objectName(), a[:4], b[4].objectName(), b[:4])
     # short answers: in the footer's row, as the mockups draw them
-    short = drawn(True, "Yes", "No")
-    assert ask.property("stacked") is False and set(short) == {"questionText", "questionBack", "questionCancel", "answer-0", "answer-1"}
-    assert short["answer-0"][1] == short["questionCancel"][1] == short["answer-1"][1] and short["questionCancel"][0] < short["answer-0"][0] < short["answer-1"][0]
+    short = drawn("Yes", "No")
+    assert ask.property("stacked") is False and set(short) == {"questionText", "answer-0", "answer-1"}           # (the answers, and no other button)
+    assert short["answer-0"][1] == short["answer-1"][1] and short["answer-0"][0] < short["answer-1"][0]
     apart(short)
-    # mockup C15's own names, with Back: the row would leave Back no room
-    c15 = drawn(True, "Use desk-collective / apps", "Use mara-dev / foss-picks")
-    assert ask.property("stacked") is True and set(c15) == set(short)
-    assert c15["answer-0"][3] <= c15["answer-1"][1] < c15["questionCancel"][1] and c15["questionBack"][2] < c15["questionCancel"][0]
+    # mockup C15's own names: the row holds them, as the mockup draws it
+    c15 = drawn("Use desk-collective / apps", "Use mara-dev / foss-picks")
+    assert ask.property("stacked") is False and set(c15) == set(short) and c15["answer-0"][1] == c15["answer-1"][1]
     apart(c15)
-    # ...two names of 40 characters, and one longer than the dialog is wide, which is cut and whole in its tip
-    apart(drawn(True, "Use " + "a" * 40, "Use " + "b" * 40))
-    long = drawn(True, "Use " + "wide name " * 30, "Use stricter settings")
+    # ...two names of 40 characters, which the row can't hold, and one longer than the dialog is wide, which is cut
+    # and whole in its tip
+    forty = drawn("Use " + "a" * 40, "Use " + "b" * 40)
+    assert ask.property("stacked") is True and forty["answer-0"][3] <= forty["answer-1"][1]
+    apart(forty)
+    long = drawn("Use " + "wide name " * 30, "Use stricter settings")
     apart(long)
     assert long["answer-0"][4].property("cut") is True and long["answer-1"][4].property("cut") is False
     assert long["answer-0"][2] - long["answer-0"][0] == round(ask.property("room"))
@@ -2401,6 +2431,15 @@ def test_the_question_dialogs_buttons_lie_inside_it_and_apart_whatever_the_lengt
     with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "screenshots", "README.md"), encoding="utf-8") as f:
         rows = {line.split("|")[1].strip(" `"): line for line in f if line.startswith("| `C1")}
     assert "they stand under the words, one to a line (R4.9.2); the mockup draws the row" in rows["C15-sandbox-less-strict-one"]
+    for name in ("C14-sandbox-replace", "C15-sandbox-less-strict-one", "C16-sandbox-less-strict-several"):
+        assert "**Cancel**" not in rows[name] and "**Back**" not in rows[name], name
+    rule = " ".join(reqdocs.item("R4.9.2").split())
+    assert ("each in a dialog of its own that has its answers and nothing else: no **Cancel**, no **Back** and no close button, and "
+            "Escape doesn't close it.") in rule and "**Back** returns" not in rule and "Cancel there closes" not in rule
+    for name in ("QuestionDialog.qml",):
+        with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "src", "appkata", "qml", name), encoding="utf-8") as f:
+            source = f.read()
+        assert 'text: "Cancel"' not in source and 'text: "Back"' not in source and "closable: false" in source
     assert "which stand under the words where their row doesn't fit" in rows["C16-sandbox-less-strict-several"]
     # an answer still answers from where it stands now
     said = []
@@ -2413,14 +2452,14 @@ def test_the_question_dialogs_buttons_lie_inside_it_and_apart_whatever_the_lengt
     name, folder = "Desk" + "k" * 146, "/home/jo/" + "deep" * 48
     q = {"code": "question.test", "text": f"{name}'s sandbox settings are not as strict as {name}'s. The difference:",
          "lines": ["With " + folder + " (read-only)", "Without the network"], "answers": [{"code": "answer.test", "text": "Use it", "primary": True}]}
-    _call(ask, "ask", q, False)
+    _call(ask, "ask", q)
     assert running(lambda: ask.property("opened"), 5)[0]
     words = lambda: [o for o in _items(ask) if isinstance(o, QQuickItem) and o.objectName() in ("questionText", "questionLine") and o.isVisible()]     # noqa: E731
     assert running(lambda: len(words()) == 3 and all(o.width() > 0 and o.property("lineCount") >= 1 for o in words()), 60)[0], "the question's words were never laid out"
     for o in words():
         assert o.property("contentWidth") <= o.width() + 1, (o.objectName(), o.property("contentWidth"), o.width())
     assert sorted(o.property("lineCount") > 1 for o in words()) == [False, True, True]       # (the two long ones on several lines, every character drawn)
-    ask.close()
+    _call(ask, "leave")
     dlg.setProperty("pickFailed", f"Settings recommended by {name} not shown: no download in {folder} (pick it again)")
     failed = dlg.findChild(QObject, "pickFailed")
     assert running(lambda: failed.property("visible") and failed.width() > 0 and failed.property("lineCount") > 1, 60)[0], "the pick-failed line was never laid out"
