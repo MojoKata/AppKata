@@ -224,11 +224,13 @@ class GitHub(Forge):
         desc = re.sub(r"\s+-\s+" + re.escape(self.repo.path) + r"$", "", desc, flags=re.I)
         if desc.lower().startswith("contribute to " + self.repo.path.lower()):
             desc = ""
-        branch = "main"
+        # The default branch is git's to say. Where git gave no answer at all (it isn't installed, it timed out,
+        # the network failed: `_git_out` gives "" for each), the branch isn't known, and "" says so: it was taken
+        # for `main`, and a Sync then read another branch's files, or none, as the project's (pass 2 of #1096's
+        # review, P2-9). An answer that names no branch is still taken for `main`.
         out = _git_out(["ls-remote", "--symref", self._page(), "HEAD"])
         m = re.search(r"ref: refs/heads/(\S+)\s+HEAD", out)
-        if m:
-            branch = m.group(1)
+        branch = m.group(1) if m else "main" if out.strip() else ""
         return RepoInfo(name=self.repo.name, description=desc, default_branch=branch,
                         avatar_url=f"https://github.com/{self.repo.owner}.png?size=256", html_url=f"https://github.com/{self.repo.path}",
                         archived="This repository has been archived" in page)
@@ -342,12 +344,23 @@ class GitHub(Forge):
         return rels[:limit]
 
     def _tree_web(self, ref: str) -> list[str]:
+        """The repository's files, from a clone of it without its files' contents. Unreachable where git couldn't
+        give the list: `_git_out` gives "" for every failure (git isn't installed, the clone timed out, the
+        network failed), and a clone prints nothing when it goes well either, so the clone is asked what its
+        HEAD is, which only a clone that was made can say. The "" was taken for a repository with no files: a
+        Sync by this road, the usual one for a user with no token and a few GitHub Sources, then dropped the
+        manifest, the AppStream ID, the name, the README and the hero an earlier Sync had read, with no error
+        on the row (pass 2 of #1096's review, P2-9; P1-3's part that still held)."""
         import tempfile
         project = self._page()
+        if not ref:
+            raise Unreachable("the repository's default branch couldn't be read, so its files couldn't be listed")
         d = tempfile.mkdtemp(prefix="appkata-tree-")
         try:
             _git_out(["clone", "--quiet", "--depth", "1", "--filter=blob:none", "--no-checkout", "--branch", ref,
                       project, d])
+            if not _git_out(["-C", d, "rev-parse", "--verify", "HEAD"]).strip():
+                raise Unreachable("git couldn't list the repository's files")
             return _git_out(["-C", d, "ls-tree", "-r", "--name-only", "HEAD"]).splitlines()
         finally:
             remove_tree(d)      # a clone's objects are read-only: the plain removal left each one behind on Windows

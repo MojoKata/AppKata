@@ -2903,7 +2903,9 @@ def test_git_missing_or_too_slow_is_no_answer_from_it(monkeypatch, error):
     http = Http(opener=opener({"https://api.github.com/": 403}))
     http.limited["api.github.com"] = time.time() + 60
     f = forges.forge_for(http, urls.parse("https://github.com/o/r"), "github")
-    assert f.web and f.tags() == [] and f.tree("main") == []
+    assert f.web and f.tags() == []
+    with pytest.raises(Unreachable):        # ...and no list of files is not a list of none (pass 2 of #1096's review, P2-9)
+        f.tree("main")
 
 
 def test_with_no_git_on_the_path_there_is_no_answer_from_it(monkeypatch, tmp_path):
@@ -4644,6 +4646,37 @@ def test_a_sync_that_cannot_list_the_repositorys_files_keeps_what_the_last_one_r
     assert (app["name"], app["readme"], app["hero"]) == ("widget", "", "") and db.one("SELECT * FROM app_meta WHERE url=?", (w.source,)) is None
 
 
+# P1-3's part that still held (pass 2 of #1096's review, P2-9). How it slipped past: the test above fails the
+# API's own list, and github.com has a second road to it, its pages and git, that fails another way: with "" and
+# no error, which every other reader of git's answer takes as "none". So the road that is the usual one for a
+# user with no token had no failure a test could give it. Here git itself is the stand-in, answering or not.
+@pytest.mark.parametrize("git_fails", ["the clone", "everything"])
+def test_a_sync_by_github_coms_pages_whose_git_cannot_list_the_files_keeps_what_the_last_one_read(tmp_path, monkeypatch, git_fails):
+    w = with_manifest("github")
+    db, _ = sync_of(tmp_path, monkeypatch, w)                   # a good Sync, by the API
+    before = _all_kept(tmp_path, db, w.source)
+    assert before[0]["name"] == "Widget Studio" and before[3]["appstream_id"] == "org.acme.widget" and json.loads(before[3]["manifest"])["ids"]
+    raw_base = rows(db)[w.source]["raw_base"]
+    asked = []
+
+    def git(args):
+        asked.append(args[0] if args[0] != "-C" else args[2])
+        if args[0] == "ls-remote" and git_fails == "the clone":
+            return "ref: refs/heads/main\tHEAD\n" + "ab" * 20 + "\tHEAD\n"
+        return ""               # as _git_out answers for a git that isn't there, a time-out, a network fault
+    monkeypatch.setattr(forges, "_git_out", git)
+    page = {"https://github.com/acme/widget": b'<html><meta name="description" content="d"></html>',
+            "https://github.com/acme/widget/releases.atom": b'<feed xmlns="http://www.w3.org/2005/Atom"></feed>'}
+    http = names(Http({}, opener=recording(longest_first({**w.routes, **page}), [])))
+    http.limited["api.github.com"] = time.time() + 600          # the API's limit is used up: the pages road (R2.4.1)
+    sync.sync_all(db, http, root=str(tmp_path))
+    after = _all_kept(tmp_path, db, w.source)
+    assert after == before and after[0]["error_code"] is None, after
+    assert rows(db)[w.source]["raw_base"] == raw_base           # the branch its addresses were made with
+    assert ("clone" in asked and "rev-parse" in asked) == (git_fails == "the clone") and asked[0] == "ls-remote"
+    assert "ls-tree" not in asked
+
+
 def test_a_first_sync_that_cannot_list_the_repositorys_files_stores_what_the_forge_says(tmp_path, monkeypatch):
     w = with_manifest("github")
     db, _ = sync_of(tmp_path, monkeypatch, w, {**w.routes, w.api + w.tree: _status(503)})
@@ -5035,6 +5068,8 @@ def test_a_whole_sync_of_a_github_project_by_its_pages_and_git(tmp_path, monkeyp
         asked_of_git.append(args)
         if args[:2] == ["ls-remote", "--symref"]:
             return "ref: refs/heads/trunk\tHEAD\n8a1f3c\tHEAD\n"
+        if args[0] == "-C" and "rev-parse" in args:             # the clone was made: it has a HEAD
+            return "8a1f3c\n"
         if args[0] == "-C" and "ls-tree" in args:
             return "\n".join(WIDGET_PATHS) + "\n"
         return ""

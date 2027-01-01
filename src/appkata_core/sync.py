@@ -148,14 +148,19 @@ def sync_app(db: DB, http: Http, url: str, root: str | None = None) -> None:
         # (its file pattern, install type, arguments and IDs) and the ID, made the icon the
         # owner's avatar and cleared the hero, until a later Sync (PR #1096's review, P1-3).
         # The releases, read above, are this Sync's all the same.
+        # A default branch the forge couldn't say (`""`, github.com's pages road without git) is the same state:
+        # no list is asked for, and the branch an earlier Sync's addresses were made with stays with them.
         try:
+            if not info.default_branch:
+                raise Unreachable("the repository's default branch couldn't be read")
             paths = f.tree(info.default_branch)
             stale = False
         except SourceError:
             paths = []
             stale = bool(old.get("raw_base"))       # an earlier Sync read it; a first Sync has nothing to keep
+        info.default_branch = info.default_branch or "main"
         readme, readme_path = f.readme(info.default_branch, paths) if paths else (old.get("readme") or "" if stale else "", "")
-        raw_base = f.raw_url("", info.default_branch).rstrip("/")
+        raw_base = old["raw_base"] if stale else f.raw_url("", info.default_branch).rstrip("/")
         d = cache_dir(url, root)
         # each starts as the one an earlier Sync kept, and stays that where none of its addresses
         # gives an image now: the hero started empty, so one failed request wrote over a good one (CR1 #284)
