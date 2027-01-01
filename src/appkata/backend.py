@@ -2432,7 +2432,9 @@ class Backend(QObject):
                 else:
                     # with what the install has to say besides: an update through a Flatpak bundle that set up
                     # a remote, which is kept and recorded while the remote is taken out (R4.3.2)
-                    self._toast.emit("info", f"{a['name']} {target} installed" + (" and pinned." if version else ".")
+                    # ("and pinned" of a version that was asked for and pinned, above: the move Install options makes
+                    # asks for the installed version and pins nothing, and was said to have: P2-19 of #1096's review)
+                    self._toast.emit("info", f"{a['name']} {target} installed" + (" and pinned." if version and pin else ".")
                                      + self._command_note(self._command_refused(url), refused)
                                      + (f" {rec['note']}." if rec.get("note") else ""))
             except PackageNeedsConfirmation as e:          # a .deb/.rpm that changes other packages (R16.3.5)

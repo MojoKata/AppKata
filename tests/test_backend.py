@@ -1356,6 +1356,29 @@ def test_an_update_whose_exe_nothing_classifies_stays_portable_for_an_app_instal
     assert handed == [("tool-1.1.exe", "exe", taken_as)] and "exeKind" not in be._install_settings(URL)
 
 
+@linux_files
+def test_an_install_options_move_says_installed_and_not_pinned_and_an_older_versions_install_says_both(be, windows, handed):
+    """R15.4.1: "<App> <version> installed.", with what the move has to say after it. The move passes the installed
+    version and pins nothing, and the toast said "installed and pinned." for any install that named a version
+    (pass 2 of #1096's review, P2-19). How it slipped past: no test read the toast of an Install options move."""
+    source(be, release("1.1", "tool-1.1-setup.exe"), release("1.0", "tool-1.0-setup.exe"))
+    installed_from(be, "exe", "tool-1.1-setup.exe", {"installer": "inno", "entry": None, "scope": "me"}, version="1.1")
+    toasts = []
+    be.toast.connect(lambda kind, text: toasts.append((kind, text)))
+    handed.ends, handed.rec = True, {"note": "Earlier copy not removed: cancelled (uninstall it from Windows Settings → Apps)"}
+    (card,) = be._plan(URL, "1.1")["cards"]
+    be.installWith(URL, {**answer(card), "install": False, "scope": "everyone"})           # Install options, Save: for everyone now
+    assert wait(lambda: handed and toasts and not be.busy)
+    assert toasts == [("info", "Demo 1.1 installed. Earlier copy not removed: cancelled (uninstall it from Windows Settings → Apps).")]
+    assert be.db.one("SELECT pinned FROM app_settings WHERE url=?", (URL,))["pinned"] in (None, "")
+    # ...and an older version the user asks for is pinned, and said to be
+    del toasts[:]
+    handed.rec = {}
+    be.installVersion(URL, "1.0")
+    assert wait(lambda: toasts and not be.busy)
+    assert toasts == [("info", "Demo 1.0 installed and pinned.")] and be.db.one("SELECT pinned FROM app_settings WHERE url=?", (URL,))["pinned"] == "1.0"
+
+
 def test_a_move_that_left_the_app_uninstalled_is_in_the_audit_as_an_uninstall(be, monkeypatch):
     """R13.3, R15.4.1 (pass 2 of #1096's review, P2-7): the old copy was uninstalled and the record deleted, and
     the toast said so, but the Audit's last word on the app was its install. The install that failed is no entry;
