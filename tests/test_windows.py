@@ -9066,6 +9066,42 @@ def test_a_portable_old_copy_that_cant_be_removed_after_an_installers_install_is
     assert os.path.lexists(stays) and (what != "a link" or not os.path.lexists(was["target"]))
 
 
+def test_an_installer_that_writes_its_own_shortcut_where_the_portable_copys_was_keeps_it_after_the_move(registry_road, env, server, tmp_path,
+                                                                                                       monkeypatch):
+    """R15.4.1 (pass 3 of #1096's review, P3-21): the installer installs into the portable copy's folder and writes
+    its Start-menu shortcut at the old shortcut's path, as electron-builder's per-user installer does."""
+    from appkata_core import install
+    setup, program = _installer_of(server, "exe"), _portable_exe_of(server, "1.0")
+    p = install.Portable(folder=str(tmp_path / "apps"), command_dir="", scope="me", app_menu=True)
+    was = install.install(env, {**APP, "installVersion": "1.0", "exeKind": "portable"}, program, "exe", [program], portable=p)
+    (shortcut,) = was["shortcuts"]
+    lnk, folder = shortcut["path"], was["target"]
+    assert os.path.isfile(lnk) and install._still_starts(shortcut)
+    _installs_into(registry_road, monkeypatch, folder)
+    inner = w.shell_execute
+
+    def with_its_shortcut(program, args="", elevate=False, **how):
+        code = inner(program, args, elevate, **how)
+        if w.exit_meaning(code) == "ok" and not os.path.basename(program.replace("\\", "/")).startswith("unins"):
+            w.make_shortcut(lnk, os.path.join(folder, "Demo Tool.exe"))        # the installer's own, at the same name
+        return code
+    monkeypatch.setattr(w, "shell_execute", with_its_shortcut)
+    rec = install.install(env, {**APP, "installVersion": "2.0", "exeKind": "electron"}, setup, "exe", [setup], portable=p)
+    assert "note" not in rec and sorted(os.listdir(folder)) == ["Demo Tool.exe", "unins000.exe"]
+    assert os.path.isfile(lnk) and w.shortcut_targets(lnk)[os.path.normcase(lnk)] == os.path.join(folder, "Demo Tool.exe")
+    assert not install._still_starts(shortcut)          # it is the installer's by now, and no more the old record's
+
+
+def test_a_portable_copys_own_shortcut_goes_with_it_where_the_installer_writes_none(registry_road, env, server, tmp_path, monkeypatch):
+    from appkata_core import install
+    setup, program = _installer_of(server, "exe"), _portable_exe_of(server, "1.0")
+    p = install.Portable(folder=str(tmp_path / "apps"), command_dir="", scope="me", app_menu=True)
+    was = install.install(env, {**APP, "installVersion": "1.0", "exeKind": "portable"}, program, "exe", [program], portable=p)
+    (shortcut,) = was["shortcuts"]
+    rec = install.install(env, {**APP, "installVersion": "2.0", "exeKind": "inno"}, setup, "exe", [setup], portable=p)
+    assert "note" not in rec and not os.path.lexists(shortcut["path"]) and not os.path.lexists(was["target"])
+
+
 def test_a_portable_app_moved_to_everyone_and_back_keeps_its_command_link(everyone_road, env, server, tmp_path):
     import dataclasses
     import json

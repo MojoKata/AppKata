@@ -3446,6 +3446,10 @@ def _remove_earlier_copy(name: str, old: dict, new: dict, old_files: list[str]) 
     - A shortcut, command link or link the new record names too stays. A portable app moved between Just me and
       Everyone has its command link at one path for both, and the removal of the old copy deleted the link the
       new copy had just written, and took its folder off the PATH (pass 2 of #1096's review, P2-8).
+    - A Start-menu shortcut goes only while it still starts the program the old record made it for. An installer
+      that installs into the old copy's folder and writes its own shortcut at the same name (electron-builder's
+      per-user installer: `<Programs>\\<name>.lnk`) had it deleted, as one that "starts a program in that folder",
+      and the app had no Start-menu entry (pass 3, P3-21).
     - Of the folder, what it held before the new install goes, and the folder itself when that leaves it empty.
       It was deleted whole, and the folder of a portable app for Just me is the one Inno Setup's and
       electron-builder's per-user installers install into by default (`%LOCALAPPDATA%\\Programs\\<name>`, names
@@ -3459,7 +3463,7 @@ def _remove_earlier_copy(name: str, old: dict, new: dict, old_files: list[str]) 
     target = old.get("target", "")
     check_not_running(target, name)
     for x in old.get("shortcuts", []):
-        if x not in new.get("shortcuts", []):
+        if x not in new.get("shortcuts", []) and _still_starts(x):
             _remove_shortcut(x, target)
     links = [(x, windows.remove_shim) for x in old.get("shims", []) if x not in new.get("shims", [])] + \
             [(l, windows.remove_link) for l in old.get("links", []) if l not in new.get("links", [])]
@@ -3489,6 +3493,20 @@ def _remove_earlier_copy(name: str, old: dict, new: dict, old_files: list[str]) 
         if os.path.lexists(path) and (remove is windows.remove_link or windows.is_shim(path)):
             return wording.say(EARLIER_NOT_DELETED, cause="its link couldn't be removed", folder=path)
     return ""
+
+
+def _still_starts(x: dict) -> bool:
+    """Whether a Start-menu shortcut a record names still starts the program that record made it for
+    (`x["target"]`): one that starts another by now is another's, though it be a program in the same folder."""
+    from . import windows
+    at = os.path.normcase(os.path.normpath(x["path"]))
+    try:
+        starts = windows.shortcut_targets(x["path"]).get(at, "")
+    except (OSError, ValueError, subprocess.SubprocessError) as e:
+        log.warning("couldn't read which program %s starts: %s", x["path"], e)
+        return False
+    same = lambda p: os.path.normcase(os.path.normpath(p))
+    return bool(starts) and same(starts) == same(x.get("target") or "")
 
 
 def _not_removed(old: dict, why: InstallError) -> str:
