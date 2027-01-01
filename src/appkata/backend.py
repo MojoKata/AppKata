@@ -1282,6 +1282,7 @@ class Backend(QObject):
             state = self._msvcrt_state(a["url"], runtime, a.get("msvcrtNeeds", "")) if a.get("msvcrt") else ""
             a["msvcrtMissing"] = bool(a.get("msvcrt") and (a["url"] in demo_rt or state in ("missing", "older")))
             a["msvcrtOlder"] = state in ("older", "still-older") and a["url"] not in demo_rt
+            a["msvcrtRestart"] = state == "restart" and a["url"] not in demo_rt       # its install waits for a restart of Windows
             a["iconTone"] = icon_tone(a["icon"])
             if a.get("self") and getattr(self, "_demo_self_updated", False):     # the tour: just after a self-update
                 a.update(installed=a["version"], state="installed", updateTo="", restartNeeded=True, selfManaged=True)
@@ -2514,13 +2515,35 @@ class Backend(QObject):
 
     def _msvcrt_state(self, url: str, runtime: str, needs: str) -> str:
         """What the installed run-time is to the app at `url` (windows.msvcrt_state: "", "missing" or "older"),
-        and one more: "still-older", for a run-time older than the app needs that the offered install has already
-        left so (_msvcrt_left_older). The install is offered for "missing" and "older" alone (R15.18.3)."""
+        and two more: "still-older", for a run-time older than the app needs that the offered install has already
+        left so (_msvcrt_left_older), and "restart", for one that is missing or older while the offered install
+        waits for a restart of Windows (_msvcrt_restart). The install is offered for "missing" and "older" alone
+        (R15.18.3)."""
         from appkata_core.windows import msvcrt_state
         state = msvcrt_state(runtime, needs)
+        waits = self._msvcrt_restart(runtime)            # (asked each time: it lets the mark go once the DLL reads another version)
+        if state in ("missing", "older") and waits:
+            return "restart"
         if state == "older" and self._install_settings(url).get("msvcrtStillOlder") == runtime:
             return "still-older"
         return state
+
+    def _msvcrt_restart(self, runtime: str, pending: bool | None = None) -> bool:
+        """Whether the offered install of the run-time ended with a restart of Windows pending that hasn't
+        happened yet. Microsoft's installer can't replace a DLL some program has loaded: Windows puts the new one
+        in at its next start, and until then the DLL reads as it did before. So the version it read before that
+        install is kept (`pending` True; "none" for no DLL), and the restart is pending while the DLL still reads
+        so; once it reads another, or an install ends with none pending (`pending` False), the mark goes and the
+        usual rule decides. Read at once, the old DLL made AppKata say "Microsoft's download has no newer one",
+        which wasn't so, and stop offering the install (#1107's review, P1-5)."""
+        mark = runtime or "none"
+        if pending is not None:
+            self.db.put("msvcrt_restart", mark if pending else "")
+            return pending
+        kept = self.db.get("msvcrt_restart", "")
+        if kept and kept != mark:
+            self.db.put("msvcrt_restart", "")
+        return bool(kept) and kept == mark
 
     def _msvcrt_left_older(self) -> list[str]:
         """After the offered install of the run-time: the names of the apps it is still older than, each kept with
@@ -2550,11 +2573,16 @@ class Backend(QObject):
         """Microsoft's Visual C++ run-time, for every app that needs it (R15.18.3)."""
         def work():
             try:
+                from appkata_core.windows import msvcrt_installed
+                before = msvcrt_installed()
                 meaning = install.install_msvcrt()
                 self._audit("you", "app", "installed", "Microsoft Visual C++ Run-time", "", {"from": "Microsoft"})
                 self._toast.emit("info", "Microsoft Visual C++ Run-time installed." +
                                  (" Restart Windows to finish." if meaning == "restart" else ""))
-                still = self._msvcrt_left_older()
+                # a restart pending, and the DLL as it was: the new one is in place only after it, so nothing is
+                # concluded from this one (P1-5). With the DLL already another, or no restart asked, the usual read
+                waits = self._msvcrt_restart(before, meaning == "restart" and msvcrt_installed() == before)
+                still = [] if waits else self._msvcrt_left_older()
                 if still:
                     who = still[0] if len(still) == 1 else f"{still[0]} and {still[1]}" if len(still) == 2 else f"{len(still)} apps"
                     need = "needs" if len(still) == 1 else "need"

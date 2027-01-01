@@ -8855,6 +8855,87 @@ def test_a_run_time_the_offered_install_left_older_is_said_once_and_no_longer_of
             "the computer's run-time is another version.") in " ".join(reqdocs.item("R15.18.3").split())
 
 
+# PR #1107's review, P1-5. The run-time is older than an app needs mostly where an older vcruntime140.dll is in
+# System32, loaded by whatever uses it. Microsoft's installer can't replace a DLL in use: Windows puts the new one in
+# at its next start, and the installer ends "restart". AppKata read the DLL at once all the same, found the old
+# version, said "Microsoft's download has no newer one", which wasn't so, and stopped offering the install. At the
+# merge base the registry's version, written at the install, was read first, so this came with item 26. How it
+# slipped past: the tests' install stand-in changes the version as it returns, and returns "ok". The class is a
+# result read before it exists. So a pending restart is kept with the version the DLL read before, and while it
+# still reads so nothing is concluded: no warning, no offer, and a tooltip that says what finishes it.
+def test_a_run_time_install_that_waits_for_a_restart_says_so_and_concludes_nothing_from_the_dll_it_hasnt_replaced(be, monkeypatch, caplog):
+    import reqdocs
+    from appkata_core import catalog, install, platform, windows
+    url = "https://example.org/a/tool"
+    rows = [{"url": url, "name": "Tool", "icon": "", "msvcrt": True, "msvcrtNeeds": "14.38"}]
+    here = {"runtime": "14.29.30139.0", "ends": "restart", "leaves": "14.29.30139.0"}
+
+    def install_msvcrt():
+        here["runtime"] = here["leaves"]
+        return here["ends"]
+    monkeypatch.setattr(catalog, "build", lambda db, **how: [dict(r) for r in rows])
+    monkeypatch.setattr(platform, "OS", "windows")
+    monkeypatch.setattr(windows, "msvcrt_installed", lambda: here["runtime"])
+    monkeypatch.setattr(install, "install_msvcrt", install_msvcrt)
+    toasts, ended = [], []
+    be.toast.connect(lambda kind, text: toasts.append((kind, text)))
+    be._refresh.connect(lambda: ended.append(len(toasts)))
+
+    def chip():
+        be.reload()
+        a = be._apps[0]
+        return a["msvcrtMissing"], a["msvcrtOlder"], a["msvcrtRestart"]
+
+    def offered():
+        ended.clear()
+        be.installMsvcrt()
+        assert wait(lambda: ended, 60), "waited for the run-time's install to end"
+        said, toasts[:] = list(toasts), []
+        return said
+    assert chip() == (True, True, False)                        # older than Tool needs: the warning, and the offer
+    # the install ends with a restart pending, and the DLL is the one from before: said, and nothing else
+    assert offered() == [("info", "Microsoft Visual C++ Run-time installed. Restart Windows to finish.")]
+    assert chip() == (False, False, True) and be._msvcrt_state(url, here["runtime"], "14.38") == "restart"
+    assert "msvcrtStillOlder" not in be._install_settings(url)
+    assert chip() == (False, False, True)                       # (it holds while the DLL reads as before)
+    # after the restart the DLL is the new one, which serves the app: the mark goes
+    here["runtime"] = "14.44.35211.0"
+    assert chip() == (False, False, False) and be.db.get("msvcrt_restart", "") == ""
+    # a restart pending with the DLL already replaced is read as any install: still older is still said
+    rows[0]["msvcrtNeeds"] = "14.50"
+    here.update(runtime="14.29.30139.0", leaves="14.44.35211.0")
+    assert offered() == [("info", "Microsoft Visual C++ Run-time installed. Restart Windows to finish."),
+                         ("error", "Visual C++ run-time still older than Tool needs: Microsoft's download has no newer one")]
+    assert chip() == (False, True, False)
+    # a restart that came and left the DLL as it was (the pending one was another's) ends with the next install's own word
+    be._set_install_settings(url, {})
+    here.update(runtime="14.29.30139.0", leaves="14.29.30139.0")
+    offered()
+    assert chip() == (False, False, True)
+    here["ends"] = "ok"
+    assert offered()[-1] == ("error", "Visual C++ run-time still older than Tool needs: Microsoft's download has no newer one")
+    assert chip() == (False, True, False) and be.db.get("msvcrt_restart", "") == ""
+    # no DLL before, none after, a restart pending: the same rule, with "none" for the version
+    be._set_install_settings(url, {})
+    here.update(runtime="", leaves="", ends="restart")
+    assert chip() == (True, False, False)
+    offered()
+    assert chip() == (False, False, True) and be.db.get("msvcrt_restart") == "none"
+    # the chip's words, and the log's line, which names how the installer ended beside what the DLL reads
+    here_ = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "src")
+    for qml, d in (("AppDetail.qml", "root.d"), ("AppRow.qml", "root.app")):
+        with open(os.path.join(here_, "appkata", "qml", qml), encoding="utf-8") as f:
+            assert f'({d}.msvcrtRestart ? ": restart Windows to finish its install" : {d}.msvcrtOlder ? ": older than this app needs"' in f.read(), qml
+    with open(os.path.join(here_, "appkata_core", "install.py"), encoding="utf-8") as f:
+        code = f.read()
+    assert 'log.info("the Visual C++ run-time\'s installer ended (%s): the DLL Windows loads reads %s",' in code
+    assert 'log.info("installed the Visual C++ run-time (%s)"' not in code
+    assert ("Where the installer ends with a restart of Windows pending and the DLL still reads as it did before (Windows replaces a DLL "
+            "in use at its next start), nothing is concluded from that read: the chip's tooltip says \"Microsoft Visual C++ Run-time: "
+            "restart Windows to finish its install\", without the warning color and with no offer, until the DLL reads another "
+            "version.") in " ".join(reqdocs.item("R15.18.3").split())
+
+
 # CR1, #650: what the window is given of an app that needs the Visual C++ run-time. A run-time older than the app
 # needs is missing (R15.18.2), and the row says which of the two it is. tests/test_windows.py has the reading of
 # the files and the comparison; here the catalog's row, from the install's record and the computer's run-time.

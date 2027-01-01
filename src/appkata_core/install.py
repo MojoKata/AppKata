@@ -3166,7 +3166,9 @@ def install_msvcrt() -> str:
             raise InstallError("another installation is running. Try again when it's finished")
         if meaning == "failed":
             raise InstallError(f"the Visual C++ run-time installer exited with code {code}")
-        log.info("installed the Visual C++ run-time (%s)", windows.msvcrt_installed() or "?")
+        # (with a restart pending the DLL is still the one from before: it is not "the version installed")
+        log.info("the Visual C++ run-time's installer ended (%s): the DLL Windows loads reads %s",
+                 "a restart of Windows finishes it" if meaning == "restart" else "done", windows.msvcrt_installed() or "none")
         return meaning
     finally:
         if os.path.exists(file):
