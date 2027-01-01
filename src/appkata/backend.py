@@ -3186,7 +3186,10 @@ class Backend(QObject):
                 return {"found": "", "from": "", "check": "", "detail": ""}
             c = chmod.get_check(self.db, url, kind, l.value, l.remote)
             return {"found": (l.remote + " " + l.value) if kind == "flatpak" and l.remote != "flathub" else l.value,
-                    "from": l.via if l.source == "trust" else "AppStream" if l.source == "appstream" else "",
+                    # (where it comes from, R2.6.7: the install's own record has no Trust's name, and the placeholder
+                    # dropped "from <Trust>" for nothing as soon as the app was installed: #1107's review, P4-19)
+                    "from": l.via if l.source == "trust" else "AppStream" if l.source == "appstream" else
+                            "the installed copy" if l.source == "installed" else "",
                     "check": c.get("state", ""), "detail": c.get("detail", "")}
         return {"channels": True, "flatpak": st.get("flatpak", ""), "package": st.get("package", ""),
                 "flatpakHint": hint("flatpak"), "packageHint": hint("package"), "distro": self.ch.distro}

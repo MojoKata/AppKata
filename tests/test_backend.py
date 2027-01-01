@@ -9495,9 +9495,11 @@ def test_install_plans_and_asks_for_an_app_whose_options_hold_nothing_the_dialog
 # decided whose line links a new card, and no test had an app installed through one. The installed channel is a
 # link of its own now, the record's.
 @linux_files
-def test_an_app_installed_through_a_trusts_channel_line_stays_linked_when_another_trust_becomes_the_recommender(be):
+def test_an_app_installed_through_a_trusts_channel_line_stays_linked_when_another_trust_becomes_the_recommender(be, monkeypatch):
     import reqdocs
-    from appkata_core import channels
+    from appkata_core import appstream, channels
+    monkeypatch.setattr(channels, "enabled", lambda: True)
+    monkeypatch.setattr(appstream, "load_cached", lambda root="/": None)
     source(be, release("1.0", APPIMAGE))
     reviews_over_versions(be, "Bob", "## Demo::Settings\n\n- Flatpak: org.example.Bob\n- Debian package: demo-bob\n", score=4)
 
@@ -9511,6 +9513,16 @@ def test_an_app_installed_through_a_trusts_channel_line_stays_linked_when_anothe
     reviews_over_versions(be, "Mine", "## Demo::Settings\n\n- App menu: yes\n", own=1)
     assert channels._trusts_for(be.db, URL)[0]["flatpak"] == ""
     assert linked() == {"flatpak": ("org.example.Bob", "flathub", "installed", "")}, "the installed Flatpak lost its link"
+    # P4-19, with the owner's question Q4-7 (A): Source settings' placeholder says where that link comes from, as it
+    # does of a Trust's. It read "org.example.Bob · unchecked", with nothing named, as soon as the app was installed
+    hint = be.sourceSettings(URL)["flatpakHint"]
+    assert (hint["found"], hint["from"]) == ("org.example.Bob", "the installed copy"), hint
+    with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "src", "appkata", "qml", "SourceSettingsDialog.qml"), encoding="utf-8") as f:
+        assert 'return h.found + (h.from ? " · from " + h.from : "")' in f.read()
+    with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "src", "appkata", "qml", "InstallDialog.qml"), encoding="utf-8") as f:
+        assert "card.c.source === \"installed\" ? \"The installed copy's link\" : \"The link\"" in f.read()
+    assert ('"· from the installed copy" for the link the app was installed through, R16.1.3' in " ".join(reqdocs.item("R2.6.7").split())
+            and "\"The installed copy's link: its build comes from github.com/someone/fork\"" in " ".join(reqdocs.item("R16.1.4").split()))
     # ...a package install keeps its own too, by the manager it was installed with; and the user's own link stands first
     be.db.x("UPDATE installs SET kind='package', record=? WHERE url=?", (json.dumps({"channel": "package", "package": "demo-bob", "manager": "apt"}), URL))
     assert linked() == {"package": ("demo-bob", "apt", "installed", "")} == linked(mgr="")

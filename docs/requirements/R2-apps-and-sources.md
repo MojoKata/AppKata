@@ -158,8 +158,9 @@ before the Source is saved (R7.2). It holds, as label-and-hint rows like Setting
   disables **Save** only when it isn't the filter the Source already has: that one stays as it
   is, and the other settings are saved.
 - On Linux, **Flatpak** (an app ID) and **Package** (a package name) (R16.1.3), with placeholders
-  showing the link AppKata found and where from ("org.zettlr.Zettlr · from mara-dev / foss-picks"),
-  and the link check's result (R16.1.4).
+  showing the link AppKata found and where from ("org.zettlr.Zettlr · from mara-dev / foss-picks";
+  "· from the installed copy" for the link the app was installed through, R16.1.3), and the link
+  check's result (R16.1.4).
 - **Cancel** and **Save**. Saving records the change in the Audit and syncs the Source again.
 
 The release-selection settings of R2.6.2 but **Include prereleases**, and generic HTML Sources (R2.6.3),

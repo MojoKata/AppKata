@@ -55,8 +55,9 @@ R16.1.4. **Checking a link.** AppKata checks every link it uses against what it 
 
 The result shows on the channel (R16.3.1, R16.6.1): **Matches the project**, **Unchecked** (nothing
 to check against), or, in the warning color, "<Trust> links org.example.App, but its build comes
-from github.com/someone/fork". A channel that fails its check is never **Recommended**; it can
-still be installed.
+from github.com/someone/fork"; for the link an installed copy was installed through (R16.1.3), which
+names no Trust, "The installed copy's link: its build comes from github.com/someone/fork". A channel
+that fails its check is never **Recommended**; it can still be installed.
 
 Only another project on a forge fails a check: the sources of the app's own module, or the
 packaging's addresses, name a project on a forge (a public one such as github.com, gitlab.com or

@@ -358,7 +358,7 @@ Dialog {
                         visible: text !== ""; width: parent.width; wrapMode: Text.WordWrap; textFormat: Text.StyledText; font.pixelSize: 12; color: Theme.accent
                         text: [card.c.recommendedBy ? "Recommended by " + Theme.asText(card.c.recommendedBy) : "",
                                card.c.channel === "flatpak" && card.c.updater ? "<font color='" + Theme.warn + "'>" + Theme.asText(card.c.updater) + " updates Flatpaks automatically</font>" : "",
-                               card.c.state === "mismatch" ? "<font color='" + Theme.warn + "'>" + Theme.asText(card.c.via || "The link") + ": " + Theme.asText(card.c.detail || "doesn't match the project") + "</font>" : ""]
+                               card.c.state === "mismatch" ? "<font color='" + Theme.warn + "'>" + (card.c.via ? Theme.asText(card.c.via) : card.c.source === "installed" ? "The installed copy's link" : "The link") + ": " + Theme.asText(card.c.detail || "doesn't match the project") + "</font>" : ""]
                               .filter(x => x).join("  ·  ")
                     }
                     Text { objectName: "unavailable"; visible: card.off !== ""; text: card.off; textFormat: Text.PlainText
