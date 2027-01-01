@@ -4677,6 +4677,45 @@ def test_a_sync_by_github_coms_pages_whose_git_cannot_list_the_files_keeps_what_
     assert "ls-tree" not in asked
 
 
+# A list that was cut short (pass 2 of #1096's review, P2-13). How it slipped past: every tree a test served
+# was a few files on one page, so no test gave a forge's own sign that a list goes on (GitHub's `truncated`,
+# Gitea's and Forgejo's `truncated` page, GitLab's full last page), and the code read none of them. The class is
+# P1-3's, "not known" read as "not there", and its harness is the same: a good Sync, then one whose answer is
+# less than whole, with everything the first read compared.
+def _cut_tree(w, paths):
+    """The forge's answer for a list that goes on past `paths`: each page full, or marked as cut."""
+    blobs = [{"path": p, "type": "blob"} for p in paths]
+    if w.kind == "gitlab":
+        return blobs + [{"path": f"src/f{n}.c", "type": "blob"} for n in range(100 - len(blobs))]
+    return {"tree": blobs, "truncated": True}
+
+
+@pytest.mark.parametrize("forge", sorted(WIDGETS))
+def test_a_list_of_files_the_forge_cut_short_is_not_the_whole_repository(tmp_path, monkeypatch, forge):
+    w = with_manifest(forge)
+    db, _ = sync_of(tmp_path, monkeypatch, w)
+    before = _all_kept(tmp_path, db, w.source)
+    assert before[0]["name"] == "Widget Studio" and before[3]["appstream_id"] == "org.acme.widget" and json.loads(before[3]["manifest"])["ids"]
+    f = forges.forge_for(names(Http({}, opener=opener(longest_first({**w.routes, w.api + w.tree: _cut_tree(w, ["src/main.c"])})))),
+                         urls.parse(w.source), forge)
+    listed = f.tree("trunk")
+    assert listed.cut and "src/main.c" in listed and ".appkata.toml" not in listed
+    assert not getattr(forges.forge_for(names(Http({}, opener=opener(longest_first(w.routes)))), urls.parse(w.source), forge).tree("trunk"), "cut", False)
+    # the manifest, the README and the metainfo are past the cut: the manifest and the README are asked for by name
+    db, asked = sync_of(tmp_path, monkeypatch, w, {**w.routes, w.api + w.tree: _cut_tree(w, ["src/main.c"])}, db=db)
+    after = _all_kept(tmp_path, db, w.source)
+    assert w.manifest in asked and w.raw + "README.md" in asked
+    assert after[3] == before[3], after[3]                      # the manifest, and the AppStream ID
+    assert {k: after[0][k] for k in ("name", "summary", "readme", "error_code")} == {k: before[0][k] for k in ("name", "summary", "readme", "error_code")}
+    assert after[1] == before[1] and after[2] == before[2]      # the manifest's icon and hero, by their paths
+    # ...and with a cut list, "not found" is what says the manifest is gone
+    db, _ = sync_of(tmp_path, monkeypatch, w, {**w.routes, w.api + w.tree: _cut_tree(w, ["src/main.c"]), w.manifest: _status(404)}, db=db)
+    assert declared(db, w.source) == {} and rows(db)[w.source]["name"] != "Widget Studio"
+    said = " ".join(reqdocs.item("R2.7.1").split())
+    assert ("A list of files that the forge cut short (a very large repository's) is not the whole repository: the manifest and the "
+            'README are then asked for by their names, and only "not found" says one is gone.') in said
+
+
 def test_a_first_sync_that_cannot_list_the_repositorys_files_stores_what_the_forge_says(tmp_path, monkeypatch):
     w = with_manifest("github")
     db, _ = sync_of(tmp_path, monkeypatch, w, {**w.routes, w.api + w.tree: _status(503)})

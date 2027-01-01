@@ -74,6 +74,26 @@ class RepoInfo:
     topics: list[str] = field(default_factory=list)
 
 
+class Files(list):
+    """A repository's files, by their paths from its root (`Forge.tree`). `cut` says the forge gave only part of
+    the list: a very large repository's, which GitHub marks `truncated`, Gitea and Forgejo give a page at a time,
+    and GitLab gives in pages that are read up to a limit. A path that isn't in a cut list isn't known to be
+    gone: a reader that needs to know asks for the file by its name (sync.sync_app). The part was returned as
+    the whole, so a manifest past the cut was "no longer listed", and dropped with its pattern, type, arguments
+    and IDs (pass 2 of #1096's review, P2-13)."""
+    cut = False
+
+
+def _part(paths: list[str]) -> Files:
+    out = Files(paths)
+    out.cut = True
+    return out
+
+
+README_NAMES = ("README.md", "readme.md", "Readme.md", "README.markdown", "README.rst", "README.txt", "README")
+TREE_PAGES = 10         # of a list that comes in pages (GitLab's of 100 entries, Gitea's and Forgejo's of up to 1,000)
+
+
 class Forge:
     kind = "?"
     label = "?"
@@ -97,9 +117,10 @@ class Forge:
         return self.http.bytes(self.raw_url(path, ref), token_host=self.repo.host, **limit)
 
     def readme(self, ref: str, paths: list[str]) -> tuple[str, str]:
-        """(markdown, path) of the README at the repository root, or ("", "")."""
-        for name in ("README.md", "readme.md", "Readme.md", "README.markdown", "README.rst", "README.txt", "README"):
-            if name in paths:
+        """(markdown, path) of the README at the repository root, or ("", ""). With a list that was cut short
+        (`Files.cut`), each name is asked for whether or not the part lists it."""
+        for name in README_NAMES:
+            if name in paths or getattr(paths, "cut", False):
                 try:
                     return self.raw(name, ref).decode("utf-8", "replace"), name
                 except NotFound:
@@ -396,7 +417,8 @@ class GitHub(Forge):
 
     def _tree_api(self, ref: str) -> list[str]:
         d = self._get(f"{self.base}/git/trees/{quote(ref, safe='')}?recursive=1")
-        return [t["path"] for t in d.get("tree", []) if t.get("type") == "blob"]
+        paths = [t["path"] for t in d.get("tree", []) if t.get("type") == "blob"]
+        return _part(paths) if d.get("truncated") else paths
 
     def _release_assets_api(self, tag: str) -> list[Asset]:
         d = self._get(f"{self.base}/releases/tags/{quote(tag, safe='')}")
@@ -459,14 +481,13 @@ class GitLab(Forge):
                 for t in self._get(f"{self.base}/repository/tags?per_page={min(limit, 100)}")]
 
     def tree(self, ref: str) -> list[str]:
-        out, page = [], 1
-        while page <= 10:
+        out: list[str] = []
+        for page in range(1, TREE_PAGES + 1):
             items = self._get(f"{self.base}/repository/tree?recursive=true&per_page=100&page={page}&ref={quote(ref)}")
             out += [t["path"] for t in items if t.get("type") == "blob"]
             if len(items) < 100:
-                break
-            page += 1
-        return out
+                return out
+        return _part(out)       # the last page read was full: there may be more
 
     def raw_url(self, path: str, ref: str) -> str:
         return f"https://{self.repo.host}/{self.repo.path}/-/raw/{quote(ref)}/{quote(path)}"
@@ -514,8 +535,18 @@ class Gitea(Forge):
                 for t in self._get(f"{self.base}/tags?limit={min(limit, 50)}")]
 
     def tree(self, ref: str) -> list[str]:
-        d = self._get(f"{self.base}/git/trees/{quote(ref, safe='')}?recursive=true&per_page=10000")
-        return [t["path"] for t in d.get("tree", []) if t.get("type") == "blob"]
+        # The server gives a page of at most its own limit (1,000 entries by default), whatever is asked for, and
+        # marks a list that goes on `truncated`: the next page is asked for then.
+        out: list[str] = []
+        for page in range(1, TREE_PAGES + 1):
+            d = self._get(f"{self.base}/git/trees/{quote(ref, safe='')}?recursive=true&per_page=10000" + (f"&page={page}" if page > 1 else ""))
+            items = d.get("tree") or []
+            out += [t["path"] for t in items if t.get("type") == "blob"]
+            if not d.get("truncated"):
+                return out
+            if not items:
+                break
+        return _part(out)
 
     def raw_url(self, path: str, ref: str) -> str:
         return f"https://{self.repo.host}/{self.repo.path}/raw/branch/{quote(ref)}/{quote(path)}"

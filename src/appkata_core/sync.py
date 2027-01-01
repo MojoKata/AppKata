@@ -159,6 +159,11 @@ def sync_app(db: DB, http: Http, url: str, root: str | None = None) -> None:
             paths = []
             stale = bool(old.get("raw_base"))       # an earlier Sync read it; a first Sync has nothing to keep
         info.default_branch = info.default_branch or "main"
+        # A list the forge cut short (`Files.cut`) is part of the repository: a file it doesn't name isn't known
+        # to be gone. What is read by a name of its own is then asked for by that name, "not found" being the
+        # answer that says it is gone: the README and the manifest. A metainfo has no one name, so where the part
+        # lists none, its ID stays as an earlier Sync read it (pass 2 of #1096's review, P2-13).
+        cut = bool(getattr(paths, "cut", False))
         readme, readme_path = f.readme(info.default_branch, paths) if paths else (old.get("readme") or "" if stale else "", "")
         raw_base = old["raw_base"] if stale else f.raw_url("", info.default_branch).rstrip("/")
         d = cache_dir(url, root)
@@ -175,6 +180,8 @@ def sync_app(db: DB, http: Http, url: str, root: str | None = None) -> None:
                     break
             except SourceError:
                 unread = True
+        if cut and not meta_info:
+            unread = True
         # The project's own manifest (R2.7), from the tree's root: what it declares comes before
         # what is worked out below. One that is gone (the tree doesn't list it, or it answers 404)
         # or can't be read is no manifest. One that is there and couldn't be fetched (a 503, a
@@ -182,7 +189,7 @@ def sync_app(db: DB, http: Http, url: str, root: str | None = None) -> None:
         # for the metainfo's ID below. Its images are files of the repository, and only ones the
         # tree lists.
         declared: dict = {}
-        if manifest.FILE in paths:
+        if manifest.FILE in paths or cut:
             try:
                 # no more of it is read than a manifest may be long: with Http's own limit, a
                 # project's 64 MB file was read whole at each Sync before its length was looked at
@@ -193,7 +200,7 @@ def sync_app(db: DB, http: Http, url: str, root: str | None = None) -> None:
             except SourceError:
                 from .catalog import manifest_for
                 declared = manifest_for(db, url)
-        declared = {k: v for k, v in declared.items() if k not in ("icon", "hero") or v in paths}
+        declared = {k: v for k, v in declared.items() if k not in ("icon", "hero") or v in paths or cut}
         own = {k: f.raw_url(declared[k], info.default_branch) for k in ("icon", "hero") if k in declared}
         # icon (R3.2): manifest → metainfo → fastlane / icon files → owner avatar
         icon_urls = ([own["icon"]] if "icon" in own else []) + ([meta_info["icon"]] if meta_info.get("icon") else []) + \
