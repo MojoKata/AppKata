@@ -4457,12 +4457,21 @@ def test_a_template_metainfo_gives_no_name_summary_or_id_and_a_stored_id_goes_wi
     assert db.one("SELECT * FROM app_meta WHERE url=?", (w.source,)) is None
 
 
-def test_a_metainfo_that_cant_be_fetched_leaves_the_id_an_earlier_sync_read(tmp_path, monkeypatch):
-    w = widget("forgejo")
+@pytest.mark.parametrize("forge", sorted(WIDGETS))
+def test_a_metainfo_that_cant_be_fetched_leaves_what_an_earlier_sync_took_from_it(tmp_path, monkeypatch, forge):
+    """R3.2.1 (pass 2 of #1096's review, P2-12): its ID was kept, and its name, icon and hero fell back for that Sync."""
+    w = widget(forge)
     db, _ = sync_of(tmp_path, monkeypatch, w)
+    before = _all_kept(tmp_path, db, w.source)
+    assert before[0]["name"] == "Widget Pro" and before[1] == picture(w.icons[0]) and before[2] == picture(w.heroes[0])
     db, asked = sync_of(tmp_path, monkeypatch, w, {**w.routes, w.raw + "data/org.acme.widget.metainfo.xml": _status(503)}, db=db)
     assert rows(db)[w.source]["error_code"] is None and w.raw + "data/org.acme.widget.metainfo.xml" in asked
     assert db.one("SELECT appstream_id FROM app_meta WHERE url=?", (w.source,))["appstream_id"] == "org.acme.widget"
+    assert _all_kept(tmp_path, db, w.source) == before
+    assert [url for url in asked if url in w.icons + w.heroes] == []        # no image further down the order takes its place
+    assert "A Sync that couldn't fetch a metainfo the repository lists keeps what the last one took from it" in " ".join(reqdocs.item("R3.2.1").split())
+    if forge != "forgejo":
+        return
     # ...and one that is gone from the repository takes it away
     gone = widget("forgejo", paths=[p for p in WIDGET_PATHS if not p.endswith(".metainfo.xml")])
     db, _ = sync_of(tmp_path, monkeypatch, gone, db=db)

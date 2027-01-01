@@ -180,8 +180,12 @@ def sync_app(db: DB, http: Http, url: str, root: str | None = None) -> None:
                     break
             except SourceError:
                 unread = True
-        if cut and not meta_info:
-            unread = True
+        # A metainfo that is there and couldn't be fetched says nothing this time, which is not "it says nothing":
+        # what the last Sync took from it stays (`held`), the name, the summary, the icon and the hero, each unless
+        # something that comes before the metainfo gives it now. Only its ID was kept: the name fell back to the
+        # repository's and the images to the next files, until the next good Sync put them back, an app renamed
+        # twice, and installed under the fallback name in between (pass 2 of #1096's review, P2-12).
+        held = unread and not meta_info and bool(old.get("raw_base"))
         # The project's own manifest (R2.7), from the tree's root: what it declares comes before
         # what is worked out below. One that is gone (the tree doesn't list it, or it answers 404)
         # or can't be read is no manifest. One that is there and couldn't be fetched (a 503, a
@@ -206,7 +210,7 @@ def sync_app(db: DB, http: Http, url: str, root: str | None = None) -> None:
         icon_urls = ([own["icon"]] if "icon" in own else []) + ([meta_info["icon"]] if meta_info.get("icon") else []) + \
             [f.raw_url(p, info.default_branch) for p in metadata.icon_candidates(paths, info.name)[:4]] + \
             ([info.avatar_url] if info.avatar_url else [])
-        for iu in [] if stale else icon_urls:
+        for iu in [] if stale or (held and "icon" not in own) else icon_urls:
             try:
                 icon = _save_image(http, iu, os.path.join(d, "icon"), token_host=repo.host)
                 break
@@ -216,9 +220,9 @@ def sync_app(db: DB, http: Http, url: str, root: str | None = None) -> None:
         hero_urls = ([own["hero"]] if "hero" in own else []) + ([meta_info["screenshot"]] if meta_info.get("screenshot") else []) + \
             [f.raw_url(p, info.default_branch) for p in metadata.hero_candidates(paths)[:2]] + \
             [metadata.resolve(u, raw_base, os.path.dirname(readme_path)) for u in metadata.readme_images(readme)[:3]]
-        if not hero_urls and not stale:     # the project names no image for one any more: it has none (the generated banner, R3.3)
+        if not hero_urls and not stale and not held:    # the project names no image for one any more: it has none (the generated banner, R3.3)
             hero = ""
-        for hu in [] if stale else hero_urls:
+        for hu in [] if stale or (held and "hero" not in own) else hero_urls:
             if not hu.startswith("http"):
                 continue
             try:
@@ -229,8 +233,8 @@ def sync_app(db: DB, http: Http, url: str, root: str | None = None) -> None:
         # The name and the summary are the project's own text, from its metainfo or its forge; the
         # README's paragraph is already one line. Stored as one line each, since they are shown and
         # written as one: in the lists, and in the app-menu entry (CR1.3-7).
-        summary = one_line(metadata.summary(readme, meta_info.get("summary") or info.description))
-        meta_name = one_line(meta_info.get("name") or "")
+        summary = one_line(metadata.summary(readme, meta_info.get("summary") or (held and old.get("summary")) or info.description))
+        meta_name = one_line(meta_info.get("name") or (held and old.get("name")) or "")
         name = one_line(declared.get("name") or "") or meta_name or one_line(info.name)
         if stale:
             name, summary = old.get("name") or name, old.get("summary") or summary
@@ -251,7 +255,7 @@ def sync_app(db: DB, http: Http, url: str, root: str | None = None) -> None:
             # that couldn't be fetched leaves the ID an earlier Sync read, and a list of files that
             # couldn't be fetched (`stale`) leaves both as they are.
             appstream_id = meta_info.get("id") or ""
-            if not appstream_id and unread:
+            if not appstream_id and (unread or (cut and not meta_info)):
                 appstream_id = (db.one("SELECT appstream_id FROM app_meta WHERE url=?", (url,)) or {}).get("appstream_id") or ""
             kept = json.dumps(declared, sort_keys=True) if declared else ""
             if stale:
