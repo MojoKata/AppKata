@@ -1952,6 +1952,96 @@ def test_checksum_file():
 
 
 # ---------------------------------------------------------------- metadata (R3)
+# Pass 2 of #1096's review, question 6 (A, as the owner changed it on Dec 31) and P2-21. How it slipped past: every
+# review file a test wrote had line feeds, one final newline and ASCII prose, and each test compared the file it got
+# with one made the same way. The class is "the rest is kept as it was" held only for what the tests' own files
+# had. The harness: files that differ in what a rewrite would normalize (each line ending, a missing final newline,
+# blank lines at the end, characters `str.splitlines` breaks a line at), each through both writers, a save and the
+# move, with every byte outside the change compared.
+OTHERS_TEXT = "te\u2028xt, a form\x0cfeed, a tab\x0bup, next\x85line, sep\x1carators\x1d\x1e and \u2029 too"
+REVIEW_FILE = ("# My reviews\n\n| App | Source | Tags | Trust | Rating |\n|---|---|---|---|---|\n"
+               "| Other | https://github.com/example/other | foss | 3 | |\n"
+               "| Demo | https://github.com/example/demo | foss | 4 | 5 |\n\n"
+               "# Other   ##\n\n" + OTHERS_TEXT + "\n\n\n# Demo\n\nGood.\n")
+
+
+def _saved(text):
+    return trustfile.set_review(text, "Demo", "https://github.com/example/demo", ["foss"], 5, 5, "Better.")
+
+
+def _moved(text):
+    return trustfile.move_review(text, "https://github.com/example/demo", "https://github.com/example/demo-studio")
+
+
+@pytest.mark.parametrize("write", [_saved, _moved], ids=["a-save", "the-move"])
+@pytest.mark.parametrize("ending", ["\n", "\r\n"], ids=["lf", "crlf"])
+@pytest.mark.parametrize("final", ["", "one", "blank lines"])
+def test_a_save_and_a_move_keep_every_byte_of_the_review_file_they_werent_asked_to_change(write, ending, final):
+    tail = {"": "", "one": ending, "blank lines": ending * 3}[final]
+    text = REVIEW_FILE.rstrip("\n").replace("\n", ending) + tail
+    after = write(text)
+    # the line endings are the file's own, in every line, the ones written too; and the file ends in one
+    assert after.count("\n") == after.count(ending) and ("\r" in after) == (ending == "\r\n") and after.endswith(ending)
+    before, now_ = text.split(ending), after.split(ending)
+    if write is _moved:         # one line changed, and only in its Source
+        changed = [n for n, (a, b) in enumerate(zip(before, now_)) if a != b]
+        assert changed == [5] and now_[5] == before[5].replace("example/demo", "example/demo-studio")
+        assert after == text.replace("example/demo |", "example/demo-studio |") + ("" if tail else ending)
+    else:                       # the app's row and its own section changed: every line before its section is as it was, but the row
+        at = before.index("# Demo")
+        assert [l for n, l in enumerate(now_[:at]) if n != 5] == [l for n, l in enumerate(before[:at]) if n != 5]
+        assert now_[5] == "| Demo | https://github.com/example/demo | foss | 5 | 5 |" and "Better." in now_[at:]
+    # another review's words are as they were, whatever characters they hold (P2-21), and its heading as it was written
+    assert OTHERS_TEXT in after.split(ending) and "# Other   ##" in now_
+    assert trustfile.parse(after).sections["Other"] == OTHERS_TEXT
+    # a file with no final newline gets one, and no other file's end changes (the owner's change to question 6)
+    if write is _moved:
+        assert after.endswith(tail or ending) and len(after) - len(text) == len("-studio") + (0 if tail else len(ending))
+    # and a second write of the same thing changes nothing
+    assert write(after) in (after, None) if write is _saved else True
+
+
+def test_a_review_file_of_mixed_line_endings_keeps_each_lines_own_and_writes_new_lines_with_its_first(tmp_path):
+    from appkata_core import review
+    text = REVIEW_FILE.replace("| Other |", "\r| Other |", 1).replace("# Other   ##\n", "# Other   ##\r\n").replace("Good.\n", "Good.")
+    first = text.index("\n")
+    text = text[:first] + "\r\n" + text[first + 1:]              # the first line's ending is the file's own: CRLF
+    path = tmp_path / "AppKata.md"
+    path.write_bytes(text.encode("utf-8"))
+    assert review.read(str(path)) == text                       # read as it is on the disk, on any OS
+    assert review.save(str(path), "New App", "https://github.com/example/new", ["foss"], 3, None, "Fine.").saved
+    after = path.read_bytes().decode("utf-8")
+    # every line that was there is there, in its place among the others, with its own ending (the last, which had
+    # none, with the file's), and each line the save wrote has the file's own
+    import re
+    was, now_ = re.findall(r"[^\n]*\n|[^\n]+$", text), re.findall(r"[^\n]*\n", after)
+    was[-1] += "\r\n"
+    assert "".join(now_) == after and "| New App | https://github.com/example/new | foss | 3 |  |\r\n" in now_
+    written = list(now_)
+    for line in was:            # each line of the file, in order
+        assert line in written, line
+        del written[:written.index(line) + 1]
+    added = [l for l in now_ if l not in was]
+    assert "Fine.\r\n" in added and "# New App\r\n" in added and all(l.endswith("\r\n") for l in added), added
+    import reqdocs
+    said = " ".join(reqdocs.item("R8.5").split())
+    assert ("Everything else in the file is kept exactly as it was, byte for byte: each line's text and its line ending (a line AppKata "
+            "writes takes the file's own), and the blank lines at its end. One thing is added: the file always ends in a newline, so a "
+            "last line that has none gets one.") in said
+    assert "nothing else of it changes, its line endings included, but that a file with no newline at its end gets one (R8.5)" in " ".join(
+        reqdocs.item("R2.10.1").split())
+
+
+def test_the_moves_writer_keeps_a_crlf_file_with_no_final_newline_but_for_its_row_and_a_newline(tmp_path):
+    """The owner's case (Dec 31): CRLF endings and no final newline, through the move as the application makes it."""
+    from appkata_core import sync
+    text = REVIEW_FILE.rstrip("\n").replace("\n", "\r\n")
+    path = tmp_path / "AppKata.md"
+    path.write_bytes(text.encode("utf-8"))
+    assert sync.move_own_review(str(path), "https://github.com/example/demo", "https://github.com/example/demo-studio")
+    assert path.read_bytes() == (text.replace("example/demo |", "example/demo-studio |") + "\r\n").encode("utf-8")
+
+
 def test_summary_skips_badges_and_headings():
     md = """<p align="center"><img src="logo.png"></p>
 

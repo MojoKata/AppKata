@@ -89,7 +89,9 @@ R8.5. **Saving.**
    updates the app's row in the table. When it adds the first version review and the app review
    has no Trust, Rating or Tags lines of its own, it first writes the table row's values into
    `## <App>::Settings`, so the app review keeps its verdict. Everything else in the file is kept
-   exactly as it was.
+   exactly as it was, byte for byte: each line's text and its line ending (a line AppKata writes
+   takes the file's own), and the blank lines at its end. One thing is added: the file always ends
+   in a newline, so a last line that has none gets one.
 2. With auto-commit, AppKata commits the file on its own (message: `Review <App>`, or
    `Review <App> <version>`) and checks
    the commit with `git verify-commit`.

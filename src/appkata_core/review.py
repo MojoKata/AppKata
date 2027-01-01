@@ -37,8 +37,10 @@ def repo_state(path: str) -> RepoState:
 
 
 def read(path: str) -> str:
+    """The review file's text as it is on the disk, its line endings as they are ("" for a file that isn't
+    there or can't be read): what :func:`write` is given back, changed only where a review was (R8.5)."""
     try:
-        with open(path, encoding="utf-8") as f:
+        with open(path, encoding="utf-8", newline="") as f:
             return f.read()
     except OSError:
         return ""
@@ -68,7 +70,7 @@ def write(path: str, text: str) -> None:
         raise PermissionError(errno.EACCES, "the file is read-only", real)
     fd, tmp = tempfile.mkstemp(dir=folder, prefix=os.path.basename(real) + ".", suffix=".tmp")
     try:
-        with os.fdopen(fd, "w", encoding="utf-8") as f:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="") as f:       # the line endings the text has, on Windows too
             f.write(text)
         if there:
             shutil.copymode(real, tmp)

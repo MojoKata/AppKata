@@ -432,7 +432,7 @@ def move_own_review(path: str, old: str, new: str) -> bool:
     transaction: the caller moves the Source first, and a review that can't follow leaves it moved."""
     if not path or not os.path.exists(path):
         return False
-    with open(path, encoding="utf-8") as f:
+    with open(path, encoding="utf-8", newline="") as f:        # as review.read reads it: its line endings as they are
         text = trustfile.move_review(f.read(), old, new)
     if text is None:
         return False

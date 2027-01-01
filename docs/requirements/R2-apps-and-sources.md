@@ -291,7 +291,8 @@ addresses, and the Source is synced again. The built-in Source (R2.11.1) has no 
 Your own review of the app (R8.5) goes with the Source: its row in your review file names the new
 address, so the app keeps the name, Trust, Rating and recommended settings you gave it, and the
 old address is no app of the catalog any more. The file is written as a review's save writes it,
-and is not committed; nothing else of it changes. Where it can't be written (a file you made
+and is not committed; nothing else of it changes, its line endings included, but that a file
+with no newline at its end gets one (R8.5). Where it can't be written (a file you made
 read-only is one), the Source has moved
 all the same, the review stays at the old address, and a message says "Review not moved to the
 new URL: <cause> (change its Source in <file>)". Where your file has a review at the new address

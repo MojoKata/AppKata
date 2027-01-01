@@ -281,7 +281,7 @@ def parse_section(app: str, section: str, room: _FilterRoom | None = None) -> tu
     parse warnings). Version reviews are in file order. room: its file's room for Download filters;
     a section read alone has a file's."""
     room = _FilterRoom() if room is None else room
-    lines = (section or "").splitlines()
+    lines = _lines(section)
     out = {"text": [], "opts": {}, "verdict": {}, "versions": []}
     vers: dict[str, dict] = {}
     warns: list[str] = []
@@ -562,6 +562,41 @@ def _is_sep(line: str) -> bool:
     return bool(re.fullmatch(r"\s*\|?\s*:?-{3,}:?\s*(\|\s*:?-{3,}:?\s*)*\|?\s*", line))
 
 
+class _Line(str):
+    """A line of a file as it was read: its text, and in `end` the line ending it had there ("\\n", "\\r\\n",
+    or "" for a last line with none). A line a change writes is a plain `str`, which has none of its own."""
+    end = ""
+
+
+def _lines(text: str) -> list[str]:
+    """A file's lines, each with the ending it had (:class:`_Line`): the one reader of the file's lines, for what
+    reads it (:func:`parse`) and what writes it (:func:`set_review`, :func:`move_review`), so the three agree on
+    which line is which. A line ends at a line feed, with or without a carriage return before it, and nowhere
+    else: `str.splitlines` also ends one at a form feed, a vertical tab, U+0085, U+2028, U+2029 and U+001C to
+    U+001E, so a save turned such a character inside another review's paragraph into a line break (pass 2 of
+    #1096's review, P2-21)."""
+    parts = re.split(r"(\r\n|\n)", text or "")
+    out = []
+    for i in range(0, len(parts), 2):
+        line = _Line(parts[i])
+        line.end = parts[i + 1] if i + 1 < len(parts) else ""
+        out.append(line)
+    if out and not out[-1] and not out[-1].end:         # what follows the last line ending, where nothing does
+        out.pop()
+    return out
+
+
+def _text(lines: list[str]) -> str:
+    """The file of these lines (R8.5): each line read from it with the ending it had, and each line written with
+    the file's own, its first line's (a line feed for a file that had none). The file always ends in a line
+    ending: a last line that had none gets the file's. A save and a move wrote every line with a line feed and
+    the file with one final newline, so a file with Windows' line endings came back changed in every line, and
+    one with blank lines at its end without them (pass 2 of #1096's review, question 6: A, and the owner's
+    change to it of Dec 31: a final newline is added where it is missing)."""
+    own = next((l.end for l in lines if getattr(l, "end", "")), "\n")
+    return "".join(str(l) + (getattr(l, "end", "") or own) for l in lines)
+
+
 def _find_table(lines: list[str]) -> tuple[int, int] | None:
     """(header line, first line after the table) of the trust table, or None."""
     in_code = False
@@ -580,7 +615,7 @@ def _find_table(lines: list[str]) -> tuple[int, int] | None:
 
 def parse(text: str) -> TrustFile:
     tf = TrustFile()
-    lines = (text or "").splitlines()
+    lines = _lines(text)
     span = _find_table(lines)
     if not span:
         tf.warnings.append("No trust table found (expected the columns App | Source | Tags | Trust | Rating).")
@@ -709,7 +744,7 @@ def move_review(text: str, old: str, new: str) -> str | None:
     skipped row that named the new address kept the user's review at the old one with nothing said, and a
     skipped row at the old address was moved, and audited as a review that moved (pass 2 of #1096's review,
     P2-18)."""
-    lines = (text or "").splitlines()
+    lines = _lines(text)
     rows = parse(text or "").rows
     mine = [r.line - 1 for r in rows if r.url == old]
     if not mine:
@@ -722,8 +757,10 @@ def move_review(text: str, old: str, new: str) -> str | None:
         bars = [i for i, ch in enumerate(lines[n]) if ch == "|" and (i == 0 or lines[n][i - 1] != "\\")]
         a, b = bars[1:3] if lines[n].lstrip().startswith("|") else bars[0:2]
         cell = lines[n][a + 1:b]
-        lines[n] = lines[n][:a + 1] + cell.replace(cell.strip(), _cell(_source_at(_cells(lines[n])[1], old, new)), 1) + lines[n][b:]
-    return "\n".join(lines).rstrip("\n") + "\n"
+        moved = _Line(lines[n][:a + 1] + cell.replace(cell.strip(), _cell(_source_at(_cells(lines[n])[1], old, new)), 1) + lines[n][b:])
+        moved.end = lines[n].end        # the line is the one it was, but for its Source
+        lines[n] = moved
+    return _text(lines)
 
 
 def _section_span(lines: list[str], app: str) -> tuple[int | None, int]:
@@ -769,8 +806,11 @@ def set_review(text: str, app: str, source: str, tags: list[str], trust: int | N
     Settings always hold the review's Trust, Rating and Tags (R8.4.7); `settings` are its options.
     The table row is updated when the review is the app's newest; adding the first version review
     first writes the table row's values into `## <App>::Settings` when it has none of its own.
-    details: [[line, value]]; None keeps the review's Details."""
-    lines = (text or "").splitlines()
+    details: [[line, value]]; None keeps the review's Details.
+
+    "As it was" is byte for byte (:func:`_lines`, :func:`_text`): every line the review isn't keeps its text and
+    its line ending, blank lines at the file's end and another app's heading as it is written among them."""
+    lines = _lines(text)
     url = try_normalize(source)
     tags = [t.lower() for t in tags]
     span = _find_table(lines)
@@ -843,11 +883,11 @@ def set_review(text: str, app: str, source: str, tags: list[str], trust: int | N
         newest = all((_cmp(v, version, dates) or 0) <= 0 for v in have if v != version)
     sec = _tidy(sec)
     if start is None:
-        while lines and not lines[-1].strip():
-            lines.pop()
-        lines += ["", f"# {app}", ""] + sec
+        if lines and lines[-1].strip():         # a blank line before the new section, where the file ends in none
+            lines.append("")
+        lines += [f"# {app}", ""] + sec
     else:
-        lines[start:end] = [f"# {app}", ""] + sec + ([""] if end < len(lines) else [])
+        lines[start:end] = [lines[start], ""] + sec + ([""] if end < len(lines) else [])
     row = format_row(app, source, tags, trust, rating) if newest or old_row is None else None
     if row:
         if hit is None:
@@ -855,4 +895,4 @@ def set_review(text: str, app: str, source: str, tags: list[str], trust: int | N
             lines.insert(span[1], row)
         else:
             lines[hit] = row
-    return "\n".join(lines).rstrip("\n") + "\n"
+    return _text(lines)
