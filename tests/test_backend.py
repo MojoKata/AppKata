@@ -1166,6 +1166,42 @@ def handed(monkeypatch):
     return got
 
 
+# #1107's review, P4-28. How it slipped past: the merge of #1096 and #1107 first left the manifest out of the one
+# reader both the plan and the install go through (catalog.source_at), and the test that found it is the plan's;
+# the backend tests with a manifest's pattern either install nothing or hand the install its card's file. The class
+# is one choice made by two callers, tested through one of them: here the install makes the choice itself.
+@linux_files
+def test_an_install_that_is_handed_no_file_takes_the_one_the_manifests_pattern_names_as_its_plan_showed(be, handed):
+    """A first install whose plan asks nothing hands the install no file, so the install chooses by its own
+    reading of the Source, the Trusts and the project's manifest (R4.2). With the manifest left out there it
+    downloaded `demo-1.0-x86_64.tar.gz` under a plan whose one card was the manifest's `…-universal.tar.gz`, and
+    every test passed. The file handed to the install is the plan's card's, for a first install and for an
+    update whose release names its files otherwise."""
+    source(be, release("1.0", "demo-1.0-x86_64.tar.gz", "demo-1.0-universal.tar.gz"))
+    be.db.x("INSERT INTO app_meta(url, manifest) VALUES(?,?)", (URL, json.dumps({"assets": {"linux": "universal"}})))
+    be.reload()
+    plan = be._plan(URL, "1.0")
+    assert [c["name"] for c in plan["candidates"]] == ["demo-1.0-universal.tar.gz"] and plan["ask"] is False, plan["candidates"]
+    assert be._app(URL)["asset"]["name"] == "demo-1.0-universal.tar.gz"
+    be.install(URL)                                 # no dialog: the install is handed the plan's card, which names no `file`
+    assert wait(lambda: handed and not be.busy, 60), handed
+    assert [h[0] for h in handed] == ["demo-1.0-universal.tar.gz"]
+    del handed[:]
+    be._install(URL, "")                            # ...and with no card at all, as an update with no saved answer has it
+    assert wait(lambda: handed and not be.busy, 60), handed
+    assert [h[0] for h in handed] == ["demo-1.0-universal.tar.gz"]
+    # an update: 2.0 names its files otherwise, and the pattern still chooses
+    del handed[:]
+    be.db.x("INSERT INTO installs(url, name, version, date, asset, kind, record, installed_at) VALUES(?,?,?,?,?,?,?,?)",
+            (URL, "Demo", "1.0", "2026-01-01T00:00:00Z", "demo-1.0-universal.tar.gz", "tarball", "{}", now()))
+    synced(be.db, release("2.0", "demo-2.0-amd64.tar.gz", "demo_2.0_universal.tar.gz"), release("1.0", "demo-1.0-x86_64.tar.gz", "demo-1.0-universal.tar.gz"))
+    be.reload()
+    assert be._app(URL)["updateTo"] == "2.0"
+    be.install(URL)
+    assert wait(lambda: handed and not be.busy, 60), handed
+    assert [h[0] for h in handed] == ["demo_2.0_universal.tar.gz"]
+
+
 def answer(card, exe_as=""):
     """What the install dialog sends for the card of a release's file (InstallDialog.qml's Install), key for key:
     `exe_as` is the answer to "portable or installer?", which it asks of an `.exe` card AppKata couldn't classify.
