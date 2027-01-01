@@ -3586,9 +3586,17 @@ class Backend(QObject):
         those of <A> and <B> together", answered "Use <Trust>" or "Use stricter settings". After a pick it
         follows a Yes. As the dialog opens it is asked alone ("atOpening"): where it wasn't answered yet for
         what the Trusts suggest now ("of", kept as the app's `sandboxAnswered` by the dialog's answer) and the
-        sandbox isn't the user's own choice already. Then an install that would show no dialog opens it
-        (_plan_of). A suggestion that changes later is another "of": asked again, as the review badge is raised
-        again (R17.11).
+        sandbox is neither the user's own choice already nor the grants an installed app is pinned to. Then an
+        install that would show no dialog opens it (_plan_of). A suggestion that changes later is another "of":
+        asked again at the next first install, as the review badge is raised again (R17.11).
+
+        Over pinned grants it was asked too, at every Install options… of an installed app: its answers put the
+        Trust's suggestion or today's merge on the card, either of which can be wider than the pin (a review
+        loosened since the install), Save applied it at once and cleared the review badge, and Cancel closed the
+        dialog, so nothing else could be changed there without an answer. Running access was widened by the
+        answer to a question that named only what it removed (#1107's review, P3-3; the owner's question Q3-5, B).
+        What the Trusts suggest since an install is the review badge's to say; a pick still asks both questions,
+        whose first names what the Trust suggests.
 
         Each has "code", "text", "answers" [{"code", "text", "primary"}], and what its answer puts on the card:
         "config" (a sandbox choice as installWith takes it), "template" (the card's select), "chips", and for
@@ -3651,7 +3659,7 @@ class Backend(QObject):
         answered = self._install_settings(url).get("sandboxAnswered") == of
         strict = card(merged, "custom")
         out["stricter"] = {"code": code, "text": text, "lines": sandbox.stricter_lines(theirs, merged), "answers": answers, "of": of,
-                           "answered": answered, "atOpening": not answered and resolved.get("source") != "user",
+                           "answered": answered, "atOpening": not answered and resolved.get("source") not in ("user", "pinned"),
                            "theirs": card(theirs, template), "strict": strict,
                            # the card shows the strictest already (a first install's, from the reviews): "Use stricter
                            # settings" as the dialog opens then leaves it as it is, and nothing becomes the user's own

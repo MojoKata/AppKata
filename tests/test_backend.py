@@ -9081,6 +9081,43 @@ def test_an_install_opens_the_dialog_where_the_trusts_sandbox_isnt_the_strictest
     assert plan["reasons"] == [] and not plan["ask"] and plan["sandbox"]["ask"]["stricter"]["answered"] is True
 
 
+@linux_files
+def test_install_options_of_an_installed_app_asks_no_sandbox_question_as_it_opens_over_the_grants_it_is_pinned_to(be, taken):
+    """P3-3, with the owner's question Q3-5 (B): the opening question was asked of every sandbox that wasn't the
+    user's own, so also over the grants an installed app is pinned to. An app pinned Strict, whose Trusts now
+    suggest Standard (Alice) and Standard without the network (Bob): Install options… asked "Alice's sandbox
+    settings are not as strict as Bob's", and "Use Bob", named the stricter, put Standard without the network
+    on the card, which Save applied to the running app and took for the badge's answer. It is asked only where
+    nothing is pinned; Save of the dialog as it opened leaves the pin and the badge, and a pick still asks."""
+    import sys
+    if sys.platform != "linux":
+        pytest.skip("the sandbox is Linux's")
+    source(be, release("1.0", APPIMAGE))
+    alice = reviews_over_versions(be, "Alice", "## Demo::Settings\n\n- Sandbox (linux): standard\n", score=5)
+    reviews_over_versions(be, "Bob", "## Demo::Settings\n\n- Sandbox (linux): standard\n- Sandbox network (linux): no\n", score=4)
+    first = be._plan(URL, "1.0")
+    assert first["sandbox"]["ask"]["stricter"]["atOpening"] is True and first["reasons"] == ["sandbox"]       # a first install: asked
+    installed(be, "1.0")
+    pin = {"grants": sandbox.to_json(sandbox.resolve_template("strict")), "template": "strict"}
+    be._set_install_settings(URL, {"sandboxPinned": pin, "sandboxReviewSeen": ["seen at the install"]})
+    be.reload()
+    assert be._resolved_sandbox(URL)["source"] == "pinned"
+    plan = be.planFor(URL)
+    q = plan["sandbox"]["ask"]["stricter"]
+    assert plan["sandbox"]["level"] == "strict" and q["atOpening"] is False and q["answered"] is False and "sandbox" not in plan["reasons"]
+    # (what its answers would have put on the card: each wider than the pin)
+    assert all(sandbox.level_of(sandbox.grants_from_config(q[which]["config"])) == "standard" for which in ("theirs", "strict"))
+    be.installWith(URL, {"kind": "appimage", "file": APPIMAGE, "install": False})
+    kept = be._install_settings(URL)
+    assert kept["sandboxPinned"] == pin and kept["sandboxReviewSeen"] == ["seen at the install"] and "sandbox" not in kept and "sandboxAnswered" not in kept
+    assert be._resolved_sandbox(URL)["source"] == "pinned" and sandbox.level_of(be._resolved_sandbox(URL)["grants"]) == "strict"
+    picked = be._plan_picked(URL, "1.0", str(alice))["sandbox"]["ask"]
+    assert picked["replace"]["text"] == "Replace the sandbox settings? Alice suggests Standard" and picked["stricter"]["atOpening"] is False
+    # the user's own choice: not asked either, as before
+    be._set_install_settings(URL, {"sandbox": {"template": "strict", "overrides": {}}})
+    assert be.planFor(URL)["sandbox"]["ask"]["stricter"]["atOpening"] is False
+
+
 # #1107's review, P2-8: planPicked made the plan in the slot, so on the window's thread, and the plan reads each
 # .exe's first bytes from its host again (30 s at most, each): a slow host froze the window at every pick in
 # "Settings recommended by", while Install's first plan was always a worker's. How it slipped past: the pick was

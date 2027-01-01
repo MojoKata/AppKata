@@ -1743,6 +1743,24 @@ def test_the_install_dialog_asks_about_a_trusts_sandbox_as_it_opens_and_after_a_
     assert card()[:3] == ("media-player", True, None)
     _press(dlg, "save")
     assert installs[-1][2]["sandbox"] == {"template": "media-player", "overrides": {}} and installs[-1][2]["optionsFrom"] == dee
+    dlg.close()
+    # Install options… of an installed app, pinned Strict while its Trusts' merge is wider now (P3-3): nothing is
+    # asked as it opens, the card shows the pin, and Save sends no sandbox and no answer
+    be._set_install_settings(URL, {})
+    _trust(be, "Bob", 2, "- Sandbox (linux): standard\n- Sandbox network (linux): no\n")
+    be.db.x("INSERT INTO installs(url, name, version, date, asset, kind, record, installed_at) VALUES(?,?,?,?,?,?,?,?)",
+            (URL, "Demo", "1.0", "2026-01-01T00:00:00Z", "demo.AppImage", "appimage", "{}", "2026-01-01T00:00:00Z"))
+    pin = {"grants": sb.to_json(sb.resolve_template("strict")), "template": "strict"}
+    be._set_install_settings(URL, {"sandboxPinned": pin})
+    pinned = plan(alice)
+    assert pinned["sandbox"]["source"] == "pinned" and pinned["sandbox"]["ask"]["stricter"]["atOpening"] is False
+    sends = len(installs)
+    _call(dlg, "openWith", pinned, True)
+    assert dlg.property("opened") and shown() is None and card()[1:3] == (False, None) and card()[3] == pinned["sandbox"]["chips"]
+    _press(dlg, "save")
+    assert len(installs) == sends and be._install_settings(URL)["sandboxPinned"] == pin
+    assert "sandbox" not in be._install_settings(URL) and "sandboxAnswered" not in be._install_settings(URL)
+    be.db.x("DELETE FROM installs WHERE url=?", (URL,))
     # the card names no Trust
     with open(os.path.join(os.path.dirname(__file__), "..", "src", "appkata", "qml", "InstallDialog.qml"), encoding="utf-8") as f:
         assert "suggested by" not in f.read()
