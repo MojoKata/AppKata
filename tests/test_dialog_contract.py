@@ -1498,6 +1498,13 @@ def _trust(be, name, score, lines):
     return tid
 
 
+def _pick_trust(dlg, trust):
+    """A pick in "Settings recommended by", and its plan's arrival: a worker makes it (#1107's review, P2-8)."""
+    from test_backend import wait
+    _call(dlg, "pick", trust)
+    assert wait(lambda: _prop(dlg, "picking") is None, 60), "the picked Trust's plan didn't come"
+
+
 def _asked(be, trust, picked_now=False):
     return be._sandbox_questions(URL, trust, be._resolved_sandbox(URL, kind="appimage"), picked_now)
 
@@ -1692,7 +1699,7 @@ def test_the_install_dialog_asks_about_a_trusts_sandbox_as_it_opens_and_after_a_
     _call(dlg, "openWith", plan(bob), False)
     assert shown() is None and card() == ("custom", False, None, strict_chips)
     # Alice picked: "Replace the sandbox settings?" first; No keeps the card, and the pick is made
-    _call(dlg, "pick", str(alice))
+    _pick_trust(dlg, str(alice))
     assert shown() == "Replace the sandbox settings? Alice suggests Standard" and ask.property("hasBack") is False
     assert [button(f"answer-{i}").property("text") for i in (0, 1)] == ["Yes", "No"]
     assert _prop(dlg, "plan")["reviewer"] == bob                 # (not made until the series is answered)
@@ -1700,12 +1707,12 @@ def test_the_install_dialog_asks_about_a_trusts_sandbox_as_it_opens_and_after_a_
     assert shown() is None and _prop(dlg, "plan")["reviewer"] == alice and _prop(dlg, "picked") is True
     assert card() == ("custom", False, None, strict_chips) and _prop(dlg, "sandboxAnswered") is None
     # Bob picked back: Yes puts Bob's on the card, and there is no second question, Bob's being the strictest
-    _call(dlg, "pick", str(bob))
+    _pick_trust(dlg, str(bob))
     assert shown() == "Replace the sandbox settings? Bob suggests Strict"
     answer("answer-0")
     assert shown() is None and _prop(dlg, "plan")["reviewer"] == bob and card()[:3] == ("strict", True, {"template": "strict", "overrides": {}})
     # Alice again, Yes: the second question, with Back, which returns to the first
-    _call(dlg, "pick", str(alice))
+    _pick_trust(dlg, str(alice))
     answer("answer-0")
     assert shown() == less and ask.property("hasBack") is True and _prop(dlg, "plan")["reviewer"] == bob
     answer("questionBack")
@@ -1716,7 +1723,7 @@ def test_the_install_dialog_asks_about_a_trusts_sandbox_as_it_opens_and_after_a_
     answer("questionCancel")
     assert shown() is None and dlg.property("opened") and _prop(dlg, "plan")["reviewer"] == bob and card()[0] == "strict"
     # ...answered "Use Bob": the strictest settings on the card, as the user's own, and the answer with them
-    _call(dlg, "pick", str(alice))
+    _pick_trust(dlg, str(alice))
     answer("answer-0")
     answer("answer-1")
     of = plan(alice)["sandbox"]["ask"]["stricter"]["of"]
@@ -1724,12 +1731,12 @@ def test_the_install_dialog_asks_about_a_trusts_sandbox_as_it_opens_and_after_a_
     tpl, touched, put, chips = card()
     assert (tpl, touched) == ("custom", True) and sb.level_of(sb.grants_from_config(put)) == "strict" and chips == strict_chips
     # ...and "Use Alice": Alice's
-    _call(dlg, "pick", str(alice))
+    _pick_trust(dlg, str(alice))
     answer("answer-0")
     answer("answer-0")
     assert card()[:3] == ("standard", True, {"template": "standard", "overrides": {}}) and _prop(dlg, "sandboxAnswered") == of
     # a Trust with no Sandbox line picked: nothing is asked, the pick is made, and the card stays
-    _call(dlg, "pick", str(dee))
+    _pick_trust(dlg, str(dee))
     assert shown() is None and _prop(dlg, "plan")["reviewer"] == dee and card()[:3] == ("standard", True, {"template": "standard", "overrides": {}})
     # another template chosen on the card takes the answer's settings off it
     _pick(dlg, "sandboxSelect", "media-player")
@@ -1739,6 +1746,78 @@ def test_the_install_dialog_asks_about_a_trusts_sandbox_as_it_opens_and_after_a_
     # the card names no Trust
     with open(os.path.join(os.path.dirname(__file__), "..", "src", "appkata", "qml", "InstallDialog.qml"), encoding="utf-8") as f:
         assert "suggested by" not in f.read()
+
+
+# #1107's review, P2-8, the window's side: the picked Trust's plan comes by a signal, from a worker. The dialog
+# names the pick and holds Install while it waits, starts the sandbox's questions when the plan comes, and uses
+# only the plan of its last pick, while it is open on the plan the pick was made on.
+def test_the_install_dialog_takes_a_picked_trusts_plan_when_it_comes_and_only_its_last_picks(ui, be, monkeypatch):
+    import threading
+    from PySide6.QtCore import QObject
+    from test_backend import wait
+    monkeypatch.setattr(be, "_app", lambda url: {"url": URL, "name": "Demo", "installed": ""})
+    alice = be.db.one("SELECT id FROM trusts WHERE name='Alice'")["id"]
+    _trust(be, "Alice", 3, "- Sandbox (linux): standard\n")
+    bob = _trust(be, "Bob", 2, "- Sandbox (linux): strict\n")
+    dee = _trust(be, "Dee", 1, "- App menu: no\n")
+
+    def plan(trust, picked_now=False):
+        p = _plan(be)
+        p["reviewers"] = [{"id": alice, "label": "Alice"}, {"id": bob, "label": "Bob"}, {"id": dee, "label": "Dee"}]
+        p["reviewer"], p["reviewerKept"] = trust, None
+        p["sandbox"]["ask"] = _asked(be, trust, picked_now)
+        return p
+    plans = {t: plan(t, True) for t in (alice, bob, dee)}      # (made here: the worker below reads no database)
+    gate, made, came = threading.Event(), [], []
+
+    def slow(url, version, pick=None):
+        made.append((pick, threading.current_thread() is threading.main_thread()))
+        assert gate.wait(60), "the test never let the plan go on"
+        return plans[pick]
+    monkeypatch.setattr(be, "_plan", slow)
+    be.pickedPlan.connect(lambda res: came.append(res["request"]))
+    dlg = _dialog(ui, "install")
+    ask, select, save = (dlg.findChild(QObject, n) for n in ("sandboxQuestion", "reviewerSelect", "save"))
+
+    def state():
+        picking = _prop(dlg, "picking")
+        return (picking["trust"] if picking else None, _prop(dlg, "plan")["reviewer"], select.property("label"),
+                save.property("enabledButton"), _prop(ask, "question")["text"] if ask.property("opened") else None)
+    _call(dlg, "openWith", plan(bob), False)
+    assert state() == (None, bob, "Bob", True, None)
+    # a pick: the call is back at once, the picker names the pick and Install waits, the values still Bob's
+    _call(dlg, "pick", str(dee))
+    assert state() == (str(dee), bob, "Dee", False, None)
+    assert wait(lambda: made, 60) and made == [(dee, False)] and came == []
+    # another pick while that plan is being made: it is the pick now
+    _call(dlg, "pick", str(alice))
+    assert state() == (str(alice), bob, "Alice", False, None)
+    gate.set()
+    assert wait(lambda: len(came) == 2, 60) and len(set(came)) == 2          # (in either order)
+    # both plans came: Dee's is left unused, and Alice's arrival starts her sandbox's questions
+    assert state() == (None, bob, "Bob", True, "Replace the sandbox settings? Alice suggests Standard")
+    [no] = [o for o in __import__("test_sandbox_ui_surfaces")._items(ask) if o.objectName() == "answer-1"]
+    no.clicked.emit()
+    assert state() == (None, alice, "Alice", True, None) and _prop(dlg, "picked") is True
+    # the dialog closed while a pick's plan is being made: the plan is left unused
+    gate.clear()
+    _call(dlg, "pick", str(dee))
+    _call(dlg, "close")
+    gate.set()
+    assert wait(lambda: len(came) == 3, 60) and not dlg.property("opened") and state()[:2] == (None, alice)
+    # ...and so is one that comes after the dialog was opened again, which asks for no plan itself
+    _call(dlg, "openWith", plan(bob), False)
+    gate.clear()
+    _call(dlg, "pick", str(dee))
+    assert state()[:4] == (str(dee), bob, "Dee", False)
+    _call(dlg, "openWith", plan(bob), False)
+    assert state() == (None, bob, "Bob", True, None)
+    gate.set()
+    assert wait(lambda: len(came) == 4, 60) and state() == (None, bob, "Bob", True, None)
+    # no plan will come (a key that is no Trust's): the dialog waits for none
+    _call(dlg, "pick", "no number")
+    assert state() == (None, bob, "Bob", True, None) and len(made) == 4 and all(not main for _, main in made)
+    _call(dlg, "close")
 
 
 # "Customize…" after an answered question (found by #1107's round 2): the Sandbox dialog opened from the card's
@@ -1785,7 +1864,7 @@ def test_customize_after_an_answered_sandbox_question_opens_the_sandbox_dialog_o
     assert sb.normalize(sb.resolve_template("standard"))["network"] is True
     # opened on Bob, whose sandbox is the strictest; Alice picked, Yes, "Use Alice": her suggestion is on the card
     _call(dlg, "openWith", plan(bob), False)
-    _call(dlg, "pick", str(alice))
+    _pick_trust(dlg, str(alice))
     answer("answer-0")
     answer("answer-0")
     put = _prop(dlg, "sandboxPut")
@@ -1810,7 +1889,7 @@ def test_customize_after_an_answered_sandbox_question_opens_the_sandbox_dialog_o
     be._set_install_settings(URL, {})
     # the strictest of the Trusts' on the card ("Use Bob" after a Yes to Alice): opened as those settings too
     _call(dlg, "openWith", plan(bob), False)
-    _call(dlg, "pick", str(alice))
+    _pick_trust(dlg, str(alice))
     answer("answer-0")
     answer("answer-1")
     _call(dlg, "customize")
@@ -1819,7 +1898,7 @@ def test_customize_after_an_answered_sandbox_question_opens_the_sandbox_dialog_o
     # a Trust that suggests no sandbox, answered Yes: the dialog opens on Off
     _trust(be, "Alice", 3, "- Sandbox (linux): off\n")
     _call(dlg, "openWith", plan(bob), False)
-    _call(dlg, "pick", str(alice))
+    _pick_trust(dlg, str(alice))
     answer("answer-0")
     answer("answer-0")
     assert _prop(dlg, "sandboxTpl") == "off"

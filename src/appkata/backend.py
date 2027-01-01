@@ -248,6 +248,7 @@ class Backend(QObject):
     notify = Signal(str, str)                    # title, text (tray)
     exploreResults = Signal("QVariant")
     installPlan = Signal("QVariant")
+    pickedPlan = Signal("QVariant")              # {request, plan}: the plan planPicked was asked for (R4.9.2)
     inUse = Signal("QVariant")                   # {url, name, action, version}: "Close <App> to continue" (R15.9)
     _inUse = Signal("QVariant")
     msvcrtNeeded = Signal("QVariant")            # {url, name}: offer the Visual C++ run-time (R15.18.3)
@@ -274,6 +275,8 @@ class Backend(QObject):
     _quitStopped = Signal(str)                   # a worker's: its install ended as one a Quit stopped (_say_stopped)
     passwordServiceNoteChanged = Signal()
     _passwordServiceAnswered = Signal(int, str)  # an opening's number, and its ask's answer: from its worker (R17.5.1)
+
+    _pick_requests = 0                           # planPicked's requests so far: each one's number is its own
 
     def __init__(self, db_path: str | None = None, heal: bool = True):
         super().__init__()
@@ -1880,18 +1883,50 @@ class Backend(QObject):
         a = self._app(url)
         return self._plan(url, a["updateTo"] or a["version"]) if a else {}
 
-    @Slot(str, str, "QVariant", result="QVariant")
-    def planPicked(self, url: str, version: str, trust):
-        """The plan again with another Trust picked in the dialog's "Settings recommended by" (R4.9.2): every
-        recommended value is that Trust's, the file cards too, whatever the app's saved options or the dialog had.
-        trust "": the picker's "You", which is the plan with no pick made, the app's own saved options again."""
+    @Slot(str, str, "QVariant", result=int)
+    def planPicked(self, url: str, version: str, trust) -> int:
+        """Asks for the plan again with another Trust picked in the dialog's "Settings recommended by" (R4.9.2;
+        _plan_picked). It is made on a worker thread, as install() makes the first one, and handed back by
+        pickedPlan as {"request", "plan"}; the answer here is that request's number, which tells the dialog its
+        own pick's plan from an earlier pick's, or 0 where no plan will come (no such app, a trust that is no
+        number). Made in the slot, it ran on the window's thread, where the plan reads up to 1 MiB of each .exe
+        from its host with a 30 s timeout: a slow host froze the window at every pick (#1107's review, P2-8).
+        A plan that can't be made comes back empty, so the dialog stops waiting."""
+        if self._trust_picked(trust) is None or not self._app(url):
+            return 0
+        self._pick_requests += 1
+        request = self._pick_requests
+
+        def work():
+            try:
+                plan = self._plan_picked(url, version, trust)
+            except Exception:
+                log.exception("the install options of %s with another Trust's recommendations", url)
+                plan = {}
+            # handed over by a signal, which Qt queues to the main thread (as install() hands its plan over)
+            self.pickedPlan.emit({"request": request, "plan": plan})
+        threading.Thread(target=work, daemon=True, name="picked-plan").start()
+        return request
+
+    @staticmethod
+    def _trust_picked(trust):
+        """The picker's key as a pick: a Trust's id, "" for the picker's "You", None for anything else."""
         if trust == "":
-            return self._plan(url, version) if self._app(url) else {}
+            return ""
         try:
-            trust = int(trust)
+            return int(trust)
         except (TypeError, ValueError):
+            return None
+
+    def _plan_picked(self, url: str, version: str, trust) -> dict:
+        """The plan with the Trust of id `trust` picked (R4.9.2): every recommended value is that Trust's, the
+        file cards too, whatever the app's saved options or the dialog had. trust "": the picker's "You", which
+        is the plan with no pick made, the app's own saved options again. {} for an app that isn't there, and
+        for a trust that is no number."""
+        trust = self._trust_picked(trust)
+        if trust is None or not self._app(url):
             return {}
-        return self._plan(url, version, trust) if self._app(url) else {}
+        return self._plan(url, version) if trust == "" else self._plan(url, version, trust)
 
     def _install_for_here(self, url: str) -> dict:
         """What this computer recorded of the app's installer (R15.7.2): {"me": whether it installs for one

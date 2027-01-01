@@ -82,7 +82,7 @@ Dialog {
         if (ask && ask.atOpening) { asking = { plan: null, opening: true, stricter: ask }; question.ask(ask, false) }
     }
     function show(p, changing) {
-        plan = p; change = !!changing; sel = p.chosen || 0; exeAs = ""; picked = false
+        plan = p; change = !!changing; sel = p.chosen || 0; exeAs = ""; picked = false; picking = null
         sandboxPut = null; sandboxAnswered = null; asking = null
         appMenu = p.portable ? p.portable.appMenu : true
         commandLink = p.portable ? p.portable.commandLink : true
@@ -105,8 +105,25 @@ Dialog {
     // pick but the Sandbox card, which is asked about first (R4.9.2): "Replace the sandbox settings?", and after
     // a Yes, where that Trust's sandbox isn't the strictest of the user's Trusts, which of the two to use. The
     // pick is made when the series is answered; Cancel leaves the dialog as it was.
+    // The plan is made off the window's thread (it reads each .exe's first bytes from its host again, which
+    // on a slow host froze the window at every pick; #1107's review, P2-8) and comes back by backend.pickedPlan:
+    // its arrival is where the questions start. Until then the picker names the Trust picked and Install waits,
+    // since the values shown are still the Trust's before. A later pick, or the dialog opened again, leaves an
+    // earlier pick's plan unused.
+    property var picking: null          // the pick whose plan is being made: {request, trust}
     function pick(trust) {
-        const p = backend.planPicked(plan.url, plan.version || "", trust)
+        const request = backend.planPicked(plan.url, plan.version || "", trust)
+        picking = request ? { request: request, trust: String(trust) } : null
+    }
+    Connections {
+        target: backend
+        function onPickedPlan(res) {
+            if (!root.picking || res.request !== root.picking.request) return
+            root.picking = null
+            if (root.opened && res.plan && res.plan.url === root.plan.url) root.pickPlanned(res.plan)
+        }
+    }
+    function pickPlanned(p) {
         if (!p || !p.url || p.error) return
         const ask = p.sandbox && p.sandbox.applicable && p.sandbox.ask ? p.sandbox.ask : null
         if (ask && ask.replace) { asking = { plan: p, opening: false, replace: ask.replace, stricter: ask.stricter }; question.ask(ask.replace, false) }
@@ -163,7 +180,8 @@ Dialog {
             objectName: "reviewerSelect"; visible: parent.found.length > 0; anchors.verticalCenter: parent.verticalCenter
             // "You" where the values are the app's own saved options (Install options…, before any pick): the Trusts
             // stay in the list to switch to, and "You" to come back to
-            label: root.plan.valuesOwn ? "You" : (parent.found.find(r => r.id === root.plan.reviewer) || { label: "" }).label
+            label: root.picking ? (root.picking.trust === "" ? "You" : (parent.found.find(r => String(r.id) === root.picking.trust) || { label: "" }).label)
+                   : root.plan.valuesOwn ? "You" : (parent.found.find(r => r.id === root.plan.reviewer) || { label: "" }).label
             options: (root.plan.valuesOwn || root.ownFirst ? [["", "You"]] : []).concat(parent.found.map(r => [String(r.id), r.label]))
             onPicked: k => root.pick(k)
         }
@@ -554,7 +572,7 @@ Dialog {
         FButton {
             objectName: "save"                                   // the dialog contract test presses it
             text: root.change ? "Save" : "Install"; icon: root.change ? "" : "download"; primary: true
-            enabledButton: (root.cur.category !== "unknown" || root.exeAs !== "") && !root.cur.unavailable
+            enabledButton: (root.cur.category !== "unknown" || root.exeAs !== "") && !root.cur.unavailable && !root.picking
             onClicked: {
                 const c = root.cur
                 if (root.chan) {      // a package channel (R16.3)

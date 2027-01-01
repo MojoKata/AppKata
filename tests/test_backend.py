@@ -8666,7 +8666,7 @@ def test_a_reviews_install_for_lines_warn_of_a_choice_in_the_trusts_name_and_ope
     # of two Trusts, the lines are the one's whose recommendations apply: the highest Score's, or the one picked
     reviews_over_versions(be, "Zed", "## Demo::Settings\n\n- Install for everyone (windows): no\n", score=5)
     assert plan()[3] == (both, {"everyone": "Zed says this installer doesn't install for everyone"}, "me")
-    assert be.planPicked(URL, "1.0", str(desk))["cards"][0]["scopeNotes"] == {"me": not_me}
+    assert be._plan_picked(URL, "1.0", str(desk))["cards"][0]["scopeNotes"] == {"me": not_me}
     be.db.x("DELETE FROM reviews WHERE trust_id=(SELECT id FROM trusts WHERE name='Zed')")
     be.db.x("DELETE FROM trusts WHERE name='Zed'")
     be.reload()
@@ -8679,7 +8679,7 @@ def test_a_reviews_install_for_lines_warn_of_a_choice_in_the_trusts_name_and_ope
     assert plan() == (False, [], "", (both, {"me": not_me}, "me"))
     assert "installFor" not in be._install_settings(URL) and me not in be.reviewData(URL)["installSettings"]   # a line alone is not passed on
     # the pick in the dialog asks the Trust's again, over that choice
-    assert be.planPicked(URL, "1.0", str(desk))["cards"][0]["scopeStart"] == "everyone"
+    assert be._plan_picked(URL, "1.0", str(desk))["cards"][0]["scopeStart"] == "everyone"
     # a fact this computer recorded is the one that counts: the installer did install for this account here when asked
     # to, so the Trust's "no" warns of nothing; and the fact it didn't record is still the Trust's
     del scope_installs[:]
@@ -8920,20 +8920,20 @@ def test_the_install_dialogs_values_are_one_trusts_recommendations_the_picked_on
     assert plan["valuesOwn"] is False
     assert plan["reviewer"] == mine and values(plan) == (True, True, False, [archive, setup])
     # a pick in the dialog: every value is that Trust's, the file cards too, and nothing is kept until it is answered
-    picked = be.planPicked(URL, "1.0", str(amy))
+    picked = be._plan_picked(URL, "1.0", str(amy))
     assert picked["reviewer"] == amy and picked["reviewerKept"] is None and values(picked) == (True, False, True, [setup])
     assert catalog.saved_pick(be.db, URL) is None and be._plan(URL, "1.0")["reviewer"] == mine
-    assert be.planPicked(URL, "1.0", "no number") == {}
+    assert be._plan_picked(URL, "1.0", "no number") == {}
     # ...also values the app's own saved options had: the pick stands over them
     be._save_options(URL, be.portable(), {})
     be.db.x("UPDATE app_settings SET install=? WHERE url=?", (json.dumps({"appMenu": False, "commandLink": True, "stableName": False}), URL))
     be.reload()
     assert values(be._plan(URL, "1.0"))[:3] == (False, True, False)              # the app's own, with no pick made
-    assert values(be.planPicked(URL, "1.0", str(amy)))[:3] == (True, False, True)
+    assert values(be._plan_picked(URL, "1.0", str(amy)))[:3] == (True, False, True)
     # ...and while the values are the app's own, the plan says so: the line reads "You", not a Trust whose values
     # these aren't (Q2-6). A Trust picked: that Trust's; "You" picked again: the plan with no pick
-    assert be._plan(URL, "1.0")["valuesOwn"] is True and be.planPicked(URL, "1.0", str(amy))["valuesOwn"] is False
-    assert be.planPicked(URL, "1.0", "") == be._plan(URL, "1.0") and be.planFor(URL)["valuesOwn"] is True
+    assert be._plan(URL, "1.0")["valuesOwn"] is True and be._plan_picked(URL, "1.0", str(amy))["valuesOwn"] is False
+    assert be._plan_picked(URL, "1.0", "") == be._plan(URL, "1.0") and be.planFor(URL)["valuesOwn"] is True
     be.db.x("DELETE FROM app_settings WHERE url=?", (URL,))
     be.reload()
     # the answer keeps the pick with the app's options: the next plan, the catalog's row and an install read Amy's
@@ -9009,7 +9009,7 @@ def test_the_install_dialogs_values_are_one_trusts_recommendations_the_picked_on
         at = plan or be._app(URL)
         return at["autoUpdate"], at["autoUpdateBy"]
     assert updates_itself() == (True, "Zed") == updates_itself(be._plan(URL, "1.0"))
-    assert updates_itself(be.planPicked(URL, "1.0", str(amy))) == (False, "Amy") and updates_itself(be.planPicked(URL, "1.0", str(bob))) == (False, "")
+    assert updates_itself(be._plan_picked(URL, "1.0", str(amy))) == (False, "Amy") and updates_itself(be._plan_picked(URL, "1.0", str(bob))) == (False, "")
     for kept, said in ((amy, (False, "Amy")), (bob, (False, "")), (zed, (True, "Zed"))):
         be._set_install_settings(URL, {catalog.OPTIONS_FROM: kept})
         be.reload()
@@ -9017,7 +9017,7 @@ def test_the_install_dialogs_values_are_one_trusts_recommendations_the_picked_on
     # the app's own answer stands before any Trust's, and a pick in the dialog shows the picked Trust's again
     be._set_install_settings(URL, {catalog.OPTIONS_FROM: zed, "autoUpdate": False})
     be.reload()
-    assert updates_itself() == (False, "you") == updates_itself(be._plan(URL, "1.0")) and updates_itself(be.planPicked(URL, "1.0", str(zed))) == (True, "Zed")
+    assert updates_itself() == (False, "you") == updates_itself(be._plan(URL, "1.0")) and updates_itself(be._plan_picked(URL, "1.0", str(zed))) == (True, "Zed")
     # as the Trust's review has it for the version being installed
     be._set_install_settings(URL, {})
     reviews_over_versions(be, "Zed", "## Demo::Settings\n\n- Auto update: no\n\n## Demo[3.0]\n\n### Demo[3.0]::Settings\n\n- Auto update: yes\n", score=5)
@@ -9072,13 +9072,63 @@ def test_an_install_opens_the_dialog_where_the_trusts_sandbox_isnt_the_strictest
     assert wait(lambda: plans or quick) and len(plans) == 1 and quick == [] and taken == []
     assert plans[0]["reasons"] == ["sandbox"]
     # a pick made in the dialog asks the first question too
-    picked = be.planPicked(URL, "1.0", str(zed))["sandbox"]["ask"]
+    picked = be._plan_picked(URL, "1.0", str(zed))["sandbox"]["ask"]
     assert picked["replace"]["text"] == "Replace the sandbox settings? Zed suggests Standard" and picked["stricter"]["of"] == asked["stricter"]["of"]
     # answered: the plan asks nothing as it opens, and the install shows no dialog
     be._set_install_settings(URL, {"sandboxAnswered": asked["stricter"]["of"]})
     be.reload()
     plan = be._plan(URL, "1.0")
     assert plan["reasons"] == [] and not plan["ask"] and plan["sandbox"]["ask"]["stricter"]["answered"] is True
+
+
+# #1107's review, P2-8: planPicked made the plan in the slot, so on the window's thread, and the plan reads each
+# .exe's first bytes from its host again (30 s at most, each): a slow host froze the window at every pick in
+# "Settings recommended by", while Install's first plan was always a worker's. How it slipped past: the pick was
+# built as a call that answers, the one shape a QML function can use at once, and every test of it ran where the
+# files' bytes are at hand. The class is a slot that answers with something it takes a request to make; the plan is
+# made by a worker now and handed back by a signal, each request with a number of its own.
+def test_a_picked_trusts_plan_is_made_off_the_windows_thread_and_handed_back_by_a_signal(be, monkeypatch, caplog):
+    source(be, release("1.0", APPIMAGE))
+    amy = reviews_over_versions(be, "Amy", "## Demo::Settings\n\n- App menu: no\n", score=5)
+    reviews_over_versions(be, "Mine", "## Demo::Settings\n\n- App menu: yes\n", score=1, own=1)
+    want_amy, want_you = be._plan_picked(URL, "1.0", str(amy)), be._plan(URL, "1.0")
+    assert want_amy["reviewer"] == amy != want_you["reviewer"] and want_amy["portable"]["appMenu"] is False
+    got, made, gate, real = [], [], threading.Event(), be._plan
+
+    def slow(url, version, pick=None):          # a file host that doesn't answer until the test lets it
+        made.append((on_main(), pick))
+        assert gate.wait(60), "the test never let the plan go on"
+        return real(url, version, pick)
+    monkeypatch.setattr(be, "_plan", slow)
+    be.pickedPlan.connect(lambda res: got.append((on_main(), res["request"], dict(res["plan"]))))
+    # the slot answers at once with the request's number, while the plan is still being made on another thread
+    first = be.planPicked(URL, "1.0", str(amy))
+    assert first > 0 and got == []
+    assert wait(lambda: made, 60) and made == [(False, amy)] and got == []
+    second = be.planPicked(URL, "1.0", "")      # ("You": the plan with no pick)
+    assert second > first and wait(lambda: len(made) == 2, 60) and made[1] == (False, None) and got == []
+    gate.set()
+    assert wait(lambda: len(got) == 2, 60), got
+    assert all(main for main, _, _ in got), "a plan was handed over off the window's thread"
+    plans = {request: plan for _, request, plan in got}
+    assert (plans[first]["reviewer"], plans[first]["portable"]["appMenu"], plans[first]["valuesOwn"]) == (amy, False, False)
+    assert plans[second]["reviewer"] == want_you["reviewer"] and plans[second]["portable"] == want_you["portable"]
+    # no plan will come: 0, and no worker
+    assert be.planPicked(URL, "1.0", "no number") == 0 and be.planPicked("https://example.org/not-an-app", "1.0", str(amy)) == 0
+    assert be._plan_picked(URL, "1.0", "no number") == {} and len(made) == 2
+    # a plan that can't be made comes back empty, so the dialog stops waiting for it; the log says why
+    def broken(url, version, pick=None):
+        raise RuntimeError("the plan broke")
+    monkeypatch.setattr(be, "_plan", broken)
+    with caplog.at_level("ERROR", logger="appkata.gui"):
+        third = be.planPicked(URL, "1.0", str(amy))
+        assert third > second and wait(lambda: len(got) == 3, 60)
+    assert got[2] == (True, third, {}) and any("another Trust's recommendations" in r.getMessage() for r in caplog.records)
+    # the window's side: the dialog takes the plan from the signal, and nothing of the slot's answer but its number
+    with open(os.path.join(os.path.dirname(__file__), "..", "src", "appkata", "qml", "InstallDialog.qml"), encoding="utf-8") as f:
+        qml = f.read()
+    assert qml.count("backend.planPicked(") == 1 and "const request = backend.planPicked(plan.url, plan.version || \"\", trust)" in qml
+    assert "function onPickedPlan(res)" in qml
 
 
 # ...and the dialog itself, in a real window, with the real plan: the picker's line, the icon on the choice a review
@@ -9119,6 +9169,10 @@ def test_the_install_dialog_shows_whose_settings_they_are_warns_of_a_choice_and_
 
     def says(expression):
         return QQmlExpression(qmlContext(dlg), dlg, expression).evaluate()[0]
+
+    def pick(trust, arrived=True):      # a pick in "Settings recommended by", and its plan, which a worker makes (P2-8)
+        QMetaObject.invokeMethod(dlg, "pick", Qt.ConnectionType.DirectConnection, Q_ARG("QVariant", trust))
+        assert not arrived or wait(lambda: says("picking") is None, 60), "the picked Trust's plan didn't come"
     try:
         dlg = root.findChild(QObject, "install")
         QMetaObject.invokeMethod(dlg, "openWith", Qt.ConnectionType.DirectConnection, Q_ARG("QVariant", plan), Q_ARG("QVariant", False))
@@ -9135,10 +9189,10 @@ def test_the_install_dialog_shows_whose_settings_they_are_warns_of_a_choice_and_
         assert named("why").property("text") == "" and named("scopeWhy").property("text") == not_me + ". Check who it is installed for."
         root.grabWindow().save(str(tmp_path / "install-for-warning.png"))
         # the warned choice can be picked, and stays picked
-        QMetaObject.invokeMethod(dlg, "pick", Qt.ConnectionType.DirectConnection, Q_ARG("QVariant", str(desk)))
+        pick(str(desk))
         assert says("picked") is True and says("scope") == "everyone"
         # another Trust picked: every value is that Trust's, the row's too, and the answer will say which
-        QMetaObject.invokeMethod(dlg, "pick", Qt.ConnectionType.DirectConnection, Q_ARG("QVariant", str(zed)))
+        pick(str(zed))
         assert wait(lambda: says("plan.reviewer") == zed)
         assert named("reviewerSelect").property("label") == "<b>Zed</b>"           # (a Trust's name, as its characters)
         assert says("appMenu") is True and says("stableName") is False and says("scope") == "me" and says("keptPick") == zed
@@ -9164,9 +9218,13 @@ def test_the_install_dialog_shows_whose_settings_they_are_warns_of_a_choice_and_
         root.grabWindow().save(str(tmp_path / "install-for-close-call.png"))
         # Just me, the warned choice, is clicked: it is the choice, and stays it when another card is chosen and the
         # first again; Install sends it, with the Trust picked here, and the installer is asked for it (P2-6)
-        QMetaObject.invokeMethod(dlg, "pick", Qt.ConnectionType.DirectConnection, Q_ARG("QVariant", str(zed)))
-        QMetaObject.invokeMethod(dlg, "pick", Qt.ConnectionType.DirectConnection, Q_ARG("QVariant", str(desk)))
-        assert wait(lambda: says("plan.reviewer") == desk) and says("scope") == "everyone" and says("scopeTouched") is False
+        # (two picks one after the other, the first one's plan still being made: only the last pick's plan is shown)
+        pick(str(zed), arrived=False)
+        assert says("picking.trust") == str(zed) and named("reviewerSelect").property("label") == "<b>Zed</b>"
+        assert named("save").property("enabledButton") is False                  # (Install waits for the pick's values)
+        pick(str(desk))
+        assert says("plan.reviewer") == desk and says("scope") == "everyone" and says("scopeTouched") is False
+        assert named("save").property("enabledButton") is True
         click(named("scope-me"))
         assert wait(lambda: says("scope") == "me") and says("scopeTouched") is True
 
@@ -9203,10 +9261,10 @@ def test_the_install_dialog_shows_whose_settings_they_are_warns_of_a_choice_and_
             return [list(o) for o in (v.toVariant() if hasattr(v, "toVariant") else v)]
         assert named("reviewerSelect").property("label") == "You" and says("plan.valuesOwn") is True and says("appMenu") is True
         assert listed() == [["", "You"], [str(desk), "Desk"], [str(zed), "<b>Zed</b>"]]
-        QMetaObject.invokeMethod(dlg, "pick", Qt.ConnectionType.DirectConnection, Q_ARG("QVariant", str(desk)))
+        pick(str(desk))
         assert wait(lambda: named("reviewerSelect").property("label") == "Desk") and says("appMenu") is False and says("keptPick") == desk
         assert listed()[0] == ["", "You"]
-        QMetaObject.invokeMethod(dlg, "pick", Qt.ConnectionType.DirectConnection, Q_ARG("QVariant", ""))
+        pick("")
         assert wait(lambda: named("reviewerSelect").property("label") == "You") and says("appMenu") is True
         assert says("picked") is False and says("keptPick") == desk
         be._set_install_settings(URL, {})
