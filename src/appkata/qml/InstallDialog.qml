@@ -25,6 +25,8 @@ Dialog {
     property bool commandLink: true
     property bool stableName: true
     property bool autoUpdate: false     // the app updates itself: a fact AppKata records, not a switch (R4.10)
+    // the user ticked or unticked it here: only then is it their answer, and sent (R4.10.3; #1107's review, P4-18)
+    property bool autoUpdateTouched: false
     property bool change: false        // opened from "Install options…": saves without installing
     property string scope: "me"        // Windows: "me" or "everyone" (R15.4)
     // where the row starts for the chosen card (R15.7.2): the plan's word for that card, which for an installer
@@ -82,7 +84,9 @@ Dialog {
                                    : root.sbxTplEntry ? root.sbxTplEntry.chips : sbx.chips
     readonly property var win: plan.windows || null
     // (the card is read by its place: `cur`, a binding on `sel`, may not have followed yet when this runs)
-    onSelChanged: { const c = cands[sel] || ({}); if (c.updatesItself) autoUpdate = true; exeAs = exeAnswer(c) }
+    // (a file Squirrel installs updates itself where nobody says otherwise, R15.7.1: the box shows what the
+    // install will take, for the card chosen, until the user sets it)
+    onSelChanged: { const c = cands[sel] || ({}); if (!autoUpdateTouched && !plan.autoUpdateBy) autoUpdate = !!c.updatesItself; exeAs = exeAnswer(c) }
     // (`scopesAs`: what the plan says each answer can be installed for; a plan without it has the card's own)
     readonly property var scopes: !win ? [] : asksExe && exeAs !== "" && (cur.scopesAs || {})[exeAs] ? cur.scopesAs[exeAs]
                                   : asksExe && exeAs === "portable" ? ["me", "everyone"] : (cur.scopes || [])
@@ -125,6 +129,7 @@ Dialog {
         commandLink = p.portable ? p.portable.commandLink : true
         stableName = p.portable ? p.portable.stableName : true
         autoUpdate = !!p.autoUpdate
+        autoUpdateTouched = false
         scopeTouched = false
         scope = scopeStart
         motw = p.windows ? !!p.windows.motw : false
@@ -617,7 +622,7 @@ Dialog {
         Column {
             id: auCol
             x: 16; y: 12; width: parent.width - 32; spacing: 6
-            CheckBox { id: cbAuto; checked: root.autoUpdate; onToggled: root.autoUpdate = checked
+            CheckBox { id: cbAuto; objectName: "updatesItself"; checked: root.autoUpdate; onToggled: { root.autoUpdate = checked; root.autoUpdateTouched = true }
                 indicator: Rectangle { y: (parent.height - height) / 2; width: 18; height: 18; radius: 5; color: cbAuto.checked ? Theme.accent : "transparent"; border.width: cbAuto.checked ? 0 : 1.6; border.color: Theme.borderStrong
                     Icon { anchors.centerIn: parent; visible: cbAuto.checked; name: "check"; size: 13; lineWidth: 2.2; color: "#ffffff" } }
                 contentItem: Text { leftPadding: 26; text: "This app updates itself"; color: Theme.text; font.pixelSize: 13; font.bold: true; verticalAlignment: Text.AlignVCenter } }
@@ -667,7 +672,8 @@ Dialog {
                                                      // kept or changed in the same row)
                                                      asked: root.asksExe,
                                                      appMenu: root.appMenu, commandLink: root.commandLink, stableName: root.stableName,
-                                                     autoUpdate: root.autoUpdate,
+                                                     autoUpdate: root.autoUpdateTouched ? root.autoUpdate : undefined,
+                                                     picked: root.picked,
                                                      scope: root.win ? root.scopeAsked : undefined,
                                                      motw: root.win ? root.motw : undefined,
                                                      sandbox: root.sandboxPut ? root.sandboxPut.config

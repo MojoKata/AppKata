@@ -263,6 +263,8 @@ def _build(db: DB, os_name: str, cpu: str | None, runs_sandboxed: Callable[[str,
             auto, auto_by = bool(rec["autoUpdate"]), one["trust"]
         state, update_to = "", None
         irec = json.loads(inst.get("record") or "{}") if inst and inst.get("record") else {}
+        if "autoUpdate" not in saved and "autoUpdate" not in rec and irec.get("installer") == "squirrel":
+            auto = True         # an app Squirrel installed updates itself, where nobody says otherwise (R15.7.1)
         sandboxed = bool(inst) and not is_self and runs_sandboxed(url, irec)       # R17.12
         chv = None
         if irec.get("channel"):          # a package channel: it updates through its channel (R16.5)

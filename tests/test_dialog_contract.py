@@ -641,6 +641,44 @@ def test_the_install_dialogs_kind_choice_moves_the_sandbox_card_and_is_saved(ui,
     assert "cliKind" not in be._install_settings(URL)
 
 
+def test_the_install_dialog_sends_updates_itself_only_where_its_box_was_ticked_or_unticked(ui, be, monkeypatch):
+    """#1107's review, P4-18: Save sent "This app updates itself" as the dialog showed it, so a Trust's line for the
+    version read came back as the user's own answer. It is sent where the box was ticked or unticked here, and
+    with it whether a Trust was picked. A card Squirrel installs shows the box ticked where nobody says
+    otherwise (R15.7.1), which is what the install takes for it, and that is no answer either."""
+    from PySide6.QtCore import QObject
+    monkeypatch.setattr(be, "_app", lambda url: {"url": URL, "name": "Demo", "installed": ""})
+    sent = []
+    monkeypatch.setattr(be, "_install", lambda *a, **k: sent.append(dict(a[2])))
+    dlg = _dialog(ui, "install")
+    plan = _plan(be)
+    plan["autoUpdate"], plan["autoUpdateBy"] = True, "Zed"
+    _call(dlg, "openWith", plan, True)
+    box = dlg.findChild(QObject, "updatesItself")
+    assert box.property("checked") is True and not _prop(dlg, "autoUpdateTouched")
+    _press(dlg, "save")
+    assert "autoUpdate" not in be._install_settings(URL)               # (Save alone: what was kept of the answer)
+    _call(dlg, "openWith", plan, True)
+    box.toggle()
+    box.toggled.emit()
+    assert _prop(dlg, "autoUpdateTouched") and not _prop(dlg, "autoUpdate")
+    _press(dlg, "save")
+    assert be._install_settings(URL)["autoUpdate"] is False
+    be._set_install_settings(URL, {})
+    # a card Squirrel installs, with no line and no answer: ticked as it opens, unticked on another card, sent by neither
+    plan = _plan(be)
+    plan["autoUpdate"], plan["autoUpdateBy"] = False, ""
+    plan["cards"] = [dict(plan["cards"][0], name="demo-setup.AppImage", updatesItself=True), dict(plan["cards"][0], name="demo-other.AppImage")]
+    _call(dlg, "openWith", plan, False)
+    assert box.property("checked") is True
+    dlg.setProperty("sel", 1)
+    assert box.property("checked") is False
+    dlg.setProperty("sel", 0)
+    assert box.property("checked") is True and not _prop(dlg, "autoUpdateTouched")
+    _press(dlg, "save")
+    assert sent and sent[-1].get("autoUpdate") is None and sent[-1]["picked"] is False and "autoUpdate" not in be._install_settings(URL)
+
+
 def test_install_options_footer_says_the_sandbox_applies_at_the_next_start_where_a_corrected_kind_moves_it(ui, be, monkeypatch):
     """#1107's review, P4-3: Install options… of an installed app said "Applies from the next update." whatever
     **It is** was set to, while Save applied the new kind's sandbox at once. The plan marks the kind whose

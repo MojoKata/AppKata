@@ -2213,7 +2213,8 @@ class Backend(QObject):
                            "command": self._app_id(url), "commandRefusal": self._command_link_refusal(url), "keep": p.keep}
         # "This app updates itself" (R4.10.3): the app's own saved answer, else what the Trust whose recommendations
         # these are says for this version, which a pick in the dialog changes with every other value (Q2-2)
-        out["autoUpdate"], out["autoUpdateBy"] = self._auto_update_said(url, saved, read_at or version)
+        first = out["candidates"][out["chosen"]] if out["chosen"] < len(out["candidates"]) else {}
+        out["autoUpdate"], out["autoUpdateBy"] = self._auto_update_said(url, saved, read_at or version, squirrel=bool(first.get("updatesItself")))
         # the Sandbox card (R17.3, C11): the chosen template, its live summary, and the disk cost of
         # unpacking an AppImage when it's sandboxed (R17.7).
         chosen_card = out["cards"][out["chosen"]] if out["cards"] else {}
@@ -2328,6 +2329,16 @@ class Backend(QObject):
         kind_was = self._is_cli(url)
         before_options = self._resolved_sandbox(url)          # what the Audit compares a sandbox change with (R17.16)
         settings_before = self._install_settings(url)         # what goes back if it can't be applied (P5-3)
+        # "This app updates itself" is an answer only where the user ticked or unticked the box (the dialog sends it
+        # then alone, as it sends the Sandbox card only where it was touched). It was sent at every Save, as read
+        # for the version the dialog read at, and kept as the user's own: a Save with nothing changed, at an
+        # update whose review says "yes", marked the installed copy as updating itself, and it was never updated
+        # again (#1107's review, P4-18). An answer of an earlier Save stays, unless a Trust was picked in this
+        # one: every value then follows the pick (R4.9.2).
+        if c.get("autoUpdate") is None:
+            c.pop("autoUpdate", None)
+            if not c.get("picked") and "autoUpdate" in settings_before:
+                c["autoUpdate"] = settings_before["autoUpdate"]
         saved = {k: c[k] for k in self._PORTABLE_KEYS if k in c and not (k == "cliKind" and c[k] not in ("cli", "gui"))}
         if not self._said_what_the_exe_is(c):
             saved.pop("exeKind", None)          # what AppKata found the file to be is found again at each install (R4.9.3)
@@ -2672,7 +2683,8 @@ class Backend(QObject):
                     # when that option was only Settings' default
                     ck = self._install_settings(url).get("cliKind")
                     rec = install.install(self.db, {**a, "date": rel["date"], "installVersion": target, "exeKind": ek,
-                                                    "autoUpdate": self._updates_itself({"autoUpdate": self._auto_update_said(url, self._install_settings(url), target)[0]}, sbx),
+                                                    "autoUpdate": self._updates_itself({"autoUpdate": self._auto_update_said(
+                                                        url, self._install_settings(url), target, squirrel=ch.kind == "exe" and ek == "squirrel")[0]}, sbx),
                                                     "selfSetup": bool(a.get("self")),
                                                     "sandbox": sbx, "confirmed": confirmed, "addFlathub": add_flathub,
                                                     "sandbox_for_kind": lambda is_cli, k=ch.kind: self._sandbox_for_install(url, kind=k, is_cli=is_cli),
@@ -4112,10 +4124,14 @@ class Backend(QObject):
                            "strictIsShown": not sandbox.differs(sandbox.normalize(resolved["grants"]), merged) if resolved.get("grants") else False}
         return out
 
-    def _auto_update_said(self, url: str, saved: dict, version: str) -> tuple[bool, str]:
+    def _auto_update_said(self, url: str, saved: dict, version: str, squirrel: bool = False) -> tuple[bool, str]:
         """Whether the app updates itself, and who said so (R4.10.3), for the install of `version`: the app's own
         saved answer ("you"), else the `Auto update` line of the Trust whose recommendations apply, as its review
-        has it for that version (its name), else no and nobody. The plan and the install both read it here. The
+        has it for that version (its name), else yes by nobody for a file Squirrel installs (`squirrel`; R15.7.1),
+        else no and nobody. The plan and the install both read it here. Squirrel's rule was the dialog's alone,
+        a box it ticked itself, so an install that shows no dialog, the ordinary one for such an app, left the
+        app as one AppKata updates, with an Update button over an app that updates itself (#1107's review,
+        P4-21). The
         install read the catalog's row, which has the line for the installed version, else the newest: an update
         with no dialog to a version whose review says "yes" was laid out in version folders, as an app AppKata
         updates, under a plan that said it updates itself (#1107's review, P3-20)."""
@@ -4125,7 +4141,7 @@ class Backend(QObject):
         says = catalog.recommender(self.db, url, OS, version)
         if says and "autoUpdate" in says["options"]:
             return bool(says["options"]["autoUpdate"]), says["trust"]
-        return False, ""
+        return bool(squirrel), ""
 
     @staticmethod
     def _updates_itself(a: dict, sbx: dict | None) -> bool:

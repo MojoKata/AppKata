@@ -9637,6 +9637,84 @@ def test_what_a_save_knew_of_the_updates_suggestion_goes_with_the_choice_it_mark
     assert be.sandboxInfo(URL)["reviewBadge"] is True, "no badge for 3.0's suggestion, which no kept choice was made knowing"
 
 
+# #1107's review, P4-18 (and P4-21, which the same change holds). How it slipped past: the dialog's Save was tested
+# for what it sends and the plan for what it shows, each right alone: "updates itself" is shown as the Trust's, by
+# its name, and was sent back as the user's own. The class is a value read from someone else and written back as
+# one's own by a Save that changed nothing; the dialog now sends this one only where the user set it, as it
+# sends the Sandbox card, and what nobody set is read where it is used (_auto_update_said), Squirrel's rule too.
+@linux_files
+def test_a_save_of_install_options_writes_updates_itself_only_where_the_user_set_it(be, monkeypatch):
+    """Zed says `Auto update: no` for Demo and `yes` for 3.0; 1.0 is installed and the update to 3.0 waits. Install
+    options… reads at 3.0: the box ticked, "Zed says it updates itself". Saved as it opened, the row became
+    "updates itself" by "you", the update it was read for was gone from Update and Update all, and 1.0, which by
+    Zed's own line doesn't update itself, was never updated again. A Save with the box untouched writes no
+    answer and keeps an earlier one; a Save with it ticked or unticked is the user's; and after a pick in the
+    dialog an earlier answer goes, since every value then follows the pick."""
+    source(be, release("3.0", "demo-3.0-x86_64.AppImage"), release("1.0", APPIMAGE))
+    zed = reviews_over_versions(be, "Zed", "## Demo::Settings\n\n- Auto update: no\n\n## Demo[3.0]\n\n### Demo[3.0]::Settings\n\n- Auto update: yes\n", score=5)
+    installed(be, "1.0")
+    monkeypatch.setattr(be, "_install", lambda *a, **k: None)
+
+    def row():
+        a = be._app(URL)
+        return a["state"], a["updateTo"], a["autoUpdate"]
+    plan = be.planFor(URL)
+    assert row() == ("update", "3.0", False) and (plan["readAt"], plan["autoUpdate"], plan["autoUpdateBy"]) == ("3.0", True, "Zed")
+    untouched = {"kind": "appimage", "file": "demo-3.0-x86_64.AppImage", "appMenu": True, "install": False, "picked": False}
+    be.installWith(URL, dict(untouched))                        # as the dialog sends it with the box untouched
+    assert "autoUpdate" not in be._install_settings(URL) and row() == ("update", "3.0", False)
+    be.installWith(URL, dict(untouched, autoUpdate=None))       # (a value QML left undefined is no answer either)
+    assert "autoUpdate" not in be._install_settings(URL)
+    be.installWith(URL, dict(untouched, autoUpdate=True))       # ticked by the user: their own answer
+    assert be._install_settings(URL)["autoUpdate"] is True and row() == ("selfupdating", "", True)
+    assert (be.planFor(URL)["autoUpdate"], be.planFor(URL)["autoUpdateBy"]) == (True, "you")
+    be.installWith(URL, dict(untouched, appMenu=False))         # another Save, box untouched: the answer stays
+    assert be._install_settings(URL)["autoUpdate"] is True
+    be.installWith(URL, dict(untouched, autoUpdate=False))
+    assert be._install_settings(URL)["autoUpdate"] is False and row() == ("update", "3.0", False)
+    be.installWith(URL, dict(untouched, picked=True, optionsFrom=zed))       # Zed picked: every value is Zed's again
+    assert "autoUpdate" not in be._install_settings(URL) and row() == ("update", "3.0", False)
+
+
+def test_a_file_squirrel_installs_updates_itself_where_nobody_says_otherwise_with_or_without_the_dialog(be, windows, monkeypatch):
+    """P4-21 (R15.7.1): only the dialog marked a Squirrel app as updating itself, by ticking its box, and a release
+    whose one installable file is a Squirrel Setup.exe asks nothing, so the install with no dialog left it as
+    an app AppKata updates. The plan, the install's worker and the row of what Squirrel installed say it updates
+    itself, by nobody; a Trust's line and the user's own answer stand over that, each way."""
+    from appkata_core import install
+    squirrel = ("ToolSetup.exe", "RELEASES", "tool-1.0-full.nupkg")
+    source(be, release("1.0", *squirrel))
+    plan = be._plan(URL, "1.0")
+    assert [c.get("updatesItself") for c in plan["candidates"]] == [True] and plan["ask"] is False, plan["candidates"]
+    assert (plan["autoUpdate"], plan["autoUpdateBy"]) == (True, "")
+    given, toasts = [], []
+    be.toast.connect(lambda kind, text: toasts.append(text))
+    monkeypatch.setattr(install, "install", lambda db, app, asset, kind, *a, **k: given.append((app["exeKind"], app["autoUpdate"])) or {"scope": "me"})
+
+    def installs():
+        del toasts[:]
+        be._install(URL, "1.0")
+        assert wait(lambda: toasts and not be.busy and not be._install_lock.locked()), toasts
+        return given[-1]
+    assert installs() == ("squirrel", True)
+    reviews_over_versions(be, "Zed", "## Demo::Settings\n\n- Auto update: no\n", score=5)
+    assert (be._plan(URL, "1.0")["autoUpdate"], be._plan(URL, "1.0")["autoUpdateBy"]) == (False, "Zed") and installs() == ("squirrel", False)
+    be._set_install_settings(URL, {"autoUpdate": True})
+    assert installs() == ("squirrel", True)
+    # the row of an app Squirrel installed: updating itself, unless a line or the user's answer says it doesn't
+    be.db.x("DELETE FROM reviews WHERE url=?", (URL,))
+    be.db.x("DELETE FROM app_settings WHERE url=?", (URL,))
+    installed_from(be, "exe", "ToolSetup.exe", {"installer": "squirrel", "scope": "me"})
+    assert (be._app(URL)["state"], be._app(URL)["autoUpdate"]) == ("selfupdating", True)
+    be._set_install_settings(URL, {"autoUpdate": False})
+    be.reload()
+    assert be._app(URL)["state"] == "installed"
+    be.db.x("DELETE FROM app_settings WHERE url=?", (URL,))
+    be.db.x("UPDATE installs SET record=? WHERE url=?", (json.dumps({"installer": "inno", "scope": "me"}), URL))
+    be.reload()
+    assert (be._app(URL)["state"], be._app(URL)["autoUpdate"]) == ("installed", False)
+
+
 # #1107's review, P4-17, with the owner's question Q4-6 (A). How it slipped past: Q3-14's test of Install options…
 # had an update waiting, the one state in which "the newest release" and "what the requirement says" are the same
 # version. The class is P1-1's again, one value with two readers of different versions (the row and the dialog); the
