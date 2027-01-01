@@ -2557,6 +2557,8 @@ def test_a_readme_image_is_a_badge_by_its_service_or_its_files_name_never_by_its
     "https://discord.com/api/guilds/286167585270005763/widget.png?style=banner2", "https://discord.com/api/guilds/645793202393186339/embed.png",
     "https://discordapp.com/api/guilds/286167585270005763/widget.png", "https://www.deploytodo.com/do-btn-blue.svg",
     "https://get.microsoft.com/images/en-us%20dark.svg",
+    # ...and the Store badge's other address, as he55/DreamScene2's README writes it (pass 5, P5-10)
+    "https://getbadgecdn.azureedge.net/images/English_L.png",
 ])
 def test_a_badge_in_a_readme_is_none_of_its_images(address):
     assert metadata.readme_images(f"# W\n\n![x]({address})\n", hero=False) == []

@@ -35,7 +35,9 @@ _BADGE_HOST = re.compile(
     r"star-history\.com|starchart\.cc|repobeats\.axiom\.co|komarev\.com|profile-counter\.glitch\.me|deps\.rs|builds\.sr\.ht|"
     r"dcbadge\.vercel\.app|dcbadge\.limes\.pink|"
     # (each of these read in a real README first: pass 4 of #1096's review, question 7: A)
-    r"cirrus-ci\.com|fossa\.com|joss\.theoj\.org|deploytodo\.com|get\.microsoft\.com)$|"
+    # (...and the Microsoft Store's badge has a second address as widely written, he55/DreamScene2's README among
+    # others: pass 5, P5-10)
+    r"cirrus-ci\.com|fossa\.com|joss\.theoj\.org|deploytodo\.com|get\.microsoft\.com|getbadgecdn\.azureedge\.net)$|"
     r"^hosted\.weblate\.org$|^github-readme-[a-z0-9-]+\.(vercel\.app|herokuapp\.com)$", re.I)
 # (a host whose first label is the name of whoever publishes there: no word of it says what the host serves)
 _PAGES_HOST = re.compile(r"\.(github\.io|gitlab\.io|readthedocs\.io|netlify\.app|pages\.dev|codeberg\.page)$", re.I)
