@@ -3572,7 +3572,8 @@ class Backend(QObject):
         again (R17.11).
 
         Each has "code", "text", "answers" [{"code", "text", "primary"}], and what its answer puts on the card:
-        "config" (a sandbox choice as installWith takes it), "template" (the card's select) and "chips". A
+        "config" (a sandbox choice as installWith takes it), "template" (the card's select), "chips", and for
+        the Sandbox dialog that "Customize…" opens from the card, "grants" and "customized" as sandboxInfo has them. A
         review grants no secret folder (R17.3.1): the Trust's suggestion is given without them. Nothing is asked while
         "Follow reviewers' suggestions" is off (R17.15)."""
         from appkata_core import wording
@@ -3591,12 +3592,15 @@ class Backend(QObject):
 
         def card(gs: dict, template: str) -> dict:
             if sandbox.level_of(gs) == "off":
-                return {"config": {"template": "off"}, "template": "off", "chips": [["No sandbox", "ban", "warn"]]}
+                return {"config": {"template": "off"}, "template": "off", "chips": [["No sandbox", "ban", "warn"]],
+                        "grants": sandbox.to_json(gs), "customized": False}
             named = template in sandbox.TEMPLATES
             return {"config": {"template": template, "overrides": sandbox.as_overrides(template, gs)} if named
                     else {"custom": sandbox.to_json(gs)},
                     "template": template if named else "custom",
-                    "chips": sandbox.summary_chips(gs, eff.root, template if named else None, eff.own)}
+                    "chips": sandbox.summary_chips(gs, eff.root, template if named else None, eff.own),
+                    # for the Sandbox dialog, which "Customize…" opens on what the card shows (sandboxInfo's words)
+                    "grants": sandbox.to_json(gs), "customized": sandbox.customized(template, gs)}
 
         def name(s: dict, first: bool = False) -> str:
             return ("Your review" if first else "your review") if s["own"] else s["name"]

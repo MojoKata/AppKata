@@ -679,7 +679,7 @@ def test_the_install_cards_folder_link_opens_the_dialog_on_its_template_and_adop
     monkeypatch.setattr(be, "_app", lambda url: {"url": URL, "name": "Demo", "installed": ""})
     dlg = _dialog(ui, "install")
     opened = []
-    dlg.openSandbox.connect(lambda url, tpl: opened.append((url, tpl)))
+    dlg.openSandbox.connect(lambda url, tpl, put: opened.append((url, tpl)))
     _call(dlg, "openWith", _plan(be), False)
     _pick(dlg, "sandboxSelect", "offline-editor")
     assert any("Offline editor works on a folder you pick" in t for t in _seen(dlg)), _seen(dlg)
@@ -1739,4 +1739,97 @@ def test_the_install_dialog_asks_about_a_trusts_sandbox_as_it_opens_and_after_a_
     # the card names no Trust
     with open(os.path.join(os.path.dirname(__file__), "..", "src", "appkata", "qml", "InstallDialog.qml"), encoding="utf-8") as f:
         assert "suggested by" not in f.read()
+
+
+# "Customize…" after an answered question (found by #1107's round 2): the Sandbox dialog opened from the card's
+# template alone, so a suggestion of "Standard, without the network, with ~/Notes" opened as plain Standard, and
+# its Save replaced the card's settings with that. It opens on what the card shows.
+def test_customize_after_an_answered_sandbox_question_opens_the_sandbox_dialog_on_what_the_card_shows(ui, be, monkeypatch):
+    from PySide6.QtCore import QObject
+    from test_sandbox_ui_surfaces import _items, _seen
+    monkeypatch.setattr(be, "_app", lambda url: {"url": URL, "name": "Demo", "installed": ""})
+    installs = []
+    monkeypatch.setattr(be, "_install", lambda *a, **k: installs.append(a))
+    os.makedirs(os.path.join(be.locations["home"], "Notes"), exist_ok=True)
+    alice = be.db.one("SELECT id FROM trusts WHERE name='Alice'")["id"]
+    _trust(be, "Alice", 3, "- Sandbox (linux): standard\n- Sandbox network (linux): no\n- Sandbox folders (linux): +~/Notes\n")
+    bob = _trust(be, "Bob", 2, "- Sandbox (linux): strict\n")
+
+    def plan(trust, picked_now=False):
+        p = _plan(be)
+        p["reviewers"] = [{"id": alice, "label": "Alice"}, {"id": bob, "label": "Bob"}]
+        p["reviewer"], p["reviewerKept"] = trust, be._install_settings(URL).get("optionsFrom")
+        p["sandbox"]["ask"] = _asked(be, trust, picked_now)
+        return p
+    monkeypatch.setattr(be, "_plan", lambda url, version, pick=None: plan(pick, True))
+    dlg, sandbox_dlg = _dialog(ui, "install"), _dialog(ui, "sandbox")
+    ask = dlg.findChild(QObject, "sandboxQuestion")
+    # the harness's two dialogs, joined as Main.qml joins them
+    with open(os.path.join(os.path.dirname(__file__), "..", "src", "appkata", "qml", "Main.qml"), encoding="utf-8") as f:
+        assert "InstallDialog { id: installDialog; onOpenSandbox: (url, tpl, put) => sandboxDialog.openWith(url, tpl, put) }" in f.read()
+    opened = []
+
+    def open_sandbox(url, tpl, put):
+        put = put.toVariant() if hasattr(put, "toVariant") else put
+        opened.append((url, tpl, put))
+        _call(sandbox_dlg, "openWith", url, tpl, put)
+    dlg.openSandbox.connect(open_sandbox)
+    sandbox_dlg.saved.connect(lambda url: _call(dlg, "sandboxSaved", url))
+
+    def answer(name):
+        found = [o for o in _items(ask) if o.objectName() == name]
+        assert len(found) == 1, (name, len(found))
+        found[0].clicked.emit()
+    theirs = sb.grants_from_config(_asked(be, alice, picked_now=True)["replace"]["config"])
+    assert sb.normalize(theirs)["network"] is False and "~/Notes" in sb.normalize(theirs)["folders"]
+    assert sb.normalize(sb.resolve_template("standard"))["network"] is True
+    # opened on Bob, whose sandbox is the strictest; Alice picked, Yes, "Use Alice": her suggestion is on the card
+    _call(dlg, "openWith", plan(bob), False)
+    _call(dlg, "pick", str(alice))
+    answer("answer-0")
+    answer("answer-0")
+    put = _prop(dlg, "sandboxPut")
+    assert put["template"] == "standard" and put["customized"] is True and sb.normalize(put["grants"]) == sb.normalize(theirs)
+    card_chips = [c[0] for c in _prop(dlg, "sbxChips")]
+    assert "~/Notes" in card_chips, card_chips
+    # Customize…: the Sandbox dialog is on Standard with her changes, as the card shows, not on plain Standard
+    _call(dlg, "customize")
+    assert opened[-1][:2] == (URL, "standard") and opened[-1][2]["config"] == put["config"]
+    assert sandbox_dlg.property("opened") and _prop(sandbox_dlg, "tpl") == "standard" and _prop(sandbox_dlg, "customized") is True
+    shown = _prop(sandbox_dlg, "gs")
+    assert sb.normalize(shown) == sb.normalize(theirs), shown
+    assert sb.normalize(shown) != sb.resolve_template("standard") and "· customized" in _seen(sandbox_dlg)
+    # ...and its Save keeps them: the card then follows what was saved, and the answer stays with Install's
+    _press(sandbox_dlg, "save")
+    want = {"template": "standard", "overrides": sb.as_overrides("standard", theirs)}
+    assert be._user_sandbox_config(URL) == want and want["overrides"]
+    assert _prop(dlg, "sandboxPut") is None and "~/Notes" in [c[0] for c in _prop(dlg, "sbxChips")]
+    _press(dlg, "save")
+    assert installs[-1][2].get("sandbox") is None and installs[-1][2]["sandboxAnswered"] == plan(alice)["sandbox"]["ask"]["stricter"]["of"]
+    assert be._user_sandbox_config(URL) == want
+    be._set_install_settings(URL, {})
+    # the strictest of the Trusts' on the card ("Use Bob" after a Yes to Alice): opened as those settings too
+    _call(dlg, "openWith", plan(bob), False)
+    _call(dlg, "pick", str(alice))
+    answer("answer-0")
+    answer("answer-1")
+    _call(dlg, "customize")
+    assert _prop(sandbox_dlg, "tpl") == "custom" and sb.level_of(_prop(sandbox_dlg, "gs")) == "strict"
+    _call(sandbox_dlg, "close")
+    # a Trust that suggests no sandbox, answered Yes: the dialog opens on Off
+    _trust(be, "Alice", 3, "- Sandbox (linux): off\n")
+    _call(dlg, "openWith", plan(bob), False)
+    _call(dlg, "pick", str(alice))
+    answer("answer-0")
+    answer("answer-0")
+    assert _prop(dlg, "sandboxTpl") == "off"
+    _call(dlg, "customize")
+    assert _prop(sandbox_dlg, "tpl") == "off" and sb.level_of(_prop(sandbox_dlg, "gs")) == "off"
+    _call(sandbox_dlg, "close")
+    # with no answer on the card, the card's own template as before (and no settings with it)
+    _call(dlg, "openWith", plan(bob), False)
+    _pick(dlg, "sandboxSelect", "media-player")
+    _call(dlg, "customize")
+    assert opened[-1] == (URL, "media-player", None) and _prop(sandbox_dlg, "tpl") == "media-player" and not _prop(sandbox_dlg, "customized")
+    _call(sandbox_dlg, "close")
 

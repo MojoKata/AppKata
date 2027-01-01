@@ -34,7 +34,10 @@ Dialog {
         const e = sbx && sbx.byKind ? sbx.byKind[effKind] : null
         if (!sandboxTouched && e) sandboxTpl = e.level === "off" ? "off" : e.template
     }
-    signal openSandbox(string url, string template)
+    // "Customize…": the Sandbox dialog opens on what the card shows: the template picked here and not yet saved,
+    // or what an answered question put on it (`put`, else null)
+    signal openSandbox(string url, string template, var put)
+    function customize() { openSandbox(plan.url, sandboxTouched ? sandboxTpl : "", sandboxPut) }
     // what the Sandbox dialog saved while this card was open: the card follows it (review 2, F10: the card
     // kept its own pick, and Install sent it over what was saved there)
     property var savedSbx: null
@@ -452,12 +455,12 @@ Dialog {
                 width: parent.width; wrapMode: Text.WordWrap; color: Theme.text; font.pixelSize: 12
                 text: Theme.asText(root.sbxTplEntry ? root.sbxTplEntry.label : "") + " works on a folder you pick. <a href='#'>Pick its folder…</a>"
                 textFormat: Text.StyledText; linkColor: Theme.accent
-                onLinkActivated: root.openSandbox(root.plan.url, root.sandboxTouched ? root.sandboxTpl : "")
+                onLinkActivated: root.customize()
             }
             Row { spacing: 14
                 Text { text: "Customize…"; color: Theme.accent; font.bold: true; font.pixelSize: 12
                        MouseArea { anchors.fill: parent; anchors.margins: -4; cursorShape: Qt.PointingHandCursor
-                                   onClicked: root.openSandbox(root.plan.url, root.sandboxTouched ? root.sandboxTpl : "") } }
+                                   onClicked: root.customize() } }
             }
         }
     }

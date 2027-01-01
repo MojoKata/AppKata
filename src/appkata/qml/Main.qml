@@ -144,7 +144,7 @@ ApplicationWindow {
     RemoveSourceDialog { id: removeSourceDialog }
     AddTrustDialog { id: addTrustDialog }
     SandboxDialog { id: sandboxDialog; onSaved: url => installDialog.sandboxSaved(url) }
-    InstallDialog { id: installDialog; onOpenSandbox: (url, tpl) => sandboxDialog.openWith(url, tpl) }
+    InstallDialog { id: installDialog; onOpenSandbox: (url, tpl, put) => sandboxDialog.openWith(url, tpl, put) }
     Connections { target: backend; function onInstallPlan(p) { installDialog.openWith(p, false) } }
     ExploreDialog { id: exploreDialog; onAddRequested: (url, link) => addSourceDialog.openWith(url, link) }
     ConfirmDialog { id: confirm; objectName: "confirm" }

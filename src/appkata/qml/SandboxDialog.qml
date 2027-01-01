@@ -28,8 +28,12 @@ Dialog {
     app: backend.detail(url || "")
     dialogWidth: 640
 
-    function openFor(u) { openWith(u, "") }
-    function openWith(u, preset) {       // preset: the template the install card has picked, not yet saved
+    function openFor(u) { openWith(u, "", null) }
+    // preset: the template the install card has picked, not yet saved. put: what an answered question put on
+    // that card (R4.9.2), a Trust's suggestion or the strictest of the Trusts', as {template, grants, customized}:
+    // the dialog opens on it, as the card shows it. Opened from the template alone, it lost what the suggestion
+    // adds to its template and removes from it, and Save then replaced the card's settings with the bare template.
+    function openWith(u, preset, put) {
         url = u
         info = backend.sandboxInfo(u) || ({})
         backend.askPasswordService()
@@ -39,7 +43,9 @@ Dialog {
         widened = false
         expanded = false
         flick.contentY = 0
-        if (preset && preset !== tpl) pickTemplate(preset)
+        if (put && put.grants && put.template !== "off") {
+            tpl = put.template; gs = JSON.parse(JSON.stringify(put.grants)); customized = !!put.customized
+        } else if (preset && preset !== tpl) pickTemplate(preset)
         open()
     }
     function scrollTo(what) {        // the tour: A25 shows Customize expanded, scrolled to the groups
