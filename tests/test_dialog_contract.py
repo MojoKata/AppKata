@@ -1841,6 +1841,66 @@ def test_the_install_dialog_takes_a_picked_trusts_plan_when_it_comes_and_only_it
     _call(dlg, "close")
 
 
+# Pass 3's cases of the install dialog (#1107's review, P3-12 to P3-16), each with the probes' own setup.
+def _trusts_of_demo(be, monkeypatch, alice_says="- Sandbox (linux): standard\n", bob_says="- Sandbox (linux): strict\n"):
+    """Demo reviewed by Alice, Bob and Dee (who has no Sandbox line): their ids, and plan(trust, picked_now), the
+    plan the dialog is given for each, which is also what a pick's worker makes."""
+    monkeypatch.setattr(be, "_app", lambda url: {"url": URL, "name": "Demo", "installed": ""})
+    alice = be.db.one("SELECT id FROM trusts WHERE name='Alice'")["id"]
+    _trust(be, "Alice", 3, alice_says)
+    bob = _trust(be, "Bob", 2, bob_says)
+    dee = _trust(be, "Dee", 1, "- App menu: no\n")
+
+    def plan(trust, picked_now=False):
+        p = _plan(be)
+        p["reviewers"] = [{"id": alice, "label": "Alice"}, {"id": bob, "label": "Bob"}, {"id": dee, "label": "Dee"}]
+        p["reviewer"], p["reviewerKept"] = trust, be._install_settings(URL).get("optionsFrom")
+        p["sandbox"]["ask"] = _asked(be, trust, picked_now)
+        return p
+    monkeypatch.setattr(be, "_plan", lambda url, version, pick=None: plan(pick, True))
+    return alice, bob, dee, plan
+
+
+def _answer(ask, name):
+    from test_sandbox_ui_surfaces import _items
+    [button] = [o for o in _items(ask) if o.objectName() == name]
+    button.clicked.emit()
+
+
+def test_a_plan_opened_over_an_open_sandbox_question_takes_the_question_away_with_the_plan_it_was_of(ui, be, monkeypatch):
+    """P3-13: a second Install click's plan, arriving while the first app's sandbox question was up, became the
+    dialog's, and the first app's question stayed on screen over it, its answers and Cancel doing nothing. The
+    question goes with the plan it was of, as no answer and no Cancel (the dialog stays open on the new plan),
+    and the new plan's own question is asked."""
+    from PySide6.QtCore import QObject
+    alice, bob, dee, plan = _trusts_of_demo(be, monkeypatch)
+    dlg = _dialog(ui, "install")
+    ask = dlg.findChild(QObject, "sandboxQuestion")
+    less = "Alice's sandbox settings are not as strict as Bob's. The difference:"
+    other = dict(plan(bob), url="https://example.org/a/other", name="Other")
+    # the opening question of Demo is up, and Other's plan comes
+    _call(dlg, "openWith", plan(alice), False)
+    assert ask.property("opened") and _prop(ask, "question")["text"] == less and _prop(dlg, "asking")["opening"] is True
+    _call(dlg, "openWith", other, False)
+    assert running(lambda: not ask.property("opened") and not ask.property("visible"), 5)[0], "Demo's question stayed over Other's dialog"
+    assert dlg.property("opened") and _prop(dlg, "plan")["url"] == other["url"] and _prop(dlg, "asking") is None
+    # a pick's question is up, and Other's plan comes
+    _call(dlg, "openWith", plan(bob), False)
+    _pick_trust(dlg, str(alice))
+    assert ask.property("opened") and _prop(ask, "question")["text"] == "Replace the sandbox settings? Alice suggests Standard"
+    _call(dlg, "openWith", other, False)
+    assert running(lambda: not ask.property("opened") and not ask.property("visible"), 5)[0]
+    assert dlg.property("opened") and _prop(dlg, "plan")["url"] == other["url"] and _prop(dlg, "asking") is None
+    # ...and a plan with a question of its own, over one that is up: its question is the one asked, and answered
+    _call(dlg, "openWith", plan(bob), False)
+    _pick_trust(dlg, str(alice))
+    _call(dlg, "openWith", plan(alice), False)
+    assert running(lambda: ask.property("opened") and _prop(ask, "question")["text"] == less, 5)[0] and _prop(dlg, "asking")["opening"] is True
+    _answer(ask, "answer-0")
+    assert running(lambda: not ask.property("opened"), 5)[0] and dlg.property("opened") and _prop(dlg, "sandboxPut")["template"] == "standard"
+    dlg.close()
+
+
 # "Customize…" after an answered question (found by #1107's round 2): the Sandbox dialog opened from the card's
 # template alone, so a suggestion of "Standard, without the network, with ~/Notes" opened as plain Standard, and
 # its Save replaced the card's settings with that. It opens on what the card shows.

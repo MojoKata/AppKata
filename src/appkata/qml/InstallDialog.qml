@@ -85,6 +85,10 @@ Dialog {
     function show(p, changing) {
         plan = p; change = !!changing; sel = p.chosen || 0; exeAs = ""; picked = false; picking = null
         sandboxPut = null; sandboxAnswered = null; asking = null
+        // a question still up is of the plan before: it goes with it, as no answer and no Cancel. Another app's plan
+        // arriving over an open question (a second Install click's) left the first app's question on screen over
+        // the second's dialog, its answers and Cancel doing nothing (#1107's review, P3-13)
+        question.leave()
         appMenu = p.portable ? p.portable.appMenu : true
         commandLink = p.portable ? p.portable.commandLink : true
         stableName = p.portable ? p.portable.stableName : true

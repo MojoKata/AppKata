@@ -16,7 +16,7 @@ Dialog {
     id: root
     property var question: ({})
     property bool hasBack: false
-    property string ended: ""           // how this question ended: "", "answer" or "back"
+    property string ended: ""           // how this question ended: "" (cancelled), "answer", "back" or "left"
     signal answered(int index)
     signal back()
     signal cancelled()
@@ -33,6 +33,12 @@ Dialog {
         ended = how
         say()
         if (question === was && ended === how) close()
+    }
+    // closed by the asker, whose question it no longer is: no answer, no Back, and no `cancelled`
+    function leave() {
+        if (!opened) return
+        ended = "left"
+        close()
     }
     onClosed: if (ended === "") cancelled()
     Text {
