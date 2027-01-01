@@ -278,7 +278,7 @@ begin
       { EnumProcesses says a longer list only by filling the array: the programs past it are not looked at, which is
         said, as every other read that fell short is (#1107's review, P1-10) }
       if Needed = 32768 then
-        Log('Could not read all the running programs: Windows runs more than 8192, and only the first 8192 were looked at.');
+        Log('Could not read all the running programs: Windows'' list filled all 8192 places, so there may be more, and only these were looked at.');
       for I := 0 to Count - 1 do
       begin
         Process := OpenProcess($1000, False, Ids[I]);

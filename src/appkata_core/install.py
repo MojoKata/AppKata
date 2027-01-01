@@ -2067,8 +2067,9 @@ SETUP_STOPPED = {
 }
 # The reasons of a setup that stopped after Restart Manager's pass, which comes before the first file and may have
 # closed AppKata. Where it did, the AppKata that waited for the setup is gone, so the start that brings such a
-# reason opens AppKata again where none is there, and says it; every other reason's start opens nothing
-# (app.one_at_a_time). The setup started AppKata again only from [Run], which runs only when it installed: one that
+# reason opens AppKata again where none is there, and says it; every other reason this version knows opens
+# nothing, and one it doesn't know is taken as of a setup that may have closed AppKata
+# (setup_may_have_closed_appkata; app.one_at_a_time). The setup started AppKata again only from [Run], which runs only when it installed: one that
 # failed after the pass (a file it can't replace, a full disk) left AppKata closed with nothing said (CR1, #869).
 # A reason here doesn't say AppKata was closed: with "held-by-another-account" Restart Manager closes nobody (a
 # program of another session uses the files), so this account's AppKata is most often still open and takes the
@@ -2090,6 +2091,17 @@ def setup_reason(word: str) -> str:
     if not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", word or ""):
         raise ValueError("a setup's reason is one word of letters, digits, - and _")
     return word
+
+
+def setup_reason_named(why) -> str:
+    """A setup's reason as a line of the App log may name it: the word itself where it has the form a setup
+    sends (setup_reason: one bounded word, known here or not), else "". Whatever else comes as a reason, over
+    AppKata's socket or as a start file's first line, is named by its kind alone, never as it came (CR1 #1016;
+    #1107's review, P2-17)."""
+    try:
+        return setup_reason(why) if isinstance(why, str) else ""
+    except ValueError:
+        return ""
 
 
 def setup_stopped_says(why: str) -> str:

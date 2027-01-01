@@ -90,11 +90,14 @@ def brought(msg: dict) -> str:
     """What a start handed over, for the App log's line of it (from_other): what kind of thing,
     never the thing itself. A link names a Source the user may not want in a log, and what the
     message holds is whatever the other end wrote. The setup's reason is said by its name only
-    where it is one this version knows."""
-    from appkata_core.install import SETUP_STOPPED
+    where it has the form a setup's reason has (install.setup_reason_named): one this version knows,
+    or a word it doesn't, which an update that didn't install is then diagnosed by."""
+    from appkata_core.install import SETUP_STOPPED, setup_reason_named
     why = msg.get("setupStopped")
     if why:
-        return f"the setup's reason ({why})" if isinstance(why, str) and why in SETUP_STOPPED else "a setup's reason this version doesn't know"
+        named = setup_reason_named(why)
+        return f"the setup's reason ({named})" if named in SETUP_STOPPED else \
+            "a setup's reason this version doesn't know" + (f" ({named})" if named else "")
     if msg.get("link"):
         return "a link"
     return "a start in the tray" if msg.get("tray") else "a start"
@@ -348,7 +351,7 @@ def starts_that_never_ended(db=None) -> None:
     took, before it keeps its own reason. A start that is taken leaves them to the AppKata that
     took it."""
     import logging
-    from appkata_core.install import setup_stopped_says
+    from appkata_core.install import setup_reason_named, setup_stopped_says
     log = logging.getLogger("appkata")
     try:
         left = ended_starts()
@@ -358,7 +361,14 @@ def starts_that_never_ended(db=None) -> None:
     for why, how, path in left:
         try:
             log.warning("a start of AppKata didn't end by itself: %s", how or "it was ended from outside, at its hand-over")
-            if why:                     # (a setup's reason, one this version doesn't know too)
+            # The file's first line is a setup's reason only where it has a reason's form (the option's own rule,
+            # install.setup_reason): one this version doesn't know too. Any other first line is none: a start whose
+            # reason never reached the file begins with what came after it (faulthandler's "Timeout (0:00:30)!"),
+            # and the file is whatever is in the data folder. It was kept as a reason and said by the next window,
+            # and written into the log as it came, of any length (#1107's review, P2-17)
+            if why and not setup_reason_named(why):
+                log.warning("that start's file begins with a line that is no setup's reason: nothing is kept of it")
+            elif why:
                 from appkata_core.db import DB
                 from appkata_core.platform import data_dir
                 from .backend import keep_setup_note
@@ -384,8 +394,9 @@ def one_at_a_time(a, link: str):
     from appkata_core.install import setup_may_have_closed_appkata
     from .single import ASK_AGAIN_S, TAKEN, ask_again, be_first, hand_over, let_go, start_id
     msg = {"link": link, "tray": bool(a.tray), "setupStopped": a.setup_stopped or "", "start": start_id()}
-    # The setup's own start after it had closed AppKata and then failed (CR1, #869): as a start of the user's
-    # below, it opens AppKata when none is there, with its reason kept for the window to say.
+    # The setup's own start with a reason of a setup that may have closed AppKata, a known one or one this version
+    # doesn't know (install.setup_may_have_closed_appkata; CR1, #869): as a start of the user's below, it opens
+    # AppKata when none is there, with its reason kept for the window to say.
     reopens = setup_may_have_closed_appkata(a.setup_stopped or "")
     with last_resort(a.setup_stopped or ""):
         first = be_first()
@@ -428,8 +439,8 @@ def one_at_a_time(a, link: str):
 
 
 def setup_closed_appkata(why: str) -> bool:
-    """`appkata --setup-stopped=<why>` for a setup that stopped after it had closed AppKata
-    (install.SETUP_CLOSED_APPKATA), with no AppKata running: whether this start opens AppKata. It
+    """`appkata --setup-stopped=<why>` for a setup that may have closed AppKata before it stopped
+    (install.setup_may_have_closed_appkata), with no AppKata running: whether this start opens AppKata. It
     does, as the AppKata the user had open before pressing Restart AppKata, and its window says the
     reason once, which is kept in AppKata's record for it as every reason with no window to be said
     in is (R2.11.5; CR1, #869). It doesn't when a Quit the user confirmed waited for that setup,

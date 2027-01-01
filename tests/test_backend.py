@@ -3201,7 +3201,7 @@ def test_a_setups_reason_that_finds_no_appkata_running_opens_no_window_and_is_ke
 # program it ended. So each of the setup's reasons is sorted once (install.SETUP_CLOSED_APPKATA): one that comes
 # from a setup that had closed AppKata opens it again, unless the user's last word was Quit; every other opens
 # nothing. Here the start itself runs, as its own process, for each; the setup's half is read from its script.
-@pytest.mark.parametrize("why", ["failed", "held-by-another-account"])
+@pytest.mark.parametrize("why", ["failed", "held-by-another-account", "held-by-a-thing-of-2028"])        # (the last: one this version doesn't know, P2-20)
 @pytest.mark.parametrize("quit_waited", [False, True], ids=["AppKata was closed by the setup", "a confirmed Quit waited for the setup"])
 def test_a_setup_that_failed_after_it_closed_appkata_starts_it_again_and_its_window_says_why_unless_a_quit_waited(be, pending, tmp_path, monkeypatch, quit_waited,
                                                                                                                   why):
@@ -3210,7 +3210,7 @@ def test_a_setup_that_failed_after_it_closed_appkata_starts_it_again_and_its_win
     from appkata_core import install
     did = pending("everyone")
     monkeypatch.setenv("APPKATA_DATA", str(tmp_path))
-    reason = install.SETUP_STOPPED[why]
+    reason = install.setup_stopped_says(why)
     assert install.SETUP_STOPPED["failed"] == "Update not installed: setup failed. Restart to try again"
     assert install.SETUP_CLOSED_APPKATA == {"failed", "held-by-another-account"} and install.SETUP_CLOSED_APPKATA < set(install.SETUP_STOPPED)
     if quit_waited:
@@ -3311,8 +3311,10 @@ def test_the_setup_doesnt_take_a_list_of_programs_it_couldnt_read_for_no_appkata
     assert "fmShareExclusive" not in iss
     assert asks.index("Opened.Free;") < asks.index("Result := True;") < asks.index("except")
     # every reason the setup sends is one AppKata has a sentence for, and AppKata keeps none that nothing sends
-    sent = set(re.findall(r"'--setup-stopped=([a-z-]+)'", iss))
+    # (every value the script sends is read, whatever its form, and each is held to the form the option takes: P2-19)
+    sent = set(re.findall(r"'--setup-stopped=([^']*)'", iss))
     assert sent == set(install.SETUP_STOPPED) == {"other-account", "failed", "held-by-another-account"}
+    assert all(install.setup_reason(why) == why for why in sent)
     for why in sent:
         a, rest = app.parser().parse_known_args([f"--setup-stopped={why}"])
         assert rest == [] and a.setup_stopped == why
@@ -3330,8 +3332,10 @@ def test_the_setup_says_when_windows_runs_more_programs_than_its_list_holds():
     with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "packaging", "windows", "appkata.iss"), encoding="utf-8") as f:
         iss = f.read()
     read = iss.index("else if not EnumProcesses(Ids, 32768, Needed) then")
-    said = iss.index("if Needed = 32768 then\n        Log('Could not read all the running programs: Windows runs more than 8192, and only the first "
-                     "8192 were looked at.');", read)
+    # (its words are true at exactly 8192 too, where Windows' answer is the same: P2-18)
+    said = iss.index("if Needed = 32768 then\n        Log('Could not read all the running programs: Windows'' list filled all 8192 places, so there may be "
+                     "more, and only these were looked at.');", read)
+    assert "Windows runs more than 8192" not in iss
     assert read < said < iss.index("for I := 0 to Count - 1 do", read) and "TProcessIds = array[0..8191] of DWORD;" in iss
 
 
@@ -3351,9 +3355,14 @@ def test_a_setups_reason_this_version_doesnt_know_is_taken_and_said_and_its_star
     for known in install.SETUP_STOPPED:
         assert app.parser().parse_args([f"--setup-stopped={known}"]).setup_stopped == known
     assert app.parser().parse_args([]).setup_stopped is None
-    for no_word in ("", "two words", "a/b", "x" * 65, "né", "-"[:0] + "a;b"):
+    for no_word in ("", "two words", "a/b", "x" * 65, "né", "-"[:0] + "a;b", "a.b", "held-by-another-account:2"):
         with pytest.raises(SystemExit):
             app.parser().parse_args([f"--setup-stopped={no_word}"])
+        assert install.setup_reason_named(no_word) == ""
+    # the form, at its edges: a digit, a capital, "_" and "-", and 64 characters (P2-19)
+    for word in ("x" * 64, "Held_by-2", "7", "_"):
+        assert app.parser().parse_args([f"--setup-stopped={word}"]).setup_stopped == word == install.setup_reason_named(word)
+    assert install.setup_reason_named(["failed"]) == install.setup_reason_named(None) == install.setup_reason_named(7) == ""
     unknown = "Update not installed: setup ended without installing. Restart to try again"
     assert install.setup_stopped_says(later) == install.SETUP_STOPPED_UNKNOWN == unknown
     assert all(install.setup_stopped_says(why) == words for why, words in install.SETUP_STOPPED.items())
@@ -3365,7 +3374,9 @@ def test_a_setups_reason_this_version_doesnt_know_is_taken_and_said_and_its_star
     assert 'reopens = setup_may_have_closed_appkata(a.setup_stopped or "")' in code and "choices=sorted(SETUP_STOPPED)" not in code
     assert code.count("keep_setup_note(") - code.count("def keep_setup_note(") == code.count("setup_stopped_says(why))") == 3
     rule = " ".join(reqdocs.item("R2.11.5").split())
-    assert ("The option takes any one word as its reason: the setup is the new version's and the AppKata it starts the installed one, so a "
+    assert ("The option takes any one word as its reason, and the word's form is fixed for every later version's setup: letters, digits, `-` and `_`, "
+            "1 to 64 characters (a value of another form is no reason, and the start ends at its argument): "
+            "the setup is the new version's and the AppKata it starts the installed one, so a "
             "reason that AppKata doesn't know is said as \"Update not installed: setup ended without installing. Restart to try again\", "
             "and counts as one of a setup that may have closed AppKata: with no AppKata open its start opens AppKata.") in rule
 
@@ -5650,7 +5661,8 @@ def test_a_setups_reason_this_version_doesnt_know_is_in_the_app_log_by_its_kind_
         app.from_other({"setupStopped": why}, be, lambda view="": None, lambda link: None)
     said = [r.getMessage() for r in caplog.records]
     assert "a start was handed over: a setup's reason this version doesn't know" in said
-    assert "AppKata's setup installed nothing: a reason this version doesn't know" in said
+    # (the backend's slot is given text: the number comes to it as "7", one bounded word, which its line may name, Q2-7)
+    assert "AppKata's setup installed nothing: a reason this version doesn't know" + (" (7)" if why == 7 else "") in said
     for line in said:               # nothing of the reason is in any line, and no line is more than one
         assert len(line) < 300 and line == install.one_line(line), line
         assert "example.org" not in line and "aaaa" not in line and "second line" not in line and "was installed" not in line
@@ -6573,7 +6585,6 @@ _TOASTS = [
     ("_say_setup_end", 'Update not installed: setup not started ({}). Restart to try again'),
     ("_say_setup_end", "Update not installed: Windows' prompt declined. Restart to try again"),
     ("_say_setup_end", 'Restart to finish update'),
-    ("setupStopped", '{|Update not installed: setup ended without installing. Restart to try again}'),
     ("_take_prefs", "Couldn't change start at login: {}"),
     ("_put_copy", '{} not applied: {} (set it again in Settings)'),
     ("setToken", 'Token not kept ({}): {} ({})'),
@@ -6626,7 +6637,7 @@ _TOASTS = [
     ("showAppLog", 'App log not opened: {}'),
 ]
 # ...and how many each function says with a text made elsewhere
-_TOASTS_MADE_ELSEWHERE = {"_say_still_older": 1, "_say_cancelled": 1, "_say": 1, "_say_stopped": 1, "_say_setup_end": 3, "_tell": 1, "adopt": 1, "_install": 1, "_uninstall": 1, "openApp": 1, "_open_link": 1, "setPinned": 1, "addSourceWith": 1, "removeSource": 1, "_tell_sandboxed": 1, "openFolder": 1, "importFrom": 1}
+_TOASTS_MADE_ELSEWHERE = {"setupStopped": 1, "_say_still_older": 1, "_say_cancelled": 1, "_say": 1, "_say_stopped": 1, "_say_setup_end": 3, "_tell": 1, "adopt": 1, "_install": 1, "_uninstall": 1, "openApp": 1, "_open_link": 1, "setPinned": 1, "addSourceWith": 1, "removeSource": 1, "_tell_sandboxed": 1, "openFolder": 1, "importFrom": 1}
 
 
 def test_every_toast_the_backend_writes_is_held_to_its_words():
@@ -9626,4 +9637,65 @@ def test_the_run_time_install_reports_its_downloads_own_version(monkeypatch, tmp
     monkeypatch.setattr(windows, "file_version", unreadable)
     assert install.install_msvcrt(read) == "ok" and read == {"download": ""}
     assert install.install_msvcrt() == "ok"                                 # (a caller that asks for no version)
+
+
+# #1107's review, P2-17, P2-20, P2-30 and question Q2-7. Round 1 made the option take a reason this version doesn't
+# know, and three things around it were left: the first line of any start file was taken as a reason (never held to
+# the option's own rule), the open window's telling kept its own copy of the sentence, and no test read an unknown
+# reason from a start file or held the hand-over's toast.
+@pytest.mark.parametrize("first, kept, logged", [
+    ("held-by-a-thing-of-2028", True, "AppKata's setup installed nothing: held-by-a-thing-of-2028. The start that came to say so"),
+    ("other-account", True, "AppKata's setup installed nothing: other-account. The start that came to say so"),
+    ("Timeout (0:00:30)! " + "x" * 3000 + "\x1b[31m", False, "that start's file begins with a line that is no setup's reason: nothing is kept of it"),
+    ("2026-12-28 10:00:00 INFO    appkata: the update was installed\u2028" + "a" * 5000 + " https://example.org/private", False,
+     "that start's file begins with a line that is no setup's reason: nothing is kept of it"),
+    ("x" * 65, False, "that start's file begins with a line that is no setup's reason: nothing is kept of it"),
+], ids=["a word this version doesn't know", "a known reason", "faulthandler's first line", "a planted line", "a word too long"])
+def test_a_start_files_first_line_is_a_setups_reason_only_where_it_has_a_reasons_form(be, tmp_path, monkeypatch, caplog, first, kept, logged):
+    import logging
+    from appkata import app, backend
+    from appkata_core import install
+    monkeypatch.setenv("APPKATA_DATA", str(tmp_path))
+    notes = []
+    monkeypatch.setattr(backend, "keep_setup_note", lambda db, text, kind="error": notes.append(text) or True)
+    left = tmp_path / "start-left.hung"
+    left.write_text(first + "\nRaised: RuntimeError: database is locked\n", encoding="utf-8")
+    with caplog.at_level(logging.DEBUG):
+        app.starts_that_never_ended(be.db)
+    said = [r.getMessage() for r in caplog.records]
+    assert any(line.startswith(logged) for line in said), said
+    assert all(len(line) < 400 and line == install.one_line(line) for line in said), [len(line) for line in said]   # nothing of a line that is no reason
+    assert not left.exists()
+    assert notes == ([install.setup_stopped_says(first)] if kept else [])
+
+
+def test_an_open_appkata_says_a_setups_reason_it_doesnt_know_in_the_one_sentence_and_its_log_names_the_word(be, caplog):
+    import logging
+    from appkata import app
+    from appkata_core import install
+    told = []
+    be.toast.connect(lambda kind, text: told.append(text))
+    be.toastKept.connect(lambda kind, text: told.append(text))
+    be.windowShown()
+    with caplog.at_level(logging.INFO):
+        app.from_other({"setupStopped": "held-by-a-thing-of-2028"}, be, lambda view="": None, lambda link: None)
+    assert wait(lambda: told) and told == [install.SETUP_STOPPED_UNKNOWN]
+    said = [r.getMessage() for r in caplog.records]
+    assert "a start was handed over: a setup's reason this version doesn't know (held-by-a-thing-of-2028)" in said
+    assert "AppKata's setup installed nothing: a reason this version doesn't know (held-by-a-thing-of-2028)" in said
+    with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "src", "appkata", "backend.py"), encoding="utf-8") as f:
+        assert "setup ended without installing" not in f.read()             # one sentence, install.SETUP_STOPPED_UNKNOWN (P2-30)
+    # P2-21: the comments that said only a known reason's start opens AppKata
+    with open(install.__file__, encoding="utf-8") as f:
+        code = f.read()
+    assert "every other reason's start opens nothing" not in code and "one it doesn't know is taken as of a setup that may have closed AppKata" in code
+    with open(app.__file__, encoding="utf-8") as f:
+        code = f.read()
+    assert "a known one or one this version\n    # doesn't know (install.setup_may_have_closed_appkata; CR1, #869)" in code
+    assert "for a setup that may have closed AppKata before it stopped\n    (install.setup_may_have_closed_appkata)" in code
+    import reqdocs
+    here = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "docs", "build.md")
+    with open(here, encoding="utf-8") as f:
+        assert "A reason is one word of letters, digits, `-` and `_`, up to 64 characters, and every later version's Setup keeps to that form" in " ".join(f.read().split())
+    assert reqdocs.item("R2.11.5")
 
