@@ -504,6 +504,45 @@ def test_the_install_dialog_says_which_exe_it_asked_about_and_that_answer_is_kep
     assert (sent["exeKind"], sent["asked"]) == ("installer", True) and be._install_settings(URL)["exeKind"] == "installer"
 
 
+# #1107's review, P4-29 (the walk thru's decision 61). How it slipped past: the answer to "This file is" was tested
+# by #1096 in a dialog with no picker, and the picker by #1107 with no .exe that is asked about; the merge kept the
+# answer through a pick only by where it put one line (the reset in openWith, not in show), which no test walked.
+def test_an_answer_to_this_file_is_stays_through_a_pick_of_a_trust_and_goes_with_the_opening(ui, be, monkeypatch):
+    """An unclassified `tool-1.0.exe`, "A portable program" clicked, then another Trust picked in "Settings
+    recommended by", whose plan orders the cards otherwise: the answer is still the card's, found by the file's
+    name, and Install sends it as the user's own. A new opening starts with no answer."""
+    monkeypatch.setattr(be, "_app", lambda url: {"url": URL, "name": "Demo", "installed": ""})
+    installs = []
+    monkeypatch.setattr(be, "_install", lambda *a, **k: installs.append(a))
+    exe = {"channel": "release", "name": "tool-1.0.exe", "kind": "exe", "exeKind": "unknown", "category": "unknown", "label": ".exe", "size": 1,
+           "scopes": [], "admin": False, "manager": "its installer", "scopesAs": {"portable": ["me", "everyone"], "installer": []}}
+    archive = {"channel": "release", "name": "tool-1.0-win-x64.zip", "kind": "zip", "category": "portable", "label": ".zip", "size": 1,
+               "scopes": ["me", "everyone"]}
+
+    def plan(cards, chosen, reviewer):
+        return {"url": URL, "name": "Demo", "version": "1.0", "chosen": chosen, "ask": True, "reasons": ["exe"], "cards": cards,
+                "reviewer": reviewer, "reviewerKept": None, "reviewers": [{"id": 1, "label": "Alice"}, {"id": 2, "label": "Bob"}],
+                "portable": {"appMenu": True, "commandLink": True, "stableName": True}, "sandbox": {"applicable": False},
+                "windows": {"scope": "me", "motw": True, "folderMe": "C:\\Users\\me\\Programs", "folderEveryone": "C:\\Program Files"}}
+    dlg = _dialog(ui, "install")
+    _call(dlg, "openWith", plan([exe, archive], 0, 1), False)
+    assert _prop(dlg, "asksExe") and _prop(dlg, "exeAs") == ""
+    _call(dlg, "pickExe", "portable")
+    assert _prop(dlg, "exeAs") == "portable"
+    _call(dlg, "pickPlanned", plan([archive, exe], 1, 2))               # Bob's plan arrives: the archive first, the .exe chosen
+    assert _prop(dlg, "plan")["reviewer"] == 2 and _prop(dlg, "picked") and _prop(dlg, "cur")["name"] == "tool-1.0.exe"
+    assert _prop(dlg, "exeAs") == "portable" and _prop(dlg, "portableChoice")
+    dlg.setProperty("sel", 0)                                           # a look at the other card and back
+    dlg.setProperty("sel", 1)
+    assert _prop(dlg, "exeAs") == "portable"
+    _press(dlg, "save")
+    sent = installs[-1][2]
+    assert (sent["file"], sent["exeKind"], sent["asked"], sent["category"], sent["optionsFrom"]) == ("tool-1.0.exe", "portable", True, "portable", 2)
+    _call(dlg, "openWith", plan([exe, archive], 0, 1), False)           # a new opening: asked again, nothing answered
+    assert _prop(dlg, "exeAs") == "" and _prop(dlg, "asksExe")
+    dlg.close()
+
+
 # Pass 4 of #1096's review, P4-2. How it slipped past: P3-19's test opened an answered card and pressed Save, which
 # proves the answer is kept, and asked nothing of the row that is the only place an answer can be given: with the
 # kept answer on the card the row was hidden, so the answer could never change. The class: a kept choice shown
