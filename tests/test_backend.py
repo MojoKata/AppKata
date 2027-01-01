@@ -3482,6 +3482,9 @@ def test_a_start_with_a_setup_stopped_value_of_another_form_ends_at_its_argument
         ran = _starts(tmp_path, f"--setup-stopped={value}")
         assert ran is not None, f"{value!r}: the start was still running after 30 s"
         assert ran.returncode == 2 and "--setup-stopped" in ran.stderr, (value, ran.returncode, ran.stderr)
+        # ...and says what a reason is, never the name of a function of the code (P4-25)
+        assert "argument --setup-stopped: Setup reason must be one word of ASCII letters, digits, - and _, 1 to 64 characters" in ran.stderr
+        assert "setup_reason" not in ran.stderr and "invalid" not in ran.stderr, ran.stderr
     assert glob.glob(str(tmp_path / "**" / "start-*.hung"), recursive=True) == [] and not (tmp_path / "logs").exists()
     version, rec = own_install(be)
     assert "setupNote" not in rec and (version, rec["pendingSetup"]) == ("9.9.9", did.file)

@@ -18,8 +18,22 @@ from appkata_core import __version__
 QML_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "qml")
 
 
-def parser() -> argparse.ArgumentParser:
+SETUP_REASON_FORM = "Setup reason must be one word of ASCII letters, digits, - and _, 1 to 64 characters"
+
+
+def setup_reason_option(word: str) -> str:
+    """`--setup-stopped`'s value as the option takes it: a setup's reason (install.setup_reason), and for a
+    value of another form the words that say what a reason is. argparse shows a ValueError of a `type=`
+    function only as "invalid setup_reason value: 'a.b'", which names a function of the code and not what a
+    correct value looks like, so the sentence setup_reason raises was shown to nobody (#1107's review, P4-25)."""
     from appkata_core.install import setup_reason
+    try:
+        return setup_reason(word)
+    except ValueError:
+        raise argparse.ArgumentTypeError(SETUP_REASON_FORM) from None
+
+
+def parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(prog="appkata", description="AppKata: a FOSS app store built on git.")
     ap.add_argument("--data-dir", help="use this folder for the database and caches (tests and demos)")
     ap.add_argument("--theme", choices=["system", "dark", "light"], help="override the saved theme for this run")
@@ -28,7 +42,7 @@ def parser() -> argparse.ArgumentParser:
     ap.add_argument("--tour-only", default="", metavar="NAMES", help="with --tour: only these screens (comma-separated)")
     ap.add_argument("--install-self", action="store_true",
                     help="install this AppImage into the install folder and the app menu, then exit (R2.11.3.1)")
-    ap.add_argument("--setup-stopped", type=setup_reason, metavar="WHY",     # (any word: a later setup's reason too, R2.11.5)
+    ap.add_argument("--setup-stopped", type=setup_reason_option, metavar="WHY",     # (any word: a later setup's reason too, R2.11.5)
                     help="say why AppKata's own setup installed nothing: the setup starts AppKata with it (R2.11.5)")
     ap.add_argument("--after-update", action="store_true",
                     help="open no window if Quit was confirmed while AppKata's own setup ran: the setup starts AppKata with it (R2.11.5)")
