@@ -402,8 +402,14 @@ def take_tests_temp(place=TESTS_TEMP):
     # A test's folders are inside this checkout now, and git looks upward from a folder for its repository: a
     # folder of a test that is no repository would be this checkout's to every git run in it. git is told to
     # look no higher than the run's place, where it found none above the system's.
-    os.environ["GIT_CEILING_DIRECTORIES"] = os.pathsep.join([os.path.realpath(place), *filter(None, [os.environ.get("GIT_CEILING_DIRECTORIES")])])
+    git_looks_no_higher_than(place)
     return place, named
+
+
+def git_looks_no_higher_than(place):
+    """Every git a test starts looks for its repository no higher than `place` (`GIT_CEILING_DIRECTORIES`, by its
+    real path, which is what git compares), beside the places it was told before."""
+    os.environ["GIT_CEILING_DIRECTORIES"] = os.pathsep.join([os.path.realpath(place), *filter(None, [os.environ.get("GIT_CEILING_DIRECTORIES")])])
 
 
 RUN_TEMP, RUN_TEMP_NAME = take_tests_temp()
@@ -413,6 +419,10 @@ CHECKS = "appkata-trust-"                # what sync._preview_trust names the fo
 def pytest_configure(config):
     if config.option.basetemp:               # (a run told where pytest's own folders go has that place too)
         _places.append(os.path.abspath(config.option.basetemp))
+        # ...and that place may be inside a repository, this checkout's or another: a test's folder there is below a
+        # ceiling too, whatever the run's options (#1096's review, P4-21: a test's `git commit --amend` in a folder
+        # it took to be in no repository ran in the checkout the run's `--basetemp` was in)
+        git_looks_no_higher_than(config.option.basetemp)
 
 
 def _within(path, folder):

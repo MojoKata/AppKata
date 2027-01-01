@@ -11,8 +11,8 @@ import threading
 from collections.abc import Callable
 from datetime import datetime, timedelta, timezone
 
-from . import sandbox, scoring, trustfile, versions
-from .assets import best, catalog_build, category, exe_kind_saved, exe_type, of_each_kind, offered
+from . import manifest, sandbox, scoring, trustfile, versions
+from .assets import best, catalog_build, category, exe_kind_installed, exe_kind_saved, exe_type, of_each_kind, offered
 from . import APPKATA_REPO, __version__
 from .db import DB
 from .forges import Asset
@@ -206,6 +206,7 @@ def _build(db: DB, os_name: str, cpu: str | None, runs_sandboxed: Callable[[str,
     installs = {i["url"]: i for i in db.all("SELECT * FROM installs")}
     settings = {s["url"]: s for s in db.all("SELECT * FROM app_settings")}
     foreign = {f["url"]: f for f in db.all("SELECT * FROM foreign_installs")}
+    manifests = {m["url"]: m["manifest"] for m in db.all("SELECT url, manifest FROM app_meta WHERE manifest != ''")}
     include_pre_default = bool(db.get("prereleases", False))
     from .autoupdate import Detection
     det = Detection.from_dict(db.get("autoupdate", {}) or {})
@@ -220,8 +221,10 @@ def _build(db: DB, os_name: str, cpu: str | None, runs_sandboxed: Callable[[str,
         chains = [review_chain(r, os_name, dates) for r in revs]
         inst = installs.get(url)
         is_self = url == APPKATA_REPO
-        # a reviewer's App column is a curated name; then the forge's (R10.1.1). Before any
-        # sync, the name it was installed by, and AppKata its own, not its URL's last part (review 3, R3-36)
+        # R3.5, in its order: the App name of the first Trust that lists it, in Trust order (your
+        # own review first, then by Score); then the project's own, as its Sync stored it; then,
+        # before any Sync, the name it was installed by, and AppKata its own, not its URL's last
+        # part (review 3, R3-36)
         name = ((revs[0]["app"] if revs else "") or meta.get("name") or (inst["name"] if inst else "")
                 or ("AppKata" if is_self else "") or url.rsplit("/", 1)[-1])
         ssettings = json.loads(src["settings"]) if src and src.get("settings") else {}
@@ -237,7 +240,8 @@ def _build(db: DB, os_name: str, cpu: str | None, runs_sandboxed: Callable[[str,
         rows, picked = [(r["settings"], trusts[r["trust_id"]]) for r in revs], saved.get(OPTIONS_FROM)
         one = reviewer(reviewers(rows, os_name, options_version("", inst["version"] if inst else ""), dates), picked)
         rec, rec_by = (dict(one["options"]), {k: one["name"] for k in one["options"]}) if one else ({}, {})
-        eff = effective_source(ssettings, rec, rec_by, os_name, cpu, include_pre_default)
+        declared = manifest_of(manifests.get(url))
+        eff = effective_source(ssettings, rec, rec_by, os_name, cpu, include_pre_default, declared)
         include_pre, track_only = eff["prereleases"], eff["trackOnly"]
         offered = releases if track_only else [r for r in releases if r.get("assets")]   # a bare tag isn't installable
         rel, held = eligible_release(offered, pin_min, include_pre)
@@ -313,12 +317,19 @@ def _build(db: DB, os_name: str, cpu: str | None, runs_sandboxed: Callable[[str,
         if rel:
             # the saved answer's own file, or this release's file of its card (R4.9.3; CR1 #792). Of the
             # release an install takes, so with the Download filter its version's review recommends, as
-            # the plan and the install choose it (source_at; #1107's review, question 4)
+            # the plan and the install choose it (source_at; #1107's review, question 4), and behind both filters
+            # the pattern of the project's manifest (R4.2)
             at = effective_source(ssettings, *pick_recommended(rows, os_name, options_version(rel["version"], ""), dates, picked),
-                                  os_name, cpu, include_pre_default)
+                                  os_name, cpu, include_pre_default, declared)
             ch = choose_with(at, [Asset(**a) for a in rel.get("assets", [])], os_name, cpu, family, prefer, saved.get("file") or "")
             if ch.asset:
-                ek = exe_kind_saved(saved, ch.asset.name) or (exe_type(ch.asset.name, release=[x["name"] for x in rel.get("assets", [])]) if ch.kind == "exe" else "")
+                # what an .exe is (R4.2.1): the install dialog's saved answer, then the project's manifest for
+                # the file it describes, then what AppKata finds (R2.7)
+                names = [x["name"] for x in rel.get("assets", [])]
+                ek = exe_kind_saved(saved, ch.asset.name) or \
+                    (manifest.exe_kind(declared, exe_type(ch.asset.name, release=names), ch.asset.name, names, cpu) if ch.kind == "exe" else "")
+                if ch.kind == "exe":        # ...and a portable program's next file, where nothing says what it is (R4.9.3)
+                    ek = exe_kind_installed(ek, irec)
                 chosen = {"name": ch.asset.name, "url": ch.asset.url, "size": ch.asset.size, "digest": ch.asset.digest,
                           "kind": ch.kind, "exeKind": ek, "category": category(ch.kind, ek)}
         c1, c2 = colors(url)
@@ -343,6 +354,7 @@ def _build(db: DB, os_name: str, cpu: str | None, runs_sandboxed: Callable[[str,
             "foreign": foreign.get(url, {}).get("location", ""), "foreignVersion": foreign.get(url, {}).get("version", ""),
             "error": meta.get("error") or "", "errorCode": meta.get("error_code") or "",
             "asset": chosen, "releaseCount": len(releases), "installChoice": saved, "sourceSettings": eff,
+            "manifest": declared,
             "autoUpdate": auto, "autoUpdateBy": auto_by if "autoUpdate" not in saved else "you",
             "sandboxedUpdates": bool(inst and auto and not is_self and sandboxed),   # R17.12, review 2 F3
             "newer": bool(state in ("selfupdating", "system") and latest and versions.newer(latest["version"], inst["version"])),
@@ -400,7 +412,9 @@ def version_scores(db: DB, url: str, vs: list[str], os_name: str = OS) -> dict:
 
 
 def _first_line(text: str) -> str:
-    for l in (text or "").splitlines():
+    # by the review file's own rule for where a line ends (`str.splitlines` cut a note at a form feed or U+2028,
+    # which the file's reader keeps inside its line: pass 4 of #1096's review, P4-30)
+    for l in trustfile.text_lines(text):
         l = l.strip().lstrip("-*> ").strip()
         if l and not l.startswith("#"):
             return l if len(l) <= 120 else l[:117] + "…"
@@ -576,23 +590,47 @@ def recommender(db: DB, url: str, os_name: str = OS, version: str = "", picked=_
 
 def source_at(db: DB, url: str, version: str, os_name: str = OS, cpu: str | None = None, picked=_SAVED) -> dict:
     """A Source's settings as they apply to an install of `version` (effective_source): yours, else what
-    the picked Trust's review recommends for that version."""
+    the picked Trust's review recommends for that version, and behind them the pattern of the project's
+    manifest (R4.2), as the catalog's row has it."""
     src = db.one("SELECT settings FROM sources WHERE url=?", (url,))
     try:
         own = json.loads(src["settings"]) if src and src.get("settings") else {}
     except ValueError:
         own = {}
     return effective_source(own if isinstance(own, dict) else {}, *recommended_for(db, url, os_name, version, picked), os_name, cpu or arch(),
-                            bool(db.get("prereleases", False)))
+                            bool(db.get("prereleases", False)), manifest_for(db, url))
 
 
-def effective_source(ss: dict, rec: dict, rec_by: dict, os_name: str, cpu: str, pre_default: bool) -> dict:
+def manifest_of(stored: str | None) -> dict:
+    """What an app's manifest declares (R2.7), from what its last Sync kept of it (app_meta.manifest); {} with none."""
+    try:
+        declared = json.loads(stored) if stored else {}
+    except ValueError:
+        return {}
+    return declared if isinstance(declared, dict) else {}
+
+
+def manifest_for(db: DB, url: str) -> dict:
+    row = db.one("SELECT manifest FROM app_meta WHERE url=?", (url,))
+    return manifest_of((row or {}).get("manifest"))
+
+
+def effective_source(ss: dict, rec: dict, rec_by: dict, os_name: str, cpu: str, pre_default: bool,
+                     declared: dict | None = None) -> dict:
     """A Source's settings as they apply (R2.6, R10.3.1): yours, else a Trust's
-    recommendation, else the default. `by` says where each came from ("you", a Trust's name, ""), for showing;
-    "ownFilter" says the download filter is the one set in Source settings, which is the one that is held
-    where it matches no file (offered_with). That is told by where the filter came from, never by a name: a
-    review's filter is a recommendation, the user's own review's too, and a followed Trust may be named "you"
-    (#1107's review, P2-28 and question Q2-9)."""
+    recommendation, else the default. `by` says where each came from ("you", a Trust's name, ""), for showing.
+    `declared` is the project's own manifest (R2.7): its pattern for this platform's file is
+    `manifestFilter`, which stands behind both filters and ahead of AppKata's own choice (R4.2).
+
+    `sourceFilter` is the download filter set in Source settings, "" with none: the one filter that
+    chooses no file where it matches none (:func:`offered_with`), and "ownFilter" says there is one. `assetFilter`
+    is the filter that applies, that one or else a recommended one, and `by` says whose it is; "you" there is said
+    of the Source's own filter and of one the user's own review recommends alike, and a followed Trust may be named
+    "you", so it tells none from the other: which filter is held is told by where it came from, never by a name.
+    It was what told them: a filter of the user's own review that matched nothing here (it
+    is written for every computer the file is read on) left the app with no file, and the manifest's
+    pattern untried (PR #1096's review, question 4, and the walk thru of Dec 31, item 60; #1107's review, P2-28
+    and question Q2-9: the two PRs fixed it side by side, so the one fact has both names)."""
     own_filter = (ss.get("asset_filters") or {}).get(f"{os_name}-{cpu}") or ss.get("asset_filter", "")
     def pick(own_key, rec_key, default):
         if own_key in ss:
@@ -604,22 +642,39 @@ def effective_source(ss: dict, rec: dict, rec_by: dict, os_name: str, cpu: str, 
     pre, pre_by = (bool(ss["prereleases"]), "you") if "prereleases" in ss else (pre_default, "")
     forge, forge_by = pick("forge", "forge", "")
     filt, filt_by = (own_filter, "you") if own_filter else (rec.get("assetFilter", ""), rec_by.get("assetFilter", ""))
-    return {"trackOnly": bool(track), "prereleases": bool(pre), "forge": forge or "", "assetFilter": filt or "", "ownFilter": bool(own_filter),
+    return {"trackOnly": bool(track), "prereleases": bool(pre), "forge": forge or "", "assetFilter": filt or "",
+            "sourceFilter": own_filter or "", "ownFilter": bool(own_filter),
             "by": {"trackOnly": track_by, "prereleases": pre_by, "forge": forge_by, "assetFilter": filt_by if filt else ""},
             "recommended": {k: rec[k] for k in ("forge", "assetFilter") if k in rec},
-            "recommendedBy": {k: rec_by[k] for k in ("forge", "assetFilter") if k in rec_by}}
+            "recommendedBy": {k: rec_by[k] for k in ("forge", "assetFilter") if k in rec_by},
+            "manifestFilter": manifest.asset_pattern(declared or {}, os_name, cpu)}
 
 
 def offered_with(eff: dict, assets: list, os_name: str, cpu: str, family: str) -> tuple[list, str]:
     """assets.offered() with the Source's download filter: the files this computer can install, or
     none and why. A review's recommended filter that leaves no file here is ignored, a Trust's or the user's own
-    review's; the filter set in Source settings is not (R2.6.4, R4.2, R10.3.1; effective_source's "ownFilter").
-    The catalog, the install plan and the install all choose from this one list (:func:`choose_with`,
-    :func:`candidates_with`; CR1 #788)."""
-    got = offered(assets, os_name, cpu, family, eff.get("assetFilter", ""))
-    if not got[0] and eff.get("assetFilter") and not eff.get("ownFilter"):
-        got = offered(assets, os_name, cpu, family)
-    return got
+    review's; your own filter, the one set in Source settings (`sourceFilter`, "ownFilter"), is not (R2.6.4, R4.2,
+    R10.3.1). The catalog, the install plan and the install all choose from this
+    one list (:func:`choose_with`, :func:`candidates_with`; CR1 #788).
+
+    R4.2's three steps, in its order: the Source's filter, or the Trust's where it leaves a file;
+    else the pattern of the project's manifest (R2.7), where it leaves a file; else AppKata's own
+    choice. Only your own filter can leave an app with no file: a manifest's pattern that matches
+    nothing here, or that isn't a filter that can be read, is passed over like a Trust's."""
+    # the Source's own filter, by either of its names: `sourceFilter` holds it, and "ownFilter" says of
+    # `assetFilter` that it is that one (effective_source gives both)
+    own = eff.get("sourceFilter") or (eff.get("assetFilter", "") if eff.get("ownFilter") else "")
+    if own:
+        return offered(assets, os_name, cpu, family, own)
+    if eff.get("assetFilter"):
+        got = offered(assets, os_name, cpu, family, eff["assetFilter"])
+        if got[0]:
+            return got
+    if eff.get("manifestFilter"):
+        got = offered(assets, os_name, cpu, family, eff["manifestFilter"])
+        if got[0]:
+            return got
+    return offered(assets, os_name, cpu, family)
 
 
 def choose_with(eff: dict, assets: list, os_name: str, cpu: str, family: str, prefer: str = "", picked: str = ""):

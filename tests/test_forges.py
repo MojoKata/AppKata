@@ -27,7 +27,7 @@ import pytest
 from appkata_core import channels, explore, forges, gitsig, metadata, sync, urls
 from appkata_core import http as http_
 from appkata_core.db import DB, now
-from appkata_core.http import Http, RateLimited, SourceError, Unreachable
+from appkata_core.http import Cancelled, Http, RateLimited, SourceError, Unreachable
 import reqdocs
 
 
@@ -2903,7 +2903,76 @@ def test_git_missing_or_too_slow_is_no_answer_from_it(monkeypatch, error):
     http = Http(opener=opener({"https://api.github.com/": 403}))
     http.limited["api.github.com"] = time.time() + 60
     f = forges.forge_for(http, urls.parse("https://github.com/o/r"), "github")
-    assert f.web and f.tags() == [] and f.tree("main") == []
+    assert f.web and f.tags() == []
+    with pytest.raises(Unreachable):        # ...and no list of files is not a list of none (pass 2 of #1096's review, P2-9)
+        f.tree("main")
+
+
+def test_a_clone_that_failed_is_no_list_of_files_where_the_temporary_folder_is_inside_a_repository(monkeypatch, tmp_path):
+    """Pass 3 of #1096's review, what still held of P2-9 (and P1-3): with the temporary folder inside a git work
+    tree, git answered for the repository around the empty folder a failed clone left, and the list was of no
+    files. A real git, a real repository around the temporary folder, and a clone that fails."""
+    import subprocess
+    import tempfile
+    outer = tmp_path / "home"
+    subprocess.run(["git", "init", "-q", "-b", "main", str(outer)], check=True)
+    (outer / "dotfile").write_text("mine\n")
+    for args in (["add", "dotfile"], ["-c", "user.name=You", "-c", "user.email=you@example.com", "-c", "commit.gpgsign=false", "commit", "-q", "-m", "Dotfiles"]):
+        subprocess.run(["git", "-C", str(outer), *args], check=True)
+    (outer / "tmp").mkdir()
+    monkeypatch.setattr(tempfile, "tempdir", str(outer / "tmp"))
+    real = forges._git_out
+    monkeypatch.setattr(forges, "_git_out", lambda args: "" if args[0] == "clone" else real(args))       # the clone fails, whyever
+    http = Http(opener=opener({"https://api.github.com/": 403}))
+    http.limited["api.github.com"] = time.time() + 60
+    f = forges.forge_for(http, urls.parse("https://github.com/o/r"), "github")
+    assert real(["-C", str(outer / "tmp"), "rev-parse", "--verify", "HEAD"]).strip()          # git does answer from inside the folder
+    with pytest.raises(Unreachable):
+        f.tree("main")
+    assert os.listdir(outer / "tmp") == []
+    # ...and a clone that was made is read, by its own folder
+    made = tmp_path / "project"
+    subprocess.run(["git", "init", "-q", "-b", "main", str(made)], check=True)
+    (made / "README.md").write_text("# R\n")
+    for args in (["add", "README.md"], ["-c", "user.name=You", "-c", "user.email=you@example.com", "-c", "commit.gpgsign=false", "commit", "-q", "-m", "R"]):
+        subprocess.run(["git", "-C", str(made), *args], check=True)
+    monkeypatch.setattr(forges, "_git_out", lambda args: real(["clone", "--quiet", str(made), args[-1]]) if args[0] == "clone" else real(args))
+    assert f.tree("main") == ["README.md"]
+
+
+# Pass 4 of #1096's review, P4-19. How it slipped past: P2-9's tests failed the clone, and once the clone was proven
+# made, the list it gives was taken whole; the one git run after it fails as every git run here does, with "". The
+# class is P1-3's, "no answer" read as "an answer of nothing". The harness: a real clone, with the listing alone
+# failing, and a real commit that has no files, which is the one list of none.
+def test_a_listing_that_fails_after_a_good_clone_is_no_list_of_no_files(monkeypatch, tmp_path):
+    import subprocess
+    made = tmp_path / "project"
+    subprocess.run(["git", "init", "-q", "-b", "main", str(made)], check=True)
+    commit = ["-c", "user.name=You", "-c", "user.email=you@example.com", "-c", "commit.gpgsign=false", "commit", "-q"]
+    (made / "README.md").write_text("# R\n")
+    for args in (["add", "README.md"], [*commit, "-m", "R"]):
+        subprocess.run(["git", "-C", str(made), *args], check=True)
+    real = forges._git_out
+    http = Http(opener=opener({"https://api.github.com/": 403}))
+    http.limited["api.github.com"] = time.time() + 60
+    f = forges.forge_for(http, urls.parse("https://github.com/o/r"), "github")
+    asked = []
+
+    def git_out(args, listing=True):
+        asked.append(next(a for a in args if not a.startswith("-") and not os.path.isabs(a)))
+        if args[0] == "clone":
+            return real(["clone", "--quiet", str(made), args[-1]])
+        return "" if "ls-tree" in args and not listing else real(args)
+    monkeypatch.setattr(forges, "_git_out", lambda args: git_out(args, listing=False))      # the listing fails, whyever
+    with pytest.raises(Unreachable):
+        f.tree("main")
+    assert asked == ["clone", "rev-parse", "ls-tree", "rev-parse"]
+    monkeypatch.setattr(forges, "_git_out", git_out)
+    assert f.tree("main") == ["README.md"]
+    # a commit with no files is a list of none, which only its empty tree says
+    subprocess.run(["git", "-C", str(made), "rm", "-q", "README.md"], check=True)
+    subprocess.run(["git", "-C", str(made), *commit, "-m", "Nothing"], check=True)
+    assert f.tree("main") == [] and real(["-C", str(made), "rev-parse", "HEAD^{tree}"]).strip() in forges._EMPTY_TREES
 
 
 def test_with_no_git_on_the_path_there_is_no_answer_from_it(monkeypatch, tmp_path):
@@ -3830,7 +3899,7 @@ ANSWERS = [
     answer("200-empty", (200, {}, b""), raises=Unreachable, says="git.example.org didn't return JSON"),
     answer("200-not-utf-8-as-text", (200, {}, b"caf\xe9"), call="text", gives="caf\ufffd"),
     answer("200-as-large-as-allowed", (200, {}, b"x" * 100), call="bytes", max_bytes=100, gives=b"x" * 100),
-    answer("200-a-byte-too-large", (200, {}, b"x" * 101), call="bytes", max_bytes=100, raises=Unreachable,
+    answer("200-a-byte-too-large", (200, {}, b"x" * 101), call="bytes", max_bytes=100, raises=http_.TooLong,
            says="Response unsupported: must be at most 100 bytes (git.example.org)"),
     # a failing status that says nothing about when: its own kind, and no retry but for 502, 503 and 504
     answer("404", (404, {}, b""), raises=http_.NotFound, says=ASKED + " not found"),
@@ -3932,7 +4001,7 @@ def test_what_http_makes_of_each_answer(clock, c):
 def test_the_table_has_a_row_for_each_kind_of_error_and_each_thing_a_retry_turns_on():
     # the table is only as whole as its rows: every kind Http itself gives, every reason it asks again, each status it tells apart
     rows_ = [p.values[0] for p in ANSWERS]
-    assert {c.raises for c in rows_ if c.raises} == {Unreachable, http_.NotFound, RateLimited}
+    assert {c.raises for c in rows_ if c.raises} == {Unreachable, http_.NotFound, RateLimited, http_.TooLong}
     assert {k for c in rows_ for k in c.extra} == {"status", "retry_after", "timeout", "no_answer", "cut", "host"}
     statuses = {a[0] for c in rows_ for a in c.answers if isinstance(a, tuple)}
     assert statuses >= {200, 401, 403, 404, 429, 500, 502, 503, 504}
@@ -4314,6 +4383,113 @@ def test_an_app_keeps_the_icon_it_had_when_none_answers(tmp_path, monkeypatch):
     assert app["error_code"] is None and app["icon"] == first["icon"] and kept(tmp_path, app, "icon") == picture(w.icons[0])
 
 
+# CR1 #284 and #696, one pass over how an image is kept. #284: what an address answered was taken for an image
+# by the address's own extension wherever its bytes were none, so a forge's HTML page for a file was kept as
+# `hero.png`; and the hero started empty at each Sync, so one failed request wrote "" over a good one. #696: the
+# image's earlier files were removed before the new one was written, and the row that names it later still, so a
+# Sync that ended in between left the row naming a file that was gone. How they slipped past: every image a
+# test served was an image, at an address with its extension, and no test ran a second Sync over what a first
+# one kept. The class is what a Sync does to what it already has. So these run a Sync twice, and serve what
+# isn't an image at an image's address.
+NOT_IMAGES = {
+    "a-page": b"<!DOCTYPE html>\n<html><head><title>shot.png</title></head><body><img src='x'></body></html>",
+    "a-page-with-an-svg-in-it": b"<!doctype html><html><body><svg xmlns='http://www.w3.org/2000/svg'></svg></body></html>",
+    "an-xml-page-with-an-svg-in-it": b"<?xml version='1.0'?><html xmlns='http://www.w3.org/1999/xhtml'><body><svg/></body></html>",
+    "json": b'{"message": "Not Found"}', "text": b"shot.png", "nothing": b"", "a-cut-png": b"\x89PN", "riff-that-is-no-webp": b"RIFF\0\0\0\0WAVEfmt ",
+}
+IMAGES = {
+    ".png": PNG, ".jpg": b"\xff\xd8\xff\xe0\0\x10JFIF", ".webp": b"RIFF\x24\0\0\0WEBPVP8 ", ".gif": b"GIF89a\x01\0\x01\0",
+    ".svg": b'\xef\xbb\xbf<?xml version="1.0"?>\n<!-- drawn by hand -->\n<!DOCTYPE svg PUBLIC "-//W3C//DTD SVG 1.1//EN" "x.dtd">\n<SVG xmlns="http://www.w3.org/2000/svg"/>',
+}
+
+
+@pytest.mark.parametrize("what", sorted(NOT_IMAGES))
+@pytest.mark.parametrize("address", ["https://git.example.org/o/r/-/blob/main/shot.png", "https://cdn.example/shot.svg", "https://cdn.example/a.gif",
+                                     "https://cdn.example/b.webp", "https://cdn.example/c.jpg", "https://cdn.example/assets/1234-abcd"])
+def test_only_its_bytes_make_an_answer_an_image(tmp_path, what, address):
+    assert sync._ext(NOT_IMAGES[what]) == ""
+    with pytest.raises(Unreachable, match="not an image"):
+        sync._save_image(names(Http(opener=opener({address: NOT_IMAGES[what]}))), address, str(tmp_path / "hero"), token_host="git.example.org")
+    assert list(tmp_path.iterdir()) == []
+
+
+@pytest.mark.parametrize("ext", sorted(IMAGES))
+@pytest.mark.parametrize("address", ["https://cdn.example/assets/1234-abcd", "https://cdn.example/shot.png", "https://cdn.example/shot.svg?raw=true"])
+def test_an_image_is_kept_under_what_its_bytes_are_whatever_its_address_ends_in(tmp_path, ext, address):
+    saved = sync._save_image(names(Http(opener=opener({address: IMAGES[ext]}))), address, str(tmp_path / "hero"), token_host="git.example.org")
+    assert saved == str(tmp_path / ("hero" + ext)) and (tmp_path / ("hero" + ext)).read_bytes() == IMAGES[ext]
+    assert [p.name for p in tmp_path.iterdir()] == ["hero" + ext]                  # and nothing else is left beside it
+
+
+@pytest.mark.parametrize("which", ["icon", "hero"])
+@pytest.mark.parametrize("what", ["a-page", "json"])
+def test_a_page_at_an_images_address_is_passed_over_for_the_next_in_the_list(tmp_path, monkeypatch, which, what):
+    w = widget("gitlab")
+    wanted = w.icons if which == "icon" else w.heroes
+    db, asked = sync_of(tmp_path, monkeypatch, w, {**w.routes, wanted[0]: NOT_IMAGES[what], wanted[1]: NOT_IMAGES[what]})
+    app = rows(db)[w.source]
+    assert app["error_code"] is None and kept(tmp_path, app, which) == picture(wanted[2])
+    assert [url for url in asked if url in wanted] == wanted[:3]
+
+
+@pytest.mark.parametrize("which", ["icon", "hero"])
+@pytest.mark.parametrize("fails", ["404", "a-page", "refused"])
+def test_an_app_keeps_the_image_it_had_when_no_address_gives_one(tmp_path, monkeypatch, which, fails):
+    """R9.1: what was cached stays through a Sync that could fetch no image. The hero was written over with none."""
+    w = widget("forgejo")
+    db, _ = sync_of(tmp_path, monkeypatch, w)
+    first = rows(db)[w.source]
+    wanted = w.icons if which == "icon" else w.heroes
+    answer = {"404": _status(404), "a-page": NOT_IMAGES["a-page"], "refused": urllib.error.URLError(OSError(111, "Connection refused"))}[fails]
+    db, asked = sync_of(tmp_path, monkeypatch, w, {**w.routes, **{url: answer for url in wanted}}, db=db)
+    app = rows(db)[w.source]
+    assert [url for url in asked if url in wanted] == wanted
+    assert app["error_code"] is None and app[which] == first[which] and kept(tmp_path, app, which) == picture(wanted[0])
+    other = "hero" if which == "icon" else "icon"
+    assert kept(tmp_path, app, other) == picture((w.heroes if which == "icon" else w.icons)[0])
+
+
+def test_a_project_that_names_no_hero_any_more_has_none(tmp_path, monkeypatch):
+    w = widget("github")
+    db, _ = sync_of(tmp_path, monkeypatch, w)
+    assert rows(db)[w.source]["hero"]
+    bare = widget("github", paths=["src/main.c"])
+    db, _ = sync_of(tmp_path, monkeypatch, bare, db=db)
+    assert rows(db)[w.source]["hero"] == "" and rows(db)[w.source]["error_code"] is None
+    # ...and its file goes with it, the icon's stays (PR #1096's review, P1-9: the file stayed in the cache, named by no row)
+    assert os.listdir(sync.cache_dir(w.source, str(tmp_path))) == [os.path.basename(rows(db)[w.source]["icon"])]
+
+
+@pytest.mark.parametrize("which", ["icon", "hero"])
+@pytest.mark.parametrize("ends_in", ["an-error", "cancel"])
+def test_a_sync_that_ends_before_the_row_is_written_leaves_the_rows_image_there(tmp_path, monkeypatch, which, ends_in):
+    """CR1 #696: an image whose kind changed (a .png, now an .svg), in a Sync that ends between the image's save and the row's write."""
+    w = widget("forgejo")
+    db, _ = sync_of(tmp_path, monkeypatch, w)
+    first = rows(db)[w.source]
+    assert first[which].endswith(which + ".png")
+    wanted = (w.icons if which == "icon" else w.heroes)[0]
+    svg = b'<svg xmlns="http://www.w3.org/2000/svg"><!-- the new one --></svg>'
+    real = sync.release_dict
+
+    def ends(release):          # what a Sync runs after it has kept the images and before it writes the row
+        raise (Cancelled() if ends_in == "cancel" else KeyError("assets"))
+    monkeypatch.setattr(sync, "release_dict", ends)
+    try:
+        sync_of(tmp_path, monkeypatch, w, {**w.routes, wanted: svg}, db=db)
+    except Cancelled:
+        pass
+    app = rows(db)[w.source]
+    assert app[which] == first[which] and kept(tmp_path, app, which) == picture(wanted)         # the row's file is still there, as it was
+    # ...and the Sync that does write the row names the new file, and only then does the old one go
+    monkeypatch.setattr(sync, "release_dict", real)
+    db, _ = sync_of(tmp_path, monkeypatch, w, {**w.routes, wanted: svg}, db=db)
+    app = rows(db)[w.source]
+    assert app["error_code"] is None and app[which].endswith(which + ".svg") and kept(tmp_path, app, which) == svg
+    folder = os.path.dirname(os.path.join(str(tmp_path), app[which]))
+    assert sorted(os.listdir(folder)) == sorted(["icon.svg", "hero.png"] if which == "icon" else ["icon.png", "hero.svg"])
+
+
 @pytest.mark.parametrize("forge", sorted(WIDGETS))
 def test_a_project_that_says_nothing_of_itself_is_stored_as_its_forge_describes_it(tmp_path, monkeypatch, forge):
     # no README, no metainfo, no image in the repository: the forge's name and description, and the owner's avatar
@@ -4331,6 +4507,553 @@ def test_a_metainfo_whose_name_is_a_placeholder_leaves_the_forges_name(tmp_path,
     w.routes[w.raw + "data/org.acme.widget.metainfo.xml"] = WIDGET_METAINFO.replace("Widget Pro", "@@APP_NAME@@").encode()
     db, _ = sync_of(tmp_path, monkeypatch, w)
     assert rows(db)[w.source]["name"] == "widget" and rows(db)[w.source]["summary"] == SUMMARY
+
+
+@pytest.mark.parametrize("held", ["@NAME@", "{{ name }}"])
+def test_a_template_metainfo_gives_no_name_summary_or_id_and_a_stored_id_goes_with_it(tmp_path, monkeypatch, held):
+    """CR1 #291: a template's placeholders were stored as the app's name and its AppStream ID, and an ID
+    was never cleared once stored. The rest of the template still counts: its icon and screenshot."""
+    w = widget("github")
+    db, _ = sync_of(tmp_path, monkeypatch, w)
+    assert db.one("SELECT appstream_id FROM app_meta WHERE url=?", (w.source,))["appstream_id"] == "org.acme.widget"
+    template = WIDGET_METAINFO.replace("org.acme.widget", held).replace("Widget Pro", held).replace("From the metainfo", held)
+    db, _ = sync_of(tmp_path, monkeypatch, w, {**w.routes, w.raw + "data/org.acme.widget.metainfo.xml": template.encode(), w.raw + "README.md": b""}, db=db)
+    app = rows(db)[w.source]
+    assert (app["error_code"], app["name"], app["summary"]) == (None, "widget", DESCRIPTION)          # the forge's own, for both
+    assert kept(tmp_path, app, "icon") == picture(w.icons[0]) and kept(tmp_path, app, "hero") == picture(w.heroes[0])
+    # no ID is kept, and of the template only what it still gives: its images' addresses (P3-16)
+    assert db.one("SELECT appstream_id, manifest, metainfo FROM app_meta WHERE url=?", (w.source,)) == {
+        "appstream_id": "", "manifest": "", "metainfo": json.dumps({"icon": w.icons[0], "screenshot": w.heroes[0],
+                                                                    "file": "data/org.acme.widget.metainfo.xml"}, sort_keys=True)}
+
+
+@pytest.mark.parametrize("forge", sorted(WIDGETS))
+def test_a_metainfo_that_cant_be_fetched_leaves_what_an_earlier_sync_took_from_it(tmp_path, monkeypatch, forge):
+    """R3.2.1 (pass 2 of #1096's review, P2-12): its ID was kept, and its name, icon and hero fell back for that Sync."""
+    w = widget(forge)
+    db, _ = sync_of(tmp_path, monkeypatch, w)
+    before = _all_kept(tmp_path, db, w.source)
+    assert before[0]["name"] == "Widget Pro" and before[1] == picture(w.icons[0]) and before[2] == picture(w.heroes[0])
+    db, asked = sync_of(tmp_path, monkeypatch, w, {**w.routes, w.raw + "data/org.acme.widget.metainfo.xml": _status(503)}, db=db)
+    assert rows(db)[w.source]["error_code"] is None and w.raw + "data/org.acme.widget.metainfo.xml" in asked
+    assert db.one("SELECT appstream_id FROM app_meta WHERE url=?", (w.source,))["appstream_id"] == "org.acme.widget"
+    assert _all_kept(tmp_path, db, w.source) == before
+    # the metainfo's own images are asked for again, at the addresses it gave, and no image further down the order
+    assert [url for url in asked if url in w.icons + w.heroes] == [w.icons[0], w.heroes[0]]
+    assert "A Sync that couldn't fetch a metainfo the repository lists keeps what the last one took from it (the ID, the name" in " ".join(
+        reqdocs.item("R3.2.1").split())
+    if forge != "forgejo":
+        return
+    # ...and one that is gone from the repository takes it away
+    gone = widget("forgejo", paths=[p for p in WIDGET_PATHS if not p.endswith(".metainfo.xml")])
+    db, _ = sync_of(tmp_path, monkeypatch, gone, db=db)
+    assert db.one("SELECT * FROM app_meta WHERE url=?", (w.source,)) is None
+
+
+# Pass 3 of #1096's review, P3-16 and P3-17 (and what still held of P2-12). How they slipped past: P2-12's test failed
+# the metainfo alone, on a project with no manifest, so "what the row had" and "what the metainfo gave" were the
+# same values, and it made the list whole, so a metainfo past a cut list was never "not read". The class is a
+# value kept from the wrong place: the row holds whatever won last time. The harness: a good Sync, then one where
+# the metainfo isn't read (each way) while something that came before it changes, with each value held to what the
+# metainfo itself gave.
+GAVE = {"id": "org.acme.widget", "name": "Widget Pro", "summary": "From the metainfo", "icon": "https://cdn.example/widget-icon.png",
+        "screenshot": "https://cdn.example/widget-shot.png", "file": "data/org.acme.widget.metainfo.xml"}       # (and the file that gave them)
+
+
+def _gave(db, source):
+    row = db.one("SELECT metainfo FROM app_meta WHERE url=?", (source,))
+    return json.loads(row["metainfo"] or "{}") if row else None
+
+
+def test_a_metainfo_that_isnt_read_gives_what_it_gave_last_not_what_the_row_had(tmp_path, monkeypatch):
+    w = with_manifest("forgejo")
+    meta = w.raw + "data/org.acme.widget.metainfo.xml"
+    db, _ = sync_of(tmp_path, monkeypatch, w)
+    before = _all_kept(tmp_path, db, w.source)
+    assert before[0]["name"] == "Widget Studio" and _gave(db, w.source) == GAVE        # the manifest's name wins, and the metainfo's is kept
+    # the manifest is gone and the metainfo can't be fetched, in one Sync: the name is the metainfo's, as R3.5 orders them
+    db, asked = sync_of(tmp_path, monkeypatch, w, {**w.routes, w.manifest: _status(404), meta: _status(503)}, db=db)
+    app = rows(db)[w.source]
+    assert (app["error_code"], app["name"]) == (None, "Widget Pro") and declared(db, w.source) == {} and meta in asked
+    assert kept(tmp_path, app, "icon") == picture(w.icons[0]) and kept(tmp_path, app, "hero") == picture(w.heroes[0])
+    assert db.one("SELECT appstream_id FROM app_meta WHERE url=?", (w.source,))["appstream_id"] == "org.acme.widget" and _gave(db, w.source) == GAVE
+    assert [url for url in asked if url in w.icons[1:] + w.heroes[1:]] == []
+    # the same with a manifest that no longer names the app
+    db, _ = sync_of(tmp_path, monkeypatch, w, db=db)
+    assert rows(db)[w.source]["name"] == "Widget Studio"
+    db, _ = sync_of(tmp_path, monkeypatch, w, {**w.routes, w.manifest: b'[install]\ntype = "portable"\n', meta: _status(503)}, db=db)
+    assert rows(db)[w.source]["name"] == "Widget Pro"
+    # a metainfo that is read and gives nothing any more keeps nothing, and one that is gone takes all of it away
+    db, _ = sync_of(tmp_path, monkeypatch, w, {**w.routes, w.manifest: _status(404), meta: b"<component></component>"}, db=db)
+    assert rows(db)[w.source]["name"] == "widget" and db.one("SELECT * FROM app_meta WHERE url=?", (w.source,)) is None
+    said = " ".join(reqdocs.item("R3.2.1").split())
+    assert ("A Sync that couldn't fetch a metainfo the repository lists keeps what the last one took from it (the ID, the name, the summary, "
+            "and the addresses of its icon and screenshot), and so does one whose list of files was cut short and names no metainfo "
+            "(R2.7.1): each stands where the metainfo's own would, in the orders of R3.2, R3.3, R3.4 and R3.5, so what comes before it "
+            "still comes first") in said
+
+
+def test_a_manifests_image_that_fails_beside_an_unread_metainfo_gives_the_metainfos_and_nothing_further_down(tmp_path, monkeypatch):
+    """What still held of P2-12 at pass 3: the manifest's icon and the metainfo both answering 503 gave the next file's icon."""
+    w = with_manifest("forgejo")
+    meta = w.raw + "data/org.acme.widget.metainfo.xml"
+    db, _ = sync_of(tmp_path, monkeypatch, w)
+    before = _all_kept(tmp_path, db, w.source)
+    own = {k: w.raw + v for k, v in declared(db, w.source).items() if k in ("icon", "hero")}
+    assert set(own) == {"icon", "hero"} and before[1] != picture(w.icons[0])
+    down = {**w.routes, meta: _status(503), own["icon"]: _status(503), own["hero"]: _status(503)}
+    # the metainfo's own images fail too (one host in trouble): the images the last Sync kept stay
+    db, asked = sync_of(tmp_path, monkeypatch, w, {**down, w.icons[0]: _status(503), w.heroes[0]: _status(503)}, db=db)
+    assert _all_kept(tmp_path, db, w.source) == before
+    further = lambda asked: sorted({url for url in asked if url in w.icons[1:] + w.heroes[1:]} - set(own.values()))
+    assert further(asked) == [] and w.icons[0] in asked and w.heroes[0] in asked
+    # (which R3.2.1 says, where R3's "an image that is refused is passed over for the next one" would read otherwise:
+    # pass 4 of #1096's review, P4-18)
+    assert ("and where the kept address of its icon or its screenshot doesn't answer, the icon or hero the last Sync kept stays, and "
+            "nothing after it in the order is tried") in " ".join(reqdocs.item("R3.2.1").split())
+    # ...and where they answer, they are the next in the order, as on a Sync that read the metainfo
+    db, asked = sync_of(tmp_path, monkeypatch, w, down, db=db)
+    app = rows(db)[w.source]
+    assert kept(tmp_path, app, "icon") == picture(w.icons[0]) and kept(tmp_path, app, "hero") == picture(w.heroes[0])
+    assert app["name"] == "Widget Studio" and further(asked) == []
+
+
+@pytest.mark.parametrize("forge", sorted(WIDGETS))
+def test_a_metainfo_past_a_cut_list_keeps_all_it_gave_not_its_id_alone(tmp_path, monkeypatch, forge):
+    """R2.7.1, R3.2.1 (pass 3 of #1096's review, P3-17): a project with no manifest and more files than its forge
+    lists (most GNOME and KDE apps on a GitLab) kept its AppStream ID and lost its name, icon and hero for that Sync."""
+    w = widget(forge)
+    db, _ = sync_of(tmp_path, monkeypatch, w)
+    before = _all_kept(tmp_path, db, w.source)
+    assert before[0]["name"] == "Widget Pro" and _gave(db, w.source) == GAVE
+    db, asked = sync_of(tmp_path, monkeypatch, w, {**w.routes, w.api + w.tree: _cut_tree(w, ["src/main.c"])}, db=db)
+    assert _all_kept(tmp_path, db, w.source) == before and _gave(db, w.source) == GAVE
+    assert [url for url in asked if url in w.icons[1:] + w.heroes[1:]] == []
+    # a whole list that names no metainfo says it is gone
+    gone = widget(forge, paths=[p for p in WIDGET_PATHS if not p.endswith(".metainfo.xml")])
+    db, _ = sync_of(tmp_path, monkeypatch, gone, db=db)
+    assert rows(db)[w.source]["name"] == "widget" and db.one("SELECT * FROM app_meta WHERE url=?", (w.source,)) is None
+    assert ("A list of files that the forge cut short (a very large repository's) is not the whole repository: the manifest and the "
+            'README are then asked for by their names, and only "not found" says one is gone; a metainfo it doesn\'t name is not known to be '
+            "gone either, and what the last Sync took from it stays (R3.2.1).") in " ".join(reqdocs.item("R2.7.1").split())
+
+
+# Pass 4 of #1096's review, P4-17 and its question 8 (A). How they slipped past: every test of a metainfo that
+# isn't read served a project with one metainfo file, so "the file that wasn't read" and "the file that gave what
+# is kept" were one file, and "no file was read" was the same as "that file wasn't read". The class is P3-16's, a
+# value kept from the wrong place. The harness: two metainfo files, with each one unread in turn, and what is kept
+# held to the file that gave it.
+def test_what_a_metainfo_gave_stands_in_for_that_file_alone(tmp_path, monkeypatch):
+    template, finished = "data/org.acme.widget.metainfo.xml.in", "data/org.acme.widget.metainfo.xml"
+    w = widget("forgejo", paths=[template] + WIDGET_PATHS)
+    w.routes[w.raw + template] = (b"<component><id>@APP_ID@</id><name>@NAME@</name><summary>@SUMMARY@</summary>"
+                                  b"<icon type=\"remote\">https://cdn.example/template-icon.png</icon></component>")
+    db, asked = sync_of(tmp_path, monkeypatch, w)
+    before = _all_kept(tmp_path, db, w.source)
+    assert before[0]["name"] == "Widget Pro" and _gave(db, w.source) == GAVE and w.raw + template not in asked
+    # the finished file answers 503, and its template is there: what the finished file gave holds its place, the
+    # template isn't read in its stead, and what is kept stays the finished file's
+    db, asked = sync_of(tmp_path, monkeypatch, w, {**w.routes, w.raw + finished: _status(503)}, db=db)
+    assert rows(db)[w.source]["error_code"] is None and w.raw + finished in asked and w.raw + template not in asked
+    assert db.one("SELECT appstream_id FROM app_meta WHERE url=?", (w.source,))["appstream_id"] == "org.acme.widget"
+    assert _all_kept(tmp_path, db, w.source) == before and _gave(db, w.source) == GAVE
+    # question 8: the metainfo is renamed (its ID changed) and the new file can't be fetched: the old file is gone, and
+    # what it gave is no answer for another file, so nothing of it stands in
+    renamed = "data/com.acme.widget2.metainfo.xml"
+    moved = widget("forgejo", paths=[renamed if p == finished else p for p in WIDGET_PATHS])
+    db, asked = sync_of(tmp_path, monkeypatch, moved, {**moved.routes, moved.raw + renamed: _status(503)}, db=db)
+    app = rows(db)[w.source]
+    assert app["error_code"] is None and moved.raw + renamed in asked and app["name"] == "widget"
+    assert db.one("SELECT * FROM app_meta WHERE url=?", (w.source,)) is None
+    # ...and once it is read, it is the file whose values are kept
+    db, _ = sync_of(tmp_path, monkeypatch, moved, {**moved.routes, moved.raw + renamed: WIDGET_METAINFO.replace("org.acme.widget", "com.acme.widget2").encode()}, db=db)
+    assert _gave(db, w.source) == {**GAVE, "id": "com.acme.widget2", "file": renamed}
+    db, _ = sync_of(tmp_path, monkeypatch, moved, {**moved.routes, moved.raw + renamed: _status(503)}, db=db)
+    assert rows(db)[w.source]["name"] == "Widget Pro" and _gave(db, w.source) == {**GAVE, "id": "com.acme.widget2", "file": renamed}
+    # what is kept with no file named (as nothing writes it) stands in for none
+    db.x("UPDATE app_meta SET metainfo=? WHERE url=?", (json.dumps({k: v for k, v in GAVE.items() if k != "file"}), w.source))
+    assert sync._kept_metainfo(db, w.source) == ({}, "")
+    assert ("What is kept is the one file's that gave it, and stands in for that file alone: a template behind it isn't read in its place, "
+            "and another metainfo file that couldn't be fetched (a renamed one) keeps nothing of it.") in " ".join(reqdocs.item("R3.2.1").split())
+
+
+def test_a_sync_reads_the_finished_metainfo_where_a_template_is_there_too(tmp_path, monkeypatch):
+    w = widget("gitlab", paths=["a/org.acme.widget.metainfo.xml.in"] + WIDGET_PATHS)
+    w.routes[w.raw + "a/org.acme.widget.metainfo.xml.in"] = b"<component><id>@APP_ID@</id><name>@NAME@</name></component>"
+    db, asked = sync_of(tmp_path, monkeypatch, w)
+    assert rows(db)[w.source]["name"] == "Widget Pro" and w.raw + "a/org.acme.widget.metainfo.xml.in" not in asked
+    assert db.one("SELECT appstream_id FROM app_meta WHERE url=?", (w.source,))["appstream_id"] == "org.acme.widget"
+
+
+def test_a_project_whose_only_metainfo_is_a_template_of_a_template_has_it_read(tmp_path, monkeypatch):
+    """CR1 #645: `.metainfo.xml.in.in` matched nothing, so such a project had no AppStream icon, screenshot, name or ID."""
+    paths = [p.replace(".metainfo.xml", ".metainfo.xml.in.in") for p in WIDGET_PATHS]
+    w = widget("github", paths=paths)
+    w.routes[w.raw + "data/org.acme.widget.metainfo.xml.in.in"] = WIDGET_METAINFO.replace("Widget Pro", "@NAME@").encode()
+    db, asked = sync_of(tmp_path, monkeypatch, w)
+    app = rows(db)[w.source]
+    assert (app["error_code"], app["name"]) == (None, "widget") and w.raw + "data/org.acme.widget.metainfo.xml.in.in" in asked
+    assert kept(tmp_path, app, "icon") == picture(w.icons[0]) and kept(tmp_path, app, "hero") == picture(w.heroes[0])
+    assert db.one("SELECT appstream_id FROM app_meta WHERE url=?", (w.source,))["appstream_id"] == "org.acme.widget"
+
+
+def test_a_readme_image_github_hosts_is_the_hero_though_its_address_has_no_extension(tmp_path, monkeypatch):
+    """CR1 #282: the screenshot most GitHub READMEs open with was never the hero; what it answers is an image by its bytes (#284)."""
+    hosted = "https://github.com/user-attachments/assets/1234-abcd"
+    w = widget("github", paths=["README.md", "src/main.c"])
+    w.routes[w.raw + "README.md"] = f"# Widget\n\n![the window]({hosted})\n\n{SUMMARY}\n".encode()
+    db, asked = sync_of(tmp_path, monkeypatch, w, {**w.routes, hosted: PNG + b"hosted"})
+    app = rows(db)[w.source]
+    assert app["error_code"] is None and kept(tmp_path, app, "hero") == PNG + b"hosted" and os.path.basename(app["hero"]) == "hero.png"
+    # ...and where that address answers a page, it is passed over, and the app has no hero
+    db, asked = sync_of(tmp_path / "again", monkeypatch, w, {**w.routes, hosted: b"<!DOCTYPE html><html></html>"},
+                        db=catalog(tmp_path / "again", monkeypatch, [w.source]))
+    assert hosted in asked and rows(db)[w.source]["hero"] == "" and rows(db)[w.source]["error_code"] is None
+
+
+# CR1 #281: R3.2's last address is "the owner's avatar", and for a GitLab the code took the project's own
+# avatar alone: a project with none had no owner's avatar either, and its icon was the generated tile. How it
+# slipped past: the Widget project every Sync test serves has an avatar of its own. The class is a fallback
+# whose first choice every test supplies. So the project is served without one, each way a GitLab says so.
+@pytest.mark.parametrize("project", [None, ""], ids=["null", "empty"])
+@pytest.mark.parametrize("namespace, asked_at", [
+    ("https://git.example.org/uploads/-/system/group/avatar/3/acme.png", "https://git.example.org/uploads/-/system/group/avatar/3/acme.png"),
+    ("/uploads/-/system/group/avatar/3/acme.png", "https://git.example.org/uploads/-/system/group/avatar/3/acme.png"),      # as a GitLab gives a group's
+    ("https://secure.gravatar.com/avatar/abc?s=80&d=identicon", "https://secure.gravatar.com/avatar/abc?s=80&d=identicon"),   # a user's
+], ids=["whole", "a-path", "a-users"])
+def test_a_gitlab_project_with_no_avatar_takes_its_namespaces(tmp_path, monkeypatch, project, namespace, asked_at):
+    import reqdocs
+    w = widget("gitlab", paths=["src/main.c"], avatar_url=project, namespace={"id": 3, "path": "acme", "kind": "group", "avatar_url": namespace})
+    assert forges.GitLab(names(Http(opener=opener(longest_first(w.routes)))), urls.parse(w.source)).info().avatar_url == asked_at
+    db, asked = sync_of(tmp_path, monkeypatch, w, {**w.routes, asked_at: picture(asked_at)})
+    app = rows(db)[w.source]
+    assert app["error_code"] is None and kept(tmp_path, app, "icon") == picture(asked_at) and asked.count(asked_at) == 1
+    assert "on a GitLab the project's own avatar, and its namespace's (its group's or its user's) where it has none" in " ".join(reqdocs.item("R3.2").split())
+
+
+def test_a_gitlab_projects_own_avatar_comes_before_its_namespaces_and_neither_is_no_avatar():
+    def avatar(**info):
+        w = widget("gitlab", **info)
+        return forges.GitLab(names(Http(opener=opener(longest_first(w.routes)))), urls.parse(w.source)).info().avatar_url
+    theirs = {"avatar_url": "https://git.example.org/uploads/group.png"}
+    assert avatar(namespace=theirs) == WIDGETS["gitlab"]["avatar"]
+    for nothing in ({}, {"namespace": None}, {"namespace": {}}, {"namespace": {"avatar_url": None}}, {"namespace": "acme"}, {"namespace": {"avatar_url": 5}}):
+        assert avatar(avatar_url=None, **nothing) == "", nothing
+
+
+def test_r3_3_names_the_repository_files_a_sync_reads_for_the_hero_and_no_social_preview():
+    """CR1 #281, the owner's decision of 2026-11-24: the social preview is not built, and leaves R3.3; item 4 is the files the code reads."""
+    import reqdocs
+    said = " ".join(reqdocs.item("R3.3").split())
+    assert "social-preview image" not in said and "opengraph" not in said.lower()
+    assert ("4. An image file of the repository named `screenshot*`, `screenshots*`, `preview*`, `banner*`, `hero*` or `social-preview*` "
+            "(`.png`, `.jpg`, `.jpeg` or `.webp`)") in said
+    paths = ["docs/screenshot-main.png", "art/Preview.JPG", "banner.webp", "media/hero_dark.jpeg", "social-preview.png", "shots/screenshots.png",
+             "fastlane/metadata/android/en-US/images/featureGraphic.png", "docs/window.png", "art/screenshot.svg", "art/hero.gif",
+             "tests/data/screenshot.png", "app/src/main/res/drawable/banner.png", "docs/my-screenshot.png"]
+    assert metadata.hero_candidates(paths) == ["fastlane/metadata/android/en-US/images/featureGraphic.png", "docs/screenshot-main.png", "art/Preview.JPG",
+                                               "banner.webp", "media/hero_dark.jpeg", "social-preview.png", "shots/screenshots.png"]
+    assert "Of items 3 and 4 together, the first two files are tried" in said
+
+
+# ---- the project's own manifest (R2.7; CR1 #271: nothing read it. tests/test_core.py has what the file may say and where it is used)
+WIDGET_MANIFEST = r"""name = "Widget Studio"
+icon = "data/widget.png"
+hero = "media/window.png"
+ids = ["org.acme.widget"]
+
+[assets]
+linux = 'widget-.*\.tar\.gz$'
+"""
+MANIFEST_PATHS = WIDGET_PATHS + [".appkata.toml"]
+
+
+def with_manifest(forge, text=WIDGET_MANIFEST):
+    w = widget(forge, paths=MANIFEST_PATHS)
+    w.manifest = w.raw + ".appkata.toml"
+    w.routes[w.manifest] = text if isinstance(text, (bytes, BaseException)) else text.encode()
+    return w
+
+
+def declared(db, source):
+    row = db.one("SELECT manifest FROM app_meta WHERE url=?", (source,))
+    return json.loads(row["manifest"] or "{}") if row else None
+
+
+@pytest.mark.parametrize("forge", sorted(WIDGETS))
+def test_a_manifests_name_icon_and_hero_come_before_the_metainfos_and_the_heuristics(tmp_path, monkeypatch, forge):
+    """R2.7, and item 1 of R3.2 and of R3.3: what the project's `.appkata.toml` declares is taken first."""
+    w = with_manifest(forge)
+    icon, hero = w.raw + "data/widget.png", w.raw + "media/window.png"
+    db, asked = sync_of(tmp_path, monkeypatch, w)
+    app = rows(db)[w.source]
+    assert (app["error_code"], app["name"], app["summary"]) == (None, "Widget Studio", SUMMARY)
+    assert kept(tmp_path, app, "icon") == picture(icon) and kept(tmp_path, app, "hero") == picture(hero)
+    assert asked.count(w.manifest) == 1 and [url for url in asked if url in w.icons + w.heroes] == [icon, hero]       # and no other image is asked for
+    assert declared(db, w.source) == {"name": "Widget Studio", "icon": "data/widget.png", "hero": "media/window.png", "ids": ["org.acme.widget"],
+                                      "assets": {"linux": r"widget-.*\.tar\.gz$"}}
+    assert db.one("SELECT appstream_id FROM app_meta WHERE url=?", (w.source,))["appstream_id"] == "org.acme.widget"
+    # its images that don't answer are passed over for the next in the list: the metainfo's
+    db, asked = sync_of(tmp_path, monkeypatch, w, {**w.routes, icon: _status(404), hero: _status(404)}, db=db)
+    app = rows(db)[w.source]
+    assert kept(tmp_path, app, "icon") == picture(w.icons[0]) and kept(tmp_path, app, "hero") == picture(w.heroes[0])
+    assert [url for url in asked if url in w.icons][:2] == [icon, w.icons[0]] and [url for url in asked if url in w.heroes][:2] == [hero, w.heroes[0]]
+    # a manifest that is gone declares nothing from the next Sync on, and the AppStream ID stays
+    gone = widget(forge)
+    db, asked = sync_of(tmp_path, monkeypatch, gone, db=db)
+    assert rows(db)[w.source]["name"] == "Widget Pro" and declared(db, w.source) == {} and w.manifest not in asked
+    assert db.one("SELECT appstream_id FROM app_meta WHERE url=?", (w.source,))["appstream_id"] == "org.acme.widget"
+
+
+@pytest.mark.parametrize("text", [
+    b'name = "Widget Studio', b"\xff\xfe\x00", b"<html>Sign in to continue</html>", _status(404), _status(500),
+    urllib.error.URLError(OSError(111, "Connection refused")), b"x" * (2 << 20),
+    'name = "Caf\xe9 Widget"\nids = ["org.acme.widget"]'.encode("latin-1"), 'name = "Widget Studio"'.encode("utf-16"),
+    b"\xef\xbb\xbf\xef\xbb\xbf" + b'name = "Widget Studio"', b'name = "Widget Studio" # ' + b"x" * (64 << 10),
+    'name = 5\nicon = "https://cdn.example/other.png"\nhero = "../../other/hero.png"',
+    'icon = "data/no-such-file.png"\nhero = "/etc/passwd"',
+], ids=["cut-short", "not-text", "a-page", "404", "500", "refused", "too-long", "latin-1", "utf-16", "two-marks", "a-byte-too-long",
+        "an-address-and-a-climb", "not-in-the-repository"])
+def test_a_manifest_that_cannot_be_read_is_ignored_and_the_heuristics_kept(tmp_path, monkeypatch, text):
+    w = with_manifest("forgejo", text)
+    db, asked = sync_of(tmp_path, monkeypatch, w)
+    app = rows(db)[w.source]
+    assert (app["error_code"], app["name"]) == (None, "Widget Pro")
+    assert kept(tmp_path, app, "icon") == picture(w.icons[0]) and kept(tmp_path, app, "hero") == picture(w.heroes[0])
+    assert [url for url in asked if not any(url.startswith(known) for known in w.routes)] == []      # nothing it named was asked for
+    assert not declared(db, w.source)
+
+
+# PR #1096's review, P1-3: a Sync that couldn't fetch the list of the repository's files, or the
+# manifest the list names, took each as none: the stored manifest and the AppStream ID were dropped,
+# the icon became the owner's avatar, the hero, README, name and summary fell back. How it slipped
+# past: every test of a file that can't be read made its first Sync the failing one, where there is
+# nothing to lose. The class is "couldn't be fetched" read as "isn't there": these run a good Sync
+# first, then fail each request a Sync makes for the repository's files, on each forge.
+def _all_kept(tmp_path, db, source):
+    app = rows(db)[source]
+    return ({k: app[k] for k in ("name", "summary", "readme", "icon", "hero", "error_code")}, kept(tmp_path, app, "icon"), kept(tmp_path, app, "hero"),
+            db.one("SELECT appstream_id, manifest FROM app_meta WHERE url=?", (source,)))
+
+
+@pytest.mark.parametrize("forge", sorted(WIDGETS))
+@pytest.mark.parametrize("answer", [_status(500), _status(503), urllib.error.URLError(OSError(110, "Connection timed out"))], ids=["500", "503", "timed-out"])
+def test_a_sync_that_cannot_list_the_repositorys_files_keeps_what_the_last_one_read(tmp_path, monkeypatch, forge, answer):
+    w = with_manifest(forge)
+    db, _ = sync_of(tmp_path, monkeypatch, w)
+    before = _all_kept(tmp_path, db, w.source)
+    assert before[0]["name"] == "Widget Studio" and before[3]["appstream_id"] == "org.acme.widget" and json.loads(before[3]["manifest"])["ids"]
+    releases = [r for r in w.releases if r["tag_name"] != "v1.2.0"]
+    db, asked = sync_of(tmp_path, monkeypatch, w, {**w.routes, w.api + w.tree: answer, w.api + "/releases": releases}, db=db)
+    assert _all_kept(tmp_path, db, w.source) == before and before[0]["error_code"] is None
+    assert [url for url in asked if url.startswith(w.raw)] == []            # nothing is asked of files it couldn't list
+    assert "v1.2.0" not in [r["tag"] for r in json.loads(rows(db)[w.source]["releases"])]      # the releases are this Sync's
+    # ...and a list that is read again, and no longer has them, takes them away
+    db, _ = sync_of(tmp_path, monkeypatch, widget(forge, paths=["src/main.c"]), db=db)
+    app = rows(db)[w.source]
+    assert (app["name"], app["readme"], app["hero"]) == ("widget", "", "") and db.one("SELECT * FROM app_meta WHERE url=?", (w.source,)) is None
+
+
+# P1-3's part that still held (pass 2 of #1096's review, P2-9). How it slipped past: the test above fails the
+# API's own list, and github.com has a second road to it, its pages and git, that fails another way: with "" and
+# no error, which every other reader of git's answer takes as "none". So the road that is the usual one for a
+# user with no token had no failure a test could give it. Here git itself is the stand-in, answering or not.
+@pytest.mark.parametrize("git_fails", ["the clone", "everything"])
+def test_a_sync_by_github_coms_pages_whose_git_cannot_list_the_files_keeps_what_the_last_one_read(tmp_path, monkeypatch, git_fails):
+    w = with_manifest("github")
+    db, _ = sync_of(tmp_path, monkeypatch, w)                   # a good Sync, by the API
+    before = _all_kept(tmp_path, db, w.source)
+    assert before[0]["name"] == "Widget Studio" and before[3]["appstream_id"] == "org.acme.widget" and json.loads(before[3]["manifest"])["ids"]
+    raw_base = rows(db)[w.source]["raw_base"]
+    asked = []
+
+    def git(args):
+        asked.append(args[0] if args[0] != "--git-dir" else args[2])
+        if args[0] == "ls-remote" and git_fails == "the clone":
+            return "ref: refs/heads/main\tHEAD\n" + "ab" * 20 + "\tHEAD\n"
+        return ""               # as _git_out answers for a git that isn't there, a time-out, a network fault
+    monkeypatch.setattr(forges, "_git_out", git)
+    page = {"https://github.com/acme/widget": b'<html><meta name="description" content="d"></html>',
+            "https://github.com/acme/widget/releases.atom": b'<feed xmlns="http://www.w3.org/2005/Atom"></feed>'}
+    http = names(Http({}, opener=recording(longest_first({**w.routes, **page}), [])))
+    http.limited["api.github.com"] = time.time() + 600          # the API's limit is used up: the pages road (R2.4.1)
+    sync.sync_all(db, http, root=str(tmp_path))
+    after = _all_kept(tmp_path, db, w.source)
+    assert after == before and after[0]["error_code"] is None, after
+    assert rows(db)[w.source]["raw_base"] == raw_base           # the branch its addresses were made with
+    assert ("clone" in asked and "rev-parse" in asked) == (git_fails == "the clone") and asked[0] == "ls-remote"
+    assert "ls-tree" not in asked
+
+
+# A list that was cut short (pass 2 of #1096's review, P2-13). How it slipped past: every tree a test served
+# was a few files on one page, so no test gave a forge's own sign that a list goes on (GitHub's `truncated`,
+# Gitea's and Forgejo's `truncated` page, GitLab's full last page), and the code read none of them. The class is
+# P1-3's, "not known" read as "not there", and its harness is the same: a good Sync, then one whose answer is
+# less than whole, with everything the first read compared.
+def _cut_tree(w, paths):
+    """The forge's answer for a list that goes on past `paths`: each page full, or marked as cut."""
+    blobs = [{"path": p, "type": "blob"} for p in paths]
+    if w.kind == "gitlab":
+        return blobs + [{"path": f"src/f{n}.c", "type": "blob"} for n in range(100 - len(blobs))]
+    return {"tree": blobs, "truncated": True}
+
+
+@pytest.mark.parametrize("forge", sorted(WIDGETS))
+def test_a_list_of_files_the_forge_cut_short_is_not_the_whole_repository(tmp_path, monkeypatch, forge):
+    w = with_manifest(forge)
+    db, _ = sync_of(tmp_path, monkeypatch, w)
+    before = _all_kept(tmp_path, db, w.source)
+    assert before[0]["name"] == "Widget Studio" and before[3]["appstream_id"] == "org.acme.widget" and json.loads(before[3]["manifest"])["ids"]
+    f = forges.forge_for(names(Http({}, opener=opener(longest_first({**w.routes, w.api + w.tree: _cut_tree(w, ["src/main.c"])})))),
+                         urls.parse(w.source), forge)
+    listed = f.tree("trunk")
+    assert listed.cut and "src/main.c" in listed and ".appkata.toml" not in listed
+    assert not getattr(forges.forge_for(names(Http({}, opener=opener(longest_first(w.routes)))), urls.parse(w.source), forge).tree("trunk"), "cut", False)
+    # the manifest, the README and the metainfo are past the cut: the manifest and the README are asked for by name
+    db, asked = sync_of(tmp_path, monkeypatch, w, {**w.routes, w.api + w.tree: _cut_tree(w, ["src/main.c"])}, db=db)
+    after = _all_kept(tmp_path, db, w.source)
+    assert w.manifest in asked and w.raw + "README.md" in asked
+    assert after[3] == before[3], after[3]                      # the manifest, and the AppStream ID
+    assert {k: after[0][k] for k in ("name", "summary", "readme", "error_code")} == {k: before[0][k] for k in ("name", "summary", "readme", "error_code")}
+    assert after[1] == before[1] and after[2] == before[2]      # the manifest's icon and hero, by their paths
+    # ...and with a cut list, "not found" is what says the manifest is gone
+    db, _ = sync_of(tmp_path, monkeypatch, w, {**w.routes, w.api + w.tree: _cut_tree(w, ["src/main.c"]), w.manifest: _status(404)}, db=db)
+    assert declared(db, w.source) == {} and rows(db)[w.source]["name"] != "Widget Studio"
+    said = " ".join(reqdocs.item("R2.7.1").split())
+    assert ("A list of files that the forge cut short (a very large repository's) is not the whole repository: the manifest and the "
+            'README are then asked for by their names, and only "not found" says one is gone;') in said
+
+
+@pytest.mark.parametrize("forge", sorted(WIDGETS))
+def test_a_cut_list_that_names_no_file_at_all_still_has_its_readme_asked_for_by_name(tmp_path, monkeypatch, forge):
+    """Pass 3 of #1096's review, what still held of P2-13: a cut part of folders alone (a first GitLab page of 100
+    folders) is an empty list, which was read as "no files", and the README taken as gone."""
+    w = with_manifest(forge)
+    db, _ = sync_of(tmp_path, monkeypatch, w)
+    before = _all_kept(tmp_path, db, w.source)
+    folders = [{"path": f"dir{n}", "type": "tree"} for n in range(100)]
+    cut = folders if w.kind == "gitlab" else {"tree": folders, "truncated": True}
+    f = forges.forge_for(names(Http({}, opener=opener(longest_first({**w.routes, w.api + w.tree: cut})))), urls.parse(w.source), forge)
+    listed = f.tree("trunk")
+    assert listed.cut and list(listed) == []
+    db, asked = sync_of(tmp_path, monkeypatch, w, {**w.routes, w.api + w.tree: cut}, db=db)
+    after = _all_kept(tmp_path, db, w.source)
+    assert w.raw + "README.md" in asked and w.manifest in asked
+    assert after[0]["readme"] == before[0]["readme"] != "" and after[0]["summary"] == before[0]["summary"] and after == before
+
+
+# Pass 4 of #1096's review, question 9 (B; latent). How it slipped past: the Widget project every Sync test serves
+# names its README `README.md`. The class: a file found by a list of spellings where its readers (GitHub, GitLab)
+# find it by a rule. The harness: the spellings a forge shows as the README, each through a Sync.
+@pytest.mark.parametrize("name", ["ReadMe.md", "README.MD", "readme.rst", "Readme.markdown", "ReadMe", "README.TXT"])
+def test_a_readme_is_the_root_file_named_so_in_any_case(tmp_path, monkeypatch, name):
+    w = widget("forgejo", paths=[name if p == "README.md" else p for p in WIDGET_PATHS] + ["docs/README.md", "README.html", "READMEfirst.md"])
+    w.routes[w.raw + name] = WIDGET_README.encode()
+    db, asked = sync_of(tmp_path, monkeypatch, w)
+    app = rows(db)[w.source]
+    assert app["error_code"] is None and app["readme"] != "" and app["summary"] == SUMMARY
+    assert w.raw + name in asked and not any(url.endswith(("docs/README.md", "README.html", "READMEfirst.md")) for url in asked)
+    # of several, the usual name comes first
+    both = widget("forgejo", paths=WIDGET_PATHS + ["readme.txt"])
+    f = forges.forge_for(names(Http({}, opener=opener(longest_first(both.routes)))), urls.parse(both.source), "forgejo")
+    assert f.readme("trunk", f.tree("trunk"))[1] == "README.md"
+    # a cut list that doesn't name it: the usual names are asked for, none answers, and the README that was read stays
+    cut = _cut_tree(w, ["src/main.c"])
+    db, asked = sync_of(tmp_path, monkeypatch, w, {**w.routes, w.api + w.tree: cut}, db=db)
+    assert all(w.raw + usual in asked for usual in forges.README_NAMES) and w.raw + name not in asked
+    assert rows(db)[w.source]["readme"] == app["readme"] and rows(db)[w.source]["summary"] == SUMMARY
+    # ...and a whole list that names none says it is gone
+    gone = widget("forgejo", paths=[p for p in WIDGET_PATHS if p != "README.md"])
+    db, _ = sync_of(tmp_path, monkeypatch, gone, db=db)
+    assert rows(db)[w.source]["readme"] == ""
+    assert ("The README is the file at the repository's root named `readme`, in capitals or small letters, with no ending or one of `.md`, "
+            "`.markdown`, `.rst` and `.txt`; of several, `README.md` comes first. Where the forge cut the list of files short (R2.7.1), it "
+            "is asked for by its usual names, and where none of them answers, the README the last Sync read stays."
+            ) in " ".join(reqdocs.item("R3.4").split())
+
+
+def test_a_first_sync_that_cannot_list_the_repositorys_files_stores_what_the_forge_says(tmp_path, monkeypatch):
+    w = with_manifest("github")
+    db, _ = sync_of(tmp_path, monkeypatch, w, {**w.routes, w.api + w.tree: _status(503)})
+    app = rows(db)[w.source]
+    assert (app["error_code"], app["name"], app["hero"]) == (None, "widget", "") and kept(tmp_path, app, "icon") == picture(w.avatar)
+    assert db.one("SELECT * FROM app_meta WHERE url=?", (w.source,)) is None
+
+
+@pytest.mark.parametrize("forge", sorted(WIDGETS))
+@pytest.mark.parametrize("answer", [_status(500), _status(503), urllib.error.URLError(OSError(110, "Connection timed out"))],
+                         ids=["500", "503", "timed-out"])
+def test_a_sync_that_cannot_fetch_the_manifest_keeps_the_one_the_last_sync_read(tmp_path, monkeypatch, forge, answer):
+    w = with_manifest(forge)
+    db, _ = sync_of(tmp_path, monkeypatch, w)
+    before = _all_kept(tmp_path, db, w.source)
+    db, asked = sync_of(tmp_path, monkeypatch, w, {**w.routes, w.manifest: answer}, db=db)
+    assert w.manifest in asked and _all_kept(tmp_path, db, w.source) == before and before[0]["name"] == "Widget Studio"
+    # ...and one that answers "not found", or that is no manifest any more, is gone
+    for gone in (_status(404), b"<html>Sign in to continue</html>"):
+        db, _ = sync_of(tmp_path, monkeypatch, w, {**w.routes, w.manifest: gone}, db=db)
+        assert rows(db)[w.source]["name"] == "Widget Pro" and declared(db, w.source) == {}
+        db, _ = sync_of(tmp_path, monkeypatch, w, db=db)
+        assert declared(db, w.source)["name"] == "Widget Studio"
+    assert "A Sync that couldn't fetch it keeps what the last one read" in " ".join(reqdocs.item("R2.7.1").split())
+
+
+def test_a_manifest_is_read_as_utf_8_with_or_without_a_byte_order_mark(tmp_path, monkeypatch):
+    """PR #1096's review, P1-4: a file some Windows editors save, with the mark, was no manifest; a Latin-1 one was
+    kept with U+FFFD in the app's name (the "latin-1" case above). The length is the file's bytes, the mark with them."""
+    from appkata_core import manifest
+    text = 'name = "Caf\u00e9 Widget"\n'
+    w = with_manifest("forgejo", b"\xef\xbb\xbf" + text.encode())
+    db, _ = sync_of(tmp_path, monkeypatch, w)
+    assert rows(db)[w.source]["name"] == "Caf\u00e9 Widget" and declared(db, w.source) == {"name": "Caf\u00e9 Widget"}
+    assert manifest.read(text.encode()) == manifest.read(b"\xef\xbb\xbf" + text.encode()) == {"name": "Caf\u00e9 Widget"}
+    assert manifest.read(text.encode("latin-1")) == {} and manifest.read(text) == {} and manifest.read(None) == {}
+    fits = b'name = "W"  # '
+    fits += b"\xc3\xa9" * ((manifest.MAX_BYTES - len(fits)) // 2)
+    assert len(fits) == manifest.MAX_BYTES and manifest.read(fits) == {"name": "W"} and manifest.read(fits + b" ") == {}
+    assert "a file in another encoding is none, and a byte-order mark at its start is passed over" in " ".join(reqdocs.item("R2.7.1").split())
+
+
+def test_no_more_of_a_manifest_is_read_than_one_may_be_long(tmp_path, monkeypatch):
+    """PR #1096's review, P1-5: the file was fetched with Http's own limit, 64 MB, and its length looked at after.
+    The "too-long" case above served 2 MB and passed because all of it was read and then refused: this counts
+    what is read. A file that is too long is no manifest, also where an earlier Sync stored one (it was fetched)."""
+    from appkata_core import manifest
+    w = with_manifest("forgejo")
+    db, _ = sync_of(tmp_path, monkeypatch, w)
+    assert declared(db, w.source)["name"] == "Widget Studio"
+    taken = []
+
+    class Counted(FakeResponse):
+        def read1(self, n=-1):
+            piece = super().read1(n)
+            taken.append(len(piece))
+            return piece
+        read = read1
+    plain = opener(longest_first({**w.routes, w.manifest: b'name = "Widget Studio" # ' + b"x" * (8 << 20)}))
+
+    def counting(req, timeout=0):
+        answer = plain(req, timeout)
+        return Counted(req.full_url, answer.getvalue()) if req.full_url == w.manifest else answer
+    sync.sync_all(db, names(Http({}, opener=counting)), root=str(tmp_path))
+    assert 0 < sum(taken) <= manifest.MAX_BYTES + 1         # the one byte past it says the file is longer
+    assert (rows(db)[w.source]["error_code"], rows(db)[w.source]["name"], declared(db, w.source)) == (None, "Widget Pro", {})
+    # the limit is the reader's: every other file of the repository is read with Http's own
+    f = forges.Gitea(names(Http({}, opener=opener({w.raw + "big": b"x" * (1 << 20)}))), urls.parse(w.source))
+    assert len(f.raw("big", "trunk")) == 1 << 20 and len(f.raw("big", "trunk", max_bytes=1 << 20)) == 1 << 20
+    with pytest.raises(http_.TooLong, match="Response unsupported: must be at most"):
+        f.raw("big", "trunk", max_bytes=(1 << 20) - 1)
+    assert issubclass(http_.TooLong, Unreachable) and http_.TooLong.code == "Unreachable"
+
+
+def test_a_project_with_a_manifest_and_nothing_else_is_stored_as_it_declares(tmp_path, monkeypatch):
+    w = widget("gitlab", paths=["src/main.c", ".appkata.toml", "art/tile.png"])
+    w.routes[w.raw + ".appkata.toml"] = b'name = "Widget\\tStudio"\nicon = "art/tile.png"\nhero = "art/tile.png"'
+    db, asked = sync_of(tmp_path, monkeypatch, w)
+    app = rows(db)[w.source]
+    assert (app["error_code"], app["name"], app["summary"]) == (None, "widget", DESCRIPTION)       # a name with a tab in it is none
+    assert kept(tmp_path, app, "icon") == picture(w.raw + "art/tile.png") == kept(tmp_path, app, "hero")
+    assert declared(db, w.source) == {"icon": "art/tile.png", "hero": "art/tile.png"}
 
 
 @pytest.mark.parametrize("forge", sorted(WIDGETS))
@@ -4640,7 +5363,9 @@ def test_a_whole_sync_of_a_github_project_by_its_pages_and_git(tmp_path, monkeyp
         asked_of_git.append(args)
         if args[:2] == ["ls-remote", "--symref"]:
             return "ref: refs/heads/trunk\tHEAD\n8a1f3c\tHEAD\n"
-        if args[0] == "-C" and "ls-tree" in args:
+        if args[0] == "--git-dir" and "rev-parse" in args:             # the clone was made: it has a HEAD
+            return "8a1f3c\n"
+        if args[0] == "--git-dir" and "ls-tree" in args:
             return "\n".join(WIDGET_PATHS) + "\n"
         return ""
     monkeypatch.setattr(forges, "_git_out", git_out)
@@ -4878,7 +5603,7 @@ REDIRECTED_TO = {       # what the host a redirect led to does: the error's kind
     "/half-a-chunk": (half_a_chunk, Unreachable, "localhost cut its answer short"),
     "/garbage": (garbage, Unreachable, "couldn't read localhost's answer (BadStatusLine: "),
     "/not-json": (cut_off(b"<html>Sign in</html>", 20), Unreachable, "localhost didn't return JSON"),
-    "/too-large": (cut_off(b"x" * 2000, 2000), Unreachable, "Response unsupported: must be at most "),
+    "/too-large": (cut_off(b"x" * 2000, 2000), http_.TooLong, "Response unsupported: must be at most "),
     "/a-byte-at-a-time": (a_byte_at_a_time, Unreachable, "localhost hadn't finished its answer after 0.3 seconds"),
     "/headers-a-byte-at-a-time": (headers_a_byte_at_a_time, Unreachable, "localhost hadn't finished its answer after 0.3 seconds"),
 }

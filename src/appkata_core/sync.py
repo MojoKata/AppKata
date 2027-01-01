@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import os
@@ -14,9 +15,9 @@ from dataclasses import dataclass, field
 
 import logging
 
-from . import audit, channels, forges, gitsig, metadata, trustfile, urls, wording
+from . import audit, channels, forges, gitsig, manifest, metadata, review, trustfile, urls, wording
 from .db import DB, now
-from .http import Cancelled, Http, NotFound, RateLimited, SourceError, Unreachable, gave_no_answer
+from .http import Cancelled, Http, NotFound, RateLimited, SourceError, TooLong, Unreachable, gave_no_answer
 from .install import one_line
 from .platform import data_dir, remove_tree
 
@@ -24,13 +25,23 @@ MAX_IMAGE = 8 << 20
 log = logging.getLogger("appkata.sync")
 
 
+def _cache_path(url: str, root: str | None = None) -> str:
+    """Where an app's cache folder is, by its address: the path alone, with nothing made."""
+    return os.path.join(root or data_dir(), "cache", hashlib.sha1(url.encode()).hexdigest()[:16])
+
+
 def cache_dir(url: str, root: str | None = None) -> str:
-    d = os.path.join(root or data_dir(), "cache", hashlib.sha1(url.encode()).hexdigest()[:16])
+    d = _cache_path(url, root)
     os.makedirs(d, exist_ok=True)
     return d
 
 
-def _ext(name: str, data: bytes) -> str:
+def _ext(data: bytes) -> str:
+    """The kind of image these bytes are, as the extension its file is kept under; "" for what is
+    no image AppKata shows. Only the bytes say: the address's own extension stood in where they
+    didn't, so a forge's HTML page for a file (`…/-/blob/main/shot.png`) was kept as `hero.png`,
+    and the app showed a broken image where the next in the list would have done (CR1 #284).
+    An address needs no extension either (a README's `…/user-attachments/assets/<id>`)."""
     if data[:4] == b"\x89PNG":
         return ".png"
     if data[:3] == b"\xff\xd8\xff":
@@ -39,28 +50,69 @@ def _ext(name: str, data: bytes) -> str:
         return ".webp"
     if data[:6] in (b"GIF87a", b"GIF89a"):
         return ".gif"
-    head = data[:512].lstrip().lower()
-    if head.startswith(b"<svg") or b"<svg" in head:
+    # an SVG is text: its root element, after at most a byte order mark, an XML declaration, a
+    # doctype of its own and comments. A page that only has an <svg> somewhere in it is a page.
+    head = data[:4096].lstrip(b"\xef\xbb\xbf \t\r\n").lower()
+    if head.startswith(b"<svg") or (head.startswith((b"<?xml", b"<!--", b"<!doctype svg")) and b"<svg" in head
+                                    and b"<html" not in head and b"<!doctype html" not in head):
         return ".svg"
-    return os.path.splitext(name)[1].lower() or ".img"
+    return ""
 
 
 def _save_image(http: Http, url: str, dest_base: str, token_host: str | None = None) -> str:
     """Fetch an image and keep it. The address may be one the project wrote (its metainfo, its
     README) or the forge gave (an avatar), so `token_host` is always the Source's host: Http sends
     that host's token to no other (R9.2.2), opens only http and https, and refuses an address on
-    this computer or its local network unless it is that host's."""
+    this computer or its local network unless it is that host's.
+
+    The file is written whole or not at all, beside the image's earlier files, which stay: the
+    app's row still names one of them until the row that names this one is stored
+    (:func:`_drop_older`). They were removed here, first, so a Sync that ended before its row was
+    written, by Cancel or an error, left the row naming a file that was gone wherever the new
+    image had another extension (CR1 #696)."""
     data = http.bytes(url, token_host=token_host, max_bytes=MAX_IMAGE)
-    ext = _ext(url, data)
-    if ext not in (".png", ".jpg", ".svg", ".webp", ".gif"):
+    ext = _ext(data)
+    if not ext:
         raise Unreachable("not an image")
-    for old in os.listdir(os.path.dirname(dest_base)):
-        if old.startswith(os.path.basename(dest_base) + "."):
-            os.remove(os.path.join(os.path.dirname(dest_base), old))
     path = dest_base + ext
-    with open(path, "wb") as f:
-        f.write(data)
+    fd, part = tempfile.mkstemp(dir=os.path.dirname(dest_base), prefix=".part-")
+    try:
+        with os.fdopen(fd, "wb") as f:
+            f.write(data)
+        os.replace(part, path)
+    except BaseException:
+        try:
+            os.unlink(part)
+        except OSError:
+            pass
+        raise
     return path
+
+
+def _drop_older(kept: str, folder: str, which: str) -> None:
+    """Remove the earlier files of an image (`icon.png` beside the `icon.svg` that is kept), once
+    the app's row names the one kept. One that can't be removed stays, and is no error of the Sync's.
+    `which` is the image, "icon" or "hero", in the app's cache `folder`. With none kept (the row
+    names no image any more) every file of it goes: a hero that became none left its file in the
+    cache with no row naming it (PR #1096's review, P1-9).
+
+    The row is the only holder of these files' names. An installed app's menu entry was another, by the cache
+    file's own path: a Sync whose icon came back as another kind (`icon.png`, now `icon.svg`) removed the file
+    the entry named, and the menu showed a missing icon until the app's next update. The entry has an icon
+    file of its own now (install._write_menu_icon; pass 4 of #1096's review, P4-33)."""
+    name = os.path.basename(kept) if kept and os.path.dirname(os.path.abspath(kept)) == os.path.abspath(folder) else ""
+    if kept and not name:       # the row names a file of another folder (a moved app's, R2.10.1): nothing here is known to be older
+        return
+    try:
+        names = os.listdir(folder)
+    except OSError:
+        return
+    for other in names:
+        if other != name and other.startswith(which + "."):
+            try:
+                os.remove(os.path.join(folder, other))
+            except OSError as e:
+                log.warning("couldn't remove an earlier image %s: %s", os.path.join(folder, other), e)
 
 
 def rel_to_root(path: str, root: str | None) -> str:
@@ -99,38 +151,125 @@ def sync_app(db: DB, http: Http, url: str, root: str | None = None) -> None:
             if not any(ch.isdigit() for ch in r.version):
                 r.prerelease = True
         rels.sort(key=lambda r: (r.date or "", r.version), reverse=True)
+        # A list of the repository's files that couldn't be fetched is not an empty repository:
+        # what it holds isn't known. Everything an earlier Sync read from its files stays then
+        # (`stale`): the README, the icon and hero, the name and summary, the manifest and the
+        # AppStream ID. It was taken as "no files", so one failed request dropped the manifest
+        # (its file pattern, install type, arguments and IDs) and the ID, made the icon the
+        # owner's avatar and cleared the hero, until a later Sync (PR #1096's review, P1-3).
+        # The releases, read above, are this Sync's all the same.
+        # A default branch the forge couldn't say (`""`, github.com's pages road without git) is the same state:
+        # no list is asked for, and the branch an earlier Sync's addresses were made with stays with them.
         try:
+            if not info.default_branch:
+                raise Unreachable("the repository's default branch couldn't be read")
             paths = f.tree(info.default_branch)
+            stale = False
         except SourceError:
             paths = []
-        readme, readme_path = f.readme(info.default_branch, paths) if paths else ("", "")
-        raw_base = f.raw_url("", info.default_branch).rstrip("/")
+            stale = bool(old.get("raw_base"))       # an earlier Sync read it; a first Sync has nothing to keep
+        info.default_branch = info.default_branch or "main"
+        # A list the forge cut short (`Files.cut`) is part of the repository: a file it doesn't name isn't known
+        # to be gone. What is read by a name of its own is then asked for by that name, "not found" being the
+        # answer that says it is gone: the README and the manifest. A metainfo has no one name, so where the part
+        # lists none, what an earlier Sync read from it stays (pass 2 of #1096's review, P2-13; `held`, below).
+        cut = bool(getattr(paths, "cut", False))
+        # (a cut part that holds no file at all, a first page of folders, is an empty list and still a cut one:
+        # the README is asked for by its name there too, and was taken as none; P2-13's part that held at pass 3)
+        readme, readme_path = f.readme(info.default_branch, paths) if paths or cut else (old.get("readme") or "" if stale else "", "")
+        if cut and not readme and not readme_path and old.get("readme"):
+            # None of the usual names answers, and the list is a part: a README under another spelling of its name
+            # (`ReadMe.md`), which only a whole list names, isn't known to be gone, so the one the last Sync read
+            # stays (pass 4 of #1096's review, question 9: B)
+            readme = old["readme"]
+        raw_base = old["raw_base"] if stale else f.raw_url("", info.default_branch).rstrip("/")
         d = cache_dir(url, root)
+        # each starts as the one an earlier Sync kept, and stays that where none of its addresses
+        # gives an image now: the hero started empty, so one failed request wrote over a good one (CR1 #284)
         icon = os.path.join(root or data_dir(), old["icon"]) if old.get("icon") else ""
-        hero = ""
+        hero = os.path.join(root or data_dir(), old["hero"]) if old.get("hero") else ""
         meta_info: dict = {}
-        for mp in metadata.metainfo_paths(paths)[:2]:
+        read_from = ""          # the metainfo file this Sync read its answer from
+        # what the last Sync's metainfo gave, and the file that gave it (`_kept_metainfo`)
+        kept_info, kept_file = _kept_metainfo(db, url) if old.get("raw_base") else ({}, "")
+        held = False
+        meta_paths = metadata.metainfo_paths(paths)[:2]
+        for mp in meta_paths:
             try:
                 meta_info = metadata.parse_metainfo(f.raw(mp, info.default_branch).decode("utf-8", "replace"))
                 if meta_info:
+                    read_from = mp
                     break
             except SourceError:
+                # there, and not fetched: what it says isn't known. Where it is the file that gave what is kept,
+                # the kept values hold its place, and no file behind it in the order is read in its stead (below)
+                if kept_info and mp == kept_file:
+                    meta_info, held = dict(kept_info), True
+                    break
+        # A metainfo that isn't read this time and isn't known to be gone says nothing now, which is not "it says
+        # nothing": one that is there and couldn't be fetched (`unread`), or a list the forge cut short that names
+        # none (`cut`). What the last Sync's metainfo gave then stands in for it (`held`): its ID, name, summary,
+        # icon and screenshot, as app_meta keeps them, so every order below runs as on a good Sync.
+        #
+        # Only its ID was kept at first: the name fell back to the repository's and the images to the next files,
+        # until the next good Sync put them back, an app renamed twice (pass 2 of #1096's review, P2-12). The fix
+        # kept the row's last name, summary and images, which are whatever won last time and not what the metainfo
+        # gave: a manifest gone in the same Sync kept its name, as if the metainfo had said it (pass 3, P3-16);
+        # and it held for an unread file alone, so a metainfo past a cut list (GitLab cuts at 1,000 entries) kept
+        # its ID and lost the rest (P3-17).
+        #
+        # The kept values are one file's, and stand in where that file isn't read: it couldn't be fetched, or a cut
+        # list doesn't name it. They stood in only where no file at all was read, so a finished metainfo that
+        # answered 503 beside its template (`<id>.metainfo.xml` and `.metainfo.xml.in`, as meson projects keep
+        # them) gave the template's answer: its placeholders are skipped, so the ID and the name were dropped, and
+        # what was kept was written over with the template's images alone (pass 4, P4-17). And they stood in for
+        # any file that couldn't be fetched: a metainfo renamed, whose new file answered 503, had the old file's ID
+        # and name back (pass 4's question 8: A: another file that isn't read holds nothing).
+        if not read_from and not held and kept_info and cut and kept_file not in paths:
+            meta_info, held = dict(kept_info), True
+        # The project's own manifest (R2.7), from the tree's root: what it declares comes before
+        # what is worked out below. One that is gone (the tree doesn't list it, or it answers 404)
+        # or can't be read is no manifest. One that is there and couldn't be fetched (a 503, a
+        # time-out, a rate limit) is not known to be gone: the one the last Sync read stands, as
+        # for the metainfo's ID below. Its images are files of the repository, and only ones the
+        # tree lists.
+        declared: dict = {}
+        if manifest.FILE in paths or cut:
+            try:
+                # no more of it is read than a manifest may be long: with Http's own limit, a
+                # project's 64 MB file was read whole at each Sync before its length was looked at
+                # (PR #1096's review, P1-5). A longer one is no manifest (R2.7.1), like one that is gone
+                declared = manifest.read(f.raw(manifest.FILE, info.default_branch, max_bytes=manifest.MAX_BYTES))
+            except (NotFound, TooLong):
                 pass
+            except SourceError:
+                from .catalog import manifest_for
+                declared = manifest_for(db, url)
+        declared = {k: v for k, v in declared.items() if k not in ("icon", "hero") or v in paths or cut}
+        own = {k: f.raw_url(declared[k], info.default_branch) for k in ("icon", "hero") if k in declared}
         # icon (R3.2): manifest → metainfo → fastlane / icon files → owner avatar
-        icon_urls = ([meta_info["icon"]] if meta_info.get("icon") else []) + \
+        icon_urls = ([own["icon"]] if "icon" in own else []) + ([meta_info["icon"]] if meta_info.get("icon") else []) + \
             [f.raw_url(p, info.default_branch) for p in metadata.icon_candidates(paths, info.name)[:4]] + \
             ([info.avatar_url] if info.avatar_url else [])
-        for iu in icon_urls:
+        # (where the metainfo's kept values stand in and gave an icon, nothing after the metainfo's place is tried:
+        # its icon's address failing too leaves the icon the last Sync kept, never the next file's or the avatar)
+        if held and meta_info.get("icon"):
+            icon_urls = icon_urls[:("icon" in own) + 1]
+        for iu in [] if stale else icon_urls:
             try:
                 icon = _save_image(http, iu, os.path.join(d, "icon"), token_host=repo.host)
                 break
             except SourceError:
                 continue
-        # hero (R3.3): metainfo screenshot → fastlane feature graphic → README image
-        hero_urls = ([meta_info["screenshot"]] if meta_info.get("screenshot") else []) + \
+        # hero (R3.3): manifest → metainfo screenshot → fastlane feature graphic → README image
+        hero_urls = ([own["hero"]] if "hero" in own else []) + ([meta_info["screenshot"]] if meta_info.get("screenshot") else []) + \
             [f.raw_url(p, info.default_branch) for p in metadata.hero_candidates(paths)[:2]] + \
-            [metadata.resolve(u, raw_base, os.path.dirname(readme_path)) for u in metadata.readme_images(readme)[:3]]
-        for hu in hero_urls:
+            [metadata.resolve(u, raw_base, os.path.dirname(readme_path)) for u in metadata.readme_images(readme, forge=repo.host)[:3]]
+        if held and meta_info.get("screenshot"):        # as for the icon
+            hero_urls = hero_urls[:("hero" in own) + 1]
+        if not hero_urls and not stale:                 # the project names no image for one any more: it has none (the generated banner, R3.3)
+            hero = ""
+        for hu in [] if stale else hero_urls:
             if not hu.startswith("http"):
                 continue
             try:
@@ -143,19 +282,40 @@ def sync_app(db: DB, http: Http, url: str, root: str | None = None) -> None:
         # written as one: in the lists, and in the app-menu entry (CR1.3-7).
         summary = one_line(metadata.summary(readme, meta_info.get("summary") or info.description))
         meta_name = one_line(meta_info.get("name") or "")
-        name = meta_name if meta_name and "@@" not in meta_name else one_line(info.name)
+        name = one_line(declared.get("name") or "") or meta_name or one_line(info.name)
+        if stale:
+            name, summary = old.get("name") or name, old.get("summary") or summary
         with db.tx():
             db.x("""INSERT OR REPLACE INTO apps(url, name, description, summary, readme, raw_base, icon, hero, forge,
                     host, repo, releases, archived, fetched_at, error, error_code, error_extra)
                     VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,NULL,NULL,'{}')""",
                  (url, name, info.description, summary, readme[:200000], raw_base,
                   rel_to_root(icon, root) if icon and os.path.isabs(icon) else icon,
-                  rel_to_root(hero, root) if hero else "", kind, repo.host, repo.path, json.dumps([release_dict(r) for r in rels[:30]]),
+                  rel_to_root(hero, root) if hero and os.path.isabs(hero) else hero, kind, repo.host, repo.path, json.dumps([release_dict(r) for r in rels[:30]]),
                   int(info.archived), now()))
             if src and not src.get("forge"):
                 db.x("UPDATE sources SET forge=? WHERE url=?", (kind, url))
-            if meta_info.get("id"):          # links a Flatpak or package by its AppStream ID (R16.1.3)
-                db.x("INSERT OR REPLACE INTO app_meta(url, appstream_id) VALUES(?,?)", (url, meta_info["id"]))
+            # The AppStream ID links a Flatpak or package (R16.1.3), and the manifest declares what
+            # the file choice, the install and a foreign install's match read (R4.2, R4.2.1, R4.5):
+            # each as this Sync read it. An ID the metainfo no longer gives, or a manifest that is
+            # gone, is kept no longer: a stored ID was never cleared (CR1 #291). Only a metainfo
+            # that isn't read and isn't known to be gone leaves what an earlier Sync read from it (`held`:
+            # its kept values stood in above, its ID among them), and a list of files that couldn't be
+            # fetched (`stale`) leaves both as they are. What the metainfo gave is kept beside its ID, for
+            # the next Sync that can't read it.
+            appstream_id = meta_info.get("id") or ""
+            kept = json.dumps(declared, sort_keys=True) if declared else ""
+            gave = json.dumps({**{k: v for k, v in meta_info.items() if v}, _KEPT_FROM: kept_file if held else read_from},
+                              sort_keys=True) if any(meta_info.values()) else ""
+            if stale:
+                pass
+            elif appstream_id or kept or gave:
+                db.x("INSERT OR REPLACE INTO app_meta(url, appstream_id, manifest, metainfo) VALUES(?,?,?,?)", (url, appstream_id, kept, gave))
+            else:
+                db.x("DELETE FROM app_meta WHERE url=?", (url,))
+        # the row names these two files now: the earlier ones of each go (CR1 #696)
+        _drop_older(icon, d, "icon")
+        _drop_older(hero, d, "hero")
     except SourceError as e:
         log.warning("%s: %s (%s)", url, e, e.code)
         _failed(db, url, repo, str(e), e.code, dict(e.extra))
@@ -166,6 +326,224 @@ def sync_app(db: DB, http: Http, url: str, root: str | None = None) -> None:
         log.exception("%s: an unexpected error", url)
         said = f"unexpected error ({type(e).__name__}: {str(e)[:200]}); the app log has the details"
         _failed(db, url, repo, said, Unreachable.code, {"unexpected": type(e).__name__})
+
+
+_KEPT_FROM = "file"         # in app_meta.metainfo: the path of the metainfo file that gave the values beside it
+
+
+def _kept_metainfo(db: DB, url: str) -> tuple[dict, str]:
+    """(What the app's metainfo gave at the last Sync that read it, the path of the file that gave it): from
+    app_meta.metainfo, its ID, name, summary, icon and screenshot addresses. ({}, "") where none is kept, what is
+    kept can't be read, or it names no file: what is kept is one file's, and stands in for that file alone."""
+    row = db.one("SELECT metainfo FROM app_meta WHERE url=?", (url,)) or {}
+    try:
+        kept = json.loads(row.get("metainfo") or "{}")
+    except ValueError:
+        return {}, ""
+    if not isinstance(kept, dict) or not isinstance(kept.get(_KEPT_FROM), str) or not kept[_KEPT_FROM]:
+        return {}, ""
+    return {k: v for k, v in kept.items() if isinstance(v, str) and v and k != _KEPT_FROM}, kept[_KEPT_FROM]
+
+
+# Everything AppKata keeps of an app by its URL, but its `apps` row and its Source. A Trust's
+# reviews are the Trust's own, and name the address its file names; the Audit is never rewritten.
+KEPT_BY_URL = ("app_settings", "installs", "app_meta", "foreign_installs", "channel_checks", "forge_answers")
+
+
+# Why a Source doesn't take its project's new URL, each by its code (wording.TABLE has the words)
+URL_BUILT_IN = "source-url-built-in"
+URL_TAKEN = "source-url-taken"
+URL_BOTH_INSTALLED = "source-url-both-installed"
+
+
+# Why Add trust added nothing: the address it was given was never Checked, or its Check is gone
+TRUST_NOT_CHECKED = "trust-add-not-checked"
+TRUST_ALREADY_ADDED = "trust-add-already-added"         # ...or it is a Trust already
+
+
+class SourceNotMoved(ValueError):
+    """Why a Source can't take a new URL (:func:`move_source`), as the code of its message."""
+
+
+def _images_at(db: DB, old: str, new: str, root: str | None) -> tuple[dict, list[str]]:
+    """Copies of a moving app's icon and hero in its new address's cache folder: ({"icon": path, "hero": path} as
+    its row is to name them, the files copied from). An image is kept in its app's cache folder, by its
+    address (:func:`cache_dir`), and the moved row went on naming the old address's folder: a different
+    project that later answers at the old address keeps its images there, and its Sync removes the
+    moved app's file of another extension (PR #1096's review, P1-17). One that isn't a file of the old
+    folder, or can't be copied, is named as it was.
+
+    The new folder is made where an image is to be copied into it, and making it is part of that copy: it was
+    made first, for every move and outside the copy's own failure path, so a folder that couldn't be made (the
+    cache not writable, a full disk, a file at its name) ended the move's transaction with an error nothing
+    caught: Update URL did nothing and said nothing, for want of a copy the move doesn't need (pass 2 of #1096's
+    review, P2-15), and a move of an app with no image left an empty folder."""
+    row = db.one("SELECT icon, hero FROM apps WHERE url=?", (old,)) or {}
+    base, here, there = root or data_dir(), _cache_path(old, root), _cache_path(new, root)
+    named, copied = {}, []
+    for which in ("icon", "hero"):
+        named[which], stored = row.get(which), row.get(which) or ""
+        path = os.path.join(base, stored)
+        if not stored or os.path.dirname(os.path.abspath(path)) != os.path.abspath(here) or not os.path.isfile(path):
+            continue
+        try:
+            os.makedirs(there, exist_ok=True)
+            fd, part = tempfile.mkstemp(dir=there, prefix=".part-")
+            os.close(fd)
+            try:
+                shutil.copyfile(path, part)
+                os.replace(part, os.path.join(there, os.path.basename(path)))
+            except BaseException:
+                with contextlib.suppress(OSError):
+                    os.unlink(part)
+                raise
+        except OSError as e:
+            log.warning("couldn't keep %s at the app's new address: %s", path, e)
+            continue
+        named[which] = rel_to_root(os.path.join(there, os.path.basename(path)), root)
+        copied.append(path)
+    return named, copied
+
+
+def move_source(db: DB, old: str, new: str, root: str | None = None) -> None:
+    """Give a Source its project's new URL (R2.10's Update URL), as one transaction: the Source
+    itself with its settings, and everything kept of the app by its URL (its pins and install
+    choice, its install, its package links), so the app that was at `old` is the app at `new`.
+    What was synced of it goes with it, less its error, until the Sync that follows reads the
+    new address: its icon and hero too, as files of the new address's cache folder. SourceNotMoved, and nothing changed, when `new` is a Source already, or both
+    addresses have an install: one of the two would be lost.
+
+    Where the new address already has something of its own and no install (a Trust lists it, so
+    it was synced, or has a pin), the Source's own is what is kept: it is the app the user has."""
+    images, left = {}, []
+    with db.tx():
+        if db.one("SELECT 1 FROM sources WHERE url=?", (new,)):
+            raise SourceNotMoved(URL_TAKEN)
+        installed = db.one("SELECT 1 FROM installs WHERE url=?", (old,))
+        if installed and db.one("SELECT 1 FROM installs WHERE url=?", (new,)):
+            raise SourceNotMoved(URL_BOTH_INSTALLED)
+        theirs = not installed and bool(db.one("SELECT 1 FROM installs WHERE url=?", (new,)))
+        for table in KEPT_BY_URL:
+            if theirs:      # the app at the new address is installed: it stays as it is, with what is kept of it
+                db.x(f"DELETE FROM {table} WHERE url=?", (old,))
+            elif db.one(f"SELECT 1 FROM {table} WHERE url=?", (old,)):
+                db.x(f"DELETE FROM {table} WHERE url=?", (new,))
+                db.x(f"UPDATE {table} SET url=? WHERE url=?", (new, old))
+        if db.one("SELECT 1 FROM apps WHERE url=?", (new,)):        # synced at its new address already
+            # The old row goes, and with it the only names of its icon and hero files: they go too, once the
+            # move is done. They stayed in the old address's cache folder, which no Sync comes to again for a
+            # project that moved (pass 2 of #1096's review, P2-16).
+            gone = db.one("SELECT icon, hero FROM apps WHERE url=?", (old,)) or {}
+            here = os.path.abspath(_cache_path(old, root))
+            for which in ("icon", "hero"):
+                path = os.path.join(root or data_dir(), gone.get(which) or "")
+                if gone.get(which) and os.path.dirname(os.path.abspath(path)) == here and os.path.isfile(path):
+                    left.append(path)
+            db.x("DELETE FROM apps WHERE url=?", (old,))
+        else:
+            images, left = _images_at(db, old, new, root)
+            db.x("UPDATE apps SET url=?, icon=?, hero=?, error=NULL, error_code=NULL, error_extra='{}' WHERE url=?",
+                 (new, images["icon"], images["hero"], old))
+        db.x("UPDATE sources SET url=?, input_url=? WHERE url=?", (new, new, old))
+    # the row names the copies now: the files they were made from go, and what an earlier app at the new address left
+    for which in ("icon", "hero") if images else ():
+        if images[which]:
+            _drop_older(os.path.join(root or data_dir(), images[which]), _cache_path(new, root), which)
+    # (An installed app's menu entry names none of them: its icon is a file of its own, install._write_menu_icon.
+    # While it named the cache's file, that file was kept here for it where the row had no other, and then never
+    # removed by anything: pass 4 of #1096's review, P4-12.)
+    for path in left:
+        try:
+            os.remove(path)
+        except OSError as e:
+            log.warning("couldn't remove an earlier image %s: %s", path, e)
+    # A sandboxed app's private home is its app's, by its URL (R17.6), and outlives an uninstall
+    # that keeps it: each home that was this app's stays this app's, at its new address.
+    from . import sandbox
+    owners = os.path.dirname(sandbox.home_owner_path("x"))
+    try:
+        names = os.listdir(owners)
+    except OSError:
+        names = []
+    # The Source has moved by now (the transaction is done): a record that can't be rewritten (a full
+    # disk, a folder that can't be written) is said in the log and passed over, and the rest are still
+    # rewritten. It raised from here, so the caller's Audit entry, its reload and its Sync never came,
+    # for a Source that was at its new address (PR #1096's review, P1-15).
+    for app_id in names:
+        try:
+            with open(os.path.join(owners, app_id)) as f:
+                theirs = f.read().strip() != old
+            if not theirs:
+                sandbox.record_home_owner(app_id, new)
+        except OSError as e:
+            log.warning("couldn't record that the private home %s is now the app's at %s: %s", app_id, new, e)
+
+
+# What Update URL says where the user's own review couldn't follow its Source (R2.10.1), by its code
+# (wording.TABLE has the words)
+REVIEW_NOT_MOVED = "review-not-moved"
+REVIEW_AT_BOTH = "review-not-moved-at-both"
+# ...and what the moved review's commit step says where it didn't end in a commit that is pushed when asked (R8.5)
+REVIEW_MOVED_NOT_COMMITTED = "review-moved-not-committed"
+REVIEW_MOVED_IN_PROGRESS = "review-moved-not-committed-in-progress"
+REVIEW_MOVED_NOT_PUSHED = "review-moved-not-pushed"
+REVIEW_MOVED_SIGNATURE_NOT_READ = "review-moved-not-pushed-signature-not-read"
+REVIEW_MOVED_UNSIGNED = "review-moved-not-pushed-unsigned"
+
+
+@dataclass
+class ReviewMove:
+    """What :func:`move_own_review` did: the apps whose review moved, by name (none where there was no review to
+    move, which makes it false), and the commit step's answer where it was asked for."""
+    apps: list[str] = field(default_factory=list)
+    saved: review.SaveResult | None = None
+
+    def __bool__(self) -> bool:
+        return bool(self.apps)
+
+
+def commit_moved_review(path: str, apps: list[str], push: bool = False) -> review.SaveResult:
+    """Commit the review file after a move of these apps' review, by the save's own commit step
+    (review.commit_file): as `Review <App>`, or `Review <App>, <App>` where several reviews at the address moved
+    together (R2.10.1), pushed only if that commit is signed and `push` is asked (R8.5).
+
+    Where the step finds the file as its last commit has it, the moved review is committed already: a save that
+    was written after the move and before this step's turn committed the file, which is the whole file, the
+    moved row with it. The answer then names that commit, so the move is recorded with the commit that holds
+    it: it answered as if nothing had been committed, and the move had no Audit entry (pass 4 of #1096's
+    review, P4-20). That commit is its own step's to push, and the answer says whether it is pushed, and whether
+    it is signed where that could be read (review.last_commit_of; pass 5, P5-14, P5-16): not read and not
+    pushed is the step's own end "signature", which is said where a push was asked."""
+    res = review.commit_file(path, "Review " + ", ".join(apps), push)
+    if res.why == "nothing" and not res.committed and not res.error:
+        last = review.last_commit_of(path)
+        res.committed, res.signed, res.pushed = last.committed, last.signed, last.pushed
+        if last.why == "signature" and not last.pushed:
+            res.why, res.cause = "signature", last.cause
+    return res
+
+
+def move_own_review(path: str, old: str, new: str, commit: bool = False, push: bool = False) -> ReviewMove:
+    """Move the user's own review of the app at `old` to `new`, its Source's new address (R2.10.1's Update
+    URL), in the review file at `path`: the file is written by the writer a review's save has (review.write),
+    and with `commit` committed, and with `push` pushed, by a save's own step and its rules
+    (:func:`commit_moved_review`), which are the user's Auto-commit and Auto-push settings: it was left written
+    and never committed, whatever they were (the walk thru of Dec 31, item 18). A path with nothing at it, a link
+    that leads nowhere too, has no review.
+    What moved (false where there was no review to move). An OSError, or a ValueError for a file that isn't UTF-8, when the
+    file can't be read or written: it is then as it was. A trustfile.ReviewAtBoth where the file has a review
+    at the new address already: both stay. It is no part of :func:`move_source`'s
+    transaction: the caller moves the Source first, and a review that can't follow leaves it moved."""
+    if not path or not os.path.exists(path):
+        return ReviewMove()
+    # by the file's one reader and one writer, as one step no save comes between (review.change)
+    was = review.change(path, lambda text: trustfile.move_review(text, old, new))
+    if was is None:
+        return ReviewMove()
+    out = ReviewMove([r.app for r in trustfile.parse(was).rows if r.url == old])
+    if commit:
+        out.saved = commit_moved_review(path, out.apps, push)
+    return out
 
 
 def _failed(db: DB, url: str, repo: urls.Repo, error: str, code: str, extra: dict) -> None:
@@ -211,8 +589,7 @@ def trust_name(url: str, content: str) -> str:
             return f"{r.owner.split('/')[-1]} / {r.name}" if r.owner else r.name
     except ValueError:
         pass
-    m = re.search(r"^#\s+(.+)$", content or "", re.M)
-    return m.group(1).strip() if m else os.path.basename(repository.rstrip("/"))
+    return trustfile.title(content) or os.path.basename(repository.rstrip("/"))
 
 
 @dataclass
@@ -640,15 +1017,20 @@ def own_trust(db: DB, path: str) -> int:
 
 def sync_own(db: DB, tid: int) -> None:
     t = db.one("SELECT * FROM trusts WHERE id=?", (tid,))
+    # by the review file's one reader (review.read), as the dialog, a save and Update URL's move read it: it was
+    # read here with universal newlines, so the catalog and the dialog could disagree on which line is which
+    # (pass 3 of #1096's review, P3-1)
+    # A file that is there and can't be read (no permission, not UTF-8) gives no review, and says why where a
+    # Trust's parse warnings are shown: it raised out of whatever had asked, a start among them (P3-13).
     try:
-        with open(t["path"], encoding="utf-8") as f:
-            content = f.read()
-    except OSError:
-        content = ""
+        content, unread = review.read(t["path"]), []
+    except review.Unreadable as e:
+        log.warning("the review file %s can't be read: %s", t["path"], e.strerror)
+        content, unread = "", [f"The file can't be read: {e.strerror}."]
     tf = trustfile.parse(content) if content else trustfile.TrustFile()
     with db.tx():
         _store_reviews(db, tid, tf)
-        db.x("UPDATE trusts SET synced_at=?, warnings=? WHERE id=?", (now(), json.dumps(tf.warnings if content else []), tid))
+        db.x("UPDATE trusts SET synced_at=?, warnings=? WHERE id=?", (now(), json.dumps(tf.warnings if content else unread), tid))
 
 
 def follow(http: Http, repo: str, tip: str, path: str, since: str, auths: list[gitsig.Authority],

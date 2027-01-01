@@ -16,9 +16,12 @@ SHA-256.
 
 R4.2. **Choosing an asset.** For the current OS and architecture:
 
-1. The Source's download filter (R2.6.4), if set. If not, the filter a Trust recommends for the
-   app (R10.3.1), unless it matches no file here.
-2. Otherwise the manifest (R2.7).
+1. The Source's download filter (R2.6.4), if set in Source settings. One that matches no file
+   chooses none: the app has no download for this computer (R2.10, `NoMatchingAsset`), and neither
+   of the next two steps is tried. If none is set, the filter a Trust recommends for the app
+   (R10.3.1), unless it matches no file here.
+2. Otherwise the pattern the project's manifest gives for this OS and architecture (R2.7.1),
+   unless it matches no file here.
 3. Otherwise the asset file names are matched to the platform's formats in order of
    preference, then to the architecture. A name with `x86_64`, `x86-64`, `amd64`, `x64`, `win64` or
    `64bit` is this computer's. A file named for another architecture is passed over, unless its
@@ -32,7 +35,12 @@ R4.2. **Choosing an asset.** For the current OS and architecture:
    app's own name (`arm-tool-1.0.AppImage`). A file
    named for this computer's architecture comes before one marked `universal`, `all-arch` or
    `noarch`, which comes before one that names none.
-   A filter is applied only if it narrows the list without emptying it.
+   Each of this step's own narrowings, by format and by architecture, is applied only if it
+   narrows the list without emptying it.
+
+Only your own filter can leave an app with no file. A Trust's filter, or a manifest's pattern,
+that matches no file here, or none this computer can install, is passed over, and so is a
+manifest's pattern that isn't a valid filter: the next step chooses. Your own filter is the one set in Source settings. A filter your own review recommends (R10.3.1) is a Trust's here, since a review is written for every computer its file is read on.
 
 A release's side files are never the download, with a filter or without one: a checksum, a
 signature or a list, by its extension (`.sha256`, `.asc`, `.sig`, `.txt`, `.json`, `.yml`,
@@ -83,7 +91,7 @@ R4.2.1. **Portable, per-user package or system package.** AppKata decides from t
 | AppImage, `.tar.*` with a program inside, Windows `.zip` with a `.exe` inside | Portable (R4.3.1) |
 | Flatpak bundle | Per-user package (R4.3.2): installed for you only, with no admin password |
 | `.deb`, `.rpm`, `.msi`, `.msix` | System package (R4.3.3) |
-| Windows `.exe` | Probed: AppKata reads the file's first megabyte (a ranged download) for Inno Setup, NSIS, WiX and InstallShield markers, which also give the silent-install arguments (R4.3.3). Otherwise its name decides (`portable`, `standalone` → portable; `setup`, `installer` → installer). If neither does, it's **unknown** and the install dialog asks (R4.9). |
+| Windows `.exe` | What the project's manifest says it is, for the one file its `[install]` is said of (R2.7.1). With none, and for every other `.exe`, probed: AppKata reads the file's first megabyte (a ranged download) for Inno Setup, NSIS, WiX and InstallShield markers, which also give the silent-install arguments (R4.3.3); where that read fails and nothing else says what the file is, an installer is run as what the downloaded file's own first megabyte shows, and until then an installed app's file is taken for an installer of the kind it was installed by (R15.4.1). Otherwise its name decides (`portable`, `standalone` → portable; `setup`, `installer` → installer). If neither does, it's **unknown** and the install dialog asks (R4.9). |
 
 R4.3. **Install types.**
 
@@ -141,9 +149,10 @@ install folder is refused for its name: a `%` in it, which an entry must write a
 menus (Cinnamon, GNOME, MATE, Xfce) take the app for one that isn't installed. Nor does a `%` in
 the path of AppKata's own folder keep an app out of the menu, and an app starts from the menu where
 that folder is on a mount that runs no programs (`noexec`), since the script is only read. Started
-from the menu, the app has its own path as its name, as it
-does started any other way, so a program that finds its files beside itself starts. The script
-goes with the entry.
+from the menu, the app has its own path as its name, as it does started any other way, so a program
+that finds its files beside itself starts. The script goes with the entry, and so does the entry's
+icon: a file of its own beside the script, copied from the app's icon (R3.2) when the entry is
+written, so a Sync or Update URL (R2.10.1) takes nothing from the menu.
 
 R4.3.1.2. **Stable name.** When on (the default), the current version also gets a link with a
 stable name next to it: `LocalSend.AppImage` → `LocalSend-1.18.2-x86_64.AppImage`, or
@@ -437,7 +446,7 @@ R4.9.2. **The dialog**, titled "Install <App> <version>":
   runs sandboxed it can't update itself, so its updates are installed for it." (R4.10.5)
 - "You can change this later from the app's ⋯ menu.", **Cancel** and **Install**.
 
-R4.9.3. **The answer is saved** with the app (the kind of file and the file's name, what an `.exe`
+R4.9.3. **The answer is saved** with the app (the kind of file and the file's name, what you said an `.exe`
 is, the three portable options, on Linux the app's kind and the sandbox when the card was changed,
 and on Windows who it's for) and recorded in the Audit. Updates use it without asking: an update
 takes the later release's file of that name, else its file of that kind, and where several files
@@ -449,6 +458,8 @@ equal in that, by how much of the two names is the same from the start and from 
 that tells two files apart counts where it stands (an Ubuntu 24.04 and an Ubuntu 26.04 `.deb`),
 and a version's numbers count nowhere else. If a later release lacks that kind of file, the
 preferred one is used; if that is an `.exe`, it is probed again for what it is (R4.2.1).
+
+Of what an `.exe` is, only your own answer is kept: the one to the dialog's question about a file AppKata couldn't classify (R4.9.2). It is said of that file and of each later release's file of its card, and comes before the manifest. What AppKata worked out itself (the project's manifest, the probe, the file's name: R4.2.1) is never kept: it is worked out again at each install and update, so a manifest that says otherwise since counts from the next update. Where nothing says what a later release's `.exe` is, the file of an app installed as a portable program (from an `.exe` or a `.zip`) is taken for one, in the Catalog, in the install dialog and at the install alike. The Catalog's card works an `.exe` out from its name, the manifest and the installed record alone, while the install dialog and the install also read the downloaded file's first megabyte (R4.2.1), so the card may say otherwise than the download then shows: an installer with no word for it in its name is shown as the portable program the app is installed as, and run as an installer. On Windows a copy is of one of four types, each installed and removed its own way: a portable program, an installer `.exe`'s app, an `.msi`'s and an `.msix` package. An update whose file installs as another type than the installed copy is (a portable `.exe` where an installer's app is installed, an `.msi` where an installer `.exe`'s is, an `.msix` where a portable program is, and so on) moves the app to that type as a move to the other of Just me and Everyone goes (R15.4.1): an installer's old copy, or an `.msix` package, is uninstalled first, and a new install that then fails leaves the app uninstalled and says so; a portable old copy is removed once the new one is installed, and a new install that fails leaves it as it was.
 
 R4.9.4. Apps installed before a choice was saved keep to the kind of file they were installed
 from.

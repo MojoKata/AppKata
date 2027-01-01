@@ -80,7 +80,7 @@ has Minimize and Maximize (R15.13), and Settings has the Windows rows (R11.1.4, 
 | `S13-confirm-ignore-signer` | Ignoring a new signer asks first |
 | `S14-add-trust` | Mockup only. Add trust (R7.6.2): the URL, the Trust found (apps, signed commit), its **Score** (default 3), the signing keys to confirm, **Trust this signer** |
 | `S15-trusts-collapsed` | Mockup only. The Trust panel collapsed to a rail, with a warning dot (R7.6) |
-| `S16-source-errors` | Mockup only. Source errors on their rows (R2.10): moved (with **Update URL**, not built yet), rate limited, no download for this platform, host unreachable, no version |
+| `S16-source-errors` | Mockup only. Source errors on their rows (R2.10): moved (with **Update URL**), rate limited, no download for this platform, host unreachable, no version |
 | `S17-explore-flathub` | Explore on **Flathub** (R16.2), with **Ubuntu** for the distro's AppStream catalog: app ID, Verified, and the git project found in its AppStream data; a match with no project link can't be added until its git URL is entered |
 | `U01-audit` | Audit (R13): the fourth perspective; entries by day, newest first, You/Sync, detail chips; kind filters |
 | `X01-app-menu` | ⋮ menu (R5.4): Sync, Settings…, theme, **Show app log** (R14.5), About AppKata, **Close window** (keeps running in the tray) and **Quit AppKata** (Alt+Q) |

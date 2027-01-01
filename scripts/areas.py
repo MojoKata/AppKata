@@ -28,7 +28,7 @@ def _gui(*names):
 
 CODE = {
     "trust": _core("trustfile", "gitsig", "sshsig", "nostr", "review", "scoring"),
-    "sources": _core("forges", "sync", "explore", "http", "urls", "metadata", "versions"),
+    "sources": _core("forges", "sync", "explore", "http", "urls", "metadata", "manifest", "versions"),
     "install": _core("install", "assets", "appkind", "foreign", "transfer", "desktop", "selfinstall", "autoupdate"),
     "windows": _core("windows") + _gui("winframe"),
     "sandbox": _core("sandbox", "dbus"),

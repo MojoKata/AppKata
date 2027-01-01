@@ -262,7 +262,8 @@ def test_an_installer_run_asks_for_the_scope_it_is_given_and_reports_what_the_in
         dialog = f.read()
     assert 'root.scopes[0] === "everyone" ? "Everyone: this installer installs for everyone"' in dialog
     assert '(root.portableChoice || root.scopes.length <= 1 ? "" : " An installer that installs only for everyone still asks for them.")' in dialog
-    assert 'root.scopes.length === 1 ? root.scopes[0] : root.scope) : undefined,' in dialog and 'root.scopes.length === 1 ? "me"' not in dialog
+    assert 'scopes.length > 1 ? scope : scopes.length === 1 ? scopes[0]' in dialog and 'scope: root.win ? root.scopeAsked : undefined,' in dialog
+    assert 'root.scopes.length === 1 ? "me"' not in dialog
     with open(os.path.join(here, "src", "appkata", "backend.py"), encoding="utf-8") as f:
         backend = f.read()
     assert 'offered = ["everyone"]' not in backend                # (both choices stay, with a warning on one)
@@ -3124,6 +3125,8 @@ def everyone_road(winenv, monkeypatch):
     monkeypatch.setattr(w, "shell_execute", shell_execute)
     monkeypatch.setattr(w, "asker_sid", lambda: ME)
     monkeypatch.setattr(w, "secure_folder", lambda path, root, recorded=False: None)
+    # ...and its asking half, which a move calls on its own before the old copy goes: a Programs folder that is right
+    monkeypatch.setattr(w, "check_programs_folder", lambda path: None)
     monkeypatch.setattr(w, "processes_in", lambda folder: [])
     monkeypatch.setattr(w, "drive_root", drive_root, raising=False)
     monkeypatch.setattr(w, "drive_type", drive_type, raising=False)
@@ -4350,6 +4353,7 @@ def _encoded(script: str) -> str:
 # with only Windows' reading and setting of permissions stood in for, and keeps which folders
 # those were asked of.
 SECURE_FOLDER = w.secure_folder
+CHECK_PROGRAMS_FOLDER = w.check_programs_folder
 
 
 def _as_protected(root: bool, me: str = ME) -> dict:
@@ -4501,6 +4505,7 @@ def folders(everyone_road, monkeypatch):
     monkeypatch.setattr(w, "deny_only_sids", lambda: list(road["deny_only"]))
     monkeypatch.setattr(w, "protect", protect)
     monkeypatch.setattr(w, "secure_folder", secure_folder)
+    monkeypatch.setattr(w, "check_programs_folder", CHECK_PROGRAMS_FOLDER)   # its asking half, the code's own too
     return road
 
 
@@ -5370,6 +5375,7 @@ def test_the_everyone_folder_is_made_by_a_script_with_administrator_rights_that_
     monkeypatch.setattr(w, "powershell", POWERSHELL)
     monkeypatch.setattr(w, "asker_sid", ASKER_SID)          # (the stand-in road names a made-up account)
     monkeypatch.setattr(w, "secure_folder", SECURE_FOLDER)
+    monkeypatch.setattr(w, "check_programs_folder", CHECK_PROGRAMS_FOLDER)
     me = _the_users_own(tmp_path)
     mine, _ = w.read_acl(str(tmp_path))
     who = w.user_sids(mine, me)                                 # the user's SIDs, as secure_folder() has them told: none of them gives
@@ -6523,6 +6529,7 @@ def test_each_script_with_administrator_rights_holds_every_path_it_is_told_to_a_
     monkeypatch.setattr(w, "powershell", POWERSHELL)
     monkeypatch.setattr(w, "asker_sid", ASKER_SID)          # (the stand-in road names a made-up account)
     monkeypatch.setattr(w, "secure_folder", SECURE_FOLDER)
+    monkeypatch.setattr(w, "check_programs_folder", CHECK_PROGRAMS_FOLDER)
     monkeypatch.setattr(w, "all_users_programs", ALL_USERS_PROGRAMS)
     monkeypatch.setattr(w, "drive_root", DRIVE_ROOT)
     monkeypatch.setattr(w, "drive_type", DRIVE_TYPE)
@@ -8984,3 +8991,1137 @@ def test_windows_own_reading_of_a_version_is_mapped_to_appkatas_answer_in_one_pl
     with open(__file__, encoding="utf-8") as f:
         assert f.read().count("w.msvcrt_installed() == w.reading_expected(net_says(system))") == 2       # (the test, and this line)
 
+
+
+# ---------------------------------------------------------------- a move to the other of Just me and Everyone (R15.4.1; CR1, #1106)
+# How it slipped past: every test of a move was of a portable app, whose new copy is placed before the old one goes
+# (the one above), and the installers' tests each ran one installer once, over a registry that is always empty
+# (installer_road). So no test ran two starts of one app's installers in a row, and nothing asked what is installed
+# and what the record says after the second one fails. The class is an action of several steps that can't all be
+# taken back, and the harness for it is a registry that the starts change (registry_road): each start writes or
+# removes its Uninstall entry as its installer would, each can be answered with its own exit code, and after
+# every outcome the test compares the entries that are there with the record AppKata keeps.
+@pytest.fixture
+def registry_road(installer_road, monkeypatch):
+    """installer_road, with Windows' list of installed apps kept as the starts change it: an installer that ends
+    well writes its Uninstall entry (HKLM where it was started with administrator rights, HKCU otherwise; an
+    `.msi` one of Windows Installer's), and an uninstaller that ends well removes the entry it is of. `answers`
+    are the exit codes of the next starts, in order (0 once they are used up), and `also_removes` makes an
+    installer take the other hive's entry out itself, as electron-builder's does."""
+    road = installer_road
+    road.update(entries={}, answers=[], also_removes=False)
+    inner = w.shell_execute
+
+    def entry(hive, msi):
+        key = "{12345678-1234-1234-1234-123456789ABC}" if msi else "DemoTool_is1"
+        return {"hive": hive, "key": key, "wow32": False, "DisplayName": "Demo Tool", "DisplayVersion": "1.0",
+                "UninstallString": "MsiExec.exe /X" + key if msi else f'"C:\\{hive}\\Demo Tool\\unins000.exe"',
+                **({"WindowsInstaller": 1} if msi else {})}
+
+    def shell_execute(program, args="", elevate=False, **how):
+        road["code"] = road["answers"].pop(0) if road["answers"] else 0
+        hive = "HKLM" if elevate else "HKCU"
+        removes = os.path.basename(program.replace("\\", "/")).startswith("unins") or args.startswith("/x ")
+        if removes:                 # an uninstaller is started as it is, with Windows asked where its entry is everyone's
+            road["started"].append({"program": program, "args": args, "elevate": elevate, "show": how.get("show", 1)})
+            code = road["code"]
+        else:
+            code = inner(program, args, elevate, **how)
+        if w.exit_meaning(code) in ("ok", "restart"):
+            if removes:
+                road["entries"] = {k: e for k, e in road["entries"].items() if e["hive"] != hive}
+            else:
+                msi = program == "msiexec.exe" or (elevate and _elevated_values(args)["msi"])
+                if road["also_removes"]:
+                    road["entries"] = {}
+                e = entry(hive, msi)
+                road["entries"][w.entry_id(e)] = e
+        return code
+    monkeypatch.setattr(w, "shell_execute", shell_execute)
+    monkeypatch.setattr(w, "uninstall_entries", lambda: {k: dict(e) for k, e in road["entries"].items()})
+    return road
+
+
+def _installed_by(env) -> dict:
+    """What AppKata's record says is installed: {} with no record, else its scope and its Uninstall entry's id."""
+    import json
+    row = env.one("SELECT record FROM installs")
+    rec = json.loads(row["record"]) if row else {}
+    return {"scope": rec["scope"], "entry": w.entry_id(rec["entry"])} if rec else {}
+
+
+def _installer_of(server, kind):
+    root, base = server
+    name = f"setup.{kind}"
+    (root / name).write_bytes(b"MZ, an installer")
+    return Asset(name, f"{base}/{name}", 16)
+
+
+def _what_ran(road) -> list[str]:
+    """The starts, each by what it is: "install" or "uninstall", and "as administrator" where Windows was asked."""
+    out = []
+    for s in road["started"]:
+        removes = os.path.basename(s["program"].replace("\\", "/")).startswith("unins") or s["args"].startswith("/x ")
+        out.append(("uninstall" if removes else "install") + (" as administrator" if s["elevate"] else ""))
+    return out
+
+
+@pytest.mark.parametrize("kind", ["exe", "msi"])
+@pytest.mark.parametrize("code, raised", [(1223, "Cancelled"), (5, "InstallError")], ids=["declined", "failed"])
+def test_a_move_whose_old_copy_cant_be_uninstalled_ends_with_the_app_as_it_was(registry_road, env, server, tmp_path, kind, code, raised):
+    from appkata_core import install
+    a = _installer_of(server, kind)
+    app = {**APP, "installVersion": "1.0", "exeKind": "inno"}
+    install.install(env, app, a, kind, [a], portable=install.Portable(scope="everyone"))
+    was, entries = _installed_by(env), list(registry_road["entries"])
+    assert was["scope"] == "everyone" and entries == [was["entry"]]
+    registry_road["answers"] = [code]
+    with pytest.raises(getattr(install, raised)) as e:
+        install.install(env, app, a, kind, [a], portable=install.Portable(scope="me"))
+    assert type(e.value) is getattr(install, raised)
+    # the old copy's uninstaller is the first start and the last: no new install ran, and the record is as it was
+    assert _what_ran(registry_road) == ["install as administrator", "uninstall as administrator"]
+    assert list(registry_road["entries"]) == entries and _installed_by(env) == was
+
+
+@pytest.mark.parametrize("kind", ["exe", "msi"])
+def test_a_move_uninstalls_an_installers_old_copy_and_then_installs_the_new_one(registry_road, env, server, tmp_path, kind):
+    from appkata_core import install
+    a = _installer_of(server, kind)
+    key = "DemoTool_is1" if kind == "exe" else "{12345678-1234-1234-1234-123456789ABC}"
+    app = {**APP, "installVersion": "1.0", "exeKind": "inno"}
+    install.install(env, app, a, kind, [a], portable=install.Portable(scope="me"))
+    rec = install.install(env, app, a, kind, [a], portable=install.Portable(scope="everyone"))
+    # never the new copy beside the old: an installer finds its earlier install by its own ID (the VM's WinMerge)
+    assert _what_ran(registry_road) == ["install", "uninstall", "install as administrator"]
+    assert list(registry_road["entries"]) == ["HKLM\\" + key] and "note" not in rec
+    assert _installed_by(env) == {"scope": "everyone", "entry": "HKLM\\" + key}
+    # and back, where the old copy's uninstaller is the one that asks Windows
+    install.install(env, app, a, kind, [a], portable=install.Portable(scope="me"))
+    assert _what_ran(registry_road)[3:] == ["uninstall as administrator", "install"]
+    assert list(registry_road["entries"]) == ["HKCU\\" + key] and _installed_by(env) == {"scope": "me", "entry": "HKCU\\" + key}
+
+
+@pytest.mark.parametrize("kind", ["exe", "msi"])
+@pytest.mark.parametrize("to, code, said", [("everyone", 1223, "everyone"), ("everyone", 1603, "everyone"), ("me", 1223, "you alone"),
+                                            ("me", 5, "you alone")],
+                         ids=["everyone-declined", "everyone-failed", "me-cancelled", "me-failed"])
+def test_a_move_whose_new_install_doesnt_run_leaves_the_app_uninstalled_with_no_record_and_says_so(registry_road, env, server, tmp_path,
+                                                                                                    kind, to, code, said):
+    from appkata_core import install, wording
+    a = _installer_of(server, kind)
+    app = {**APP, "installVersion": "1.0", "exeKind": "inno"}
+    install.install(env, app, a, kind, [a], portable=install.Portable(scope="me" if to == "everyone" else "everyone"))
+    assert _installed_by(env)["scope"] != to
+    registry_road["answers"] = [0, code]
+    with pytest.raises(install.MovedOut) as e:
+        install.install(env, app, a, kind, [a], portable=install.Portable(scope=to))
+    assert str(e.value) == wording.say(install.MOVED_OUT, name="Demo Tool", scope=to)
+    assert str(e.value) == f"Demo Tool uninstalled: its install for {said} didn't run (install it again)"
+    assert (e.value.version, e.value.file) == ("1.0", a.name)           # the copy that was uninstalled, for the Audit (R13.3)
+    assert [x.split(" as ")[0] for x in _what_ran(registry_road)] == ["install", "uninstall", "install"]
+    # nothing is installed, and no record says otherwise: the record is true, which is what #1106 asked for
+    assert registry_road["entries"] == {} and _installed_by(env) == {}
+    # ...and Install again installs it, as a first install
+    registry_road["started"].clear()
+    install.install(env, app, a, kind, [a], portable=install.Portable(scope=to))
+    assert len(registry_road["started"]) == 1 and _installed_by(env)["scope"] == to and len(registry_road["entries"]) == 1
+
+
+def test_a_move_runs_no_uninstaller_for_a_copy_that_is_uninstalled_already(registry_road, env, server, tmp_path):
+    from appkata_core import install
+    a = _installer_of(server, "exe")
+    app = {**APP, "installVersion": "1.0", "exeKind": "inno"}
+    install.install(env, app, a, "exe", [a], portable=install.Portable(scope="me"))
+    registry_road["entries"].clear()                # uninstalled from Windows' Settings since
+    rec = install.install(env, app, a, "exe", [a], portable=install.Portable(scope="everyone"))
+    assert _what_ran(registry_road) == ["install", "install as administrator"] and "note" not in rec
+    assert list(registry_road["entries"]) == ["HKLM\\DemoTool_is1"] and _installed_by(env) == {"scope": "everyone", "entry": "HKLM\\DemoTool_is1"}
+
+
+@pytest.mark.parametrize("new", ["portable", "installer"])
+@pytest.mark.parametrize("lacks, cause", [("entry", "no uninstall command is known"), ("command", "its Uninstall entry has no uninstall command")])
+def test_a_move_over_a_copy_with_no_uninstall_command_goes_on_and_says_the_old_copy_stayed(registry_road, env, server, tmp_path, lacks, cause, new):
+    import json
+    from appkata_core import install, wording
+    setup, program = _installer_of(server, "exe"), _portable_exe_of(server)
+    p = install.Portable(folder=str(tmp_path / "apps"), command_dir="", scope="me")
+    install.install(env, {**APP, "installVersion": "1.0", "exeKind": "unknown"}, setup, "exe", [setup], portable=p)
+    rec = json.loads(env.one("SELECT record FROM installs")["record"])
+    rec["entry"] = None if lacks == "entry" else {k: v for k, v in rec["entry"].items() if k != "UninstallString"}
+    env.x("UPDATE installs SET record=?", (json.dumps(rec),))          # as an installer that left no Uninstall entry is recorded (#1103)
+    registry_road["started"].clear()
+    if new == "portable":           # its next release is a portable file
+        rec = install.install(env, {**APP, "installVersion": "2.0", "exeKind": "portable"}, program, "exe", [program], portable=p)
+        assert registry_road["started"] == [] and os.path.isfile(rec["exec"])
+    else:                           # or it is moved to Everyone
+        rec = install.install(env, {**APP, "installVersion": "1.0", "exeKind": "inno"}, setup, "exe", [setup],
+                              portable=dataclasses_replace(p, scope="everyone"))
+        assert _what_ran(registry_road) == ["install as administrator"]
+    assert rec["note"] == wording.say(install.EARLIER_NOT_UNINSTALLED, cause=cause)
+    assert rec["note"] == f"Earlier copy not removed: {cause} (uninstall it from Windows Settings → Apps)"
+    stored = json.loads(env.one("SELECT record FROM installs")["record"])
+    assert "note" not in stored and install._type_installed(stored) == new and stored["scope"] == rec["scope"]
+    assert env.one("SELECT version FROM installs")["version"] == ("2.0" if new == "portable" else "1.0")
+
+
+def test_a_move_over_a_copy_with_no_uninstall_command_keeps_its_record_where_the_new_install_doesnt_run(registry_road, env, server, tmp_path):
+    import json
+    from appkata_core import install
+    setup = _installer_of(server, "exe")
+    install.install(env, {**APP, "installVersion": "1.0", "exeKind": "inno"}, setup, "exe", [setup], portable=install.Portable(scope="me"))
+    rec = {**json.loads(env.one("SELECT record FROM installs")["record"]), "entry": None}
+    env.x("UPDATE installs SET record=?", (json.dumps(rec),))
+    registry_road["answers"] = [1223]
+    with pytest.raises(install.Cancelled) as e:         # the old copy is still installed: no "uninstalled", and its record stays
+        install.install(env, {**APP, "installVersion": "1.0", "exeKind": "inno"}, setup, "exe", [setup], portable=install.Portable(scope="everyone"))
+    assert type(e.value) is install.Cancelled and json.loads(env.one("SELECT record FROM installs")["record"]) == rec
+
+
+def dataclasses_replace(obj, **changes):
+    import dataclasses
+    return dataclasses.replace(obj, **changes)
+
+
+# The invariant of a move (pass 2 of #1096's review, P2-4): no uninstaller is started after the new installer. With
+# the new copy first, the old copy's uninstaller ran on whatever entry had the old one's id, and an installer that
+# writes the very entry the old copy had (it decides its own scope), under a display name that isn't the app's,
+# had the copy it had just installed uninstalled, with a record that said installed. The harness is
+# registry_road with an installer that always writes one entry, whoever starts it and however it is named.
+def test_no_uninstaller_is_started_after_a_moves_new_installer_whatever_entry_it_writes(registry_road, env, server, tmp_path, monkeypatch):
+    from appkata_core import install
+    inner = w.shell_execute
+
+    def always_for_everyone(program, args="", elevate=False, **how):
+        code = inner(program, args, elevate, **how)
+        removes = os.path.basename(program.replace("\\", "/")).startswith("unins") or args.startswith("/x ")
+        if not removes and w.exit_meaning(code) == "ok":
+            registry_road["entries"].clear()
+            registry_road["entries"]["HKLM\\AcmeSuite"] = {
+                "hive": "HKLM", "key": "AcmeSuite", "wow32": False, "DisplayName": "Acme Suite", "DisplayVersion": "1.0",
+                "UninstallString": '"C:\\HKLM\\Acme Suite\\unins000.exe"'}
+        return code
+    monkeypatch.setattr(w, "shell_execute", always_for_everyone)
+    a = _installer_of(server, "exe")
+    app = {**APP, "name": "Widget", "repo": "acme/widget", "installVersion": "1.0", "exeKind": "nsis"}
+    first = install.install(env, app, a, "exe", [a], portable=install.Portable(scope="me"))
+    assert first["scope"] == "everyone" and w.entry_id(first["entry"]) == "HKLM\\AcmeSuite"
+    # Install options, Save with nothing changed: the same version again, asked for Just me. An installer that
+    # decides its scope itself isn't moved for the scope it wasn't asked (#1104; pass 3's question 1, A): one install
+    rec = install.install(env, app, a, "exe", [a], portable=install.Portable(scope="me"))
+    ran = _what_ran(registry_road)
+    assert ran == ["install", "install"]
+    assert not any(x.startswith("uninstall") for x in ran[ran.index("install", 1):])        # the invariant
+    assert list(registry_road["entries"]) == ["HKLM\\AcmeSuite"] and w.entry_id(rec["entry"]) == "HKLM\\AcmeSuite"
+    assert _installed_by(env) == {"scope": "everyone", "entry": "HKLM\\AcmeSuite"}
+
+
+# #1104 (PR #1096's review, P1-20; pass 3's question 1: A). How it slipped past: the moves' tests ran installers of a
+# kind that can be asked for a scope, so the scope on record was always one AppKata had chosen, and the one test of
+# an installer that decides (above) held that no uninstaller runs after the new installer, with the uninstall before
+# it taken as given. The class is a recorded value compared with an asked one where nothing was asked. The harness:
+# each kind that can't be asked, installed for everyone under Just me as such an installer does, and updated twice.
+@pytest.mark.parametrize("exe_kind", ["nsis", "wix", "installshield", "installer", "unknown"])
+def test_an_installer_that_decides_its_own_scope_is_updated_with_no_uninstall_between(registry_road, env, server, tmp_path, monkeypatch, exe_kind):
+    from appkata_core import install
+    assert w.scopes("exe", exe_kind) == []              # a kind that can't be asked
+    inner = w.shell_execute
+
+    def for_everyone_whatever_is_asked(program, args="", elevate=False, **how):
+        code = inner(program, args, elevate, **how)
+        if w.exit_meaning(code) == "ok" and not os.path.basename(program.replace("\\", "/")).startswith("unins"):
+            registry_road["entries"].clear()
+            registry_road["entries"]["HKLM\\DemoTool"] = {
+                "hive": "HKLM", "key": "DemoTool", "wow32": False, "DisplayName": "Demo Tool",
+                "DisplayVersion": str(len(registry_road["started"])), "UninstallString": '"C:\\HKLM\\Demo Tool\\unins000.exe"'}
+        return code
+    monkeypatch.setattr(w, "shell_execute", for_everyone_whatever_is_asked)
+    a = _installer_of(server, "exe")
+    for version in ("1.0", "1.1", "1.2"):               # installed under the default Just me, and updated twice
+        rec = install.install(env, {**APP, "installVersion": version, "exeKind": exe_kind}, a, "exe", [a], portable=install.Portable(scope="me"))
+        assert rec["scope"] == "everyone" and _installed_by(env) == {"scope": "everyone", "entry": "HKLM\\DemoTool"}
+    assert _what_ran(registry_road) == ["install", "install", "install"]
+    assert env.one("SELECT version FROM installs")["version"] == "1.2" and list(registry_road["entries"]) == ["HKLM\\DemoTool"]
+    # a kind that can be asked is still moved when it is asked for the other scope (R15.4.1)
+    assert install._scope_is_asked("exe", "inno") and install._scope_is_asked("msi", "") and install._scope_is_asked("zip", "")
+    assert not install._scope_is_asked("exe", exe_kind) and not install._scope_is_asked("msix", "")
+    import reqdocs
+    assert ("An installer that decides its scope itself (R15.7.2) is never moved for a scope: what it installed for is recorded and becomes "
+            "the app's setting, and its update is an update.") in " ".join(reqdocs.item("R15.4.1").split())
+
+
+# Pass 4 of #1096's review, P4-9. How it slipped past: every test hands the install the kind of its `.exe`, as if the
+# probe before the download always read the file; the probe answers nothing for every failure, and "nothing" is
+# the kind #1104 made "decides its own scope". The class: a failed read taken for a reading. The harness: the
+# kind a failed probe gives ("unknown"), over an installed Inno Setup copy, with a file whose bytes say what it is.
+@pytest.mark.parametrize("bytes_say", ["inno", "nothing"])
+def test_a_scope_change_of_an_app_whose_installer_the_probe_couldnt_read_is_still_a_move(registry_road, env, server, tmp_path, monkeypatch,
+                                                                                        bytes_say):
+    import json
+    from appkata_core import install
+    root, base = server
+    (root / "DemoTool-2.0.exe").write_bytes(b"MZ" + b"\0" * 64 + (b"Inno Setup Setup Data (6.2.0)" if bytes_say == "inno" else b"a program"))
+    a, old = Asset("DemoTool-2.0.exe", f"{base}/DemoTool-2.0.exe"), _installer_of(server, "exe")
+    install.install(env, {**APP, "installVersion": "1.0", "exeKind": "inno"}, old, "exe", [old], portable=install.Portable(scope="me"))
+    assert _installed_by(env) == {"scope": "me", "entry": "HKCU\\DemoTool_is1"}
+    # Install options, Everyone, Save: the probe of the new file failed, so nothing says what it is
+    rec = install.install(env, {**APP, "installVersion": "2.0", "exeKind": "unknown"}, a, "exe", [a], portable=install.Portable(scope="everyone"))
+    # a move, as for the Inno Setup app it is: the copy for Just me is uninstalled, and none stands beside the new one
+    assert _what_ran(registry_road)[:2] == ["install", "uninstall"] and len(registry_road["started"]) == 3
+    assert list(registry_road["entries"]) == ([w.entry_id(rec["entry"])] if rec.get("entry") else [])
+    stored = json.loads(env.one("SELECT record FROM installs")["record"])
+    if bytes_say == "inno":         # run as what its own bytes say: silently, for the scope the user chose
+        assert stored["installer"] == "inno" and _installed_by(env) == {"scope": "everyone", "entry": "HKLM\\DemoTool_is1"}
+        assert _what_ran(registry_road) == ["install", "uninstall", "install as administrator"]
+    else:                           # one nothing classifies, run as such
+        assert stored["installer"] == "unknown"
+    assert install._kind_for_a_scope({"installer": "inno"}, "exe", "unknown") == "inno"
+    assert install._kind_for_a_scope({"installer": "inno"}, "exe", "nsis") == "nsis"
+    assert install._kind_for_a_scope({"installer": "msi"}, "exe", "unknown") == "unknown"
+    assert install._kind_for_a_scope({"current": {}}, "exe", "") == "" and install._kind_for_a_scope({"installer": "inno"}, "msi", "") == ""
+    import reqdocs
+    assert ("where that read fails and nothing else says what the file is, an installer is run as what the downloaded file's own first "
+            "megabyte shows") in " ".join(reqdocs.item("R4.2.1").split())
+
+
+@pytest.mark.parametrize("new, said", [("msix", "you alone"), ("msi", "everyone")])
+def test_a_move_whose_new_install_doesnt_run_says_whom_the_new_install_was_for(registry_road, env, server, tmp_path, monkeypatch, new, said):
+    """R15.4.1 (pass 3 of #1096's review, P3-26): the scope the app was asked for was said, "for everyone" of a
+    package, which installs for the user alone."""
+    from appkata_core import install
+    setup = _installer_of(server, "exe")
+    everyone = install.Portable(scope="everyone")
+    install.install(env, {**APP, "installVersion": "1.0", "exeKind": "inno"}, setup, "exe", [setup], portable=everyone)
+    root, base = server
+    (root / f"tool-2.0.{new}").write_bytes(b"MZ, an installer")
+    if new == "msix":               # a package by its own file, which a move reads before the old copy goes (question 4 of pass 5)
+        _a_package(root, "tool-2.0.msix")
+    a = Asset(f"tool-2.0.{new}", f"{base}/tool-2.0.{new}")
+    # its next release is of another type, asked for everyone as the app is: the package can't be installed (an
+    # untrusted signer), and the `.msi`'s own prompt is declined
+    monkeypatch.setattr(w, "msix_add", lambda file: (_ for _ in ()).throw(OSError(1, "the package's signer isn't trusted")), raising=False)
+    registry_road["answers"] = [0, 1223]
+    with pytest.raises(install.MovedOut) as e:
+        install.install(env, {**APP, "installVersion": "2.0", "exeKind": ""}, a, new, [a], portable=everyone)
+    assert str(e.value) == f"Demo Tool uninstalled: its install for {said} didn't run (install it again)"
+    assert registry_road["entries"] == {} and _installed_by(env) == {}
+    # (an installer of a kind that is for the user alone, or that is known to install for everyone, is said the same way)
+    assert install._scope_of_the_new_copy({"exeKind": "squirrel"}, "exe", everyone) == "me"
+    # (...and one that can be asked for either is said by the scope asked, which is what _run_installer asks it for,
+    # whatever the app is told of it: #1096 had "everyone" here of one learned to install for everyone, which was then
+    # started so; #1107 asks an installer for the scope the user chose, R15.7.2, and the two were stacked)
+    for asked in ("me", "everyone"):
+        assert install._scope_of_the_new_copy({"exeKind": "inno", "installerScope": "everyone"}, "exe", install.Portable(scope=asked)) == asked
+    assert install._scope_of_the_new_copy({"exeKind": "portable"}, "exe", everyone) == "everyone"
+
+
+# Pass 4 of #1096's review, P4-6 (its question 1: B). How it slipped past: P3-26's test ran the two kinds whose
+# scope is known (a package, an `.msi`) and asserted "me" of none that decides for itself. The class: a message
+# that says what nothing knows. The harness: every kind `windows.scopes` can't ask, moved to from an `.msi` for
+# everyone with the new installer's own prompt declined, and the words read.
+@pytest.mark.parametrize("exe_kind", ["nsis", "wix", "installshield", "installer", "unknown"])
+def test_a_move_to_an_installer_that_decides_its_scope_and_doesnt_run_names_no_one(registry_road, env, server, tmp_path, monkeypatch, exe_kind):
+    from appkata_core import install
+    assert w.scopes("exe", exe_kind) == []
+    msi, setup = _installer_of(server, "msi"), _installer_of(server, "exe")
+    everyone = install.Portable(scope="everyone")
+    install.install(env, {**APP, "installVersion": "1.0"}, msi, "msi", [msi], portable=everyone)
+    registry_road["answers"] = [0, 1223]            # the `.msi`'s uninstall, then the new installer's own prompt, declined
+    with pytest.raises(install.MovedOut) as e:
+        install.install(env, {**APP, "installVersion": "2.0", "exeKind": exe_kind}, setup, "exe", [setup], portable=everyone)
+    assert str(e.value) == "Demo Tool uninstalled: its install didn't run (install it again)"
+    assert registry_road["entries"] == {} and _installed_by(env) == {}
+    for scope in ("me", "everyone"):
+        assert install._scope_of_the_new_copy({"exeKind": exe_kind}, "exe", install.Portable(scope=scope)) == ""
+    import reqdocs
+    assert ("""or, of an installer that decides its scope itself, for whom nothing is known, "<App> uninstalled: its install didn't run """
+            """(install it again)\"""") in " ".join(reqdocs.item("R15.4.1").split())
+
+
+@pytest.mark.parametrize("fails", ["the record's write", "the registry's read", "the record's write, and every read after it"])
+def test_an_error_after_a_moves_new_installer_ran_is_not_an_uninstall(registry_road, env, server, tmp_path, monkeypatch, fails):
+    """R15.4.1, R13.3 (pass 3 of #1096's review, P3-23): an error once the new copy was installed was taken for a
+    new install that didn't run: "uninstalled" was said, and audited, of an app that is installed."""
+    import sqlite3
+    from appkata_core import install, wording
+    a = _installer_of(server, "exe")
+    app = {**APP, "installVersion": "1.0", "exeKind": "inno"}
+    install.install(env, app, a, "exe", [a], portable=install.Portable(scope="me"))
+    if fails.startswith("the record's write"):
+        real, read, failed = env.x, env.one, []
+
+        def x(sql, args=()):
+            if sql.lstrip().startswith("INSERT OR REPLACE INTO installs"):
+                failed.append(sql)
+                raise sqlite3.OperationalError("database is locked")
+            return real(sql, args)
+
+        def one(sql, args=()):
+            # (pass 5 of #1096's review, P5-7: the old copy's version and file were read after the failure, from the
+            # database that had just failed; where that read failed too, the Audit's entry named neither)
+            if failed and fails.endswith("every read after it"):
+                raise sqlite3.OperationalError("disk I/O error")
+            return read(sql, args)
+        monkeypatch.setattr(env, "x", x)
+        monkeypatch.setattr(env, "one", one)
+    else:
+        entries, reads = w.uninstall_entries, []
+
+        def uninstall_entries():
+            reads.append(len(registry_road["started"]))
+            if len(registry_road["started"]) == 3:          # after the new installer ended
+                raise OSError(5, "Access is denied")
+            return entries()
+        monkeypatch.setattr(w, "uninstall_entries", uninstall_entries)
+    with pytest.raises(install.InstallError) as e:
+        install.install(env, app, a, "exe", [a], portable=install.Portable(scope="everyone"))
+    assert type(e.value) is install.NotRecorded and not isinstance(e.value, install.MovedOut)
+    cause = "database is locked" if fails.startswith("the record's write") else "[Errno 5] Access is denied"
+    assert str(e.value) == f"installed, not recorded: {cause} (uninstall it from Windows Settings → Apps, then install it again)"
+    assert str(e.value) == wording.say(install.NOT_RECORDED, cause=cause)
+    assert _what_ran(registry_road) == ["install", "uninstall", "install as administrator"]
+    assert list(registry_road["entries"]) == ["HKLM\\DemoTool_is1"]         # the new copy is installed
+    monkeypatch.undo()
+    # Pass 4, P4-5. How it slipped past: the test above read the words and never followed them: what the next Sync
+    # makes of a copy with no record (one installed another way, by its entry's name, which an install refuses
+    # until it is uninstalled: R4.5.3), and what the Audit is given. The end names both copies for the Audit
+    # (tests/test_backend.py has its entries), the old record is gone, and the remedy is the one that Sync leaves open.
+    assert (e.value.version, e.value.file, e.value.new_version, e.value.new_file) == ("1.0", "setup.exe", "1.0", "setup.exe")
+    assert _installed_by(env) == {}
+    import reqdocs
+    assert ("says \"<App>: installed, not recorded: <cause> (uninstall it from Windows Settings → Apps, then install it again)\"; the Audit "
+            "records the old copy's uninstall and the new copy's install (R13.3)") in " ".join(reqdocs.item("R15.4.1").split())
+
+
+# Pass 4 of #1096's review, P4-35. How it slipped past: every start the moves' tests answered had ended, with a code;
+# none raised the wait's own limit, which leaves the installer running. The class is P3-23's: an end after the new
+# installer started that is taken for one before it. The harness: the start's wait running out, in a move and in a
+# plain install, with what is said and what the record says.
+def test_an_installer_still_open_at_the_waits_limit_is_not_a_move_that_didnt_run(registry_road, env, server, tmp_path, monkeypatch):
+    from appkata_core import install, wording
+    msi, setup = _installer_of(server, "msi"), _installer_of(server, "exe")
+    me = install.Portable(scope="me")
+    install.install(env, {**APP, "installVersion": "1.0"}, msi, "msi", [msi], portable=me)
+    held = w.run_held
+
+    def still_open(file, sha256, program, args="", **how):
+        if program != "msiexec.exe" and not os.path.basename(program.replace("\\", "/")).startswith("unins"):
+            raise TimeoutError(f"{os.path.basename(program)} didn't finish")       # as shell_execute says at its limit
+        return held(file, sha256, program, args, **how)
+    monkeypatch.setattr(w, "run_held", still_open)
+    # its next release is an installer nothing classifies, which runs with its wizard showing: a move to the other type.
+    # Nothing knows whether the open installer will install: the app is uninstalled, and the message says what to do
+    # if it does (pass 5 of #1096's review, question 3: B; it was "installed, not recorded", with an install audited)
+    with pytest.raises(install.MovedOut) as e:
+        install.install(env, {**APP, "installVersion": "2.0", "exeKind": "unknown"}, setup, "exe", [setup], portable=me)
+    assert str(e.value) == wording.say(install.MOVED_OUT_STILL_OPEN, name="Demo Tool")
+    assert str(e.value) == ("Demo Tool uninstalled: its new installer was still open after an hour (if it installs the app, uninstall "
+                            "that copy from Windows Settings → Apps, then install it again)")
+    assert (e.value.version, e.value.file, e.value.why) == ("1.0", "setup.msi", "its move's new installer was still open after an hour")
+    assert _installed_by(env) == {} and registry_road["entries"] == {}         # the `.msi`'s copy went first; no record says it is there
+    # with no old copy removed it is the install's own error, and nothing is recorded or said of an uninstall
+    with pytest.raises(install.InstallError) as e:
+        install.install(env, {**APP, "installVersion": "2.0", "exeKind": "unknown"}, setup, "exe", [setup], portable=me)
+    assert type(e.value) is install.StillOpen and str(e.value) == "its installer was still open after an hour"
+    assert _installed_by(env) == {}
+    # ...and a start that never was (Windows refused it) is still "couldn't run the installer"
+    monkeypatch.setattr(w, "run_held", lambda *a, **k: (_ for _ in ()).throw(OSError(5, "Access is denied")))
+    with pytest.raises(install.InstallError, match="couldn't run the installer: .*Access is denied"):
+        install.install(env, {**APP, "installVersion": "2.0", "exeKind": "unknown"}, setup, "exe", [setup], portable=me)
+    import reqdocs
+    assert ("Where the new installer is still open after an hour, which AppKata never ends, nothing knows whether it will install the app: "
+            "AppKata keeps no record of it, and says \"<App> uninstalled: its new installer was still open after an hour (if it installs "
+            "the app, uninstall that copy from Windows Settings → Apps, then install it again)\"; the Audit records the old copy's "
+            "uninstall.") in " ".join(reqdocs.item("R15.4.1").split())
+
+
+# Pass 4 of #1096's review, what held of P3-24. How it slipped past: the test below had one refusal of the folder for
+# everyone, the one the fix asked first (a link), and every other one was inside `secure_folder`, which the road
+# stands in for whole. The class: a check that is only reachable with the step that changes something. The harness:
+# each refusal `check_programs_folder` can give, through a move, with what ran and the record read.
+@pytest.mark.parametrize("refused", ["the command link's place", "the folder for everyone", "a folder above it", "a file at its name",
+                                     "one that can't be made", "one that was loosened"])
+def test_a_refusal_of_the_new_portable_copy_known_beforehand_stops_the_move_before_the_old_copy_is_uninstalled(registry_road, env, server,
+                                                                                                             tmp_path, monkeypatch, refused):
+    """R15.4.1, R15.4.3, R15.6 (pass 3 of #1096's review, P3-24): the installer's copy was uninstalled first, and the
+    refusal that followed left the app uninstalled, with "uninstalled: its install didn't run" in place of its words."""
+    import json
+    from appkata_core import install
+    setup, program = _installer_of(server, "exe"), _portable_exe_of(server)
+    links = tmp_path / "bin"
+    p = install.Portable(folder=str(tmp_path / "apps"), folder_everyone=str(tmp_path / "Programs"), command_dir=str(links), scope="me")
+    install.install(env, {**APP, "installVersion": "1.0", "exeKind": "inno"}, setup, "exe", [setup], portable=p)
+    was, record = _installed_by(env), env.one("SELECT record FROM installs")["record"]
+    if refused == "the command link's place":           # a file of the user's own, where the link would go
+        links.mkdir()
+        (links / "demo-tool.cmd").write_text("@echo mine\n")
+        names = str(links / "demo-tool.cmd")
+    else:                                               # for everyone now, in a Programs folder that is refused as it is found
+        p = dataclasses_replace(p, scope="everyone")
+        names, made = str(tmp_path / "Programs"), []
+        # the code's own asking, over this folder: each thing it asks of Windows answered here, and nothing made
+        monkeypatch.setattr(w, "check_programs_folder", CHECK_PROGRAMS_FOLDER)
+        monkeypatch.setattr(w, "link_problem", lambda path: "it is a link" if os.path.islink(path) else "")
+        monkeypatch.setattr(w, "drive_problem", lambda path: "")
+        monkeypatch.setattr(w, "above_refusal", lambda path: "another account can rename a folder above it" if refused == "a folder above it" else "")
+        monkeypatch.setattr(w, "make_refusal", lambda path: ("you couldn't make a folder where it goes", [], []))
+        monkeypatch.setattr(w, "make_everyone_folder", lambda *a: made.append(a))
+        monkeypatch.setattr(w, "read_acl", lambda path: ({"owner": ME}, ME))
+        monkeypatch.setattr(w, "acl_problem", lambda acl, me, root: "Users may change it")
+        if refused == "the folder for everyone":        # a link
+            (tmp_path / "elsewhere").mkdir()
+            os.symlink(tmp_path / "elsewhere", tmp_path / "Programs", target_is_directory=True)
+            names += " isn't safe for apps for everyone: it is a link"
+        elif refused == "a folder above it":
+            names += " isn't safe for apps for everyone: another account can rename a folder above it"
+        elif refused == "a file at its name":
+            (tmp_path / "Programs").write_text("a file\n")
+            names += f" isn't safe for apps for everyone: {w.NOT_A_FOLDER}; {w.NEVER_CHANGED}"
+        elif refused == "one that can't be made":       # it isn't there, and the user couldn't make a folder where it goes
+            names += " isn't safe for apps for everyone: you couldn't make a folder where it goes"
+        else:                                           # it is there, and not as Administrators keep one
+            (tmp_path / "Programs").mkdir()
+            names += f" isn't safe for apps for everyone: Users may change it; {w.NEVER_CHANGED}"
+    with pytest.raises(install.InstallError) as e:
+        install.install(env, {**APP, "installVersion": "2.0", "exeKind": "portable"}, program, "exe", [program], portable=p)
+    assert not isinstance(e.value, install.MovedOut) and names in str(e.value), str(e.value)
+    assert refused == "the command link's place" or (str(e.value) == names and not made)
+    import reqdocs
+    assert ("What refuses a new portable copy whatever becomes of the old one (something of the user's where its command link goes, "
+            "R4.3.1.3; a folder for everyone that is refused as it is found, R15.4.3) is asked before the old copy is uninstalled, and "
+            "ends the move the same way, in its own words.") in " ".join(reqdocs.item("R15.4.1").split())
+    # no uninstaller was started, and the app is as it was
+    assert _what_ran(registry_road) == ["install"] and _installed_by(env) == was and list(registry_road["entries"]) == [was["entry"]]
+    assert env.one("SELECT record FROM installs")["record"] == record and json.loads(record)["installer"] == "inno"
+
+
+# Pass 5 of #1096's review, question 2 (A). How it slipped past: the test above holds every refusal of the Programs
+# folder, each of which makes nothing, and the one step that asks the user, its making, stayed after the uninstall.
+# The class is P3-24's: what can end the move, asked after the step that can't be undone. The harness: a Programs
+# folder that isn't there, its prompt declined and accepted, with the order of the prompt and the uninstall.
+@pytest.mark.parametrize("prompt", ["declined", "accepted"])
+def test_a_move_to_a_portable_copy_for_everyone_makes_the_programs_folder_before_the_old_copy_is_uninstalled(registry_road, env, server, tmp_path,
+                                                                                                            monkeypatch, prompt):
+    import json
+    from appkata_core import install
+    setup, program = _installer_of(server, "exe"), _portable_exe_of(server)
+    programs = tmp_path / "Programs"
+    p = install.Portable(folder=str(tmp_path / "apps"), folder_everyone=str(programs), command_dir="", scope="me")
+    install.install(env, {**APP, "installVersion": "1.0", "exeKind": "inno"}, setup, "exe", [setup], portable=p)
+    was, record = _installed_by(env), env.one("SELECT record FROM installs")["record"]
+    order = []
+
+    def make(path, *who):               # the script that runs with administrator rights, and its prompt
+        order.append("the Programs folder's prompt")
+        if prompt == "declined":
+            raise w.Declined("the prompt for administrator rights was declined")
+        os.mkdir(path)
+    monkeypatch.setattr(w, "check_programs_folder", CHECK_PROGRAMS_FOLDER)
+    monkeypatch.setattr(w, "secure_folder", lambda path, root, recorded=False: SECURE_FOLDER(path, root=True) if root else os.makedirs(path, exist_ok=True))
+    for name, answer in (("link_problem", ""), ("drive_problem", ""), ("above_refusal", ""), ("acl_problem", "")):
+        monkeypatch.setattr(w, name, lambda *a, answer=answer: answer)
+    monkeypatch.setattr(w, "make_refusal", lambda path: ("", [ME], []))
+    monkeypatch.setattr(w, "read_acl", lambda path: ({"owner": ME}, ME))
+    monkeypatch.setattr(w, "make_everyone_folder", make)
+    uninstall = install._uninstall_for_a_move
+    monkeypatch.setattr(install, "_uninstall_for_a_move", lambda *a: order.append("the old copy's uninstall") or uninstall(*a))
+    moved = lambda: install.install(env, {**APP, "installVersion": "2.0", "exeKind": "portable"}, program, "exe", [program],
+                                    portable=dataclasses_replace(p, scope="everyone"))
+    if prompt == "declined":            # the move is cancelled, and the app is as it was: no uninstaller was started
+        with pytest.raises(install.Cancelled):
+            moved()
+        assert order == ["the Programs folder's prompt"] and not programs.exists()
+        assert _what_ran(registry_road) == ["install"] and _installed_by(env) == was and list(registry_road["entries"]) == [was["entry"]]
+        assert env.one("SELECT record FROM installs")["record"] == record
+    else:                               # the folder is made first, then the old copy goes, then the new one is placed in it
+        rec = moved()
+        assert order == ["the Programs folder's prompt", "the old copy's uninstall"] and _what_ran(registry_road) == ["install", "uninstall"]
+        assert rec["scope"] == "everyone" and os.path.dirname(rec["target"]) == str(programs) and registry_road["entries"] == {}
+        assert json.loads(env.one("SELECT record FROM installs")["record"])["target"] == rec["target"]
+    import reqdocs
+    assert ("The folder for everyone is made then too, where it isn't there: its prompt, declined, ends the move with the app as it was."
+            ) in " ".join(reqdocs.item("R15.4.1").split())
+
+
+# Pass 5 of #1096's review, question 4 (A). How it slipped past: the refusals asked before a move's uninstall were
+# the ones of where the new copy goes, and what the downloaded file is was read by the step that places it, after
+# the uninstall. The class is P3-24's again. The harness: each download that shows by itself that it can't be
+# installed, in a move from an installer's copy, with what ran and the record read.
+@pytest.mark.parametrize("download", ["no package", "no archive", "an archive with an unsafe path", "an archive with no program"])
+def test_a_download_that_shows_it_cant_be_installed_stops_the_move_before_the_old_copy_is_uninstalled(registry_road, env, server, tmp_path,
+                                                                                                     monkeypatch, download):
+    import zipfile
+    from appkata_core import install
+    monkeypatch.setattr(w, "powershell", lambda *a, **k: pytest.fail("PowerShell was run for a file that can't be installed"))
+    root, base = server
+    setup = _installer_of(server, "exe")
+    p = install.Portable(folder=str(tmp_path / "apps"), command_dir="", scope="me")
+    install.install(env, {**APP, "installVersion": "1.0", "exeKind": "inno"}, setup, "exe", [setup], portable=p)
+    was, record = _installed_by(env), env.one("SELECT record FROM installs")["record"]
+    name, kind = ("tool-2.0.msix", "msix") if download == "no package" else ("tool-2.0.zip", "zip")
+    if download in ("no package", "no archive"):
+        (root / name).write_bytes(b"MZ, and neither a package nor an archive")
+    else:
+        with zipfile.ZipFile(root / name, "w") as z:
+            z.writestr("../outside.exe" if download.endswith("an unsafe path") else "readme.txt", "MZ")
+    new = Asset(name, f"{base}/{name}")
+    with pytest.raises(Exception) as e:         # noqa: B017, PT011 (whatever a plain install of the file says, said here)
+        install.install(env, {**APP, "installVersion": "2.0"}, new, kind, [new], portable=p)
+    assert not isinstance(e.value, (install.MovedOut, install.NotRecorded)), e.value
+    says = {"no package": "the file is no .msix package; nothing was installed", "no archive": "File is not a zip file",
+            "an archive with an unsafe path": "unsafe path in the archive: ../outside.exe",
+            "an archive with no program": "couldn't find the program in the archive"}[download]
+    assert str(e.value) == says
+    # no uninstaller was started, the app is as it was, and nothing of the trial stays in the downloads' folder
+    assert _what_ran(registry_road) == ["install"] and _installed_by(env) == was and list(registry_road["entries"]) == [was["entry"]]
+    assert env.one("SELECT record FROM installs")["record"] == record
+    assert not [n for folder, _, names in os.walk(install.downloads_dir()) for n in names + [os.path.basename(folder)] if n == "trial"]
+    import reqdocs
+    assert ("So is what the downloaded file itself shows: a file that is no `.msix` package, and an archive that doesn't open, holds an "
+            "unsafe path or names no program, end the move with the app as it was, in the install's own words."
+            ) in " ".join(reqdocs.item("R15.4.1").split())
+
+
+@pytest.mark.parametrize("now_installed", ["", "Demo.Tool_1.1.0.0_x64__abc123", "Demo.Tool_1.0.0.0_x64__abc123"],
+                         ids=["removed-from-Settings", "updated-outside", "as-recorded"])
+def test_a_package_that_was_removed_or_updated_outside_is_no_bar_to_a_move_or_an_uninstall(registry_road, env, server, tmp_path, monkeypatch,
+                                                                                            now_installed):
+    """R15.4.1, R15.7.4 (pass 3 of #1096's review, P3-25): the recorded full name, which holds the version, was
+    removed, and Remove-AppxPackage fails for a package that isn't installed."""
+    import json
+    from appkata_core import install
+    recorded, removed = "Demo.Tool_1.0.0.0_x64__abc123", []
+
+    def remove(name):               # as PowerShell answers for a package that isn't installed
+        if name != now_installed:
+            raise OSError(1, "Remove-AppxPackage : Deployment failed with HRESULT: 0x80073CF1, Package was not found.")
+        removed.append(name)
+    monkeypatch.setattr(w, "msix_add", lambda file: "Demo.Tool", raising=False)
+    monkeypatch.setattr(w, "msix_full_name", lambda name: recorded, raising=False)
+    monkeypatch.setattr(w, "msix_remove", remove, raising=False)
+    monkeypatch.setattr(w, "msix_installed", lambda full: now_installed, raising=False)
+    root, base = server
+    (root / "tool-1.0.msix").write_bytes(b"PK, a package")
+    package, setup = Asset("tool-1.0.msix", f"{base}/tool-1.0.msix"), _installer_of(server, "exe")
+    p = install.Portable(scope="me")
+    install.install(env, {**APP, "installVersion": "1.0"}, package, "msix", [package], portable=p)
+    assert json.loads(env.one("SELECT record FROM installs")["record"])["msix"] == recorded
+    # its next release is an installer: the package that is there goes, whatever its version, and one that isn't is passed over
+    rec = install.install(env, {**APP, "installVersion": "2.0", "exeKind": "inno"}, setup, "exe", [setup], portable=p)
+    assert removed == ([now_installed] if now_installed else []) and "note" not in rec
+    assert _installed_by(env) == {"scope": "me", "entry": "HKCU\\DemoTool_is1"} and _what_ran(registry_road) == ["install"]
+    # ...and Uninstall of such a record goes through the same way
+    env.x("UPDATE installs SET record=?", (json.dumps({"id": "demo-tool", "msix": recorded, "scope": "me"}),))
+    del removed[:]
+    install.uninstall(env, APP["url"])
+    assert removed == ([now_installed] if now_installed else []) and env.one("SELECT 1 FROM installs") is None
+
+
+# Pass 4 of #1096's review, P4-8. How it slipped past: P3-25's test answered the new lookup with a name or with
+# none, and the only failure any stand-in for PowerShell raised was an OSError, a run that ended badly; a run that
+# doesn't end raises another kind. The class: a call that can fail two ways caught for one. The harness: each
+# PowerShell run of a package's removal timing out, through Uninstall and through a move, with what is said and
+# the record read.
+@pytest.mark.parametrize("slow, said", [("the lookup", "Windows didn't list its packages in 120 seconds"),
+                                        ("the removal", "Windows didn't remove the package in 10 minutes")])
+def test_a_packages_lookup_or_removal_that_doesnt_end_is_said_in_words_and_the_record_stays(registry_road, env, server, tmp_path, monkeypatch,
+                                                                                           slow, said):
+    import json
+    import subprocess
+    from appkata_core import install
+    recorded = "Demo.Tool_1.0.0.0_x64__abc123"
+
+    def powershell(script, env=None, timeout=120, **k):
+        if ("Remove-AppxPackage" in script) == (slow == "the removal"):
+            raise subprocess.TimeoutExpired(["powershell.exe", "-NoProfile", "-Command", script], timeout)
+        return recorded + "\r\n"
+    monkeypatch.setattr(w, "powershell", powershell)
+    record = json.dumps({"id": "demo-tool", "msix": recorded, "scope": "me"})
+    env.x("INSERT INTO installs(url, name, version, date, asset, kind, record, installed_at) VALUES(?,?,?,?,?,?,?,?)",
+          (APP["url"], APP["name"], "1.0", "", "tool-1.0.msix", "msix", record, ""))
+    # Uninstall: an error in words, which the backend says, and the app is as it was
+    with pytest.raises(install.InstallError) as e:
+        install.uninstall(env, APP["url"])
+    assert str(e.value) == said and "powershell" not in str(e.value)
+    assert env.one("SELECT record FROM installs")["record"] == record
+    # a move from it (its next release is an installer): it ends there, before the new installer is started
+    setup = _installer_of(server, "exe")
+    with pytest.raises(install.InstallError) as e:
+        install.install(env, {**APP, "installVersion": "2.0", "exeKind": "inno"}, setup, "exe", [setup], portable=install.Portable(scope="me"))
+    assert str(e.value) == said and not isinstance(e.value, (install.MovedOut, install.NotRecorded))
+    assert env.one("SELECT record FROM installs")["record"] == record and _what_ran(registry_road) == []
+    # a run that ended badly is said with Windows' own line, as before
+    monkeypatch.setattr(w, "powershell", lambda *a, **k: (_ for _ in ()).throw(OSError(1, "Access is denied.")))
+    with pytest.raises(install.InstallError, match="Windows couldn't remove the package: .*Access is denied"):
+        install.uninstall(env, APP["url"])
+
+
+def _a_package(root, name="tool-2.0.msix", manifest='<Package xmlns="urn:x"><Identity Name="Demo.Tool" Version="2.0.0.0"/></Package>'):
+    import zipfile
+    with zipfile.ZipFile(root / name, "w") as z:
+        z.writestr("AppxManifest.xml", manifest)
+    return name
+
+
+# What still held of pass 3's P3-23 at pass 4, with P4-34 (latent). How it slipped past: every test stood in for
+# the package's install as one call that answers or fails, so nothing failed between its two PowerShell runs, and
+# no test gave it a file to read. The class is P3-23's (an end after the new copy is installed taken for one
+# before it) and P4-8's (a failure of another kind than the one caught). The harness: the real two steps over a
+# stand-in for PowerShell, each failing each way, in a move from an installer's copy and in a first install.
+# Pass 5 of #1096's review, P5-1. How it slipped past: this test's "the add, slowly" held the time-out to the words
+# of an add that didn't run, which is what the code did, and not to what is so: PowerShell is ended at the limit
+# and Windows' own service may still add the package. The class is P4-35's, a wait that ran out taken for a step
+# that didn't happen. The harness: the add running out of time with the package then there, not there, the old
+# one still there (an update), and the question failing too.
+@pytest.mark.parametrize("fails, how", [("the lookup", "badly"), ("the lookup", "slowly"), ("the add", "badly"), ("the add", "slowly"),
+                                        ("the add", "slowly, and the package is there"), ("the add", "slowly, and nothing can be asked")])
+def test_a_package_whose_add_succeeded_is_installed_whatever_the_lookup_of_its_name_then_does(registry_road, env, server, tmp_path, monkeypatch,
+                                                                                               fails, how):
+    import json
+    import subprocess
+    from appkata_core import install, wording
+    ran = []
+
+    def powershell(script, env=None, timeout=120, **k):
+        ran.append("add" if "Add-AppxPackage" in script else "lookup")
+        if (ran[-1] == "add") == (fails == "the add"):
+            if how.startswith("slowly"):
+                raise subprocess.TimeoutExpired(["powershell.exe", "-Command", script], timeout)
+            raise OSError(1, "Deployment failed with HRESULT: 0x80073CF3")
+        if fails == "the add" and how == "slowly":                  # asked after the add's time ran out: no such package
+            return "\r\n"
+        if fails == "the add" and how.endswith("nothing can be asked"):
+            raise OSError(1, "Access is denied")
+        return "Demo.Tool_2.0.0.0_x64__abc123\r\n"
+    monkeypatch.setattr(w, "powershell", powershell)
+    root, base = server
+    package = Asset(_a_package(root), f"{base}/tool-2.0.msix")
+    setup, me = _installer_of(server, "exe"), install.Portable(scope="me")
+    install.install(env, {**APP, "installVersion": "1.0", "exeKind": "inno"}, setup, "exe", [setup], portable=me)
+    if how.endswith("the package is there"):
+        # the add ran out of time and Windows added the package all the same: installed, and recorded (P5-1)
+        rec = install.install(env, {**APP, "installVersion": "2.0"}, package, "msix", [package], portable=me)
+        assert ran == ["add", "lookup"] and (rec["msix"], rec["scope"]) == ("Demo.Tool_2.0.0.0_x64__abc123", "me")
+        stored = lambda: env.one("SELECT version, record FROM installs")
+        assert json.loads(stored()["record"])["msix"] == rec["msix"] and _what_ran(registry_road) == ["install", "uninstall"]
+        # ...and an update of it whose add runs out of time with the old package still the one there didn't run
+        del ran[:]
+        with pytest.raises(install.InstallError) as e:
+            install.install(env, {**APP, "installVersion": "2.1"}, package, "msix", [package], portable=me)
+        assert type(e.value) is install.InstallError and str(e.value) == "Windows didn't add the package in 30 minutes"
+        assert ran == ["add", "lookup"] and (stored()["version"], json.loads(stored()["record"])["msix"]) == ("2.0", rec["msix"])
+        return
+    with pytest.raises(install.InstallError) as e:
+        install.install(env, {**APP, "installVersion": "2.0"}, package, "msix", [package], portable=me)
+    assert _what_ran(registry_road) == ["install", "uninstall"] and registry_road["entries"] == {} and _installed_by(env) == {}
+    if how.endswith("nothing can be asked"):
+        # not known: it counts as installed, as an installer still open at its limit does
+        assert type(e.value) is install.NotRecorded and ran == ["add", "lookup"]
+        assert str(e.value) == wording.say(install.NOT_RECORDED, cause="Windows didn't add the package in 30 minutes")
+    elif fails == "the add":        # the package isn't installed: the move left the app uninstalled, and says so
+        assert type(e.value) is install.MovedOut and ran == (["add", "lookup"] if how == "slowly" else ["add"])
+        assert str(e.value) == "Demo Tool uninstalled: its install for you alone didn't run (install it again)"
+    else:                           # it is: installed and not recorded, with what Windows didn't do
+        assert type(e.value) is install.NotRecorded and ran == ["add", "lookup"]
+        cause = ("Windows didn't list its packages in 120 seconds" if how == "slowly"
+                 else "Windows couldn't name the package it installed: [Errno 1] Deployment failed with HRESULT: 0x80073CF3")
+        assert str(e.value) == wording.say(install.NOT_RECORDED, cause=cause)
+        assert (e.value.version, e.value.new_version, e.value.new_file) == ("1.0", "2.0", "tool-2.0.msix")
+    # a first install (nothing uninstalled before it) says the failure itself, in words
+    del ran[:]
+    with pytest.raises(install.InstallError) as e:
+        install.install(env, {**APP, "installVersion": "2.0"}, package, "msix", [package], portable=me)
+    assert type(e.value) is install.InstallError and "powershell" not in str(e.value)
+    import reqdocs
+    assert ("or a package's add ran past its 30 minutes and Windows couldn't then be asked whether the package is there: asked, a package "
+            "that is there is installed and recorded, and one that isn't is an install that didn't run)") in " ".join(reqdocs.item("R15.4.1").split())
+    if fails == "the add":
+        assert str(e.value) == ("Windows didn't add the package in 30 minutes" if how.startswith("slowly")
+                                else "Windows couldn't install the package: [Errno 1] Deployment failed with HRESULT: 0x80073CF3")
+
+
+@pytest.mark.parametrize("file", ["no archive", "no manifest", "a manifest that is no XML", "a manifest that names no package"])
+def test_a_download_that_is_no_msix_package_is_said_so_and_nothing_is_run(registry_road, env, server, tmp_path, monkeypatch, file):
+    import zipfile
+    from appkata_core import install
+    monkeypatch.setattr(w, "powershell", lambda *a, **k: pytest.fail("PowerShell was run for a file that is no package"))
+    root, base = server
+    if file == "no archive":
+        (root / "tool-2.0.msix").write_bytes(b"MZ, and no package")
+    elif file == "no manifest":
+        with zipfile.ZipFile(root / "tool-2.0.msix", "w") as z:
+            z.writestr("tool.exe", "MZ")
+    else:
+        _a_package(root, manifest="<Package" if file.endswith("no XML") else '<Package><Identity Version="1"/></Package>')
+    with pytest.raises(w.NotAPackage):
+        w.msix_name(str(root / "tool-2.0.msix"))
+    package = Asset("tool-2.0.msix", f"{base}/tool-2.0.msix")
+    with pytest.raises(install.InstallError) as e:
+        install.install(env, {**APP, "installVersion": "2.0"}, package, "msix", [package], portable=install.Portable(scope="me"))
+    assert type(e.value) is install.InstallError and str(e.value) == "the file is no .msix package; nothing was installed"
+    assert env.one("SELECT 1 FROM installs") is None
+
+
+def test_the_package_installed_now_is_asked_for_by_its_name_and_publisher(monkeypatch):
+    asked = []
+    monkeypatch.setattr(w, "powershell", lambda script, env=None, **k: asked.append((script, env)) or "Demo.Tool_1.1.0.0_x64__abc123\r\n")
+    assert w.msix_installed("Demo.Tool_1.0.0.0_x64__abc123") == "Demo.Tool_1.1.0.0_x64__abc123"
+    (script, by), = asked
+    assert by == {"AK_N": "Demo.Tool", "AK_A": "x64", "AK_P": "abc123"}
+    assert "Get-AppxPackage -Name $env:AK_N" in script and "$_.PublisherId -eq $env:AK_P" in script
+    # ...and by its architecture, as its full name has it, whatever its version: a package installed in two
+    # architectures is two of one name and publisher, and the other one was given (the owner's decision 7 of Dec 31)
+    assert "($_.PackageFullName -split '_')[2] -eq $env:AK_A" in script and "Version" not in script
+    assert "Remove" not in script
+    del asked[:]
+    w.msix_installed("Demo.Tool_1")             # a name that isn't a full one: by its name alone
+    assert asked[0][1] == {"AK_N": "Demo.Tool", "AK_A": "", "AK_P": ""}
+    # the filter itself, as PowerShell would apply it, over a framework installed for two architectures
+    installed = ["Microsoft.VCLibs.140.00_14.0.33519.0_x86__8wekyb3d8bbwe", "Microsoft.VCLibs.140.00_14.0.33519.0_x64__8wekyb3d8bbwe"]
+
+    def get_appx_package(script, env=None, **k):
+        assert "$_.PublisherId -eq $env:AK_P" in script and "-split '_')[2] -eq $env:AK_A" in script
+        found = [full for full in installed if full.split("_")[0] == env["AK_N"]
+                 and (not env["AK_P"] or full.split("_")[-1] == env["AK_P"]) and (not env["AK_A"] or full.split("_")[2].lower() == env["AK_A"].lower())]
+        return (found[0] if found else "") + "\r\n"
+    monkeypatch.setattr(w, "powershell", get_appx_package)
+    assert w.msix_installed("Microsoft.VCLibs.140.00_14.0.30704.0_x64__8wekyb3d8bbwe") == installed[1]      # another version, its own architecture
+    assert w.msix_installed("Microsoft.VCLibs.140.00_14.0.30704.0_x86__8wekyb3d8bbwe") == installed[0]
+    assert w.msix_installed("Microsoft.VCLibs.140.00_14.0.30704.0_arm64__8wekyb3d8bbwe") == ""
+
+
+# ---------------------------------------------------------------- an app whose .exe became the other type (R4.9.3; the walk thru of Dec 31, item 57)
+# How it slipped past: an update was only ever tested with the type its app was installed as (the saved kind made
+# sure of it), so no test installed over a record of the other type, and nothing asked what became of the old
+# copy. The class is the one above, a second install of an app that isn't the first one's update in place, and
+# registry_road holds it the same way: the entries that are there and the files on disk, against the record.
+def _portable_exe_of(server, version="2.0"):
+    root, base = server
+    name = f"tool-{version}-portable.exe"
+    (root / name).write_bytes(b"MZ, and not a program")
+    return Asset(name, f"{base}/{name}")
+
+
+def test_an_installers_app_whose_exe_became_portable_is_uninstalled_and_then_placed(registry_road, env, server, tmp_path, monkeypatch):
+    import json
+    from appkata_core import install
+    setup, program = _installer_of(server, "exe"), _portable_exe_of(server)
+    p = install.Portable(folder=str(tmp_path / "apps"), command_dir="", scope="me")
+    install.install(env, {**APP, "installVersion": "1.0", "exeKind": "inno"}, setup, "exe", [setup], portable=p)
+    was = _installed_by(env)
+    assert was == {"scope": "me", "entry": "HKCU\\DemoTool_is1"}
+    # its uninstaller declined: nothing is placed, and the app is as it was
+    registry_road["answers"] = [1223]
+    with pytest.raises(install.Cancelled) as e:
+        install.install(env, {**APP, "installVersion": "2.0", "exeKind": "portable"}, program, "exe", [program], portable=p)
+    assert type(e.value) is install.Cancelled and _what_ran(registry_road) == ["install", "uninstall"]
+    assert _installed_by(env) == was and list(registry_road["entries"]) == ["HKCU\\DemoTool_is1"] and not os.path.lexists(tmp_path / "apps" / "demo-tool")
+    assert env.one("SELECT version FROM installs")["version"] == "1.0"
+    # its uninstaller run and the portable copy not placed: uninstalled, with no record, and nothing of the new copy left
+    place = install._place
+    monkeypatch.setattr(install, "_place", lambda *a, **k: (_ for _ in ()).throw(OSError(28, "No space left on device")))
+    with pytest.raises(install.MovedOut) as e:
+        install.install(env, {**APP, "installVersion": "2.0", "exeKind": "portable"}, program, "exe", [program], portable=p)
+    assert str(e.value) == "Demo Tool uninstalled: its install for you alone didn't run (install it again)"
+    assert _what_ran(registry_road)[2:] == ["uninstall"] and registry_road["entries"] == {} and env.one("SELECT 1 FROM installs") is None
+    assert not os.path.lexists(tmp_path / "apps" / "demo-tool")
+    # and with both run, the app is the portable program alone, its uninstaller run before anything was placed
+    monkeypatch.setattr(install, "_place", place)
+    install.install(env, {**APP, "installVersion": "1.0", "exeKind": "inno"}, setup, "exe", [setup], portable=p)
+    registry_road["started"].clear()
+    seen = []
+    monkeypatch.setattr(install, "_place", lambda *a, **k: (seen.append(dict(registry_road["entries"])), place(*a, **k))[1])
+    rec = install.install(env, {**APP, "installVersion": "2.0", "exeKind": "portable"}, program, "exe", [program], portable=p)
+    assert _what_ran(registry_road) == ["uninstall"] and seen == [{}] and registry_road["entries"] == {}
+    stored = json.loads(env.one("SELECT record FROM installs")["record"])
+    assert "installer" not in stored and "entry" not in stored and os.path.isfile(rec["exec"]) and stored["current"] == rec["current"]
+    assert env.one("SELECT version FROM installs")["version"] == "2.0"
+    assert install.uninstall(env, APP["url"]) == [] and not os.path.lexists(rec["target"])
+
+
+def test_a_portable_app_whose_exe_became_an_installer_is_installed_and_then_its_folder_removed(registry_road, env, server, tmp_path):
+    from appkata_core import install
+    setup, program = _installer_of(server, "exe"), _portable_exe_of(server, "1.0")
+    p = install.Portable(folder=str(tmp_path / "apps"), command_dir="", scope="me")
+    was = install.install(env, {**APP, "installVersion": "1.0", "exeKind": "portable"}, program, "exe", [program], portable=p)
+    assert os.path.isfile(was["exec"]) and was["shortcuts"]
+    # its installer fails: the portable copy is there whole, and is what the record holds
+    registry_road["answers"] = [1603]
+    with pytest.raises(install.InstallError):
+        install.install(env, {**APP, "installVersion": "2.0", "exeKind": "inno"}, setup, "exe", [setup], portable=p)
+    assert os.path.isfile(was["exec"]) and os.path.exists(was["shortcuts"][0]["path"]) and registry_road["entries"] == {}
+    assert env.one("SELECT version FROM installs")["version"] == "1.0"
+    # and with it run, the app is the installer's alone
+    rec = install.install(env, {**APP, "installVersion": "2.0", "exeKind": "inno"}, setup, "exe", [setup], portable=p)
+    assert _installed_by(env) == {"scope": "me", "entry": "HKCU\\DemoTool_is1"} and "note" not in rec and "current" not in rec
+    assert not os.path.lexists(was["target"]) and not os.path.exists(was["shortcuts"][0]["path"])
+
+
+def test_a_type_is_another_between_any_two_of_a_portable_program_an_installer_an_msi_and_an_msix():
+    import itertools
+    from appkata_core import install
+    records = {"portable": {"current": {"path": "x"}, "target": "t"}, "installer": {"installer": "inno", "entry": {}},
+               "msi": {"installer": "msi", "entry": {}}, "msix": {"msix": "Demo.Tool", "scope": "me"}}
+    files = {"portable": [("exe", "portable"), ("zip", "")], "msi": [("msi", "")], "msix": [("msix", "")],
+             "installer": [("exe", "inno"), ("exe", "nsis"), ("exe", "installer"), ("exe", "unknown"), ("exe", "")]}
+    assert {t: install._type_installed(r) for t, r in records.items()} == {t: t for t in records}
+    # every pair once: the same type is none, and any other is (the question's cases among them: an installer
+    # .exe to an .msi and back, a portable program to an .msix and back)
+    for was, now_ in itertools.product(records, files):
+        for kind, exe_kind in files[now_]:
+            assert install._other_type(records[was], kind, exe_kind) is (was != now_), (was, kind, exe_kind)
+    assert not install._other_type({}, "exe", "inno") and not install._other_type({"pendingSetup": "x"}, "msi", "")
+    assert not install._other_type(records["portable"], "appimage", "")         # no Windows type
+
+
+@pytest.mark.parametrize("was, now_", [("exe", "msi"), ("msi", "exe"), ("msix", "exe"), ("msix", "zip"), ("zip", "msix"), ("exe", "msix")])
+def test_an_update_to_a_file_of_another_type_leaves_one_copy_the_new_one(registry_road, env, server, tmp_path, monkeypatch, was, now_):
+    import json
+    from appkata_core import install
+    root, base = server
+    packages = []
+    monkeypatch.setattr(w, "msix_add", lambda file: packages.append("Demo.Tool_1") or "Demo.Tool_1", raising=False)
+    monkeypatch.setattr(w, "msix_full_name", lambda name: name, raising=False)
+    monkeypatch.setattr(w, "msix_remove", lambda name: packages.remove(name), raising=False)
+    monkeypatch.setattr(w, "msix_installed", lambda name: name if name in packages else "", raising=False)
+
+    def file_of(kind, version):
+        if kind == "zip":
+            return Asset(_plain_zip(root, version), f"{base}/tool-{version}-win-x64.zip")
+        (root / f"setup-{version}.{kind}").write_bytes(b"MZ, an installer")
+        if kind == "msix":          # a package by its own file, which a move reads before the old copy goes
+            return Asset(_a_package(root, f"setup-{version}.msix"), f"{base}/setup-{version}.msix")
+        return Asset(f"setup-{version}.{kind}", f"{base}/setup-{version}.{kind}", 16)
+    p = install.Portable(folder=str(tmp_path / "apps"), command_dir="", scope="me")
+    a1, a2 = file_of(was, "1.0"), file_of(now_, "2.0")
+    first = install.install(env, {**APP, "installVersion": "1.0", "exeKind": "inno"}, a1, was, [a1], portable=p)
+    assert install._type_installed(first) == {"exe": "installer", "zip": "portable"}.get(was, was)
+    registry_road["started"].clear()
+    rec = install.install(env, {**APP, "installVersion": "2.0", "exeKind": "inno"}, a2, now_, [a2], portable=p)
+    stored = json.loads(env.one("SELECT record FROM installs")["record"])
+    assert install._type_installed(stored) == {"exe": "installer", "zip": "portable"}.get(now_, now_) and "note" not in rec
+    # one copy is installed, the one the record holds: no entry, package or folder of the old one is left
+    assert len(registry_road["entries"]) == (now_ in ("exe", "msi")) and len(packages) == (now_ == "msix")
+    assert os.path.isdir(tmp_path / "apps" / "demo-tool") == (now_ == "zip")
+    if was in ("exe", "msi"):       # an installer's old copy went first
+        assert _what_ran(registry_road)[0] == "uninstall"
+    assert env.one("SELECT version, kind FROM installs")["kind"] == now_
+
+
+# ---------------------------------------------------------------- a move removes the old copy alone (pass 2 of #1096's review, P2-3, P2-6, P2-8)
+# How they slipped past: every move's test gave the new copy a place of its own (another folder, no command link),
+# and a stand-in installer that writes a registry entry and no file, so removing "the old copy" could delete
+# anything and the tests saw the old copy gone. The class is a removal that is wider than what it is of. The
+# harness: registry_road with an installer that installs into a folder, and after each move a look at what the
+# new record names, which must all be there.
+def _installs_into(road, monkeypatch, folder, files=("Demo Tool.exe", "unins000.exe")):
+    """Make road's installer put its program in `folder`, as a per-user installer does in its default folder."""
+    inner = w.shell_execute
+
+    def shell_execute(program, args="", elevate=False, **how):
+        code = inner(program, args, elevate, **how)
+        removes = os.path.basename(program.replace("\\", "/")).startswith("unins") or args.startswith("/x ")
+        if not removes and w.exit_meaning(code) == "ok":
+            os.makedirs(folder, exist_ok=True)
+            for f in files:
+                with open(os.path.join(folder, f), "w", encoding="utf-8") as out:
+                    out.write("MZ, installed")
+        return code
+    monkeypatch.setattr(w, "shell_execute", shell_execute)
+
+
+def test_a_portable_apps_move_to_an_installer_that_installs_into_its_folder_leaves_the_installers_files(registry_road, env, server, tmp_path,
+                                                                                                        monkeypatch):
+    from appkata_core import install
+    setup, program = _installer_of(server, "exe"), _portable_exe_of(server, "1.0")
+    p = install.Portable(folder=str(tmp_path / "apps"), command_dir="", scope="me")
+    was = install.install(env, {**APP, "installVersion": "1.0", "exeKind": "portable"}, program, "exe", [program], portable=p)
+    folder = was["target"]
+    held = sorted(os.listdir(folder))
+    assert held and os.path.isfile(was["exec"])
+    _installs_into(registry_road, monkeypatch, folder)          # Inno Setup's and electron-builder's default, by the app's name
+    rec = install.install(env, {**APP, "installVersion": "2.0", "exeKind": "inno"}, setup, "exe", [setup], portable=p)
+    # the portable copy is gone, the installer's is whole, and nothing is said of a copy that stayed
+    assert sorted(os.listdir(folder)) == ["Demo Tool.exe", "unins000.exe"] and not set(held) & set(os.listdir(folder))
+    assert "note" not in rec and _installed_by(env) == {"scope": "me", "entry": "HKCU\\DemoTool_is1"}
+    assert not os.path.exists(was["shortcuts"][0]["path"])
+
+
+@pytest.mark.parametrize("what, cause", [("the folder", "its folder couldn't be deleted"), ("a link", "its link couldn't be removed"),
+                                         ("running", "it is running")])
+def test_a_portable_old_copy_that_cant_be_removed_after_an_installers_install_is_said_with_it(registry_road, env, server, tmp_path, monkeypatch,
+                                                                                            what, cause):
+    import json
+    from appkata_core import install, wording
+    setup, program = _installer_of(server, "exe"), _portable_exe_of(server, "1.0")
+    p = install.Portable(folder=str(tmp_path / "apps"), command_dir=str(tmp_path / "bin"), scope="me")
+    was = install.install(env, {**APP, "installVersion": "1.0", "exeKind": "portable"}, program, "exe", [program], portable=p)
+    stays = was["target"]
+    if what == "the folder":            # as Windows' removal leaves what another program holds open, with no error
+        monkeypatch.setattr(install, "_remove_tree", lambda path: None)
+    elif what == "a link":              # its command link, which is outside its folder
+        monkeypatch.setattr(w, "remove_shim", lambda path: (_ for _ in ()).throw(PermissionError(13, "Access is denied", path)))
+        stays, = was["shims"]
+    else:                               # started while its installer ran
+        monkeypatch.setattr(w, "processes_in", lambda folder: ["tool.exe"] if len(registry_road["started"]) else [])
+    rec = install.install(env, {**APP, "installVersion": "2.0", "exeKind": "inno"}, setup, "exe", [setup], portable=p)
+    assert rec["note"] == wording.say(install.EARLIER_NOT_DELETED, cause=cause, folder=stays)
+    assert rec["note"] == f"Earlier copy not removed: {cause} (delete {stays})"
+    # the install went through: the installer's copy is the one the record holds, and the note is said once
+    stored = json.loads(env.one("SELECT record FROM installs")["record"])
+    assert "note" not in stored and _installed_by(env) == {"scope": "me", "entry": "HKCU\\DemoTool_is1"}
+    assert os.path.lexists(stays) and (what != "a link" or not os.path.lexists(was["target"]))
+
+
+def test_each_part_of_a_portable_old_copy_that_stays_is_named(registry_road, env, server, tmp_path, monkeypatch):
+    """R15.4.1 (pass 5 of #1096's review, question 1: B). The install's note named the first part it found that
+    stayed, and it is the only place the parts are named: the record that named them is replaced. How it slipped
+    past: the test above makes one part stay at a time. Here the folder and the command link both stay."""
+    import json
+    from appkata_core import install, wording
+    setup, program = _installer_of(server, "exe"), _portable_exe_of(server, "1.0")
+    p = install.Portable(folder=str(tmp_path / "apps"), command_dir=str(tmp_path / "bin"), scope="me")
+    was = install.install(env, {**APP, "installVersion": "1.0", "exeKind": "portable"}, program, "exe", [program], portable=p)
+    (shim,) = was["shims"]
+    monkeypatch.setattr(install, "_remove_tree", lambda path: None)
+    monkeypatch.setattr(w, "remove_shim", lambda path: (_ for _ in ()).throw(PermissionError(13, "Access is denied", path)))
+    rec = install.install(env, {**APP, "installVersion": "2.0", "exeKind": "inno"}, setup, "exe", [setup], portable=p)
+    assert rec["note"] == (f"Earlier copy not removed: its folder couldn't be deleted (delete {was['target']}); "
+                           f"its link couldn't be removed (delete {shim})")
+    assert rec["note"] == "; ".join([wording.say(install.EARLIER_NOT_DELETED, cause="its folder couldn't be deleted", folder=was["target"]),
+                                     wording.say(install.EARLIER_ALSO, cause="its link couldn't be removed", folder=shim)])
+    assert os.path.lexists(was["target"]) and os.path.lexists(shim)
+    assert "note" not in json.loads(env.one("SELECT record FROM installs")["record"])
+    import reqdocs
+    assert ("the install says the same message after either kind of new copy, naming each part that stayed, one after another "
+            "(\"Earlier copy not removed: <cause> (delete <folder>); <cause> (delete <link>)\").") in " ".join(reqdocs.item("R15.4.1").split())
+
+
+def test_an_installer_that_writes_its_own_shortcut_where_the_portable_copys_was_keeps_it_after_the_move(registry_road, env, server, tmp_path,
+                                                                                                       monkeypatch):
+    """R15.4.1 (pass 3 of #1096's review, P3-21): the installer installs into the portable copy's folder and writes
+    its Start-menu shortcut at the old shortcut's path, as electron-builder's per-user installer does."""
+    from appkata_core import install
+    setup, program = _installer_of(server, "exe"), _portable_exe_of(server, "1.0")
+    p = install.Portable(folder=str(tmp_path / "apps"), command_dir="", scope="me", app_menu=True)
+    was = install.install(env, {**APP, "installVersion": "1.0", "exeKind": "portable"}, program, "exe", [program], portable=p)
+    (shortcut,) = was["shortcuts"]
+    lnk, folder = shortcut["path"], was["target"]
+    assert os.path.isfile(lnk) and install._still_starts(shortcut)
+    _installs_into(registry_road, monkeypatch, folder)
+    inner = w.shell_execute
+
+    def with_its_shortcut(program, args="", elevate=False, **how):
+        code = inner(program, args, elevate, **how)
+        if w.exit_meaning(code) == "ok" and not os.path.basename(program.replace("\\", "/")).startswith("unins"):
+            w.make_shortcut(lnk, os.path.join(folder, "Demo Tool.exe"))        # the installer's own, at the same name
+        return code
+    monkeypatch.setattr(w, "shell_execute", with_its_shortcut)
+    rec = install.install(env, {**APP, "installVersion": "2.0", "exeKind": "electron"}, setup, "exe", [setup], portable=p)
+    assert "note" not in rec and sorted(os.listdir(folder)) == ["Demo Tool.exe", "unins000.exe"]
+    assert os.path.isfile(lnk) and w.shortcut_targets(lnk)[os.path.normcase(lnk)] == os.path.join(folder, "Demo Tool.exe")
+    assert install._still_starts(shortcut) is False     # it is the installer's by now, and no more the old record's
+
+
+# Pass 4 of #1096's review, P4-7 and its question 3 (A). How it slipped past: P3-21's test read the shortcut back
+# through a stand-in that answers with the very text it was made with, where the shell writes a program's path
+# its own way, and no test made the read fail. The class is what held of P2-8: one file under two spellings
+# compared as text. The harness: the old copy's program named through a link to its folder in the record and by
+# its real path in the shell's answer, and a shortcut whose read fails, each through a move to an installer.
+@pytest.mark.parametrize("read", ["another spelling", "fails"])
+def test_an_old_shortcut_is_removed_whatever_way_its_program_is_spelled_and_one_that_cant_be_read_is_named(registry_road, env, server, tmp_path,
+                                                                                                          monkeypatch, read):
+    from appkata_core import install, wording
+    setup, program = _installer_of(server, "exe"), _portable_exe_of(server, "1.0")
+    (tmp_path / "real-apps").mkdir()
+    os.symlink(tmp_path / "real-apps", tmp_path / "apps", target_is_directory=True)        # the apps folder, reached through a link
+    p = install.Portable(folder=str(tmp_path / "apps"), command_dir="", scope="me", app_menu=True)
+    was = install.install(env, {**APP, "installVersion": "1.0", "exeKind": "portable"}, program, "exe", [program], portable=p)
+    (shortcut,) = was["shortcuts"]
+    lnk = shortcut["path"]
+    assert str(tmp_path / "apps") in shortcut["target"] and os.path.isfile(lnk)
+    stand_in = w.shortcut_targets
+
+    def as_the_shell_writes_it(*where):
+        if read == "fails":
+            raise OSError(1, "PowerShell failed")
+        return {at: os.path.realpath(starts) if starts else "" for at, starts in stand_in(*where).items()}
+    monkeypatch.setattr(w, "shortcut_targets", as_the_shell_writes_it)
+    assert install._still_starts(shortcut) is (None if read == "fails" else True)
+    rec = install.install(env, {**APP, "installVersion": "2.0", "exeKind": "inno"}, setup, "exe", [setup], portable=p)
+    assert not os.path.lexists(was["target"])                   # the old copy's folder, and its program, are gone
+    if read == "fails":         # kept, since nothing tells whose it is, and named for the user to remove
+        assert os.path.isfile(lnk)
+        assert rec["note"] == wording.say(install.EARLIER_NOT_DELETED, cause="its Start-menu shortcut couldn't be read", folder=lnk)
+        assert rec["note"] == f"Earlier copy not removed: its Start-menu shortcut couldn't be read (delete {lnk})"
+    else:                       # removed: no Start-menu entry is left that starts a program which is gone
+        assert not os.path.lexists(lnk) and "note" not in rec
+
+
+def test_a_portable_copys_own_shortcut_goes_with_it_where_the_installer_writes_none(registry_road, env, server, tmp_path, monkeypatch):
+    from appkata_core import install
+    setup, program = _installer_of(server, "exe"), _portable_exe_of(server, "1.0")
+    p = install.Portable(folder=str(tmp_path / "apps"), command_dir="", scope="me", app_menu=True)
+    was = install.install(env, {**APP, "installVersion": "1.0", "exeKind": "portable"}, program, "exe", [program], portable=p)
+    (shortcut,) = was["shortcuts"]
+    rec = install.install(env, {**APP, "installVersion": "2.0", "exeKind": "inno"}, setup, "exe", [setup], portable=p)
+    assert "note" not in rec and not os.path.lexists(shortcut["path"]) and not os.path.lexists(was["target"])
+
+
+def test_a_moved_apps_command_link_stays_where_its_folder_is_named_another_way(everyone_road, env, server, tmp_path):
+    """What still held of P2-8 at pass 3: the command links folder under another spelling (a junction, here a link
+    to it) is the same folder, and the link the new record names there was deleted as the old copy's."""
+    import dataclasses
+    import json
+    from appkata_core import install
+    root, base = server
+    a = Asset(_plain_zip(root, "1.0"), f"{base}/tool-1.0-win-x64.zip")
+    links, alias = tmp_path / "bin", tmp_path / "bin-alias"
+    me = install.Portable(folder=str(tmp_path / "apps"), folder_everyone=str(tmp_path / "Programs"), scope="me", command_dir=str(links))
+    app = {**APP, "name": "Tool", "installVersion": "1.0"}
+    first = install.install(env, app, a, "zip", [a], portable=me)
+    assert first["shims"] and all(os.path.isfile(s) for s in first["shims"])
+    try:
+        os.symlink(links, alias, target_is_directory=True)
+    except OSError:
+        pytest.skip("this account may not make a link")
+    rec = install.install(env, app, a, "zip", [a], portable=dataclasses.replace(me, scope="everyone", command_dir=str(alias)))
+    stored = json.loads(env.one("SELECT record FROM installs")["record"])
+    assert stored["shims"] and all(s.startswith(str(alias)) for s in stored["shims"]) and stored["shims"] != first["shims"]
+    assert all(os.path.isfile(s) for s in stored["shims"]) and "note" not in rec
+
+
+def test_a_portable_old_copy_under_a_folder_at_a_drives_root_is_removed_by_a_move(registry_road, env, server, tmp_path, monkeypatch):
+    """R15.4.1 (pass 3 of #1096's review, P3-27, latent): `realpath("D:\\\\")` ends in the separator, so `root + os.sep`
+    matched no folder under it: the old copy stayed, and nothing was said. Here the root's path is given the
+    separator a drive's root has."""
+    from appkata_core import install
+    setup, program = _installer_of(server, "exe"), _portable_exe_of(server, "1.0")
+    p = install.Portable(folder=str(tmp_path / "apps"), command_dir="", scope="me", app_menu=False)
+    was = install.install(env, {**APP, "installVersion": "1.0", "exeKind": "portable"}, program, "exe", [program], portable=p)
+    real = os.path.realpath
+    at_a_root = real(str(tmp_path / "apps"))
+    monkeypatch.setattr(os.path, "realpath", lambda path, **k: at_a_root + os.sep if real(path, **k) == at_a_root else real(path, **k))
+    rec = install.install(env, {**APP, "installVersion": "2.0", "exeKind": "inno"}, setup, "exe", [setup], portable=p)
+    monkeypatch.undo()
+    assert not os.path.lexists(was["target"]) and "note" not in rec
+
+
+def test_a_portable_app_moved_to_everyone_and_back_keeps_its_command_link(everyone_road, env, server, tmp_path):
+    import dataclasses
+    import json
+    from appkata_core import install
+    root, base = server
+    a = Asset(_plain_zip(root, "1.0"), f"{base}/tool-1.0-win-x64.zip")
+    links = str(tmp_path / "bin")
+    me = install.Portable(folder=str(tmp_path / "apps"), folder_everyone=str(tmp_path / "Programs"), scope="me", command_dir=links)
+    app = {**APP, "name": "Tool", "installVersion": "1.0"}
+    first = install.install(env, app, a, "zip", [a], portable=me)
+    assert first["shims"] and all(os.path.isfile(s) for s in first["shims"])
+    for scope in ("everyone", "me"):
+        rec = install.install(env, app, a, "zip", [a], portable=dataclasses.replace(me, scope=scope))
+        stored = json.loads(env.one("SELECT record FROM installs")["record"])
+        # what the record names is there: the command link, at the one path both copies have it at
+        assert rec["scope"] == scope and stored["shims"] == first["shims"] and all(os.path.isfile(s) for s in stored["shims"])
+        assert os.path.isfile(rec["exec"]) and all(os.path.exists(x["path"]) for x in stored["shortcuts"]) and "note" not in rec
+    assert not os.path.lexists(os.path.join(str(tmp_path / "Programs"), os.path.basename(first["target"])))      # the copy for everyone is gone

@@ -465,6 +465,112 @@ def test_the_install_dialogs_choice_goes_into_the_install(ui, be, monkeypatch):
     assert be.sandboxInfo(URL)["reviewBadge"] is False           # chosen knowing the suggestion (R2)
 
 
+# How it slipped past (pass 2 of #1096's review, P2-1): the backend's tests answered for the dialog with a value
+# it never sends (the card's own category), and no test here pressed Save on a card the dialog asks about. So the
+# two sides each passed against a contract the other didn't keep. Here the real dialog's answer goes into the
+# real installWith, for each answer to "portable or installer?", and what is kept with the app is read.
+@pytest.mark.parametrize("exe_as", ["portable", "installer"])
+def test_the_install_dialog_says_which_exe_it_asked_about_and_that_answer_is_kept(ui, be, monkeypatch, exe_as):
+    monkeypatch.setattr(be, "_app", lambda url: {"url": URL, "name": "Demo", "installed": ""})
+    installs = []
+    monkeypatch.setattr(be, "_install", lambda *a, **k: installs.append(a))
+    card = {"channel": "release", "name": "tool-1.0.exe", "kind": "exe", "exeKind": "unknown", "category": "unknown", "label": ".exe",
+            "size": 1, "scopes": ["me", "everyone"], "admin": False, "manager": ""}
+    dlg = _dialog(ui, "install")
+    _call(dlg, "openWith", {"url": URL, "name": "Demo", "version": "1.0", "chosen": 0, "ask": True, "reasons": ["exe"],
+                            "cards": [card], "portable": {"appMenu": True, "commandLink": True, "stableName": True},
+                            "sandbox": {"applicable": False}}, False)
+    dlg.setProperty("exeAs", exe_as)
+    _press(dlg, "save")
+    assert len(installs) == 1
+    sent = installs[0][2]
+    assert (sent["exeKind"], sent["asked"], sent["category"]) == (exe_as, True, "portable" if exe_as == "portable" else "system")
+    assert be._install_settings(URL)["exeKind"] == exe_as               # the user's own answer, kept with the app (R4.9.3)
+    assert be._said_what_the_exe_is(sent)
+    # ...and a card AppKata classified itself sends its kind back as no answer of the user's: it isn't kept
+    _call(dlg, "openWith", {"url": URL, "name": "Demo", "version": "1.0", "chosen": 0, "ask": True, "reasons": [],
+                            "cards": [{**card, "name": "tool-1.0-setup.exe", "exeKind": "inno", "category": "system"}],
+                            "portable": {"appMenu": True, "commandLink": True, "stableName": True}, "sandbox": {"applicable": False}}, False)
+    _press(dlg, "save")
+    sent = installs[1][2]
+    assert (sent["exeKind"], sent["asked"]) == ("inno", False) and "exeKind" not in be._install_settings(URL)
+    # ...while a card that shows the answer the user gave before (the plan's `answered`) sends it back as theirs, so a
+    # Save with nothing changed keeps it (pass 3 of #1096's review, P3-19)
+    _call(dlg, "openWith", {"url": URL, "name": "Demo", "version": "1.0", "chosen": 0, "ask": True, "reasons": [],
+                            "cards": [{**card, "exeKind": "installer", "category": "system", "answered": True}],
+                            "portable": {"appMenu": True, "commandLink": True, "stableName": True}, "sandbox": {"applicable": False}}, False)
+    _press(dlg, "save")
+    sent = installs[2][2]
+    assert (sent["exeKind"], sent["asked"]) == ("installer", True) and be._install_settings(URL)["exeKind"] == "installer"
+
+
+# Pass 4 of #1096's review, P4-2. How it slipped past: P3-19's test opened an answered card and pressed Save, which
+# proves the answer is kept, and asked nothing of the row that is the only place an answer can be given: with the
+# kept answer on the card the row was hidden, so the answer could never change. The class: a kept choice shown
+# with no way to make it again. The harness: the row itself, on an answered card, with the other answer picked.
+@pytest.mark.parametrize("kept, other", [("installer", "portable"), ("portable", "installer")])
+def test_the_install_dialog_asks_again_what_an_answered_exe_is_and_the_answer_can_change(ui, be, monkeypatch, kept, other):
+    from PySide6.QtCore import QObject
+    from test_sandbox_ui_surfaces import _items
+    monkeypatch.setattr(be, "_app", lambda url: {"url": URL, "name": "Demo", "installed": "1.0"})
+    installs = []
+    monkeypatch.setattr(be, "_install", lambda *a, **k: installs.append(a))
+    category = {"installer": "system", "portable": "portable"}
+    card = {"channel": "release", "name": "tool-1.0.exe", "kind": "exe", "exeKind": kept, "category": category[kept], "label": ".exe",
+            "size": 1, "scopes": ["me", "everyone"] if kept == "portable" else [], "admin": False, "manager": "its installer",
+            "answered": True, "scopesAs": {"portable": ["me", "everyone"], "installer": []}}
+    classified = {**card, "name": "tool-1.0-setup.exe", "exeKind": "inno", "category": "system", "scopes": ["me", "everyone"]}
+    del classified["answered"], classified["scopesAs"]
+    plan = {"url": URL, "name": "Demo", "version": "1.0", "chosen": 0, "ask": False, "reasons": [], "cards": [card, classified],
+            "portable": {"appMenu": True, "commandLink": True, "stableName": True}, "sandbox": {"applicable": False},
+            "windows": {"scope": "me", "motw": True, "folderMe": "C:\\Users\\me\\Programs", "folderEveryone": "C:\\Program Files"}}
+    dlg = _dialog(ui, "install")
+    _call(dlg, "openWith", plan, True)                           # Install options of an installed app
+    row, save = dlg.findChild(QObject, "exeQuestion"), dlg.findChild(QObject, "save")
+    pill = lambda: next(o for o in _items(dlg) if o.objectName() == "categoryPillOfTheChosen").property("text")
+    # the question is there with the kept answer chosen, and the card says what that answer makes of it
+    assert row.property("visible") is True and _prop(dlg, "exeAs") == kept and _prop(dlg, "curCategory") == category[kept]
+    assert _prop(dlg, "portableChoice") == (kept == "portable") and _prop(dlg, "scopes") == card["scopesAs"][kept]
+    assert save.property("enabledButton") is True and pill() == ("Portable" if kept == "portable" else "System package")
+    # the other answer, picked in the row: the card, what it can be installed for and the options follow it
+    assert {"exeAnswer-portable", "exeAnswer-installer"} <= {o.objectName() for o in _items(dlg)}
+    _call(dlg, "pickExe", other)                                 # what a click on the row's other answer does
+    assert _prop(dlg, "exeAs") == other and _prop(dlg, "curCategory") == category[other]
+    assert _prop(dlg, "portableChoice") == (other == "portable") and _prop(dlg, "scopes") == card["scopesAs"][other]
+    assert pill() == ("Portable" if other == "portable" else "System package")
+    # a look at the other card and back keeps what was picked; that card, which was worked out, is asked nothing
+    dlg.setProperty("sel", 1)
+    assert row.property("visible") is False and _prop(dlg, "curCategory") == "system" and _prop(dlg, "scopes") == ["me", "everyone"]
+    dlg.setProperty("sel", 0)
+    assert row.property("visible") is True and _prop(dlg, "exeAs") == other
+    _press(dlg, "save")
+    sent = installs[0][2] if installs else None
+    kept_now = be._install_settings(URL)
+    assert kept_now["exeKind"] == other and kept_now["file"] == "tool-1.0.exe"       # the answer picked is the one kept (R4.9.3)
+    assert sent is None or (sent["exeKind"], sent["asked"], sent["category"]) == (other, True, category[other])
+    # the dialog opened again starts at the answer a card has, never at the last opening's pick
+    _call(dlg, "openWith", plan, True)
+    assert _prop(dlg, "exeAs") == kept and row.property("visible") is True
+    # Pass 5 of #1096's review, P5-4. How it slipped past: the harness above picked an answer and saved, and never
+    # clicked a scope on the way: `scope` outlives the answer it was clicked under. The class: a value kept from a
+    # choice that is no longer offered. Here Everyone is clicked under "A portable program", and the answer goes
+    # back to "An installer", which can be asked for no scope: what is sent and said is the installed copy's.
+    del installs[:]
+    _call(dlg, "pickExe", "portable")
+    dlg.setProperty("scope", "everyone")                         # what a click on Everyone does
+    assert _prop(dlg, "scopes") == ["me", "everyone"] and _prop(dlg, "scopeAsked") == "everyone"
+    _call(dlg, "pickExe", "installer")
+    assert _prop(dlg, "scopes") == [] and _prop(dlg, "scope") == "everyone" and _prop(dlg, "scopeAsked") == "me"
+    assert "reinstalls" not in next(o for o in _items(dlg) if o.objectName() == "footerSays").property("text")
+    _press(dlg, "save")
+    # what is sent is the installed copy's scope (the plan's), never the click under the other answer: with a record
+    # that says "me", as the plan does, `installWith` then has no other scope to reinstall for
+    assert [(a[2]["exeKind"], a[2].get("scope")) for a in installs] in ([], [("installer", "me")]), installs
+    assert be._install_settings(URL)["exeKind"] == "installer"
+    import reqdocs
+    assert "You can change this later from the app's ⋯ menu" in " ".join(reqdocs.item("R4.9.2").split())
+
+
 @pytest.mark.parametrize("picked", [0, 1, 2], ids=["the-portable-exe", "the-msi", "the-installer-exe"])
 def test_the_install_dialog_sends_the_file_of_the_card_that_is_chosen(ui, be, monkeypatch, picked):
     # CR1 #792: the dialog sent the card's kind, and a release's portable .exe and its installer

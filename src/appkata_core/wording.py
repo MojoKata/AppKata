@@ -11,8 +11,12 @@ What a template makes is text, never markup: a QML `Text` that shows it sets `te
 
 Here are the messages that have codes: each fault of a Trust's address (R7.6.1, `gitsig.address_faults`) and of a
 link's text (R1.3, `desktop.link_faults`), the labels they are told after, the warnings of the install dialog's
-Install for row (R15.7.2), its questions about the sandbox and their answers and the line of a pick that couldn't be shown (R4.9.2), and the App log's line of the
-level it keeps (R14.6, `applog.set_level`)."""
+Install for row (R15.7.2), what is said of a run-time still older after its install (R15.18.3), the dialog's questions
+about the sandbox and their answers and the line of a pick that couldn't be shown (R4.9.2), the App log's line of the
+level it keeps (R14.6, `applog.set_level`), why a Source didn't take its project's new URL (R2.10.1), that the user's own
+review didn't follow one that did (`sync.REVIEW_NOT_MOVED`), and why Add trust added
+none (R7.6.2), that an app is taken by an install or an uninstall (`Backend._taken`), and what a move to the other
+of Just me and Everyone says where it left the app uninstalled or its old copy in place (R15.4.1, `install.install`)."""
 
 from __future__ import annotations
 
@@ -26,6 +30,12 @@ from .messages import Messages
 ADDRESS = "label-address"                   # under Add trust's field
 TRUST_ADDRESS = "label-trust-address"       # apart from the field: a Trust's problem (R10.8), an import's (R11.2)
 LINK_ADDRESS = "label-link-address"         # a link has no field: where it was clicked (R1.3)
+
+# What an action that installs, uninstalls, removes or moves something of an app says where the app is taken by
+# another: its uninstall runs, or an install of it runs or waits (Backend._taken). Among them Update URL
+# (R2.10.1), for the Source and for the address it would move to.
+APP_UNINSTALLING = "app-taken-uninstalling"
+APP_INSTALLING = "app-taken-installing"
 
 # Each fault says what a correct value is or has ("must ..."), never what this one is over or lacks, and a value
 # that is missing says that alone. A value's faults are here in the order they are told (`codes`): for an
@@ -118,6 +128,72 @@ TABLE = {
     # The install dialog's line where a Trust picked in "Settings recommended by" couldn't be shown (R4.9.2): {trust} as
     # the picker names it ("You", "Your review", a Trust's name), {cause} what kept its plan from being made.
     "pick-failed": "Settings recommended by {trust} not shown: {cause} (pick it again)",
+
+    # (a Source row's Update URL, R2.10: why the Source didn't take its project's new address)
+    "source-url-built-in": "Source URL not updated: built in",
+    "source-url-taken": "Source URL not updated: {url} is a Source already (remove this one)",
+    "source-url-both-installed": "Source URL not updated: the app at {url} is installed too (uninstall one of them)",
+
+    # (Update URL, R2.10.1: the Source moved, and the user's own review of its app couldn't be written at the new address)
+    "review-not-moved": "Review not moved to the new URL: {cause} (change its Source in {path})",
+    # (...or the file has a review at the new address already: both stay. The one to remove is named: the one at
+    # the old address, which no Update URL comes back to; removing the other would leave it behind for good.
+    # Pass 3 of #1096's review, question 3: B.)
+    "review-not-moved-at-both": "Review not moved to the new URL: {url} has one already (remove the one at {old} in {path})",
+
+    # (Amend with signing, R8.5, of a review file that is in no git repository)
+    "review-commit-not-signed-no-repository": "Commit not signed: {path} is in no git repository",
+
+    # (...and the moved review is written, and its commit step, which follows Auto-commit and Auto-push as a save's
+    # does, didn't commit it, or didn't push the commit: the review dialog then opens on an unsigned commit, R8.5)
+    "review-moved-not-committed": "Review moved, not committed: {cause} (commit {path} yourself)",
+    "review-moved-not-pushed": "Review moved, not pushed: {cause} (push {path}'s commit yourself)",
+    "review-moved-not-pushed-signature-not-read": ("Review moved, not pushed: commit {commit}'s signature not read: {cause} "
+                                                   "(push {path}'s commit yourself)"),
+    "review-moved-not-pushed-unsigned": "Review moved, not pushed: commit {commit} isn't signed (open the app's review for Amend with signing)",
+
+    # (a save of a review, R8.5: its file is there and can't be read, so nothing is written over it; or the save
+    # ended in an error nothing else names)
+    "review-not-saved-unreadable": "Review not saved: {path} can't be read ({cause})",
+    "review-not-saved": "Review not saved: {cause}",
+    # (...or its text has a line the file would read as a heading of its own structure, which would take the
+    # review's Settings out of the app's section: nothing is written, and the text stays as typed. Pass 5 of
+    # #1096's review, P5-30; its question 9: A.)
+    "review-not-saved-heading": "Review not saved: line {line} is a first-level heading, which starts a section of its own (make it ## or lower)",
+    "review-not-saved-own-heading": "Review not saved: line {line} is one of the app's own headings, which starts another part of its review (reword it)",
+    # (...or it is saved, and its commit step made no commit: the file's repository is in the middle of a merge, a
+    # cherry-pick, a revert or a rebase (`what`), which a commit would end or land inside; the moved review's step
+    # says the same in its own words. Pass 5 of #1096's review, P5-18, P5-19.)
+    "review-not-committed-in-progress": "Review not committed: {what} is in progress in {repository} (finish it, then save again)",
+    "review-moved-not-committed-in-progress": "Review moved, not committed: {cause} (finish it, then commit {path} yourself)",
+
+    # (Add trust, R7.6.2: the address handed over is one no Check previewed, or is a Trust already)
+    "trust-add-not-checked": "Trust not added: address not checked (press Check)",
+    "trust-add-already-added": "Trust not added: added already",
+
+    # (an app that another action has: its name, then what runs)
+    APP_UNINSTALLING: "{name} is being uninstalled.",
+    APP_INSTALLING: "{name} has an install running or waiting: cancel it, or wait for it to end.",
+
+    # (a move to the other of Just me and Everyone, or to the other type, R15.4.1: an installer's old copy went first
+    # and the new install didn't run, said whole; and an old copy that stayed, said after "<App> <version> installed.")
+    # (`scope` is whom the new install was for, "" where nothing knows: an installer that decides its scope itself)
+    "install-moved-out": ("{name} uninstalled: its install{scope, select, everyone { for everyone} me { for you alone} other {}} "
+                          "didn't run (install it again)"),
+    # (...or the new installer was started and is still open at the wait's limit, most often a wizard waiting on
+    # the user: it may yet install the app or be cancelled, and the remedy says what to do if it installs.
+    # Pass 5 of #1096's review, question 3: B.)
+    "install-moved-out-still-open": ("{name} uninstalled: its new installer was still open after an hour (if it installs the app, "
+                                     "uninstall that copy from Windows Settings → Apps, then install it again)"),
+    # (...or the new copy is installed and its record couldn't be stored: said after the app's name, as an install's error is)
+    # (its remedy is the one that works: with no record the next Sync finds the copy as one installed another
+    # way, which an install refuses until that copy is uninstalled, R4.5.3)
+    "install-not-recorded": "installed, not recorded: {cause} (uninstall it from Windows Settings → Apps, then install it again)",
+    "install-earlier-copy-not-uninstalled": "Earlier copy not removed: {cause} (uninstall it from Windows Settings → Apps)",
+    "install-earlier-copy-not-deleted": "Earlier copy not removed: {cause} (delete {folder})",
+    # (...and each further part of the old copy that stayed, joined to the first with "; ": the note is the only
+    # place they are named. Pass 5 of #1096's review, question 1: B.)
+    "install-earlier-copy-not-deleted-also": "{cause} (delete {folder})",
 
     # (a line of the App log, which names a level as Settings' control does)
     "app-log-level": "App log level: {level, select, debug {Debug} other {Info}}",

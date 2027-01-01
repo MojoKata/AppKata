@@ -28,13 +28,13 @@ from functools import partial
 import logging
 import threading
 
-from . import applog, appkind, flatpak, pkgbackend, sandbox
+from . import applog, appkind, flatpak, manifest, pkgbackend, sandbox, wording
 from .pkgbackend import NeedsConfirmation, PackageError, Refused
 from .assets import checksums_for, shown, tools_missing
 from .db import DB, now
 from .forges import Asset
 from .http import UA
-from .platform import OS, apps_dir, child_env, data_dir, desktop_dir
+from .platform import OS, apps_dir, arch, child_env, data_dir, desktop_dir
 from .platform import not_read_only as _not_read_only       # Windows' rule for what is read-only, an app's files or a clone's
 
 
@@ -54,6 +54,54 @@ class OwnSetupRefused(InstallError):
 class Cancelled(InstallError):
     def __init__(self):
         super().__init__("cancelled")
+
+
+# What a move (to the other of Just me and Everyone, or to the other type) says where it didn't end as a plain install (R15.4.1), each
+# by its code (wording.TABLE has the words)
+MOVED_OUT = "install-moved-out"
+# (...or its new installer was started and is still open at the limit of the wait: nothing knows whether it installs)
+MOVED_OUT_STILL_OPEN = "install-moved-out-still-open"
+# (a move's new copy is installed, its old one gone, and the record of it couldn't be stored)
+NOT_RECORDED = "install-not-recorded"
+EARLIER_NOT_UNINSTALLED = "install-earlier-copy-not-uninstalled"
+EARLIER_NOT_DELETED = "install-earlier-copy-not-deleted"
+EARLIER_ALSO = "install-earlier-copy-not-deleted-also"       # (...and each further part of it that stayed, after the first)
+
+
+class MovedOut(InstallError):
+    """A move (to the other of Just me and Everyone, or to the other type) that ended with the app not installed
+    (R15.4.1): its old copy, an installer's, went first, and the new install then didn't run. Its words are the
+    whole of what the user reads, the app's name among them. `version` and `file` are the copy that was
+    uninstalled, as its record had them, for the Audit (R13.3)."""
+    def __init__(self, message: str, version: str = "", file: str = "", why: str = "its move's new install didn't run"):
+        super().__init__(message)
+        self.version, self.file = version, file
+        self.why = why              # why the old copy's uninstall is in the Audit, in the entry's words
+
+
+class StillOpen(InstallError):
+    """An installer that was started and is still open at the limit of the wait (an hour), most often a wizard
+    waiting on the user. It is never ended, being no program of AppKata's, and nothing knows whether it will
+    install the app."""
+
+
+class NotRecorded(InstallError):
+    """A move that ended with the app installed and no record of it (R15.4.1): its old copy went first, the new
+    one was installed, and what failed came after (the record's write, the registry's read). Said after the
+    app's name, as an install's error is. `version` and `file` are the copy that was uninstalled, as its record
+    had them, and `new_version` and `new_file` the copy that is installed, for the Audit, which records both
+    (R13.3)."""
+    def __init__(self, message: str, version: str = "", file: str = "", new_version: str = "", new_file: str = ""):
+        super().__init__(message)
+        self.version, self.file, self.new_version, self.new_file = version, file, new_version, new_file
+
+
+class NoUninstaller(InstallError):
+    """An installed copy that has no uninstaller to run (:func:`_uninstall_windows`). `cause` is that alone,
+    without the remedy the message ends in, for a message that gives its own."""
+    def __init__(self, message: str, cause: str):
+        super().__init__(message)
+        self.cause = cause
 
 
 class Stopped(Cancelled):
@@ -859,6 +907,38 @@ def _write_menu_link(target: str, app_id: str) -> str:
     return _write_whole(path, os.fsencode(f'#!/bin/sh\nexec {shlex.quote(target)} "$@"\n'), 0o755)
 
 
+def _menu_icon_path(app_id: str, icon: str) -> str:
+    """Where an app's menu entry keeps its own icon (:func:`_write_menu_icon`): beside its script in AppKata's
+    own folder, named after the app's id with the image's own ending, which a desktop reads the image's kind
+    from. An id has no dot (:func:`slug`), so the name is no app's script."""
+    ending = os.path.splitext(icon)[1].lower()
+    return os.path.join(_menu_links_dir(), app_id + (ending if re.fullmatch(r"\.[a-z0-9]{1,5}", ending) else ".icon"))
+
+
+def _write_menu_icon(app_id: str, icon: str) -> str:
+    """Give an app's menu entry an icon file of its own: a copy of `icon`, the image the app's row names (a file
+    of the cache), written whole (:func:`_write_whole`) at :func:`_menu_icon_path`. Returns the copy's path, or
+    "" where the row names no icon or its file can't be read: the entry then names none.
+
+    The entry named the cache's file by its own path, and the cache is the Sync's: a Sync whose icon came back
+    as another kind removed the file the entry named (pass 4 of #1096's review, P4-33), and Update URL, which
+    moves the images to the new address's folder, either rewrote the entry or kept the old file for it, which
+    nothing then ever removed (P4-12). The copy is the install's: listed in its record with the entry, written
+    again with it (an update, a sandbox change, a kept version), and removed with it, by the uninstall or when
+    the entry goes or names another."""
+    if not icon:
+        return ""
+    try:
+        with open(icon, "rb") as f:
+            data = f.read()
+    except OSError as e:
+        log.info("no icon for the app-menu entry of %s: %s", app_id, e)
+        return ""
+    path = _menu_icon_path(app_id, icon)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    return _write_whole(path, data, 0o644)
+
+
 def _write_whole(path: str, data: bytes, mode: int) -> str:
     """Write `data` to `path` whole or not at all: to a file beside it, then renamed over it, as a
     launcher is (sandbox.write_launcher), so a reader (the menu, an `sh` running the file) finds the
@@ -884,7 +964,8 @@ def _write_whole(path: str, data: bytes, mode: int) -> str:
 
 def _is_menu_file(path: str) -> bool:
     """Whether `path`, named in an install's record, is one of its app-menu files: an entry (AppKata's
-    own, by name and folder) or the script it starts (:func:`_write_menu_link`)."""
+    own, by name and folder), the script it starts (:func:`_write_menu_link`) or the icon it names
+    (:func:`_write_menu_icon`), which is beside the script."""
     folder = os.path.dirname(path)
     return (folder == desktop_dir() and os.path.basename(path).startswith("appkata-")) or folder == _menu_links_dir()
 
@@ -1523,6 +1604,26 @@ def _enter_fixed_layout(rec: dict, app: dict, portable: "Portable", target: str)
 _ACTIVATE_LOCK = threading.RLock()
 
 
+def _as_its_row_is(db: DB, app: dict) -> dict:
+    """The app as it was handed to an install, with the icon its row names now: what the menu entry's icon is
+    copied from when the entry is written (:func:`_write_menu_icon`; R4.3.1.1).
+
+    `app` is the catalog's snapshot from the moment Update was clicked, and the entry is written after the
+    download and the wait for the install's turn. A Sync in between that brought the icon as another kind
+    (`icon.png`, now `icon.svg`) had removed the snapshot's file: the entry was written with no icon, and the
+    earlier copy, still good, was removed as no file of the new record (pass 5 of #1096's review, P5-17; its
+    question 6: B). A row that names no icon leaves the snapshot's, whose file is read or isn't as before."""
+    try:
+        row = db.one("SELECT icon FROM apps WHERE url=?", (app["url"],))
+    except Exception as e:      # noqa: BLE001 (no icon is worth an install's failure: the snapshot's is tried)
+        log.warning("couldn't read the icon %s's row names now: %s", app.get("name", app["url"]), e)
+        return app
+    icon = (row or {}).get("icon")
+    if not icon:
+        return app
+    return {**app, "icon": icon if os.path.isabs(icon) else os.path.join(data_dir(), icon)}
+
+
 def _activate(rec: dict, app: dict, portable: "Portable", target: str) -> None:
     """Point the stable name, the app-menu entry and the command link at rec["current"]."""
     if OS == "windows":
@@ -1563,7 +1664,11 @@ def _activate_linux(rec: dict, app: dict, portable: "Portable", target: str) -> 
         pass
     elif portable.app_menu:               # the entry starts the app through a script in AppKata's own folder (#685)
         rec["files"].append(_write_menu_link(launch_target, app_id))
-        rec["files"].append(_desktop_entry(app_id, app["name"], _menu_link_path(app_id), app.get("icon") or "",
+        # the entry's icon is a file of its own, beside its script: never the cache's, which a Sync may remove (P4-33)
+        icon = _write_menu_icon(app_id, app.get("icon") or "")
+        if icon:
+            rec["files"].append(icon)
+        rec["files"].append(_desktop_entry(app_id, app["name"], _menu_link_path(app_id), icon,
                                            app.get("summary", ""), launcher=launch_target != run))
     for old in entries:
         if old not in rec["files"]:
@@ -1859,8 +1964,12 @@ def _secure_target(portable: "Portable", target: str, prev: dict) -> None:
         raise InstallError(str(e)) from None
 
 
-def _run_installer(app: dict, file: str, sha256: str, kind: str, exe_kind: str, portable: "Portable", prev: dict, tmpdir: str) -> dict:
+def _run_installer(app: dict, file: str, sha256: str, kind: str, exe_kind: str, portable: "Portable", prev: dict, tmpdir: str,
+                   declared: list[str] | None = None, installed=None) -> dict:
     """Run a Windows installer for the app's scope, and find the Uninstall entry it made (R15.7, R15.8).
+    `installed()` is called once the installer has ended well, before its entry is looked for: from then on the
+    app is installed, whatever fails after.
+    `declared` is the silent arguments the project's manifest gives for this file (manifest.silent, R2.7.1).
     `sha256` is the downloaded file's, as AppKata checked it: an installer started with administrator
     rights is started from a copy that is held to it, and any other from the download itself, held
     open and read against it once more, until the installer exits (R15.7.5)."""
@@ -1874,7 +1983,8 @@ def _run_installer(app: dict, file: str, sha256: str, kind: str, exe_kind: str, 
     # Install for row before the next run (R15.7.2; CR1, #977, and the walk thru of Dec 31, item 3). The installer is asked for the scope the user chose, also one the
     # row warns of: what is believed of it moves the row's starting choice, never the choice made.
     msi_log = os.path.join(tmpdir, "msi.log") if kind == "msi" else ""
-    prog, args, elevate = windows.installer_command(kind, exe_kind, file, scope, msi_log)
+    # the project's manifest may give its installer's silent arguments (R2.7), ahead of the ones AppKata knows
+    prog, args, elevate = windows.installer_command(kind, exe_kind, file, scope, msi_log, declared)
     before = windows.uninstall_entries()
     try:
         if elevate:
@@ -1888,7 +1998,16 @@ def _run_installer(app: dict, file: str, sha256: str, kind: str, exe_kind: str, 
             code = windows.run_elevated(file, sha256, windows.msi_arguments(scope) if kind == "msi" else args, msi=kind == "msi", log_file=msi_log)
         else:
             code = windows.run_held(file, sha256, prog, args)
-    except (OSError, TimeoutError) as e:
+    except TimeoutError:
+        # The installer was started and is still open at the limit of the wait (an hour: one nothing classifies
+        # runs with its wizard showing). It is not ended, being no program of AppKata's, and it may yet install the
+        # app, or be cancelled: nothing knows which. That is an end of its own (StillOpen), which a move whose old
+        # copy went first says as it is: "uninstalled: its new installer was still open after an hour (if it
+        # installs the app, uninstall that copy ...)". It was first "uninstalled: its install didn't run", said and
+        # audited with the wizard still open (pass 4 of #1096's review, P4-35), and then "installed, not
+        # recorded", with an install in the Audit, of an app nothing knew to be installed (pass 5, question 3: B).
+        raise StillOpen("its installer was still open after an hour") from None
+    except OSError as e:
         raise InstallError(f"couldn't run the installer: {e}") from None
     _elevated_refusal(code)
     meaning = windows.exit_meaning(code)
@@ -1904,6 +2023,8 @@ def _run_installer(app: dict, file: str, sha256: str, kind: str, exe_kind: str, 
         except OSError as e:
             log.warning("couldn't read msiexec's log %s: %s", msi_log, e)
         raise InstallError(f"the installer exited with code {code}")
+    if installed:
+        installed()
     after = windows.uninstall_entries()
     entry = windows.changed_entry(before, after, [app["name"], app.get("repo", "").rsplit("/", 1)[-1]], prev.get("entry"))
     # Whether this run made or changed that entry (new, or with a new version): only then does the entry say what
@@ -2291,7 +2412,8 @@ def _undo_portable(db: DB, app: dict, rec: dict, prev: dict, portable: "Portable
                     windows.remove_link(l)
             else:
                 _remove_links(rec.get("links", []), (portable.root, os.path.dirname(target)))
-                for menu in (_menu_entry_path(app_id), _menu_link_path(app_id)):
+                made = [f for f in rec.get("files", []) if _is_menu_file(f)]       # with the entry's icon, whatever its name
+                for menu in dict.fromkeys([_menu_entry_path(app_id), _menu_link_path(app_id), *made]):
                     if not prev.get("selfInstalled") and menu not in prev.get("files", []):
                         _remove_path(menu)
                 if rec.get("launcher") and rec["launcher"] != prev.get("launcher"):
@@ -2324,12 +2446,144 @@ def _undo_portable(db: DB, app: dict, rec: dict, prev: dict, portable: "Portable
                 # shortcut writes the name with it (an install, switch_to), so the row's name is that name (K1-1).
                 stored = db.one("SELECT name FROM installs WHERE url=?", (app["url"],))
                 as_stored["name"] = stored["name"] if stored else app["name"]
-            _activate(again, as_stored, _options_of(prev, portable), target)
+            _activate(again, _as_its_row_is(db, as_stored), _options_of(prev, portable), target)
             if OS == "linux" and was.get("home") is False and not prev.get("launcher"):
                 sandbox.remove_sandbox_home(app_id)         # made by the attempt's launcher, with its owner
             db.x("UPDATE installs SET record=? WHERE url=?", (json.dumps(again), app["url"]))
     except Exception:       # noqa: BLE001
         log.exception("couldn't take back all of %s's failed install in %s", app.get("name"), target)
+
+
+def _type_installed(rec: dict) -> str:
+    """The type a Windows install's record is of (R4.9.3): "msix", "msi", "installer" (an installer `.exe`'s),
+    "portable", or "" for a record that is none of them."""
+    if rec.get("msix"):
+        return "msix"
+    if rec.get("installer"):
+        return "msi" if rec["installer"] == "msi" else "installer"
+    return "portable" if rec.get("current") else ""
+
+
+def _type_of_file(kind: str, exe_kind: str) -> str:
+    """The type a Windows file installs as, in :func:`_type_installed`'s words ("" for a kind that is none of
+    them). An `.exe` is what `exe_kind` says, and one nothing classifies is run as an installer."""
+    if kind == "exe":
+        return "portable" if exe_kind == "portable" else "installer"
+    return {"zip": "portable", "msi": "msi", "msix": "msix"}.get(kind, "")
+
+
+def _other_type(prev: dict, kind: str, exe_kind: str) -> bool:
+    """Whether a Windows file of this kind installs as another type than the installed copy is (`prev`, its
+    record), of the four a copy can be: a portable program, an installer `.exe`'s app, an `.msi`'s and an
+    `.msix` package (R4.9.3). Each is installed and removed its own way, so an update from one to another
+    that went on from the old record left the old copy installed with no record of it: an installer's beside
+    the `.msi`'s product, a portable program's folder beside an `.msix` package."""
+    was, now_ = _type_installed(prev), _type_of_file(kind, exe_kind)
+    return bool(was and now_) and was != now_
+
+
+def _refused_whatever_the_old_copy(app: dict, portable: "Portable", app_id: str, kind: str) -> None:
+    """Refuse a move's new portable copy for what doesn't depend on its old copy's removal (R15.4.1), making
+    nothing: what :func:`_check_before_placing` refuses, and for Everyone every refusal of the Programs folder
+    (windows.check_programs_folder: on no fixed disk, a link, a folder above it that another account can change,
+    a file at its name, one that is there and not Administrators' or loosened, one that can't be made where the
+    user could make a folder too; R15.4.3), and an app's folder that is a link, is reached through one, or is on
+    no disk fixed in the computer. Only the app's own folder as it is made or read (a folder already there,
+    which an installer's uninstall may itself remove) comes after, as before.
+
+    And one thing is made: the Programs folder for everyone, where it isn't there (windows.secure_folder, with
+    its prompt for administrator rights). It was made after the old copy's uninstall, so a declined prompt left
+    the app uninstalled; here a declined prompt is the move cancelled, with the app as it was (pass 5 of #1096's
+    review, question 2: A). Where the uninstall then fails, an empty Programs folder of Administrators' stays,
+    which the next install for everyone would have made."""
+    target = os.path.join(portable.root, app_id)
+    _check_before_placing({}, app, portable, app_id, target, kind)
+    if OS == "windows" and portable.scope == "everyone":
+        from . import windows
+        try:
+            if windows.check_programs_folder(portable.root) is not None:
+                windows.secure_folder(portable.root, root=True)
+        except windows.Declined:
+            raise Cancelled() from None
+        except (PermissionError, OSError) as e:
+            raise InstallError(str(e)) from None
+        if why := windows.drive_problem(target) or windows.link_problem(target):
+            raise InstallError(f"{target} isn't safe for apps for everyone: {why}")
+
+
+def _refused_by_the_download(app: dict, kind: str, file: str, tmpdir: str) -> None:
+    """Refuse a move's new copy for what its downloaded file itself shows, before the old copy is uninstalled
+    (R15.4.1): an `.msix` that is no package (windows.msix_name reads its manifest, and runs nothing), and an
+    archive that doesn't open, holds an unsafe path or names no program. An archive is asked by the install's own
+    steps (:func:`_extract`, then the search for its program), into a folder of the download's that is removed
+    again: one rule for what an archive must be, here and where it is placed.
+
+    Each was found only when the new copy was installed, after the old copy's uninstaller had run: the move
+    ended "<App> uninstalled: its install ... didn't run (install it again)", its cause in the log alone, and
+    the next install said it (pass 5 of #1096's review, question 4: A). What only Windows can say (a package it
+    won't add, an installer that fails) still ends the move with the app uninstalled."""
+    if kind == "msix":
+        from . import windows
+        try:
+            windows.msix_name(file)
+        except windows.NotAPackage as e:
+            log.warning("%s is no .msix package: %s", os.path.basename(file), e)
+            raise InstallError("the file is no .msix package; nothing was installed") from None
+    elif kind in ("zip", "tarball"):
+        trial = os.path.join(tmpdir, "trial")
+        _remove_tree(trial)
+        try:
+            _extract(kind, file, trial)
+            names = [app["name"], app.get("repo", "").rsplit("/", 1)[-1]]
+            (_find_exe if OS == "windows" else _find_executable)(trial, names)
+        finally:
+            _remove_tree(trial)
+
+
+def _scope_is_asked(kind: str, exe_kind: str) -> bool:
+    """Whether Just me or Everyone is AppKata's to choose for a file of this kind (R15.7.2): a portable file's,
+    an `.msi`'s and an installer's that takes an argument for it. Only then is another scope than the installed
+    copy's a move (R15.4.1)."""
+    if OS != "windows":
+        return False
+    from . import windows
+    return "everyone" in windows.scopes(kind, exe_kind)
+
+
+def _kind_for_a_scope(prev: dict, kind: str, exe_kind: str) -> str:
+    """The installer kind by which "can its scope be asked" is decided before the download: the file's, as it
+    was worked out (`exe_kind`), or, where nothing says what an `.exe` is, that of the installer the installed
+    copy was installed by (`prev`, its record).
+
+    "Nothing says" is "unknown", and a probe that failed is that too: the ranged read of the file's first
+    megabyte answers nothing for a timeout, a broken connection or a refused range, and logs none of it. An
+    Inno Setup installer whose name says nothing was then "one that decides its scope itself": a change of
+    Install for was no move, the installer ran as one AppKata doesn't know, with its wizard and no argument for
+    a scope, and the scope it took was saved over the one the user had just chosen (pass 4 of #1096's review,
+    P4-9). What the file itself is, is read from the download before it is run (:func:`_kind_of_the_download`)."""
+    if kind == "exe" and (exe_kind or "unknown") == "unknown" and (prev.get("installer") or "unknown") not in ("msi", "unknown"):
+        return prev["installer"]
+    return exe_kind
+
+
+def _kind_of_the_download(exe_kind: str, file: str, name: str, names: list[str]) -> str:
+    """What an installer `.exe` is run as: what was worked out before its download (`exe_kind`), or, where that
+    is nothing ("unknown"), what the downloaded file's own first megabyte says by the same markers (R4.2.1). The
+    probe before the download reads that megabyte over the network and can fail; the file on disk can't be
+    missed, and is the very file that is run."""
+    if (exe_kind or "unknown") != "unknown":
+        return exe_kind
+    from .assets import exe_type
+    try:
+        with open(file, "rb") as f:
+            found = exe_type(name, f.read(1 << 20), names)
+    except OSError as e:
+        log.warning("couldn't read %s to see which installer it is: %s", file, e)
+        return "unknown"
+    if found in ("unknown", "portable", "installer"):       # (its name said nothing before, and says nothing new)
+        return "unknown"
+    log.info("%s is %s's installer by its own bytes; nothing said so before its download", name, found)
+    return found
 
 
 def _was_there(app_id: str, target: str) -> dict:
@@ -2358,14 +2612,45 @@ def install(db: DB, app: dict, asset: Asset, kind: str, assets: list[Asset], pro
     # release's, is what the record keeps: it is what the release's checksums and the next sync name.
     name = _file_name(asset.name)
     rel_version = app.get("installVersion") or app.get("updateTo") or app.get("version", "")
-    prev_row = db.one("SELECT record FROM installs WHERE url=?", (app["url"],))
+    prev_row = db.one("SELECT record, version, asset FROM installs WHERE url=?", (app["url"],))
     prev = json.loads(prev_row["record"] or "{}") if prev_row else {}
+    # the installed copy's version and file, for the Audit's entry of a move that ends with it uninstalled: read
+    # here, with the record, and never at that end, which can be the database failing (`NotRecorded`, `_moved_out`)
+    old_was = {"version": prev_row["version"] or "", "asset": prev_row["asset"] or ""} if prev_row else {"version": "", "asset": ""}
     # the install's own id (R6-1): kept across updates, unique among installs for a fresh one
     app_id = prev.get("id") or (app_id_of(prev, app) if prev.get("current") else new_app_id(db, app["url"], app["name"]))
     moving_from = {}
-    if OS == "windows" and prev and prev.get("scope", "me") != portable.scope and not app.get("selfSetup"):
-        moving_from, prev = prev, {}        # for someone else now: install afresh, then remove the old copy (R15.4.1)
+    # (an .msix is for the user alone, whoever the app is asked for: its update is none to another scope)
+    # ...and neither is the update of an installer that decides its scope itself (windows.scopes gives it no
+    # choice to be asked for): what it installed for is learned from what it did and recorded (R15.7.2), while
+    # the app's options may still hold what was asked. That difference was taken for a move, so every update of
+    # a per-machine NSIS app installed under the default Just me was an elevated uninstall and a fresh install,
+    # two prompts, and one that then failed left the app uninstalled (#1104; PR #1096's review, P1-20; round 2's
+    # move order brought the uninstall back, pass 3's question 1: A).
+    other_scope = (prev.get("scope", "me") != portable.scope and not (prev.get("msix") and kind == "msix")
+                   and _scope_is_asked(kind, _kind_for_a_scope(prev, kind, app.get("exeKind") or "")))
+    if OS == "windows" and prev and not app.get("selfSetup") and (other_scope or _other_type(prev, kind, app.get("exeKind") or "")):
+        # For someone else now (R15.4.1), or as another type than it is installed as, which the project's file
+        # has become since (R4.9.3): a move, which installs afresh and leaves no old copy. An
+        # update that changed type went on from the old record: an installer's copy stayed installed with no
+        # record of it, beside the portable program, and a portable program's folder, shortcut and links beside
+        # the installer's.
+        moving_from, prev = prev, {}
         check_not_running(moving_from.get("target", ""), app["name"])
+    # An installer's old copy goes first, whatever is installed after it (R15.4.1; the owner's order of Dec 31).
+    # The new copy first (#1106) doesn't hold for an installer: one finds its earlier install by its own ID
+    # whatever scope it is asked for, so the two never stand side by side. Seen with WinMerge's real installers
+    # (Inno Setup): the copy for Everyone was installed over the one for Just me, in the user's own folder; the
+    # one for Just me refused to run beside the one for Everyone (exit code 5); and a move back ran the old
+    # copy's uninstaller on the one copy there was, which left nothing installed under a record that said it
+    # was. What #1106 was for is kept another way, the record staying true: where the new install then fails
+    # or is declined, the record is deleted and the message says the app is uninstalled (`gone`, below).
+    # A portable old copy is a folder of AppKata's own, which a new copy does stand beside: it goes last.
+    old_first = _type_installed(moving_from) in ("installer", "msi", "msix")
+    gone = False            # the old copy was removed for the move, and no record of a new one is stored yet
+    placed: list = []       # ...and the new copy is one nothing takes back (an installer's, a package's), and is in place
+    said = ""               # what the install says of an old copy that stayed
+    old_files: list[str] = []
     portable = _where_it_is(prev, portable)        # an update: the app stays in the folder it is in (R4.3.1)
     tmpdir = os.path.join(downloads_dir(), app_id)          # kept when a download breaks, to resume it
     file = _in_folder(tmpdir, name)
@@ -2439,8 +2724,31 @@ def install(db: DB, app: dict, asset: Asset, kind: str, assets: list[Asset], pro
             return rec
         if phase:
             phase("Installing")
-        if moving_from.get("installer") and kind in ("exe", "msi"):
-            _uninstall_windows(app["name"], moving_from)
+        if old_first:
+            # What would refuse the new copy whatever becomes of the old one is asked first, with the app as it
+            # is: something of the user's where its command link goes, a Programs folder for everyone that is
+            # refused as it is found. Each was asked after the uninstall, so a refusal known beforehand left the app
+            # uninstalled, after a prompt for the uninstall, and its own words (which name the file or folder to
+            # see to) were replaced by "uninstalled: its install didn't run", with the same refusal waiting for
+            # the next try (pass 3 of #1096's review, P3-24).
+            if kind in ("appimage", "tarball", "zip") or (kind == "exe" and app.get("exeKind") == "portable"):
+                _refused_whatever_the_old_copy(app, portable, app_id, kind)
+            # ...and so is what the downloaded file itself shows, which no uninstall changes either
+            _refused_by_the_download(app, kind, file, tmpdir)
+            # one that fails or is declined ends the move here, with the app as it was
+            try:
+                _uninstall_for_a_move(app["name"], moving_from)
+                gone = True
+            except NoUninstaller as e:
+                # A copy AppKata has no uninstall command for (its installer left no Uninstall entry, #1103) can never
+                # be removed here, so a move that waited for it could never happen: every update of such an app to a
+                # portable file placed the new copy, found no way to remove the old one and took the new one back.
+                # The move goes on, the old copy stays for the user to remove, and the install says so (pass 2 of
+                # #1096's review, question 1: A). It is still there, so the record stays until the new one is stored.
+                said = _not_removed(moving_from, e)
+        elif moving_from:
+            # what the old copy's folder holds now is the old copy: what the new install puts there isn't (below)
+            old_files = _names_in(moving_from.get("target", ""))
         rec: dict = {"id": app_id, "files": [], "links": [], "verified": verified, "checksum_source": how,
                      **({"checksum_reason": why_not} if why_not else {}), "root": portable.root,
                      **({"selfInstalled": True} if prev.get("selfInstalled") else {}),
@@ -2479,7 +2787,7 @@ def install(db: DB, app: dict, asset: Asset, kind: str, assets: list[Asset], pro
             if OS == "windows":
                 _note_msvcrt(rec)
             portable = _apply_kind(rec, app, portable, kind, target, prev)
-            _activate(rec, app, replace(portable, stable_name=False, keep=0), target)
+            _activate(rec, _as_its_row_is(db, app), replace(portable, stable_name=False, keep=0), target)
         elif portable_kind:
             # a portable app keeps its versions side by side in its own folder (R4.3.1)
             target = prev.get("target") if prev.get("current") else os.path.join(portable.root, app_id)
@@ -2503,7 +2811,7 @@ def install(db: DB, app: dict, asset: Asset, kind: str, assets: list[Asset], pro
             if OS == "windows":           # R15.18
                 _note_msvcrt(rec)
             portable = _apply_kind(rec, app, portable, kind, target, prev)
-            _activate(rec, app, portable, target)
+            _activate(rec, _as_its_row_is(db, app), portable, target)
             # This very version's earlier copy, where it is at another place than the new one (the
             # release renamed its file, or the place its name gives was another version's then,
             # :func:`_not_anothers`), is no previous version to keep: it stayed among the kept ones,
@@ -2513,13 +2821,53 @@ def install(db: DB, app: dict, asset: Asset, kind: str, assets: list[Asset], pro
             rec["kept"] = [k for k in rec["kept"] if k not in again]
             retired = _retain(rec, portable.keep) + again
         elif kind in ("exe", "msi") and OS == "windows":     # an installer (R15.7)
-            rec.update(_run_installer(app, file, got, kind, app.get("exeKind") or "unknown", portable, prev, tmpdir))
+            # the manifest's silent arguments are said of one file of the release, as its type is (R2.7.1)
+            declared = manifest.silent(app.get("manifest") or {}, asset.name, [x.name for x in assets], arch())
+            exe_kind = _kind_of_the_download(app.get("exeKind") or "unknown", file, asset.name, [x.name for x in assets]) if kind == "exe" else ""
+            rec.update(_run_installer(app, file, got, kind, exe_kind or "unknown", portable, prev, tmpdir, declared,
+                                      installed=lambda: placed.append(kind)))
         elif kind == "msix" and OS == "windows":            # R15.7.4
+            # In two steps, the add and then the question of the package's full name, which the record keeps: the
+            # package is installed once the first has ended, and is marked so between them. The two were one call
+            # marked after it, so a lookup that failed once `Add-AppxPackage` had succeeded ended a move as
+            # "uninstalled: its install for you alone didn't run", with the package installed (what still held of
+            # pass 3's P3-23 at pass 4 of #1096's review). And each failure is said in words: a file that is no
+            # package, and a run that didn't end in its time, were neither an `OSError`, and reached the user as
+            # Python's own ("File is not a zip file", PowerShell's command line: P4-34, P4-8).
             from . import windows
+            added = ""
             try:
-                rec.update(msix=windows.msix_install(file), scope="me")
-            except OSError as e:
-                raise InstallError(f"Windows couldn't install the package: {e}") from None
+                package = windows.msix_add(file)
+            except windows.NotAPackage as e:
+                log.warning("%s is no .msix package: %s", name, e)
+                raise InstallError("the file is no .msix package; nothing was installed") from None
+            except subprocess.TimeoutExpired as e:
+                # The add ran past its 30 minutes: PowerShell is ended, and the deployment is Windows' own
+                # service's, which PowerShell only waited on and which may go on and add the package. So Windows
+                # is asked once whether the package is there: another full name than the one installed before is
+                # the new package, placed and recorded; none, or the old one still, is an add that didn't run;
+                # and a lookup that fails too leaves it not known, which counts as installed (in a move,
+                # "installed, not recorded"). The time-out was taken for an add that didn't run: a move then deleted the record
+                # and said "uninstalled ... (install it again)", though nothing had asked whether the package
+                # was added, and the next Sync found it as one installed another way (pass 5, P5-1).
+                slow = _package_error("install the package", "add the package", e)
+                try:
+                    added = windows.msix_full_name(windows.msix_name(file))
+                except (OSError, subprocess.SubprocessError) as again:
+                    log.warning("%s: %s, and whether it is there couldn't be read: %s", app["name"], slow,
+                                _package_error("name the package", "list its packages", again))
+                    placed.append(kind)
+                    raise InstallError(slow) from None
+                if not added or added == prev.get("msix"):
+                    raise InstallError(slow) from None
+                log.warning("%s: %s, and the package is there all the same: %s", app["name"], slow, added)
+            except (OSError, subprocess.SubprocessError) as e:
+                raise InstallError(_package_error("install the package", "add the package", e)) from None
+            placed.append(kind)
+            try:
+                rec.update(msix=added or windows.msix_full_name(package), scope="me")
+            except (OSError, subprocess.SubprocessError) as e:
+                raise InstallError(_package_error("name the package it installed", "list its packages", e)) from None
         elif kind in ("exe", "msi"):
             raise InstallError("installers run only on Windows")
         elif kind == "flatpak":
@@ -2551,8 +2899,10 @@ def install(db: DB, app: dict, asset: Asset, kind: str, assets: list[Asset], pro
             rec["package"], rec["manager"] = pkg, be.manager
         else:
             raise InstallError(f"installing {kind} files isn't supported on {OS} yet")
-        if moving_from and not moving_from.get("installer"):
-            _remove_portable_windows(moving_from, app["name"])
+        if moving_from and not old_first and undo:
+            # a portable old copy, and the new one is portable too: it is taken back when the old one can't be
+            # removed, and the app is as it was
+            said = _remove_earlier_copy(app["name"], moving_from, rec, old_files)
         # the downloaded file's own SHA-256, under its version, beside those of the versions that are kept
         sums = prev.get("sha256") or {}
         rec["sha256"] = {**{k["version"]: sums[k["version"]] for k in rec.get("kept", []) if k.get("version") in sums}, rel_version: got}
@@ -2560,6 +2910,18 @@ def install(db: DB, app: dict, asset: Asset, kind: str, assets: list[Asset], pro
         db.x("""INSERT OR REPLACE INTO installs(url, name, version, date, asset, kind, record, installed_at)
                 VALUES(?,?,?,?,?,?,?,?)""",
              (app["url"], app["name"], rel_version, app.get("date", ""), asset.name, kind, json.dumps(rec), now()))
+        gone = False
+        if moving_from and not old_first and not undo:
+            # A portable old copy, and the new one is an installer's, which nothing takes back: its record is stored,
+            # so what is installed is what AppKata says is, and an old copy that can't be removed is said with the
+            # install (R15.4.1).
+            try:
+                said = _remove_earlier_copy(app["name"], moving_from, rec, old_files)
+            except InstallError as e:
+                said = _not_removed(moving_from, e)
+        if said:                # said once, with the install, and not kept
+            log.warning("%s: %s", app["name"], said)
+            rec = {**rec, "note": said}
         undo = None
         ok = True
         _forget(retired + ([{"path": _aside(rec["current"]["path"])}] if rec.get("current") else []))
@@ -2568,9 +2930,39 @@ def install(db: DB, app: dict, asset: Asset, kind: str, assets: list[Asset], pro
         # A quit's stop: a partial download stays, to be resumed (R1.7.3, R4.8.2), which is download()'s own
         # doing: the `.part` and its validator are still there. A stop past the download finds a whole file,
         # which goes with the rest below.
+        if gone:
+            _moved_out(db, app, old_was, _scope_of_the_new_copy(app, kind, portable), "stopped by a quit")
         raise
     except Cancelled:
         ok = True                               # download() already removed the partial file
+        if gone:
+            _moved_out(db, app, old_was, _scope_of_the_new_copy(app, kind, portable), "cancelled or declined")
+        raise
+    except Exception as e:      # noqa: BLE001
+        if gone and isinstance(e, StillOpen):
+            _moved_out(db, app, old_was, "", e, MOVED_OUT_STILL_OPEN)
+        if gone and placed:
+            # The old copy went and the new one is installed: what failed came after (the registry's read once
+            # the installer had ended, the record's write: a locked database, a full disk). It was taken for a new
+            # install that didn't run: the record deleted, "uninstalled" said and audited, with the app installed
+            # (pass 3 of #1096's review, P3-23). The old copy's record goes where it can, since that copy is gone,
+            # and the error says what is so and what to do, which is what the next Sync leaves possible: with no
+            # record it finds the new copy as one installed another way, and an install is refused until that
+            # copy is uninstalled (R4.5.3), so "install it again" alone held only until then; and it is an end of
+            # its own (NotRecorded), which the Audit records as the uninstall and the install it was, where a plain
+            # error is no entry (pass 4, P4-5).
+            # The old copy's version and file are the ones read at the start (`old_was`). They were read here, inside
+            # the `try` of a database that had just failed: where that read failed too, and the Audit's write then
+            # went through, the uninstall's entry named no version and no file (pass 5, P5-7).
+            log.exception("%s is installed, and its record couldn't be stored", app["name"])
+            try:
+                db.x("DELETE FROM installs WHERE url=?", (app["url"],))
+            except Exception:       # noqa: BLE001 (the database is what failed: its row can't go either)
+                log.exception("%s's record couldn't be deleted either: it names a copy that is uninstalled", app["name"])
+            raise NotRecorded(wording.say(NOT_RECORDED, cause=one_line(str(e)) or type(e).__name__),
+                              old_was["version"], old_was["asset"], rel_version, asset.name) from None
+        if gone:
+            _moved_out(db, app, old_was, _scope_of_the_new_copy(app, kind, portable), e)
         raise
     finally:
         if undo:
@@ -2787,7 +3179,7 @@ def switch_to(db: DB, app: dict, version: str, portable: "Portable", date: str =
     rec["kept"] = [rec["current"]] + [x for x in rec["kept"] if x is not k]
     rec["current"] = k
     try:
-        _activate(rec, app, portable, rec["target"])
+        _activate(rec, _as_its_row_is(db, app), portable, rec["target"])
         retired = _retain(rec, max(portable.keep, len(rec["kept"])))
         db.x("UPDATE installs SET name=?, version=?, date=?, record=?, installed_at=? WHERE url=?",
              (app["name"], version, date or row["date"], json.dumps(rec), now(), app["url"]))
@@ -2842,7 +3234,7 @@ def rewrite_launcher(db: DB, app: dict, portable: "Portable") -> dict:
                     retired, moved = _enter_fixed_layout(rec, app, portable, target)
                 if rec.get("selfUpdating"):
                     portable = replace(portable, stable_name=False, keep=0)
-                _activate(rec, app, portable, target)
+                _activate(rec, _as_its_row_is(db, app), portable, target)
                 db.x("UPDATE installs SET record=? WHERE url=?", (json.dumps(rec), app["url"]))
             except BaseException as e:
                 left = []
@@ -3004,6 +3396,9 @@ def _put_back(kept: dict, rec: dict, prev: dict, app_id: str, portable: "Portabl
         step(part(link), lambda link=link: _remove_links([link], own))
     for path, k in kept["files"].items():
         step(part(path), lambda path=path, k=k: restore(path, k))
+    # a menu file the change made under a name nothing kept: the entry's icon, where the row names another kind now
+    for path in [f for f in rec.get("files", []) if _is_menu_file(f) and f not in kept["files"]]:
+        step(part(path), lambda path=path: _remove_path(path))
     for link, to in kept["links"].items():
         step(part(link), lambda link=link, to=to: _relink(link, to))
     home = sandbox.sandbox_home(app_id)
@@ -3150,11 +3545,7 @@ def uninstall(db: DB, url: str, confirmed: bool = False, progress=None, cancel=N
         if pkgbackend.installed_version(rec["package"], rec.get("manager")):
             _apply(pkgbackend.backend(), "remove", [rec["package"]], confirmed, progress, cancel, on_wait)
     if rec.get("msix"):
-        from . import windows
-        try:
-            windows.msix_remove(rec["msix"])
-        except OSError as e:
-            raise InstallError(f"Windows couldn't remove the package: {e}") from None
+        _remove_package(rec["msix"])
     elif rec.get("installer"):
         _uninstall_windows(row["name"], rec)
     if OS == "windows" and rec.get("target"):
@@ -3260,15 +3651,233 @@ def _remove_portable_windows(rec: dict, name: str) -> None:
         _remove_tree(t)                         # with what the app left read-only in it (CR1.4-74)
 
 
+def _remove_package(full_name: str) -> None:
+    """Remove the `.msix` package a record names (R15.7.4), as it is installed now: the version that is there,
+    which is another than the recorded one where the package was updated outside AppKata, and nothing where it
+    was removed from Windows' Settings since, which is no failure, as an installer's entry that is gone is none
+    (R15.4.1). The recorded full name, which holds the version, was handed to `Remove-AppxPackage`, which fails
+    for a package that isn't installed: every move of such an app failed, "with the app as it was", and so did
+    its Uninstall, under a record of a package that wasn't there (pass 3 of #1096's review, P3-25)."""
+    from . import windows
+    try:
+        there = windows.msix_installed(full_name)
+    except (OSError, subprocess.SubprocessError) as e:
+        raise InstallError(_package_error("remove the package", "list its packages", e)) from None
+    if there:
+        try:
+            windows.msix_remove(there)
+        except (OSError, subprocess.SubprocessError) as e:
+            raise InstallError(_package_error("remove the package", "remove the package", e)) from None
+
+
+def _package_error(could: str, slow: str, e: Exception) -> str:
+    """What an install or an uninstall says of a PowerShell run for a package that failed (R15.7.4): what Windows
+    couldn't do (`could`) with its own last line, or, for a run that didn't end in its time, what Windows didn't
+    do (`slow`) and in how long.
+    A run's time limit raises `subprocess.TimeoutExpired`, which is no `OSError`: the lookup of the package that
+    is installed now (`Get-AppxPackage`, slow on some computers: CR1, #801) let it through, so an Uninstall ended
+    with a traceback and nothing said, and a move with PowerShell's whole command line in a toast (pass 4 of
+    #1096's review, P4-8)."""
+    if isinstance(e, subprocess.TimeoutExpired):
+        limit = f"{e.timeout / 60:g} minutes" if e.timeout >= 600 else f"{e.timeout:g} seconds"
+        return f"Windows didn't {slow} in {limit}"
+    return f"Windows couldn't {could}: {e}"
+
+
+def _uninstall_for_a_move(name: str, old: dict) -> None:
+    """Uninstall an installer's copy or an `.msix` package (`old`, its record) ahead of the move's new install
+    (R15.4.1), an installer's by its own uninstaller. None is run where the copy's Uninstall entry is gone already (uninstalled from Windows'
+    Settings since): there is no copy to remove, and the move goes on."""
+    from . import windows
+    if old.get("msix"):             # a package, which Windows removes (R15.7.4)
+        _remove_package(old["msix"])
+        return
+    entry = old.get("entry")
+    if entry and windows.entry_id(entry) not in windows.uninstall_entries():
+        return
+    _uninstall_windows(name, old)
+
+
+def _scope_of_the_new_copy(app: dict, kind: str, portable: "Portable") -> str:
+    """Whom a move's new copy is installed for, which is what is said of one that didn't run (R15.4.1): a
+    package is the user's alone (R15.7.4), an installer's is the scope :func:`_run_installer` runs it for (Just me
+    for a kind that is for the user alone), and a portable copy's is the one asked. The scope the app was
+    asked for was said of all three: "its install for everyone didn't run" of an `.msix`, which installs for the
+    user alone (pass 3 of #1096's review, P3-26).
+
+    "" for an installer that decides its scope itself (`windows.scopes` gives it none to ask: plain NSIS, WiX,
+    InstallShield, one nothing classifies): nothing knows whom it would have installed for, and the message then
+    names no one. "me" was said of each, so an app installed for everyone whose next installer, a per-machine
+    one, was declined read "its install for you alone didn't run" (pass 4, P4-6; its question 1: B)."""
+    exe_kind = app.get("exeKind") or "unknown"
+    if OS != "windows" or kind not in ("exe", "msi", "msix") or (kind == "exe" and exe_kind == "portable"):
+        return portable.scope
+    from . import windows
+    asked = windows.scopes(kind, exe_kind)
+    if not asked:
+        return ""
+    return portable.scope if portable.scope in asked else "me"
+
+
+def _moved_out(db: DB, app: dict, was: dict, scope: str, why: object, code: str = MOVED_OUT) -> None:
+    """End a move whose old copy was uninstalled and whose new install then didn't run (R15.4.1): nothing of the
+    app is installed, so no record says it is, and the message says what is so, in place of the install's own
+    error (`why`, which the log keeps). `scope` is the new install's (:func:`_scope_of_the_new_copy`), and `was`
+    the old copy's version and file as the install read them at its start. `code` is the message's: the new
+    install didn't run, or (MOVED_OUT_STILL_OPEN) its installer is still open, and may yet install the app."""
+    log.warning("%s is uninstalled: its old copy was removed for the move, and the new install didn't run: %s", app["name"], why)
+    db.x("DELETE FROM installs WHERE url=?", (app["url"],))
+    if code == MOVED_OUT_STILL_OPEN:
+        raise MovedOut(wording.say(code, name=app["name"]), was["version"], was["asset"],
+                       "its move's new installer was still open after an hour") from None
+    raise MovedOut(wording.say(MOVED_OUT, name=app["name"], scope=scope), was["version"], was["asset"]) from None
+
+
+def _names_in(folder: str) -> list[str]:
+    """What a folder holds, by name: [] for one that isn't there or can't be read."""
+    try:
+        return os.listdir(folder) if folder and os.path.isdir(folder) else []
+    except OSError:
+        return []
+
+
+def _remove_earlier_copy(name: str, old: dict, new: dict, old_files: list[str]) -> str:
+    """Remove the portable copy a move leaves behind, once the new one is installed (R15.4.1): `old` is its
+    record, `new` the new copy's, and `old_files` what the old copy's folder held before the new install began.
+    (An installer's old copy never comes here: it is uninstalled before the new install,
+    :func:`_uninstall_for_a_move`.)
+
+    It raises while nothing is removed yet: the app is running (InUse), or its Start-menu shortcut's prompt was
+    declined or failed, as :func:`_remove_portable_windows` stops there. After that it goes on, and returns what
+    the install is to say of the parts that stayed ("" when none did): a new portable copy taken back then would
+    leave the app with neither copy whole. Each part that stayed is named, its folder, each command link and
+    each shortcut that couldn't be read: the note named the first it found and no other, and it is the only
+    place they are named, since the record that named them is replaced (pass 5 of #1096's review, question 1: B).
+
+    Only the old copy goes, never what is the new copy's:
+
+    - A shortcut, command link or link the new record names too stays. A portable app moved between Just me and
+      Everyone has its command link at one path for both, and the removal of the old copy deleted the link the
+      new copy had just written, and took its folder off the PATH (pass 2 of #1096's review, P2-8).
+    - A Start-menu shortcut goes only while it still starts the program the old record made it for. An installer
+      that installs into the old copy's folder and writes its own shortcut at the same name (electron-builder's
+      per-user installer: `<Programs>\\<name>.lnk`) had it deleted, as one that "starts a program in that folder",
+      and the app had no Start-menu entry (pass 3, P3-21).
+    - Of the folder, what it held before the new install goes, and the folder itself when that leaves it empty.
+      It was deleted whole, and the folder of a portable app for Just me is the one Inno Setup's and
+      electron-builder's per-user installers install into by default (`%LOCALAPPDATA%\\Programs\\<name>`, names
+      that differ only in case being one on Windows): the installer's new copy went with the old one, under a
+      record that said it was installed (P2-3).
+
+    A folder that can't be deleted was never said: Windows' removal takes every error (:func:`_remove_tree`),
+    and the install said "installed" alone; and an OSError removing a link ended an install that had gone
+    through as an error (P2-6)."""
+    from . import windows
+    target = old.get("target", "")
+    check_not_running(target, name)
+    unread = []             # the old copy's shortcuts that can't be read: kept, and said (below)
+    for x in old.get("shortcuts", []):
+        if x in new.get("shortcuts", []):
+            continue
+        starts = _still_starts(x)
+        if starts is None:
+            unread.append(x["path"])
+        elif starts:
+            _remove_shortcut(x, target)
+    # (the same file under another spelling of its folder is the same file: other letters' case, a junction or a
+    # `subst` drive to the command links folder. Compared as text, the old path was "not the new copy's", and the
+    # file the new record names was deleted with nothing said: what still held of P2-8 at pass 3)
+    where = lambda path: os.path.normcase(os.path.realpath(path))
+    theirs = {where(x) for x in new.get("shims", []) + new.get("links", [])}
+    links = [(x, windows.remove_shim) for x in old.get("shims", []) if where(x) not in theirs] + \
+            [(l, windows.remove_link) for l in old.get("links", []) if where(l) not in theirs]
+    for path, remove in links:
+        try:
+            remove(path)
+        except OSError as e:
+            log.warning("couldn't remove %s of %s's earlier copy: %s", path, name, e)
+    # (inside the folder its apps are in: a root that is a drive's own, `D:\\`, ends in the separator already, and
+    # `root + os.sep` matched nothing under it, so an old copy under a Just me folder at a drive's root was never
+    # removed, with nothing said: pass 3 of #1096's review, P3-27)
+    stayed: list[tuple[str, str]] = []          # (why, which file or folder) of each part that is still there
+    root = os.path.realpath(old.get("root") or apps_dir())
+    if target and os.path.isdir(target) and os.path.realpath(target).startswith(root.rstrip(os.sep) + os.sep):
+        for n in old_files:
+            try:
+                if windows.is_junction(os.path.join(target, n)):
+                    os.rmdir(os.path.join(target, n))
+                else:
+                    _remove_path(os.path.join(target, n))       # with what the app left read-only in it (CR1.4-74)
+            except OSError as e:
+                log.warning("couldn't remove %s of %s's earlier copy: %s", n, name, e)
+        now_in = _names_in(target)
+        if not now_in:
+            with contextlib.suppress(OSError):
+                os.rmdir(target)
+        if os.path.isdir(target) and (not now_in or set(now_in) & set(old_files)):
+            stayed.append(("its folder couldn't be deleted", target))
+        # ...and a folder that holds only what came since is the new copy's by now: it stays, and nothing is said
+    for path, remove in links:          # one outside the folder that is still there, and still the old copy's
+        if os.path.lexists(path) and (remove is windows.remove_link or windows.is_shim(path)):
+            stayed.append(("its link couldn't be removed", path))
+    # A shortcut of the old copy that couldn't be read is kept, since nothing tells whose it is by now, and it is
+    # named, as a link that can't be removed is: it had a line in the log alone, and a Start-menu entry that
+    # starts a program which is deleted by now stayed with nothing said (pass 4 of #1096's review, question 3: A).
+    for path in unread:
+        if os.path.lexists(path):
+            stayed.append(("its Start-menu shortcut couldn't be read", path))
+    if not stayed:
+        return ""
+    # one message, each part after the first in the same form: "Earlier copy not removed: <cause> (delete <folder>);
+    # <cause> (delete <link>)"
+    return "; ".join([wording.say(EARLIER_NOT_DELETED, cause=stayed[0][0], folder=stayed[0][1])]
+                     + [wording.say(EARLIER_ALSO, cause=why, folder=path) for why, path in stayed[1:]])
+
+
+def _still_starts(x: dict) -> bool | None:
+    """Whether a Start-menu shortcut a record names still starts the program that record made it for
+    (`x["target"]`): one that starts another by now is another's, though it be a program in the same folder.
+    None for a shortcut that can't be read, of which neither is known.
+
+    The two programs are the same by their names or, for one on a disk, by their real paths, as
+    `windows.shortcut_is_for` compares them: the shell writes a program's path its own way (a short 8.3 name, the
+    folder behind a junction or a `subst` drive). They were compared as text alone, so a shortcut that still
+    starts the old copy's program under another spelling was kept, and its program deleted with the old folder:
+    a dead Start-menu entry, with nothing said (pass 4 of #1096's review, P4-7)."""
+    from . import windows
+    at = os.path.normcase(os.path.normpath(x["path"]))
+    try:
+        starts = windows.shortcut_targets(x["path"]).get(at, "")
+    except (OSError, ValueError, subprocess.SubprocessError) as e:
+        log.warning("couldn't read which program %s starts: %s", x["path"], e)
+        return None
+    made_for = x.get("target") or ""
+    if not starts or not made_for:
+        return False
+    same = lambda p: os.path.normcase(os.path.normpath(p))
+    real = lambda p: os.path.normcase(os.path.realpath(p))
+    return same(starts) == same(made_for) or (not starts.startswith("\\\\") and real(starts) == real(made_for))
+
+
+def _not_removed(old: dict, why: InstallError) -> str:
+    """What an install says of the old copy its move couldn't remove, after the new one is installed."""
+    cause = "it is running" if isinstance(why, InUse) else getattr(why, "cause", "") or str(why)
+    if old.get("installer"):
+        return wording.say(EARLIER_NOT_UNINSTALLED, cause=cause)
+    return wording.say(EARLIER_NOT_DELETED, cause=cause, folder=old.get("target", ""))
+
+
 def _uninstall_windows(name: str, rec: dict) -> None:
     """Run the uninstaller recorded from the app's Uninstall entry (R15.8.2)."""
     from . import windows
     entry = rec.get("entry")
     if OS != "windows" or not entry:
-        raise InstallError(f"no uninstall command is known for {name} (uninstall it from Windows Settings → Apps)")
+        raise NoUninstaller(f"no uninstall command is known for {name} (uninstall it from Windows Settings → Apps)",
+                            "no uninstall command is known")
     prog, args, elevate = windows.uninstall_command(entry, rec.get("installer", ""))
     if not prog:
-        raise InstallError(f"{name}'s Uninstall entry has no uninstall command; uninstall it from Windows Settings → Apps")
+        raise NoUninstaller(f"{name}'s Uninstall entry has no uninstall command; uninstall it from Windows Settings → Apps",
+                            "its Uninstall entry has no uninstall command")
     try:
         code = windows.shell_execute(prog, args, elevate=elevate)
     except (OSError, TimeoutError) as e:

@@ -23,7 +23,9 @@ Dialog {
         width: parent.width; spacing: 8
         Text { text: "Project or releases URL"; color: Theme.muted; font.bold: true; font.pixelSize: 13 }
         Field { id: urlBox; width: parent.width; height: 42; mono: true; placeholder: "https://github.com/owner/project"
-                error: !!root.p && !root.p.ok; onEdited: debounce.restart(); onAccepted: root.check() }
+                error: !!root.p && !root.p.ok; onAccepted: root.check()
+                // (an edit ends the preview at once, not when the next check starts: the buttons add what a preview showed, R7.2)
+                onEdited: { root.p = null; root.checking = false; debounce.restart() } }
         Text { text: "A forge project, a releases page, or an ngit nostr:// address."; color: Theme.faint; font.pixelSize: 12 }
     }
     Row {
@@ -35,6 +37,25 @@ Dialog {
     Column {
         visible: !!root.p && !!root.p.ok
         width: parent.width; spacing: 12
+        Rectangle {     // the preview's card (R7.2 step 2): the app's icon, name and description (its forge's words: plain text)
+            objectName: "previewCard"
+            width: parent.width; height: 68; radius: 12; color: Theme.input; border.color: Theme.border
+            AppIcon { x: 14; anchors.verticalCenter: parent.verticalCenter; size: 40; app: root.p || ({}) }
+            Column {
+                x: 68; width: parent.width - 82; anchors.verticalCenter: parent.verticalCenter; spacing: 3
+                Text { width: parent.width; elide: Text.ElideRight; textFormat: Text.PlainText; color: Theme.text; font.bold: true; font.pixelSize: 15
+                       text: root.p ? (root.p.name || "") : "" }
+                Text { visible: text !== ""; width: parent.width; elide: Text.ElideRight; textFormat: Text.PlainText; color: Theme.muted; font.pixelSize: 12
+                       text: root.p ? (root.p.description || "") : "" }
+            }
+        }
+        Row {           // "If the app is foreign-installed (R4.5), the preview says so"
+            visible: !!root.p && !!root.p.foreign
+            spacing: 6
+            Icon { name: "info"; size: 14; color: Theme.warn; anchors.verticalCenter: parent.verticalCenter }
+            Text { textFormat: Text.PlainText; color: Theme.warn; font.bold: true; font.pixelSize: 13
+                   text: root.p && root.p.foreign ? "Installed outside AppKata" + " (" + root.p.foreign + ")" : "" }        // the badge's own words (R4.5.1), and where
+        }
         Repeater {
             model: root.p && root.p.ok ? [
                 [root.p.forge + " detected", root.p.host + (root.p.releasesPage ? " · from the releases page" : ""), false],
@@ -73,8 +94,8 @@ Dialog {
     }
     footer: [
         FButton { text: "Add and install"; icon: "download"; enabledButton: !!root.p && root.p.ok && !!root.p.asset && !root.p.exists
-                  onClicked: { backend.addSourceWith(urlBox.text.trim(), true, root.pendingSettings); root.close() } },
+                  onClicked: { backend.addSourceWith(root.p.input, true, root.pendingSettings); root.close() } },        // what was previewed, not the field's text
         FButton { text: "Add source"; primary: true; enabledButton: !!root.p && root.p.ok && !root.p.exists
-                  onClicked: { backend.addSourceWith(urlBox.text.trim(), false, root.pendingSettings); root.close() } }
+                  onClicked: { backend.addSourceWith(root.p.input, false, root.pendingSettings); root.close() } }
     ]
 }

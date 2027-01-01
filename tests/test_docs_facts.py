@@ -77,12 +77,12 @@ AUDIT_WORDS = {
     "installed": "installed", "updated": "updated", "uninstalled": "uninstalled", "chose how to install": "how to install",
     "pinned": "pinned", "adopted": "adopted", "removed a kept version of": "kept version",
     "set the sandbox of": "sandbox", "kept the sandbox of": "sandbox", "added": "added", "removed": "removed",
-    "changed the settings of": "settings changed", "set the Score of": "Score changed", "reviewed": "saved",
+    "changed the settings of": "settings changed", "updated the URL of": "URL updated", "set the Score of": "Score changed", "reviewed": "saved",
     "re-signed the last commit": "re-signed", "set an API token for": "API tokens", "chose the review file": "review file",
     "registered appkata:// links": "appkata://", "imported settings from": "imported", "exported settings to": "exported",
     "enabled system sandbox support": "sandbox support", "removed AppKata's AppArmor profile": "AppArmor",
     "put off system sandbox support": "put off with Not now", "sandboxed": "an app sandboxed by a setup",
-    "rewrote the launcher of": "a launcher rewritten at AppKata's start",
+    "rewrote the launcher of": "a launcher rewritten at AppKata's start", "committed the moved review of": "the commit of a review moved with its Source's URL",
 }
 SANDBOX_ACTIONS = {"set the sandbox of", "kept the sandbox of", "enabled system sandbox support", "removed AppKata's AppArmor profile",
                    "put off system sandbox support", "sandboxed", "rewrote the launcher of"}
