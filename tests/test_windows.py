@@ -1851,6 +1851,19 @@ def test_the_end_to_end_script_holds_the_run_times_version_to_windows_reading_of
     compile(script, "windows_e2e.py", "exec")
 
 
+# The owner's decision of Dec 31, 6:51 PM: the offered run-time comes from Microsoft's vs/18 link, the v14
+# Redistributable (14.52 that day), which serves every v14 app. The vs/17 link is Visual Studio 2022's, whose 14.4x
+# stays older than an app built with a later toolset needs: the "still older" case of P1-18, made rare.
+def test_the_offered_run_time_is_microsofts_v14_redistributable():
+    import reqdocs
+    assert w.VC_REDIST_URL == "https://aka.ms/vs/18/release/vc_redist.x64.exe"
+    rule = " ".join(reqdocs.item("R15.18.3").split())
+    assert ("`vc_redist.x64.exe` (`https://aka.ms/vs/18/release/vc_redist.x64.exe`, the newest v14 Redistributable, which serves every "
+            "app of a v14 toolset)") in rule
+    assert "vs/17" not in reqdocs.text() and "**Microsoft Visual C++ v14 Redistributable**, x64" in " ".join(reqdocs.text().split())
+    assert w.msvcrt_state("14.52.37025.0", "14.50") == "" and w.msvcrt_state("14.44.35211.0", "14.50") == "older"
+
+
 # PR #1107's review, P1-6. The rules file_version decides (the structure's signature, a version of all zeros, a block
 # too short, the split into four numbers) were in one body with its three calls into Windows, so they ran only on
 # Windows, where one test reads real files: none of all zeros, none with another signature. Returning "0.0.0.0" for

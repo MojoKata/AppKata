@@ -2551,8 +2551,8 @@ class Backend(QObject):
         again only once the computer's run-time is another (R15.18.3). An app named here before, for the same
         run-time, is not named again: it is said once.
 
-        The download is Microsoft's newest for Visual Studio 2015 to 2022. An app built with a later toolset
-        (linker 14.5x) counts a run-time of that line as older for good: the chip warned and the install was
+        The download is Microsoft's newest v14 Redistributable. An app built with a toolset later than the
+        download's counts that run-time as older for good: the chip warned and the install was
         offered at every install of the app, changing nothing (PR #1085's review, P1-18)."""
         from appkata_core.windows import msvcrt_installed, msvcrt_state
         runtime, names = msvcrt_installed(), []

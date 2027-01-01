@@ -2652,7 +2652,10 @@ def inventory() -> dict[str, tuple[str, str]]:
 
 # ---------------------------------------------------------------- the Visual C++ run-time (R15.18)
 MSVC_DLL = re.compile(r"^(vcruntime140(_\d+)?|msvcp140(_\w+)?|concrt140|vcomp140|vccorlib140)\.dll$", re.I)
-VC_REDIST_URL = "https://aka.ms/vs/17/release/vc_redist.x64.exe"
+# Microsoft's v14 Redistributable, the newest of the line that began with Visual Studio 2015 (14.52 on Dec 31,
+# 2026): it serves every app built with a v14 toolset. The vs/17 link before it stopped at Visual Studio 2022's
+# 14.4x, which stays older than an app of a later toolset needs (the owner's decision of Dec 31, 6:51 PM).
+VC_REDIST_URL = "https://aka.ms/vs/18/release/vc_redist.x64.exe"
 
 
 def pe_imports(path: str) -> list[str]:
@@ -2718,7 +2721,7 @@ def pe_linker(path: str) -> tuple[int, int] | None:
     """The version of the linker that made a Windows program or library, as its header has it
     (MajorLinkerVersion, MinorLinkerVersion), or None for anything that isn't a readable PE file.
     Microsoft's linker writes its toolset's version there: 14.0 for Visual Studio 2015, 14.1x for
-    2017, 14.2x for 2019, 14.3x and 14.4x for 2022."""
+    2017, 14.2x for 2019, 14.3x and 14.4x for 2022, 14.5x for 2026."""
     import struct
     try:
         with open(path, "rb") as f:
@@ -2835,7 +2838,7 @@ def file_version(path: str) -> str:
 
 
 def msvcrt_installed() -> str:
-    """The Visual C++ 2015–2022 run-time on this computer (x64): its version, as "14.44.35211.0", "present"
+    """The Visual C++ v14 run-time on this computer (x64): its version, as "14.44.35211.0", "present"
     for one of a version nothing says, or "" when there is none. The one source is the DLL Windows loads for
     an app, `vcruntime140.dll` in Windows' system folder, and its own version resource (file_version): no
     DLL is no run-time, and a DLL with no version resource still serves any app (msvcrt_state). A DLL that

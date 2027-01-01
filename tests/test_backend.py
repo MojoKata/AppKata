@@ -8809,7 +8809,7 @@ def test_the_install_dialogs_values_are_one_trusts_recommendations_the_picked_on
 
 
 # PR #1085's review, P1-18 (the owner's away decision 44). The offered install downloads Microsoft's newest run-time of
-# the 2015 to 2022 line. For an app built with a later toolset that run-time stays older, so the chip warned and the
+# the v14 line. For an app built with a later toolset that run-time stays older, so the chip warned and the
 # install was offered at every install of the app, changing nothing. How it slipped past: #650's tests compared
 # versions, and none ran the offered install and looked again. The class is an offer whose own result is never read.
 # So the version is read again after it: still older, that is said once, and the offer stops for that app until the

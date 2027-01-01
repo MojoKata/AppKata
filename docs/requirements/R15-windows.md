@@ -459,8 +459,8 @@ it needs them, so downloads from some hosts (GitHub's file host among them) woul
 R15.18. **The Visual C++ run-time.** Some apps need Microsoft's Visual C++ run-time
 (`vcruntime140.dll`, `vcruntime140_1.dll`, `msvcp140.dll`). Mostly these are portable `.zip`
 files, such as Rust and C++ command-line tools; installers usually bring the run-time
-themselves. One package covers every app built with Visual Studio 2015 to 2022: the
-**Microsoft Visual C++ 2015–2022 Redistributable**, x64. Any copy at least as new as the app's
+themselves. One package covers every app built with Visual Studio 2015 or later (its v14 toolsets): the
+**Microsoft Visual C++ v14 Redistributable**, x64. Any copy at least as new as the app's
 works, so the latest serves all of them. The older run-times (2005–2013) aren't handled.
 
 R15.18.1. **Detecting it.** After unpacking a portable app, AppKata reads the import table of each
@@ -476,11 +476,11 @@ C++ Run-time") on its Apps row and in the App Detail panel. The chip is in the w
 when the run-time is missing from this computer, and clicking it then offers to install it
 (R15.18.3). The installed run-time is the DLL Windows loads for an app, `vcruntime140.dll` in
 `System32`, and its version is that file's own (its version resource's file version): AppKata reads
-no other record of it, and without that DLL the run-time is missing. A run-time older than the app needs counts as missing: the chip warns, its tooltip says "Microsoft Visual C++ Run-time: older than this app needs", and the install is offered. What an app needs is the newest toolset among its files that need the run-time, read with the install from each file's header (the linker's version, 14.0 to 14.4x for Visual Studio 2015 to 2022, where Microsoft's linker made the file; a file of another linker asks for no more than 14.0), and it is compared with the first two numbers of the DLL's version. A DLL with no version resource, or one whose version is all zeros, has no version AppKata reads, and serves any app. A DLL whose version Windows can't read for another reason (a damaged file) counts as missing, and the log says why.
+no other record of it, and without that DLL the run-time is missing. A run-time older than the app needs counts as missing: the chip warns, its tooltip says "Microsoft Visual C++ Run-time: older than this app needs", and the install is offered. What an app needs is the newest toolset among its files that need the run-time, read with the install from each file's header (the linker's version, 14.0 to 14.5x for Visual Studio 2015 to 2026, where Microsoft's linker made the file; a file of another linker asks for no more than 14.0), and it is compared with the first two numbers of the DLL's version. A DLL with no version resource, or one whose version is all zeros, has no version AppKata reads, and serves any app. A DLL whose version Windows can't read for another reason (a damaged file) counts as missing, and the log says why.
 
 R15.18.3. **Installing it.** When an app that needs the run-time is installed and the run-time is
 missing, or older than the app needs (R15.18.2), AppKata offers **Install the Visual C++ run-time**. It downloads Microsoft's
-`vc_redist.x64.exe` (`https://aka.ms/vs/17/release/vc_redist.x64.exe`), checks its Authenticode
+`vc_redist.x64.exe` (`https://aka.ms/vs/18/release/vc_redist.x64.exe`, the newest v14 Redistributable, which serves every app of a v14 toolset), checks its Authenticode
 signature (R15.11; the signer must be Microsoft Corporation), and runs it with
 `/install /quiet /norestart`, elevated as R15.7.5 says, from a copy held to the file whose
 signature was read; exit code 1638 (a newer copy is already installed) counts
