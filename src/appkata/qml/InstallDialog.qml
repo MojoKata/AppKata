@@ -48,6 +48,9 @@ Dialog {
     property string appKindChoice: ""
     readonly property string effKind: appKindChoice || (plan.kind ? plan.kind.detected : "") || "gui"
     readonly property var kindEntry: sbx && sbx.byKind ? sbx.byKind[effKind] : null
+    // an installed app's kind, corrected here to one whose default isn't what the app runs with: Save applies
+    // that default at once (R17.3.3), so the card shows it and the footer says when (#1107's review, P4-3)
+    readonly property bool kindMovesSandbox: change && !sandboxTouched && !!kindEntry && !!kindEntry.applies
     onEffKindChanged: {     // read the entry here: kindEntry's own binding may not have caught up yet
         const e = sbx && sbx.byKind ? sbx.byKind[effKind] : null
         if (!sandboxTouched && e) sandboxTpl = e.level === "off" ? "off" : e.template
@@ -632,7 +635,7 @@ Dialog {
                        objectName: "footerSays"
                        text: root.change ? (root.win && root.plan.windows && root.scopeAsked !== root.plan.windows.scope && backend.detail(root.plan.url).installed
                                             ? "Saving reinstalls it for " + (root.scopeAsked === "everyone" ? "everyone." : "you only.")
-                                            : root.sandboxTouched ? "The sandbox applies the next time it starts; the rest from the next update."
+                                            : root.sandboxTouched || root.kindMovesSandbox ? "The sandbox applies the next time it starts; the rest from the next update."
                                             : "Applies from the next update.")
                                          : "You can change this later from the app's ⋯ menu." }
     footer: [

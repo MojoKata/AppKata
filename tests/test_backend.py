@@ -9834,6 +9834,66 @@ def test_install_options_of_an_installed_app_asks_no_sandbox_question_as_it_open
     assert be.planFor(URL)["sandbox"]["ask"]["stricter"]["atOpening"] is False
 
 
+# #1107's review, P4-3 (latent Med), with the owner's question Q4-4 (A). How it slipped past: P3-3 closed the road
+# by which a question's answer widened a pinned app's sandbox, and the kind's correction is another road to the same
+# grants, one branch further down installWith, that no test of the pin walked. The class is an answer of the dialog
+# that changes an installed app's grants without being a choice of those grants; the rule now has one reader
+# (Backend._kind_corrected_sandbox), asked by the card and by Save.
+def test_correcting_an_installed_apps_kind_applies_only_what_the_kind_decides_and_the_card_shows_it_before_save(be, monkeypatch):
+    """Install options… of an installed app pinned Strict, with only **It is** corrected: the card showed the pin
+    for both kinds under "Applies from the next update." while Save dropped the pin and put the app on today's
+    merged reviews (Standard, with the network) at once, and the review badge went, a "Keep mine" undone the
+    same way. An app none of whose Trusts says what its sandbox is takes the new kind's default, which the card
+    shows for that kind before Save, marked as a change of what runs; an app whose Trusts have a Sandbox line
+    keeps its pin and its badge, and a "Keep mine" stays kept."""
+    import sys
+    import reqdocs
+    if sys.platform != "linux":
+        pytest.skip("the sandbox is Linux's")
+    source(be, release("1.0", APPIMAGE))
+    installed(be, "1.0")
+    strict = {"grants": sandbox.to_json(sandbox.resolve_template("strict")), "template": "strict"}
+    written = []
+    monkeypatch.setattr(be, "_regenerate_launcher", lambda url: written.append(be._resolved_sandbox(url)["template"]))
+    save = {"kind": "appimage", "file": APPIMAGE, "install": False}
+
+    def card():
+        by = be.planFor(URL)["sandbox"]["byKind"]
+        return {k: (by[k]["template"], by[k]["source"], by[k]["applies"]) for k in ("gui", "cli")}
+    # no Trust says anything of its sandbox: the other kind's entry is that kind's default, and Save applies it
+    be._set_install_settings(URL, {"sandboxPinned": strict})
+    be.reload()
+    assert be.planFor(URL)["sandbox"]["isCli"] is False
+    assert card() == {"gui": ("strict", "pinned", False), "cli": ("cli-tool", "default", True)}
+    be.installWith(URL, {**save, "cliKind": "cli"})
+    now_runs = be._resolved_sandbox(URL)
+    assert (now_runs["source"], now_runs["template"]) == ("pinned", "cli-tool") and written == ["cli-tool"]
+    assert card() == {"gui": ("strict", "default", True), "cli": ("cli-tool", "pinned", False)}     # and back is shown the same way
+    # Alice's review now says Standard, for an app pinned Strict: the badge says so, and a corrected kind changes neither
+    be._set_install_settings(URL, {"sandboxPinned": strict})
+    reviews_over_versions(be, "Alice", "## Demo::Settings\n\n- Sandbox (linux): standard\n", score=5)
+    assert be.sandboxInfo(URL)["reviewBadge"] is True and be._resolved_sandbox(URL)["source"] == "pinned"
+    assert card() == {"gui": ("strict", "pinned", False), "cli": ("strict", "pinned", False)}
+    be.installWith(URL, {**save, "cliKind": "cli"})
+    kept = be._install_settings(URL)
+    assert kept["sandboxPinned"] == strict and kept["cliKind"] == "cli" and "sandbox" not in kept
+    assert sandbox.level_of(be._resolved_sandbox(URL)["grants"]) == "strict" and be.sandboxInfo(URL)["reviewBadge"] is True
+    # "Keep mine", then the kind corrected back: still the grants kept, and no badge again
+    be.keepSandbox(URL)
+    assert be.sandboxInfo(URL)["reviewBadge"] is False
+    be.installWith(URL, {**save, "cliKind": "gui"})
+    assert be._install_settings(URL)["sandboxPinned"] == strict and be.sandboxInfo(URL)["reviewBadge"] is False
+    assert sandbox.level_of(be._resolved_sandbox(URL)["grants"]) == "strict"
+    # with "Follow reviewers' suggestions" off the reviews are out of sandboxing, and the kind's default applies (R17.15)
+    be._prefs["followReviewerSandbox"] = False
+    assert card()["cli"] == ("cli-tool", "default", True)
+    said = " ".join(reqdocs.item("R17.3.3").split())
+    assert ("correcting it on an installed app with no sandbox of the user's own applies the default for the new kind at once, where none of the app's "
+            "Trusts says what its sandbox is; the install options' Sandbox card shows that set once the kind is chosen, before Save. An app whose Trusts "
+            "have a `Sandbox` line keeps the grants it runs with when its kind is corrected: what its reviews suggest now is the review badge's to offer "
+            "(R17.11), never applied by another answer.") in said
+
+
 # #1107's review, P2-8: planPicked made the plan in the slot, so on the window's thread, and the plan reads each
 # .exe's first bytes from its host again (30 s at most, each): a slow host froze the window at every pick in
 # "Settings recommended by", while Install's first plan was always a worker's. How it slipped past: the pick was

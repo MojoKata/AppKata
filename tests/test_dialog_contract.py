@@ -641,6 +641,35 @@ def test_the_install_dialogs_kind_choice_moves_the_sandbox_card_and_is_saved(ui,
     assert "cliKind" not in be._install_settings(URL)
 
 
+def test_install_options_footer_says_the_sandbox_applies_at_the_next_start_where_a_corrected_kind_moves_it(ui, be, monkeypatch):
+    """#1107's review, P4-3: Install options… of an installed app said "Applies from the next update." whatever
+    **It is** was set to, while Save applied the new kind's sandbox at once. The plan marks the kind whose
+    entry Save would apply as a change of what runs (`applies`; tests/test_backend.py holds the plan's side),
+    the card moves to that entry, and the footer says when the sandbox applies. A kind whose entry changes
+    nothing, and a first install, keep their words."""
+    from test_sandbox_ui_surfaces import _items
+    monkeypatch.setattr(be, "_app", lambda url: {"url": URL, "name": "Demo", "installed": "1.0"})
+    dlg = _dialog(ui, "install")
+    footer = lambda: next(o for o in _items(dlg) if o.objectName() == "footerSays").property("text")      # noqa: E731
+    plan = _plan(be)
+    plan["sandbox"]["byKind"]["cli"]["applies"], plan["sandbox"]["byKind"]["gui"]["applies"] = True, False
+    _call(dlg, "openWith", plan, True)
+    assert _prop(dlg, "effKind") == "gui" and footer() == "Applies from the next update."
+    _pick(dlg, "kindSelect", "cli")
+    assert _prop(dlg, "sandboxTpl") == "cli-tool" and not _prop(dlg, "sandboxTouched")
+    assert footer() == "The sandbox applies the next time it starts; the rest from the next update."
+    _pick(dlg, "kindSelect", "gui")
+    assert footer() == "Applies from the next update."
+    plan["sandbox"]["byKind"]["cli"]["applies"] = False                 # (an app whose Trusts say what its sandbox is: the pin stays)
+    _call(dlg, "openWith", plan, True)
+    _pick(dlg, "kindSelect", "cli")
+    assert footer() == "Applies from the next update."
+    plan["sandbox"]["byKind"]["cli"]["applies"] = True
+    _call(dlg, "openWith", plan, False)                                 # a first install has its own words
+    _pick(dlg, "kindSelect", "cli")
+    assert footer() == "You can change this later from the app's ⋯ menu."
+
+
 @pytest.mark.parametrize("where", ["sandbox dialog", "install options"])
 def test_sandboxing_an_app_that_runs_unsandboxed_warns_before_save(ui, be, tmp_path, monkeypatch, where):
     # Review 2, F13: R17.13's warning that the app starts afresh came as a toast after the change was

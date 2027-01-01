@@ -2207,11 +2207,21 @@ class Backend(QObject):
                               "extractMb": round(img_mb * 2.5) if chosen_card["kind"] == "appimage" and sandbox.level_of(gs) != "off" else 0}
             # the app's kind (R17.3.3, review 2 F4): what the download showed, the user's own choice, and
             # the card as each kind would have it, so the dialog's kind choice moves the card live
-            by_kind = {}
+            # For an installed app the entry of the kind it doesn't have is what Save applies where the user
+            # corrects the kind to it (_kind_corrected_sandbox), and `applies` says that this changes what the
+            # app runs with, for the footer. Both entries were the pin, whatever Save then did: the card stayed
+            # on Strict under "Applies from the next update." while Save put the app on today's merged reviews,
+            # with the network, at once (#1107's review, P4-3).
+            by_kind, runs_as = {}, self._is_cli(url)
             for k in ("gui", "cli"):
                 rk = self._resolved_sandbox(url, kind=chosen_card["kind"], is_cli=k == "cli") or {}
+                corrected = self._kind_corrected_sandbox(url, k == "cli", chosen_card["kind"]) if (k == "cli") != runs_as else None
+                if corrected is not None:
+                    corrected["moves"] = sandbox.normalize(corrected["grants"]) != sandbox.normalize(rk.get("grants") or gs)
+                    rk = corrected
                 gk = rk.get("grants") or gs
                 by_kind[k] = {"template": rk.get("template", "strict"), "level": sandbox.level_of(gk), "source": rk.get("source", "default"),
+                              "applies": bool(rk.get("moves")),
                               "chips": sandbox.summary_chips(gk, eff.root, own=eff.own) + sandbox.refused_chips(rk.get("refused"))}
             out["sandbox"]["byKind"] = by_kind
             # what the Trust whose recommendations these are suggests for the sandbox is asked, never applied by
@@ -2333,10 +2343,16 @@ class Backend(QObject):
         elif (a and a.get("installed") and not a.get("foreign") and c.get("sandbox") is None and kind_was != self._is_cli(url)
               and self._user_sandbox_config(url) is None):
             # the user corrected the app's kind (R17.3.3): with no sandbox of their own, the default for
-            # that kind applies now, as a choice in the dialog would (review 2, F4)
+            # that kind applies now, as a choice in the dialog would (review 2, F4). Only what the kind
+            # decides: where the app's Trusts say what its sandbox is, the grants it is pinned to stay, and
+            # what the reviews have come to suggest since the install stays the review badge's to say
+            # (R17.11). The pin was dropped here and today's merged reviews pinned in its place, so a
+            # correction of the kind alone widened what the app ran with, with nothing shown, and cleared the
+            # badge, a deliberate "Keep mine" undone too (#1107's review, P4-3; the owner's question Q4-4, A).
             before = self._resolved_sandbox(url)
-            self._pin_sandbox(url, None)
-            self._pin_sandbox(url, self._resolved_sandbox(url))
+            corrected = self._kind_corrected_sandbox(url, self._is_cli(url))
+            if corrected is not None:
+                self._pin_sandbox(url, corrected)
             if self._apply_sandbox(url, settings_before, self._SANDBOX_KEYS + ("cliKind",)):     # else both went back (P5-3)
                 r = self._resolved_sandbox(url)
                 self._audit("you", "app", "set the sandbox of", a["name"], url,
@@ -4110,11 +4126,12 @@ class Backend(QObject):
             return None
         return cfg
 
-    def _resolved_sandbox(self, url: str, kind: str | None = None, is_cli: bool | None = None) -> dict | None:
+    def _resolved_sandbox(self, url: str, kind: str | None = None, is_cli: bool | None = None, unpinned: bool = False) -> dict | None:
         """The grant set that applies and where it came from (R17.11, :func:`sandbox.choose`): the user's
         choice, else the grants the installed app was pinned to, else merged reviews, else the default by
         kind. Returns {"source", "grants", "template"} or None when the app can't be sandboxed (not
-        Linux, or not a portable AppImage/tarball)."""
+        Linux, or not a portable AppImage/tarball). unpinned: the set with no pin in its way, which is what a
+        corrected kind asks for (_kind_corrected_sandbox)."""
         from appkata_core.platform import OS
         kind = kind if kind is not None else self._sandbox_kind(url)
         if OS != "linux" or kind not in ("appimage", "tarball"):
@@ -4127,7 +4144,7 @@ class Backend(QObject):
         is_cli = self._is_cli(url) if is_cli is None else is_cli
         user = self._user_sandbox_config(url)
         installed = bool(self.db.one("SELECT 1 FROM installs WHERE url=?", (url,)))
-        pinned = self._install_settings(url).get("sandboxPinned") if installed else None
+        pinned = self._install_settings(url).get("sandboxPinned") if installed and not unpinned else None
         # "Follow reviewers' suggestions" off (R17.15) takes the reviews out of sandboxing altogether:
         # neither their Sandbox lines nor the reviewed baseline apply, so the user's own default for
         # the kind does. Round two, R6: the baseline still applied with the pref off.
@@ -4142,6 +4159,21 @@ class Backend(QObject):
         if src == "reviews":            # a review can't grant a secret folder (R17.3.1, review 2 F8)
             gs, refused = sandbox.strip_secrets(gs)
         return {"source": src, "grants": sandbox.to_json(gs), "template": template, "refused": refused}
+
+    def _kind_corrected_sandbox(self, url: str, is_cli: bool, kind: str | None = None) -> dict | None:
+        """What an installed app with no sandbox of the user's own runs with once its kind is corrected to
+        `is_cli` (R17.3.3), as _resolved_sandbox gives a set: the default for that kind, for an app none of
+        whose Trusts says what its sandbox is (the user's own default for the kind, or the reviewed baseline).
+        None where the correction changes no grants: an app that isn't installed or has a sandbox of the
+        user's own, and an app whose Trusts have a Sandbox line, which keeps the grants it is pinned to: a
+        reviewed set doesn't follow the kind, and adopting what the reviews suggest now is the review
+        badge's road, never a side effect of another answer (R17.11). The one reader of this rule: the
+        install dialog's card for the other kind and Save both ask here, so the card shows what Save does."""
+        if self._user_sandbox_config(url) is not None or not self.db.one("SELECT 1 FROM installs WHERE url=?", (url,)):
+            return None
+        if self._prefs.get("followReviewerSandbox", True) and self._review_sandbox_configs(url):
+            return None
+        return self._resolved_sandbox(url, kind=kind, is_cli=is_cli, unpinned=True)
 
     def _suggestion(self, url: str) -> tuple[dict | None, list]:
         """The merged reviews' suggestion as a grant set, without the secret folders a review can't
@@ -4550,6 +4582,19 @@ class Backend(QObject):
         """A review's Markdown as it is drawn (plain_review): the review dialog's preview of what is being typed."""
         return plain_review(text)
 
+    @Slot(str, result=str)
+    def markdownShown(self, text: str) -> str:
+        """Markdown as the window draws it, for the one item that draws Markdown (MarkdownText.qml): reduced, and
+        only what Qt's own reader reads no image and no HTML in (wall.shown; R5.2.3). What detail() hands the
+        page has been through it already and comes back as it is."""
+        return wall.shown(text or "")
+
+    @Slot(str, result=str)
+    def ownImage(self, path: str) -> str:
+        """The address an `Image` reads for `path`: a file under AppKata's own folders, else "" (wall.own_image;
+        R5.2.3). Every image the window draws that isn't written in its own files is asked for here."""
+        return wall.own_image(path)
+
     @Slot(QObject, str, result=int)
     def markdownCodeFont(self, text_item, family: str) -> int:
         """Markdown's code in the window's own monospace font (markdown_code_font; R5.2.2)."""
@@ -4582,19 +4627,6 @@ class Backend(QObject):
             kept, refused = sandbox.strip_protected(cfg["custom"], opts.root, opts.own)
             if refused:
                 cfg["custom"] = sandbox.to_json(kept)
-    @Slot(str, result=str)
-    def markdownShown(self, text: str) -> str:
-        """Markdown as the window draws it, for the one item that draws Markdown (MarkdownText.qml): reduced, and
-        only what Qt's own reader reads no image and no HTML in (wall.shown; R5.2.3). What detail() hands the
-        page has been through it already and comes back as it is."""
-        return wall.shown(text or "")
-
-    @Slot(str, result=str)
-    def ownImage(self, path: str) -> str:
-        """The address an `Image` reads for `path`: a file under AppKata's own folders, else "" (wall.own_image;
-        R5.2.3). Every image the window draws that isn't written in its own files is asked for here."""
-        return wall.own_image(path)
-
                 self._toast.emit("error", "Not shared: " + "; ".join(f"{p} ({why})" for p, why in refused)
                                  + ". No app is ever given these folders.")
         if cfg and cfg.get("custom") is not None and cfg.get("template") in sandbox.TEMPLATES:
