@@ -4813,6 +4813,24 @@ def test_a_list_of_files_the_forge_cut_short_is_not_the_whole_repository(tmp_pat
             'README are then asked for by their names, and only "not found" says one is gone;') in said
 
 
+@pytest.mark.parametrize("forge", sorted(WIDGETS))
+def test_a_cut_list_that_names_no_file_at_all_still_has_its_readme_asked_for_by_name(tmp_path, monkeypatch, forge):
+    """Pass 3 of #1096's review, what still held of P2-13: a cut part of folders alone (a first GitLab page of 100
+    folders) is an empty list, which was read as "no files", and the README taken as gone."""
+    w = with_manifest(forge)
+    db, _ = sync_of(tmp_path, monkeypatch, w)
+    before = _all_kept(tmp_path, db, w.source)
+    folders = [{"path": f"dir{n}", "type": "tree"} for n in range(100)]
+    cut = folders if w.kind == "gitlab" else {"tree": folders, "truncated": True}
+    f = forges.forge_for(names(Http({}, opener=opener(longest_first({**w.routes, w.api + w.tree: cut})))), urls.parse(w.source), forge)
+    listed = f.tree("trunk")
+    assert listed.cut and list(listed) == []
+    db, asked = sync_of(tmp_path, monkeypatch, w, {**w.routes, w.api + w.tree: cut}, db=db)
+    after = _all_kept(tmp_path, db, w.source)
+    assert w.raw + "README.md" in asked and w.manifest in asked
+    assert after[0]["readme"] == before[0]["readme"] != "" and after[0]["summary"] == before[0]["summary"] and after == before
+
+
 def test_a_first_sync_that_cannot_list_the_repositorys_files_stores_what_the_forge_says(tmp_path, monkeypatch):
     w = with_manifest("github")
     db, _ = sync_of(tmp_path, monkeypatch, w, {**w.routes, w.api + w.tree: _status(503)})
