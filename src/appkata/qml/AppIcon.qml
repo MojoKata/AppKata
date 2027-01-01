@@ -19,6 +19,7 @@ Item {
         }
         Rectangle { anchors.fill: parent; radius: parent.radius; color: "transparent"; border.color: "#ffffff"; opacity: 0.14 }
         Text {
+            textFormat: Text.PlainText
             anchors.centerIn: parent
             text: root.app.init || "?"
             color: "#ffffff"; font.bold: true; font.pixelSize: root.size * 0.38

@@ -44,6 +44,10 @@ QtObject {
     readonly property string mono: Qt.platform.os === "windows" ? "Consolas" : "DejaVu Sans Mono"
     readonly property var warnTags: ["spyware", "malware", "ads", "tracking", "knownvuln"]
 
+    // Words from elsewhere (a Trust file, a forge, a key, a path) for a line that draws markup of the window's own:
+    // every character of them is shown, none read as a tag or an entity (R5.5.2). An item of words alone names
+    // Text.PlainText instead.
+    function asText(s) { return String(s === undefined || s === null ? "" : s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;") }
     function mb(n) { return n >= 1e8 ? Math.round(n / 1e6) + " MB" : (n / 1e6).toFixed(1) + " MB" }
     // an install in progress (R4.8.1): "Downloading 45%", "Verifying…", "Waiting"
     function busyLabel(b) {

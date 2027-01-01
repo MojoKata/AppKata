@@ -20,17 +20,18 @@ Rectangle {
     MouseArea { id: area; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: root.clicked() }
     Rectangle { visible: root.upd; x: 0; y: 12; width: 3.5; height: 36; radius: 2; color: Theme.accent }
     AppIcon { x: 16; y: 14; size: 32; app: root.app }
-    Text { x: 62; y: 12; text: root.app.name || ""; color: Theme.text; font.bold: true; font.pixelSize: 15; width: root.width * 0.42 - 70; elide: Text.ElideRight }
+    Text { textFormat: Text.PlainText; x: 62; y: 12; text: root.app.name || ""; color: Theme.text; font.bold: true; font.pixelSize: 15; width: root.width * 0.42 - 70; elide: Text.ElideRight }
     Row {
         x: 62; y: 34; spacing: 6
-        Text { text: root.app.installed || ""; color: Theme.muted; font.pixelSize: 12; font.family: Theme.mono }
+        Text { textFormat: Text.PlainText; text: root.app.installed || ""; color: Theme.muted; font.pixelSize: 12; font.family: Theme.mono }
         Text { visible: root.upd; text: "→"; color: Theme.accent; font.pixelSize: 12 }
-        Text { visible: root.upd; text: root.app.updateTo || ""; color: Theme.accent; font.pixelSize: 12; font.bold: true; font.family: Theme.mono }
+        Text { textFormat: Text.PlainText; visible: root.upd; text: root.app.updateTo || ""; color: Theme.accent; font.pixelSize: 12; font.bold: true; font.family: Theme.mono }
     }
     Row {     // origin (R2.9.3)
         x: root.width * 0.42; y: 13; spacing: 6
         Origin { id: originMark; app: root.app; ring: root.color; anchors.verticalCenter: parent.verticalCenter }
         Text {
+            textFormat: Text.PlainText
             anchors.verticalCenter: parent.verticalCenter
             width: Math.min(implicitWidth, Math.max(0, statusRow.x - root.width * 0.42 - originMark.width - 18)); elide: Text.ElideRight
             readonly property int n: (root.app.trusts || []).length
@@ -39,6 +40,7 @@ Rectangle {
         }
     }
     Text {
+        textFormat: Text.PlainText
         x: root.width * 0.42; y: 35
         width: Math.min(implicitWidth, Math.max(0, statusRow.x - x - 12)); elide: Text.ElideRight
         text: root.app.ch ? (root.app.host || "") + " · " + (root.app.ch.kind === "flatpak" ? "Flatpak" : "." + (root.app.ch.manager === "dnf" ? "rpm" : "deb") + (root.app.ch.distro ? " · " + root.app.ch.distro : ""))
@@ -52,8 +54,8 @@ Rectangle {
         Column {        // install progress (R4.8.1)
             visible: !!root.busy; spacing: 5; anchors.verticalCenter: parent.verticalCenter
             Row { spacing: 8; anchors.right: parent.right
-                Text { text: Theme.busyDetail(root.busy); visible: !!root.busy && root.busy.phase === "Downloading" && root.width > 900; color: Theme.faint; font.pixelSize: 11 }
-                Text { text: Theme.busyLabel(root.busy); color: root.busy && root.busy.phase === "Waiting" ? Theme.muted : Theme.accent; font.bold: true; font.pixelSize: 12 } }
+                Text { textFormat: Text.PlainText; text: Theme.busyDetail(root.busy); visible: !!root.busy && root.busy.phase === "Downloading" && root.width > 900; color: Theme.faint; font.pixelSize: 11 }
+                Text { textFormat: Text.PlainText; text: Theme.busyLabel(root.busy); color: root.busy && root.busy.phase === "Waiting" ? Theme.muted : Theme.accent; font.bold: true; font.pixelSize: 12 } }
             Rectangle {
                 width: 170; height: 5; radius: 2.5; color: Theme.track; anchors.right: parent.right
                 Rectangle { width: parent.width * (root.busy ? root.busy.progress : 0); height: 5; radius: 2.5
@@ -75,7 +77,7 @@ Rectangle {
             visible: !!root.app.ch && !root.busy && root.app.state !== "update"
                      && ["system", "not-updated", "held"].indexOf(root.app.ch.updates) >= 0
             spacing: 8; anchors.verticalCenter: parent.verticalCenter
-            Text { visible: root.app.state === "system" && !!root.app.newer; text: root.app.version + " is out"; color: Theme.faint; font.pixelSize: 12; anchors.verticalCenter: parent.verticalCenter }
+            Text { textFormat: Text.PlainText; visible: root.app.state === "system" && !!root.app.newer; text: root.app.version + " is out"; color: Theme.faint; font.pixelSize: 12; anchors.verticalCenter: parent.verticalCenter }
             Pill {
                 readonly property string u2: root.app.ch ? root.app.ch.updates : ""
                 text: u2 === "system" ? "Updated by the system" : u2 === "held" ? "Held by the system" : "Not updated"
@@ -90,7 +92,7 @@ Rectangle {
                     visible: whyHover.hovered || !!root.app.tourTip
                     anchors.horizontalCenter: parent.horizontalCenter; anchors.bottom: parent.top; anchors.bottomMargin: 6
                     width: whyText.implicitWidth + 20; height: 26; radius: 7; color: Theme.tipBg; z: 10
-                    Text { id: whyText; anchors.centerIn: parent; text: parent.parent.why; color: Theme.tipFg; font.bold: true; font.pixelSize: 12 }
+                    Text { textFormat: Text.PlainText; id: whyText; anchors.centerIn: parent; text: parent.parent.why; color: Theme.tipFg; font.bold: true; font.pixelSize: 12 }
                 }
             }
         }
@@ -102,14 +104,14 @@ Rectangle {
         Row {           // the app updates itself (R4.10)
             visible: root.app.state === "selfupdating" && !root.busy
             spacing: 8; anchors.verticalCenter: parent.verticalCenter
-            Text { visible: !!root.app.newer; text: root.app.version + " is out"; color: Theme.faint; font.pixelSize: 12; anchors.verticalCenter: parent.verticalCenter }
+            Text { textFormat: Text.PlainText; visible: !!root.app.newer; text: root.app.version + " is out"; color: Theme.faint; font.pixelSize: 12; anchors.verticalCenter: parent.verticalCenter }
             Pill { text: "Updates itself"; icon: "sync"; fg: Theme.muted; color: Theme.track; u: 0.9; anchors.verticalCenter: parent.verticalCenter }
         }
         Row {
             visible: root.app.state === "held" || root.app.state === "pinned"
             spacing: 6; anchors.verticalCenter: parent.verticalCenter
             Icon { name: root.app.state === "pinned" ? "pin" : "clock"; size: 15; color: Theme.faint; anchors.verticalCenter: parent.verticalCenter }
-            Text { text: root.app.state === "pinned" ? "Pinned at " + root.app.pinned : root.app.held; color: Theme.faint; font.pixelSize: 12; anchors.verticalCenter: parent.verticalCenter; rightPadding: 8 }
+            Text { textFormat: Text.PlainText; text: root.app.state === "pinned" ? "Pinned at " + root.app.pinned : root.app.held; color: Theme.faint; font.pixelSize: 12; anchors.verticalCenter: parent.verticalCenter; rightPadding: 8 }
         }
         Rectangle {    // icon-only Update (R6.6)
             visible: root.upd && !root.busy

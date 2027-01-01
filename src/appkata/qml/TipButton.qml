@@ -29,6 +29,6 @@ Rectangle {
         visible: (area.containsMouse || root.showTip) && root.tip !== ""
         anchors.right: parent.left; anchors.rightMargin: 8 + root.tipOffset; anchors.verticalCenter: parent.verticalCenter
         width: tipText.implicitWidth + 20; height: 26; radius: 7; color: Theme.tipBg; z: 20
-        Text { id: tipText; anchors.centerIn: parent; text: root.tip; color: Theme.tipFg; font.bold: true; font.pixelSize: 12 }
+        Text { textFormat: Text.PlainText; id: tipText; anchors.centerIn: parent; text: root.tip; color: Theme.tipFg; font.bold: true; font.pixelSize: 12 }
     }
 }

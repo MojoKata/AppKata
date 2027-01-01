@@ -60,7 +60,7 @@ TESTS = {
               "tests/test_settings.py"],
     "ui-backend": ["tests/test_backend.py", "tests/test_tour_rules.py", "tests/test_demo_promises.py"],
     "qml": ["tests/test_qml_slots.py", "tests/test_dialog_contract.py", "tests/test_layout.py",
-            "tests/test_theme_shown.py", "tests/test_time_shown.py"],
+            "tests/test_theme_shown.py", "tests/test_time_shown.py", "tests/test_qml_text_format.py"],
     "scripts": ["tests/test_appimage_host_libs.py", "tests/test_appimage_trim.py", "tests/test_demo_remake.py",
                 "tests/test_pins_newest.py", "tests/test_publish.py", "tests/test_third_party_notices.py",
                 "tests/test_coverage_impact.py", "tests/test_coverage_report.py",

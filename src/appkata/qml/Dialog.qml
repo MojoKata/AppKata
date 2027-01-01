@@ -35,8 +35,8 @@ Popup {
                 AppIcon { visible: !!root.app; app: root.app || ({}); size: 40; anchors.verticalCenter: parent.verticalCenter }
                 Column {
                     anchors.verticalCenter: parent.verticalCenter; spacing: 3
-                    Text { visible: root.subtitle !== ""; text: root.subtitle; color: Theme.faint; font.bold: true; font.pixelSize: 12; font.letterSpacing: 0.8 }
-                    Text { text: root.title; color: Theme.text; font.bold: true; font.pixelSize: 20 }
+                    Text { textFormat: Text.PlainText; visible: root.subtitle !== ""; text: root.subtitle; color: Theme.faint; font.bold: true; font.pixelSize: 12; font.letterSpacing: 0.8 }
+                    Text { textFormat: Text.PlainText; text: root.title; color: Theme.text; font.bold: true; font.pixelSize: 20 }
                 }
             }
             IconButton { anchors.right: parent.right; anchors.verticalCenter: parent.verticalCenter; round: true; icon: "x"; onClicked: root.close() }

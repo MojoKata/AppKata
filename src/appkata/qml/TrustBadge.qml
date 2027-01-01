@@ -25,6 +25,7 @@ Item {
             name: "shieldCheck"; color: Theme.ok; size: 16 * root.u; anchors.verticalCenter: parent.verticalCenter
         }
         Text {
+            textFormat: Text.PlainText
             visible: !root.app.vetoed && root.app.reviewers > 0 && root.app.trust !== null && root.app.trust !== undefined
             text: root.app.trust !== null && root.app.trust !== undefined ? Number(root.app.trust).toFixed(1) : ""
             color: Theme.text; font.bold: true; font.pixelSize: 13 * root.u; anchors.verticalCenter: parent.verticalCenter
@@ -34,6 +35,7 @@ Item {
             value: root.app.rating || 0; r: 5.2 * root.u; anchors.verticalCenter: parent.verticalCenter
         }
         Text {
+            textFormat: Text.PlainText
             visible: !root.app.vetoed && root.app.reviewers > 0
             text: "(" + root.app.reviewers + ")"; color: Theme.faint; font.pixelSize: 12 * root.u; anchors.verticalCenter: parent.verticalCenter
         }

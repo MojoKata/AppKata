@@ -34,6 +34,7 @@ Rectangle {
         opacity: root.app.vetoed ? 0.6 : 1
         AppIcon { id: icon; x: 18; y: 18; app: root.app; size: 56 * root.k }
         Text {
+            textFormat: Text.PlainText
             id: name
             x: icon.x + icon.width + 14; y: (mark.visible ? 38 : 28) * root.k
             width: root.width - x - 18
@@ -43,10 +44,11 @@ Rectangle {
         Row {
             x: name.x; anchors.top: name.bottom; anchors.topMargin: 4 * root.k
             spacing: 8
-            Text { text: root.app.version ? "v" + root.app.version : (root.app.error ? "—" : "…"); color: Theme.muted; font.pixelSize: 12 * root.k; anchors.verticalCenter: parent.verticalCenter }
+            Text { textFormat: Text.PlainText; text: root.app.version ? "v" + root.app.version : (root.app.error ? "—" : "…"); color: Theme.muted; font.pixelSize: 12 * root.k; anchors.verticalCenter: parent.verticalCenter }
             Origin { app: root.app; u: root.k; ring: Theme.surface; anchors.verticalCenter: parent.verticalCenter }
         }
         Text {
+            textFormat: Text.PlainText
             x: 18; y: 96 * root.k; width: root.width - 36
             text: root.app.summary || root.app.description || ""
             wrapMode: Text.WordWrap; maximumLineCount: 3; elide: Text.ElideRight

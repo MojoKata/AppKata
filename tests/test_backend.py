@@ -11,6 +11,7 @@ hand-off itself (`_install`) or ran the worker in line, on the main thread, wher
 On a worker thread it never does: the thread has no Qt event loop, and ends."""
 
 import ast
+import contextlib
 import glob
 import io
 import json
@@ -9080,3 +9081,105 @@ def test_an_app_row_says_whether_the_run_time_it_needs_is_missing_or_older_than_
     tool, other = be._apps[0], be._apps[1]
     assert (tool["msvcrtMissing"], tool["msvcrtOlder"]) == (missing, older)
     assert (other["msvcrtMissing"], other["msvcrtOlder"]) == (False, False)
+
+
+# --- Words the window didn't write are drawn as text, and nothing is fetched for them (R5.2.2; #1107's review, ---
+# --- P2-22 to P2-27, P2-31, P2-32). tests/test_qml_text_format.py holds the rule over every item of the tree;  ---
+# --- these load the items with such words in a window and watch a server of their own.                         ---
+
+@pytest.fixture
+def image_host():
+    """A server of the test's own: its address, and every path asked of it."""
+    import http.server
+    asked = []
+
+    class Host(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            asked.append(self.path)
+            self.send_response(404)
+            self.end_headers()
+
+        def log_message(self, *a):
+            pass
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Host)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    yield f"http://127.0.0.1:{server.server_address[1]}", asked
+    server.shutdown()
+    server.server_close()
+
+
+@contextlib.contextmanager
+def window_of(be, body: str, name: str):
+    """A real window whose content is `body` (QML, the window's components in reach), with an item of no format
+    named "control" beside it: the window, loaded, then taken down before the backend goes."""
+    from PySide6.QtCore import QCoreApplication, QEvent, QUrl
+    from PySide6.QtQml import QQmlApplicationEngine
+    engine = QQmlApplicationEngine()
+    for key, value in (("backend", be), ("appVersion", "test"), ("themeOverride", ""), ("tourMode", False), ("platformOs", "linux")):
+        engine.rootContext().setContextProperty(key, value)
+    source = ('import QtQuick\nimport QtQuick.Controls.Basic\nimport "../src/appkata/qml"\n'
+              'ApplicationWindow { width: 1920; height: 1040; visible: true\n    Text { objectName: "control" }\n' + body + '\n}')
+    engine.loadData(source.encode(), QUrl.fromLocalFile(os.path.join(os.path.dirname(os.path.abspath(__file__)), name + ".qml")))
+    assert engine.rootObjects(), "the window did not load"
+    root = engine.rootObjects()[0]
+    try:
+        yield root
+    finally:
+        root.deleteLater()
+        engine.deleteLater()
+        QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)      # before the backend goes
+
+
+def texts_shown(root):
+    """Every Text item under a loaded item, a popup's too: (its words, whether it draws them as plain text)."""
+    from PySide6.QtQml import QQmlExpression, qmlContext
+    from test_sandbox_ui_surfaces import _items
+    return [(o.property("text"), QQmlExpression(qmlContext(o), o, "textFormat === Text.PlainText").evaluate()[0])
+            for o in _items(root) if o.metaObject().className().startswith("QQuickText") and qmlContext(o) is not None]
+
+
+def drawn_as_text_and_nothing_fetched(root, want, asked, at):
+    """Each of `want` is the words of some Text item of the window, every item that holds an image's tag is
+    plain text, and the image host is asked for nothing but the control item's image, which it is asked for."""
+    from PySide6.QtCore import QObject
+
+    def missing():
+        shown = texts_shown(root)
+        return [w for w in want if not any(w in (t or "") for t, _ in shown)]
+    assert wait(lambda: not missing()), missing()
+    rich = [t for t, plain in texts_shown(root) if "<img" in (t or "") and not plain]
+    assert rich == [], rich
+    root.findChild(QObject, "control").setProperty("text", f'<img src="{at}/control.png">')
+    assert wait(lambda: "/control.png" in asked, 30), "the control item's image was never asked for"
+    assert asked == ["/control.png"], asked
+
+
+def test_the_shared_components_draw_a_callers_words_as_text_and_fetch_nothing(be, image_host):
+    """Each shared component given words with a tag and an image in every place it takes words (its text, its
+    tooltip, its placeholder, a dialog's title): the words are drawn whole, as text, and nothing is asked of the
+    image's host, which an item with no format does ask."""
+    from PySide6.QtCore import QObject
+    at, asked = image_host
+
+    def words(n):
+        return f'<b>w{n}</b><img src="{at}/c{n}.png">'
+    app = {"url": "https://example.org/o/demo", "name": words(20), "origin": words(21), "version": "1.0", "installed": "1.0", "state": "installed",
+           "tags": [words(26)], "description": words(22), "summary": words(23), "trusts": [], "avoid": {"own": False, "by": words(24), "from": words(25)}}
+    parts = [f'Pill {{ text: {words(1)!r}; tip: {words(2)!r}; showTip: true }}',
+             f'Chip {{ text: {words(3)!r} }}',
+             f'FButton {{ text: {words(4)!r}; tip: {words(5)!r} }}',
+             f'TipButton {{ icon: "open"; tip: {words(6)!r}; showTip: true }}',
+             f'Field {{ width: 300; placeholder: {words(7)!r} }}',
+             f'Select {{ label: {words(8)!r}; options: [["a", {words(9)!r}]]; current: "a" }}',
+             f'Item {{ width: 50; height: 20; Tip {{ text: {words(10)!r}; shown: true }} }}',
+             'AppRow { objectName: "row"; width: 900 }', 'AppTile { objectName: "tile"; width: 300; height: 200 }']
+    body = (f'    Dialog {{ objectName: "dialog"; title: {words(11)!r}; subtitle: {words(12)!r} }}\n'
+            '    Column {\n        ' + "\n        ".join(parts) + '\n    }')
+    with window_of(be, body, "components-as-text") as root:
+        for name in ("row", "tile"):
+            root.findChild(QObject, name).setProperty("app", app)
+        root.findChild(QObject, "dialog").open()
+        drawn_as_text_and_nothing_fetched(root, [words(n) for n in (1, 2, 3, 4, 6, 7, 8, 10, 11, 12, 20)], asked, at)
+        # the row and the tile show the app's own words somewhere: its name above, and what else they draw of it
+        shown = " ".join(t or "" for t, _ in texts_shown(root))
+        assert words(22) in shown or words(23) in shown, "the tile shows no description"

@@ -20,6 +20,7 @@ Rectangle {
     border.width: on ? 1 : 0
     border.color: Theme.accent
     Text {
+        textFormat: Text.PlainText
         id: label
         x: 9 * root.u; anchors.verticalCenter: parent.verticalCenter
         text: root.text; color: root.fg; font.bold: true; font.pixelSize: root.size * root.u

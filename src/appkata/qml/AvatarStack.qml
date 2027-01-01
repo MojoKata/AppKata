@@ -35,7 +35,7 @@ Item {
         width: root.size + 4; height: width; radius: width / 2; color: root.ring
         Rectangle {
             anchors.centerIn: parent; width: root.size; height: root.size; radius: width / 2; color: Theme.track
-            Text { anchors.centerIn: parent; text: "+" + (root.people.length - root.max); color: Theme.muted; font.bold: true; font.pixelSize: Math.max(8, root.size * 0.4) }
+            Text { textFormat: Text.PlainText; anchors.centerIn: parent; text: "+" + (root.people.length - root.max); color: Theme.muted; font.bold: true; font.pixelSize: Math.max(8, root.size * 0.4) }
         }
     }
 }

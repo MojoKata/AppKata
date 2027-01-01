@@ -33,6 +33,11 @@ Windows, DejaVu Sans Mono elsewhere), with the system's default fixed font only 
 installed. Qt would give it the system's default fixed font, on Windows Courier New whatever the user
 set.
 
+Words AppKata didn't write (a Trust file's, a forge's or a service's, a key's, a folder's) are drawn as
+text, every character of them: none is read as markup, whatever is in it, and nothing is fetched for
+them. That holds for every place such words show: a row, a tile, a title, a pill, a tooltip, a
+placeholder. Markdown (a README, release notes, a review) is drawn without images and without HTML.
+
 R5.3. **Header bar.** The window draws its own header bar instead of a system title bar. Dragging
 it moves the window, and double-clicking maximizes or restores. It holds:
 

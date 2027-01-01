@@ -28,6 +28,7 @@ Rectangle {
         spacing: 7
         Icon { visible: root.icon !== ""; name: root.icon; color: root.fg; anchors.verticalCenter: parent.verticalCenter }
         Text {
+            textFormat: Text.PlainText
             text: root.text; color: root.fg; font.pixelSize: 13; font.bold: true
             anchors.verticalCenter: parent.verticalCenter
         }
@@ -39,6 +40,5 @@ Rectangle {
         cursorShape: root.enabledButton ? Qt.PointingHandCursor : Qt.ArrowCursor
         onClicked: if (root.enabledButton) root.clicked()
     }
-    ToolTip.visible: tip !== "" && area.containsMouse
-    ToolTip.text: tip
+    Tip { text: root.tip; shown: area.containsMouse }
 }
