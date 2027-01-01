@@ -2715,16 +2715,38 @@ def install(db: DB, app: dict, asset: Asset, kind: str, assets: list[Asset], pro
             # package, and a run that didn't end in its time, were neither an `OSError`, and reached the user as
             # Python's own ("File is not a zip file", PowerShell's command line: P4-34, P4-8).
             from . import windows
+            added = ""
             try:
                 package = windows.msix_add(file)
             except windows.NotAPackage as e:
                 log.warning("%s is no .msix package: %s", name, e)
                 raise InstallError("the file is no .msix package; nothing was installed") from None
+            except subprocess.TimeoutExpired as e:
+                # The add ran past its 30 minutes: PowerShell is ended, and the deployment is Windows' own
+                # service's, which PowerShell only waited on and which may go on and add the package. So Windows
+                # is asked once whether the package is there: another full name than the one installed before is
+                # the new package, placed and recorded; none, or the old one still, is an add that didn't run;
+                # and a lookup that fails too leaves it not known, which counts as installed (in a move,
+                # "installed, not recorded"), as an installer still open at its limit can't be said not to have
+                # installed. The time-out was taken for an add that didn't run: a move then deleted the record
+                # and said "uninstalled ... (install it again)", though nothing had asked whether the package
+                # was added, and the next Sync found it as one installed another way (pass 5, P5-1).
+                slow = _package_error("install the package", "add the package", e)
+                try:
+                    added = windows.msix_full_name(windows.msix_name(file))
+                except (OSError, subprocess.SubprocessError) as again:
+                    log.warning("%s: %s, and whether it is there couldn't be read: %s", app["name"], slow,
+                                _package_error("name the package", "list its packages", again))
+                    placed.append(kind)
+                    raise InstallError(slow) from None
+                if not added or added == prev.get("msix"):
+                    raise InstallError(slow) from None
+                log.warning("%s: %s, and the package is there all the same: %s", app["name"], slow, added)
             except (OSError, subprocess.SubprocessError) as e:
                 raise InstallError(_package_error("install the package", "add the package", e)) from None
             placed.append(kind)
             try:
-                rec.update(msix=windows.msix_full_name(package), scope="me")
+                rec.update(msix=added or windows.msix_full_name(package), scope="me")
             except (OSError, subprocess.SubprocessError) as e:
                 raise InstallError(_package_error("name the package it installed", "list its packages", e)) from None
         elif kind in ("exe", "msi"):

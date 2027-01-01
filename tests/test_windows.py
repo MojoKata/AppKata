@@ -8925,7 +8925,7 @@ def test_an_installer_still_open_at_the_waits_limit_is_not_a_move_that_didnt_run
     with pytest.raises(install.InstallError, match="couldn't run the installer: .*Access is denied"):
         install.install(env, {**APP, "installVersion": "2.0", "exeKind": "unknown"}, setup, "exe", [setup], portable=me)
     import reqdocs
-    assert "or its installer is still open after an hour, which AppKata never ends" in " ".join(reqdocs.item("R15.4.1").split())
+    assert "its installer is still open after an hour, which AppKata never ends" in " ".join(reqdocs.item("R15.4.1").split())
 
 
 # Pass 4 of #1096's review, what held of P3-24. How it slipped past: the test below had one refusal of the folder for
@@ -9074,9 +9074,16 @@ def _a_package(root, name="tool-2.0.msix", manifest='<Package xmlns="urn:x"><Ide
 # no test gave it a file to read. The class is P3-23's (an end after the new copy is installed taken for one
 # before it) and P4-8's (a failure of another kind than the one caught). The harness: the real two steps over a
 # stand-in for PowerShell, each failing each way, in a move from an installer's copy and in a first install.
-@pytest.mark.parametrize("fails, how", [("the lookup", "badly"), ("the lookup", "slowly"), ("the add", "badly"), ("the add", "slowly")])
+# Pass 5 of #1096's review, P5-1. How it slipped past: this test's "the add, slowly" held the time-out to the words
+# of an add that didn't run, which is what the code did, and not to what is so: PowerShell is ended at the limit
+# and Windows' own service may still add the package. The class is P4-35's, a wait that ran out taken for a step
+# that didn't happen. The harness: the add running out of time with the package then there, not there, the old
+# one still there (an update), and the question failing too.
+@pytest.mark.parametrize("fails, how", [("the lookup", "badly"), ("the lookup", "slowly"), ("the add", "badly"), ("the add", "slowly"),
+                                        ("the add", "slowly, and the package is there"), ("the add", "slowly, and nothing can be asked")])
 def test_a_package_whose_add_succeeded_is_installed_whatever_the_lookup_of_its_name_then_does(registry_road, env, server, tmp_path, monkeypatch,
                                                                                                fails, how):
+    import json
     import subprocess
     from appkata_core import install, wording
     ran = []
@@ -9084,20 +9091,41 @@ def test_a_package_whose_add_succeeded_is_installed_whatever_the_lookup_of_its_n
     def powershell(script, env=None, timeout=120, **k):
         ran.append("add" if "Add-AppxPackage" in script else "lookup")
         if (ran[-1] == "add") == (fails == "the add"):
-            if how == "slowly":
+            if how.startswith("slowly"):
                 raise subprocess.TimeoutExpired(["powershell.exe", "-Command", script], timeout)
             raise OSError(1, "Deployment failed with HRESULT: 0x80073CF3")
+        if fails == "the add" and how == "slowly":                  # asked after the add's time ran out: no such package
+            return "\r\n"
+        if fails == "the add" and how.endswith("nothing can be asked"):
+            raise OSError(1, "Access is denied")
         return "Demo.Tool_2.0.0.0_x64__abc123\r\n"
     monkeypatch.setattr(w, "powershell", powershell)
     root, base = server
     package = Asset(_a_package(root), f"{base}/tool-2.0.msix")
     setup, me = _installer_of(server, "exe"), install.Portable(scope="me")
     install.install(env, {**APP, "installVersion": "1.0", "exeKind": "inno"}, setup, "exe", [setup], portable=me)
+    if how.endswith("the package is there"):
+        # the add ran out of time and Windows added the package all the same: installed, and recorded (P5-1)
+        rec = install.install(env, {**APP, "installVersion": "2.0"}, package, "msix", [package], portable=me)
+        assert ran == ["add", "lookup"] and (rec["msix"], rec["scope"]) == ("Demo.Tool_2.0.0.0_x64__abc123", "me")
+        stored = lambda: env.one("SELECT version, record FROM installs")
+        assert json.loads(stored()["record"])["msix"] == rec["msix"] and _what_ran(registry_road) == ["install", "uninstall"]
+        # ...and an update of it whose add runs out of time with the old package still the one there didn't run
+        del ran[:]
+        with pytest.raises(install.InstallError) as e:
+            install.install(env, {**APP, "installVersion": "2.1"}, package, "msix", [package], portable=me)
+        assert type(e.value) is install.InstallError and str(e.value) == "Windows didn't add the package in 30 minutes"
+        assert ran == ["add", "lookup"] and (stored()["version"], json.loads(stored()["record"])["msix"]) == ("2.0", rec["msix"])
+        return
     with pytest.raises(install.InstallError) as e:
         install.install(env, {**APP, "installVersion": "2.0"}, package, "msix", [package], portable=me)
     assert _what_ran(registry_road) == ["install", "uninstall"] and registry_road["entries"] == {} and _installed_by(env) == {}
-    if fails == "the add":          # the package isn't installed: the move left the app uninstalled, and says so
-        assert type(e.value) is install.MovedOut and ran == ["add"]
+    if how.endswith("nothing can be asked"):
+        # not known: it counts as installed, as an installer still open at its limit does
+        assert type(e.value) is install.NotRecorded and ran == ["add", "lookup"]
+        assert str(e.value) == wording.say(install.NOT_RECORDED, cause="Windows didn't add the package in 30 minutes")
+    elif fails == "the add":        # the package isn't installed: the move left the app uninstalled, and says so
+        assert type(e.value) is install.MovedOut and ran == (["add", "lookup"] if how == "slowly" else ["add"])
         assert str(e.value) == "Demo Tool uninstalled: its install for you alone didn't run (install it again)"
     else:                           # it is: installed and not recorded, with what Windows didn't do
         assert type(e.value) is install.NotRecorded and ran == ["add", "lookup"]
@@ -9110,8 +9138,11 @@ def test_a_package_whose_add_succeeded_is_installed_whatever_the_lookup_of_its_n
     with pytest.raises(install.InstallError) as e:
         install.install(env, {**APP, "installVersion": "2.0"}, package, "msix", [package], portable=me)
     assert type(e.value) is install.InstallError and "powershell" not in str(e.value)
+    import reqdocs
+    assert ("or a package's add ran past its 30 minutes and Windows couldn't then be asked whether the package is there: asked, a package "
+            "that is there is installed and recorded, and one that isn't is an install that didn't run)") in " ".join(reqdocs.item("R15.4.1").split())
     if fails == "the add":
-        assert str(e.value) == ("Windows didn't add the package in 30 minutes" if how == "slowly"
+        assert str(e.value) == ("Windows didn't add the package in 30 minutes" if how.startswith("slowly")
                                 else "Windows couldn't install the package: [Errno 1] Deployment failed with HRESULT: 0x80073CF3")
 
 
