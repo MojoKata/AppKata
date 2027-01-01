@@ -1599,6 +1599,26 @@ def _enter_fixed_layout(rec: dict, app: dict, portable: "Portable", target: str)
 _ACTIVATE_LOCK = threading.RLock()
 
 
+def _as_its_row_is(db: DB, app: dict) -> dict:
+    """The app as it was handed to an install, with the icon its row names now: what the menu entry's icon is
+    copied from when the entry is written (:func:`_write_menu_icon`; R4.3.1.1).
+
+    `app` is the catalog's snapshot from the moment Update was clicked, and the entry is written after the
+    download and the wait for the install's turn. A Sync in between that brought the icon as another kind
+    (`icon.png`, now `icon.svg`) had removed the snapshot's file: the entry was written with no icon, and the
+    earlier copy, still good, was removed as no file of the new record (pass 5 of #1096's review, P5-17; its
+    question 6: B). A row that names no icon leaves the snapshot's, whose file is read or isn't as before."""
+    try:
+        row = db.one("SELECT icon FROM apps WHERE url=?", (app["url"],))
+    except Exception as e:      # noqa: BLE001 (no icon is worth an install's failure: the snapshot's is tried)
+        log.warning("couldn't read the icon %s's row names now: %s", app.get("name", app["url"]), e)
+        return app
+    icon = (row or {}).get("icon")
+    if not icon:
+        return app
+    return {**app, "icon": icon if os.path.isabs(icon) else os.path.join(data_dir(), icon)}
+
+
 def _activate(rec: dict, app: dict, portable: "Portable", target: str) -> None:
     """Point the stable name, the app-menu entry and the command link at rec["current"]."""
     if OS == "windows":
@@ -2374,7 +2394,7 @@ def _undo_portable(db: DB, app: dict, rec: dict, prev: dict, portable: "Portable
                 # shortcut writes the name with it (an install, switch_to), so the row's name is that name (K1-1).
                 stored = db.one("SELECT name FROM installs WHERE url=?", (app["url"],))
                 as_stored["name"] = stored["name"] if stored else app["name"]
-            _activate(again, as_stored, _options_of(prev, portable), target)
+            _activate(again, _as_its_row_is(db, as_stored), _options_of(prev, portable), target)
             if OS == "linux" and was.get("home") is False and not prev.get("launcher"):
                 sandbox.remove_sandbox_home(app_id)         # made by the attempt's launcher, with its owner
             db.x("UPDATE installs SET record=? WHERE url=?", (json.dumps(again), app["url"]))
@@ -2676,7 +2696,7 @@ def install(db: DB, app: dict, asset: Asset, kind: str, assets: list[Asset], pro
             if OS == "windows":
                 _note_msvcrt(rec)
             portable = _apply_kind(rec, app, portable, kind, target, prev)
-            _activate(rec, app, replace(portable, stable_name=False, keep=0), target)
+            _activate(rec, _as_its_row_is(db, app), replace(portable, stable_name=False, keep=0), target)
         elif portable_kind:
             # a portable app keeps its versions side by side in its own folder (R4.3.1)
             target = prev.get("target") if prev.get("current") else os.path.join(portable.root, app_id)
@@ -2700,7 +2720,7 @@ def install(db: DB, app: dict, asset: Asset, kind: str, assets: list[Asset], pro
             if OS == "windows":           # R15.18
                 _note_msvcrt(rec)
             portable = _apply_kind(rec, app, portable, kind, target, prev)
-            _activate(rec, app, portable, target)
+            _activate(rec, _as_its_row_is(db, app), portable, target)
             # This very version's earlier copy, where it is at another place than the new one (the
             # release renamed its file, or the place its name gives was another version's then,
             # :func:`_not_anothers`), is no previous version to keep: it stayed among the kept ones,
@@ -3068,7 +3088,7 @@ def switch_to(db: DB, app: dict, version: str, portable: "Portable", date: str =
     rec["kept"] = [rec["current"]] + [x for x in rec["kept"] if x is not k]
     rec["current"] = k
     try:
-        _activate(rec, app, portable, rec["target"])
+        _activate(rec, _as_its_row_is(db, app), portable, rec["target"])
         retired = _retain(rec, max(portable.keep, len(rec["kept"])))
         db.x("UPDATE installs SET name=?, version=?, date=?, record=?, installed_at=? WHERE url=?",
              (app["name"], version, date or row["date"], json.dumps(rec), now(), app["url"]))
@@ -3123,7 +3143,7 @@ def rewrite_launcher(db: DB, app: dict, portable: "Portable") -> dict:
                     retired, moved = _enter_fixed_layout(rec, app, portable, target)
                 if rec.get("selfUpdating"):
                     portable = replace(portable, stable_name=False, keep=0)
-                _activate(rec, app, portable, target)
+                _activate(rec, _as_its_row_is(db, app), portable, target)
                 db.x("UPDATE installs SET record=? WHERE url=?", (json.dumps(rec), app["url"]))
             except BaseException as e:
                 left = []

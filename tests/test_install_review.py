@@ -4730,6 +4730,27 @@ def test_an_apps_menu_entry_has_an_icon_file_of_its_own_written_and_removed_with
     assert icon_named() == [] and os.listdir(menu) == ["demo-tool"] and not any(f.endswith(".svg") for f in rec["files"])
     rec = install.rewrite_launcher(env, {**APP, "icon": str(cache / "icon.png")}, p)
     assert icon_named() == [str(menu / "demo-tool.png")] and rec == json.loads(env.one("SELECT record FROM installs")["record"])
+    # Pass 5 of #1096's review, P5-17 (its question 6: B). How it slipped past: each install above is handed the icon
+    # its row names at that moment, and a real update is handed the catalog's snapshot from the click, used after
+    # the download and the wait for its turn. The class: a value read early and used late. Here a Sync in between
+    # brought the icon as another kind and dropped the snapshot's file: the entry's copy is of the row's icon as
+    # it is when the entry is written, by an update, a kept version and a sandbox change.
+    env.x("INSERT INTO apps(url, name, icon) VALUES(?,?,?)", (APP["url"], APP["name"], str(cache / "icon.svg")))
+    snapshot = {**APP, "icon": str(cache / "icon.png")}
+    os.remove(cache / "icon.png")
+    a = _appimage(server, "Tool-3.0-x86_64.AppImage", b"3.0")
+    rec = install.install(env, {**snapshot, "installVersion": "3.0"}, a, "appimage", [a], portable=p)
+    own = menu / "demo-tool.svg"
+    assert icon_named() == [str(own)] and own.read_bytes() == b"<svg/>" and sorted(os.listdir(menu)) == ["demo-tool", "demo-tool.svg"]
+    rec = install.switch_to(env, snapshot, "2.0", p)
+    assert icon_named() == [str(own)] and str(own) in rec["files"]
+    rec = install.rewrite_launcher(env, snapshot, p)
+    assert icon_named() == [str(own)] and str(own) in rec["files"] and sorted(os.listdir(menu)) == ["demo-tool", "demo-tool.svg"]
+    # ...and a row that names a file that is really gone ends as before: an entry with no icon
+    env.x("UPDATE apps SET icon=? WHERE url=?", (str(cache / "gone.png"), APP["url"]))
+    rec = install.rewrite_launcher(env, {**APP, "icon": str(cache / "icon.svg")}, p)
+    assert icon_named() == [] and os.listdir(menu) == ["demo-tool"]
+    (cache / "icon.png").write_bytes(b"PNG two")
     # the uninstall removes it with the entry
     install.uninstall(env, APP["url"])
     assert not entry.exists() and os.listdir(menu) == [] and sorted(os.listdir(cache)) == ["icon.png", "icon.svg"]
