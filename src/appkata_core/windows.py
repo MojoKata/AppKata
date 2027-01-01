@@ -2470,24 +2470,48 @@ def mark_tree(folder: str, url: str) -> None:
 
 
 # ---------------------------------------------------------------- .msix (R15.7.4)
+class NotAPackage(ValueError):
+    """A file that is no `.msix` package: no archive, one with no `AppxManifest.xml`, or one whose manifest
+    can't be read or names no package."""
+
+
 def msix_name(file: str) -> str:
-    """The package name in an .msix's AppxManifest.xml."""
+    """The package name in an .msix's AppxManifest.xml. A NotAPackage for a file that has none: each kind of
+    such a file raised an error of its reader's own (`zipfile.BadZipFile`, `KeyError`, an XML `ParseError`),
+    none of them an `OSError`, so an install said Python's words for it, "File is not a zip file" (pass 4 of
+    #1096's review, P4-34)."""
     import zipfile
     import xml.etree.ElementTree as ET
-    with zipfile.ZipFile(file) as z:
-        root = ET.fromstring(z.read("AppxManifest.xml"))
+    try:
+        with zipfile.ZipFile(file) as z:
+            root = ET.fromstring(z.read("AppxManifest.xml"))
+    except (zipfile.BadZipFile, KeyError, ET.ParseError, UnicodeError) as e:
+        raise NotAPackage(str(e)) from None
     for el in root.iter():
-        if el.tag.endswith("Identity"):
-            return el.get("Name", "")
-    return ""
+        if el.tag.endswith("Identity") and el.get("Name"):
+            return el.get("Name")
+    raise NotAPackage("its manifest names no package")
+
+
+def msix_add(file: str) -> str:
+    """Add a package for the current user (R15.7.4), and give its name (:func:`msix_name`): once this returns the
+    package is installed, whatever a later question about it answers. A NotAPackage, with nothing run, for a
+    file that is none."""
+    name = msix_name(file)
+    powershell("Add-AppxPackage -Path $env:AK_P -ForceApplicationShutdown", {"AK_P": file}, timeout=1800)
+    return name
+
+
+def msix_full_name(name: str) -> str:
+    """The full name of the package of this name that is installed for the current user, which a record keeps."""
+    return powershell("(Get-AppxPackage -Name $env:AK_N | Select -First 1).PackageFullName", {"AK_N": name}).strip()
 
 
 def msix_install(file: str) -> str:
-    """Install for the current user; returns the package's full name."""
-    name = msix_name(file)
-    powershell("Add-AppxPackage -Path $env:AK_P -ForceApplicationShutdown", {"AK_P": file}, timeout=1800)
-    out = powershell("(Get-AppxPackage -Name $env:AK_N | Select -First 1).PackageFullName", {"AK_N": name}).strip()
-    return out
+    """Install for the current user; returns the package's full name. An install that must know the package is
+    added though its full name couldn't be read runs the two steps itself (:func:`msix_add`,
+    :func:`msix_full_name`)."""
+    return msix_full_name(msix_add(file))
 
 
 def msix_installed(full_name: str) -> str:

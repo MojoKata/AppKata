@@ -2623,12 +2623,26 @@ def install(db: DB, app: dict, asset: Asset, kind: str, assets: list[Asset], pro
             rec.update(_run_installer(app, file, got, kind, app.get("exeKind") or "unknown", portable, prev, tmpdir, declared,
                                       installed=lambda: placed.append(kind)))
         elif kind == "msix" and OS == "windows":            # R15.7.4
+            # In two steps, the add and then the question of the package's full name, which the record keeps: the
+            # package is installed once the first has ended, and is marked so between them. The two were one call
+            # marked after it, so a lookup that failed once `Add-AppxPackage` had succeeded ended a move as
+            # "uninstalled: its install for you alone didn't run", with the package installed (what still held of
+            # pass 3's P3-23 at pass 4 of #1096's review). And each failure is said in words: a file that is no
+            # package, and a run that didn't end in its time, were neither an `OSError`, and reached the user as
+            # Python's own ("File is not a zip file", PowerShell's command line: P4-34, P4-8).
             from . import windows
             try:
-                rec.update(msix=windows.msix_install(file), scope="me")
-            except OSError as e:
-                raise InstallError(f"Windows couldn't install the package: {e}") from None
+                package = windows.msix_add(file)
+            except windows.NotAPackage as e:
+                log.warning("%s is no .msix package: %s", name, e)
+                raise InstallError("the file is no .msix package; nothing was installed") from None
+            except (OSError, subprocess.SubprocessError) as e:
+                raise InstallError(_package_error("install", "add the package", e)) from None
             placed.append(kind)
+            try:
+                rec.update(msix=windows.msix_full_name(package), scope="me")
+            except (OSError, subprocess.SubprocessError) as e:
+                raise InstallError(_package_error("name the installed", "list its packages", e)) from None
         elif kind in ("exe", "msi"):
             raise InstallError("installers run only on Windows")
         elif kind == "flatpak":

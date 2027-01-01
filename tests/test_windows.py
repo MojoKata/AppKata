@@ -8761,7 +8761,7 @@ def test_a_move_whose_new_install_doesnt_run_says_whom_the_new_install_was_for(r
     a = Asset(f"tool-2.0.{new}", f"{base}/tool-2.0.{new}")
     # its next release is of another type, asked for everyone as the app is: the package can't be installed (an
     # untrusted signer), and the `.msi`'s own prompt is declined
-    monkeypatch.setattr(w, "msix_install", lambda file: (_ for _ in ()).throw(OSError(1, "the package's signer isn't trusted")), raising=False)
+    monkeypatch.setattr(w, "msix_add", lambda file: (_ for _ in ()).throw(OSError(1, "the package's signer isn't trusted")), raising=False)
     registry_road["answers"] = [0, 1223]
     with pytest.raises(install.MovedOut) as e:
         install.install(env, {**APP, "installVersion": "2.0", "exeKind": ""}, a, new, [a], portable=everyone)
@@ -8924,7 +8924,8 @@ def test_a_package_that_was_removed_or_updated_outside_is_no_bar_to_a_move_or_an
         if name != now_installed:
             raise OSError(1, "Remove-AppxPackage : Deployment failed with HRESULT: 0x80073CF1, Package was not found.")
         removed.append(name)
-    monkeypatch.setattr(w, "msix_install", lambda file: recorded, raising=False)
+    monkeypatch.setattr(w, "msix_add", lambda file: "Demo.Tool", raising=False)
+    monkeypatch.setattr(w, "msix_full_name", lambda name: recorded, raising=False)
     monkeypatch.setattr(w, "msix_remove", remove, raising=False)
     monkeypatch.setattr(w, "msix_installed", lambda full: now_installed, raising=False)
     root, base = server
@@ -8981,6 +8982,81 @@ def test_a_packages_lookup_or_removal_that_doesnt_end_is_said_in_words_and_the_r
     monkeypatch.setattr(w, "powershell", lambda *a, **k: (_ for _ in ()).throw(OSError(1, "Access is denied.")))
     with pytest.raises(install.InstallError, match="Windows couldn't remove the package: .*Access is denied"):
         install.uninstall(env, APP["url"])
+
+
+def _a_package(root, name="tool-2.0.msix", manifest='<Package xmlns="urn:x"><Identity Name="Demo.Tool" Version="2.0.0.0"/></Package>'):
+    import zipfile
+    with zipfile.ZipFile(root / name, "w") as z:
+        z.writestr("AppxManifest.xml", manifest)
+    return name
+
+
+# What still held of pass 3's P3-23 at pass 4, with P4-34 (latent). How it slipped past: every test stood in for
+# the package's install as one call that answers or fails, so nothing failed between its two PowerShell runs, and
+# no test gave it a file to read. The class is P3-23's (an end after the new copy is installed taken for one
+# before it) and P4-8's (a failure of another kind than the one caught). The harness: the real two steps over a
+# stand-in for PowerShell, each failing each way, in a move from an installer's copy and in a first install.
+@pytest.mark.parametrize("fails, how", [("the lookup", "badly"), ("the lookup", "slowly"), ("the add", "badly"), ("the add", "slowly")])
+def test_a_package_whose_add_succeeded_is_installed_whatever_the_lookup_of_its_name_then_does(registry_road, env, server, tmp_path, monkeypatch,
+                                                                                               fails, how):
+    import subprocess
+    from appkata_core import install, wording
+    ran = []
+
+    def powershell(script, env=None, timeout=120, **k):
+        ran.append("add" if "Add-AppxPackage" in script else "lookup")
+        if (ran[-1] == "add") == (fails == "the add"):
+            if how == "slowly":
+                raise subprocess.TimeoutExpired(["powershell.exe", "-Command", script], timeout)
+            raise OSError(1, "Deployment failed with HRESULT: 0x80073CF3")
+        return "Demo.Tool_2.0.0.0_x64__abc123\r\n"
+    monkeypatch.setattr(w, "powershell", powershell)
+    root, base = server
+    package = Asset(_a_package(root), f"{base}/tool-2.0.msix")
+    setup, me = _installer_of(server, "exe"), install.Portable(scope="me")
+    install.install(env, {**APP, "installVersion": "1.0", "exeKind": "inno"}, setup, "exe", [setup], portable=me)
+    with pytest.raises(install.InstallError) as e:
+        install.install(env, {**APP, "installVersion": "2.0"}, package, "msix", [package], portable=me)
+    assert _what_ran(registry_road) == ["install", "uninstall"] and registry_road["entries"] == {} and _installed_by(env) == {}
+    if fails == "the add":          # the package isn't installed: the move left the app uninstalled, and says so
+        assert type(e.value) is install.MovedOut and ran == ["add"]
+        assert str(e.value) == "Demo Tool uninstalled: its install for you alone didn't run (install it again)"
+    else:                           # it is: installed and not recorded, with what Windows didn't do
+        assert type(e.value) is install.NotRecorded and ran == ["add", "lookup"]
+        cause = ("Windows didn't list its packages in 120 seconds" if how == "slowly"
+                 else "Windows couldn't name the installed the package: [Errno 1] Deployment failed with HRESULT: 0x80073CF3")
+        assert str(e.value) == wording.say(install.NOT_RECORDED, cause=cause)
+        assert (e.value.version, e.value.new_version, e.value.new_file) == ("1.0", "2.0", "tool-2.0.msix")
+    # a first install (nothing uninstalled before it) says the failure itself, in words
+    del ran[:]
+    with pytest.raises(install.InstallError) as e:
+        install.install(env, {**APP, "installVersion": "2.0"}, package, "msix", [package], portable=me)
+    assert type(e.value) is install.InstallError and "powershell" not in str(e.value)
+    if fails == "the add":
+        assert str(e.value) == ("Windows didn't add the package in 30 minutes" if how == "slowly"
+                                else "Windows couldn't install the package: [Errno 1] Deployment failed with HRESULT: 0x80073CF3")
+
+
+@pytest.mark.parametrize("file", ["no archive", "no manifest", "a manifest that is no XML", "a manifest that names no package"])
+def test_a_download_that_is_no_msix_package_is_said_so_and_nothing_is_run(registry_road, env, server, tmp_path, monkeypatch, file):
+    import zipfile
+    from appkata_core import install
+    monkeypatch.setattr(w, "powershell", lambda *a, **k: pytest.fail("PowerShell was run for a file that is no package"))
+    root, base = server
+    if file == "no archive":
+        (root / "tool-2.0.msix").write_bytes(b"MZ, and no package")
+    elif file == "no manifest":
+        with zipfile.ZipFile(root / "tool-2.0.msix", "w") as z:
+            z.writestr("tool.exe", "MZ")
+    else:
+        _a_package(root, manifest="<Package" if file.endswith("no XML") else '<Package><Identity Version="1"/></Package>')
+    with pytest.raises(w.NotAPackage):
+        w.msix_name(str(root / "tool-2.0.msix"))
+    package = Asset("tool-2.0.msix", f"{base}/tool-2.0.msix")
+    with pytest.raises(install.InstallError) as e:
+        install.install(env, {**APP, "installVersion": "2.0"}, package, "msix", [package], portable=install.Portable(scope="me"))
+    assert type(e.value) is install.InstallError and str(e.value) == "the file is no .msix package; nothing was installed"
+    assert env.one("SELECT 1 FROM installs") is None
 
 
 def test_the_package_installed_now_is_asked_for_by_its_name_and_publisher(monkeypatch):
@@ -9085,7 +9161,8 @@ def test_an_update_to_a_file_of_another_type_leaves_one_copy_the_new_one(registr
     from appkata_core import install
     root, base = server
     packages = []
-    monkeypatch.setattr(w, "msix_install", lambda file: packages.append("Demo.Tool_1") or "Demo.Tool_1", raising=False)
+    monkeypatch.setattr(w, "msix_add", lambda file: packages.append("Demo.Tool_1") or "Demo.Tool_1", raising=False)
+    monkeypatch.setattr(w, "msix_full_name", lambda name: name, raising=False)
     monkeypatch.setattr(w, "msix_remove", lambda name: packages.remove(name), raising=False)
     monkeypatch.setattr(w, "msix_installed", lambda name: name if name in packages else "", raising=False)
 
