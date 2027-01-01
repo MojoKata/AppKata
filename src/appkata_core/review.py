@@ -2,7 +2,11 @@
 
 from __future__ import annotations
 
+import contextlib
+import errno
 import os
+import shutil
+import tempfile
 from dataclasses import dataclass
 
 from . import gitsig, trustfile
@@ -40,6 +44,45 @@ def read(path: str) -> str:
         return ""
 
 
+def write(path: str, text: str) -> None:
+    """Write the review file: the one writer, of a review's save and of Update URL's move of a review (R8.5,
+    R2.10.1). The file the path names is written, whole or not at all:
+
+    - Through a link: a review file that is a link (`~/AppKata.md` to the file in the user's reviews repository)
+      stays one, and the file it leads to is the one written.
+    - With the mode it had: a file kept from other accounts (0600) is not made readable by them.
+    - Never one the user made read-only, which is a file that can't be written (a PermissionError), though its
+      folder would let another be put in its place.
+    - By a temporary file of its own name in the same folder, removed on any failure, then put in its place.
+
+    It was `<path>.tmp` written and then renamed over the path, in two copies (review.save, sync.move_own_review):
+    a link became a plain file while the file it led to, the one the user publishes, kept the old text; the mode
+    became the umask's; a failed rename left `AppKata.md.tmp` beside the file; and a read-only file was written
+    over. The move brought all of it to a click of Update URL, with no save pressed (pass 2 of #1096's review,
+    P2-14, and its question 5)."""
+    real = os.path.realpath(path)
+    folder = os.path.dirname(real)
+    os.makedirs(folder, exist_ok=True)
+    there = os.path.exists(real)
+    if there and not os.access(real, os.W_OK):
+        raise PermissionError(errno.EACCES, "the file is read-only", real)
+    fd, tmp = tempfile.mkstemp(dir=folder, prefix=os.path.basename(real) + ".", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(text)
+        if there:
+            shutil.copymode(real, tmp)
+        else:                       # a new file has the mode any new file has, not a temporary file's 0600
+            umask = os.umask(0)
+            os.umask(umask)
+            os.chmod(tmp, 0o666 & ~umask)
+        os.replace(tmp, real)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.remove(tmp)
+        raise
+
+
 def current(path: str, app: str, url: str) -> dict:
     """The user's existing review of an app (R8.6)."""
     tf = trustfile.parse(read(path))
@@ -68,11 +111,7 @@ def save(path: str, app: str, source: str, tags: list[str], trust: int | None, r
     """Save the app review, or with `version` that version review (R8.5); with commit,
     commit only AppKata.md; push only if that commit is signed."""
     text = trustfile.set_review(read(path), app, source, tags, trust, rating, section, settings, version, details, dates)
-    os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
-    tmp = path + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as f:
-        f.write(text)
-    os.replace(tmp, path)
+    write(path, text)
     res = SaveResult(True)
     if not commit:
         return res

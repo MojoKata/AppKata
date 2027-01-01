@@ -15,7 +15,7 @@ from dataclasses import dataclass, field
 
 import logging
 
-from . import audit, channels, forges, gitsig, manifest, metadata, trustfile, urls, wording
+from . import audit, channels, forges, gitsig, manifest, metadata, review, trustfile, urls, wording
 from .db import DB, now
 from .http import Cancelled, Http, NotFound, RateLimited, SourceError, TooLong, Unreachable, gave_no_answer
 from .install import one_line
@@ -423,22 +423,20 @@ REVIEW_AT_BOTH = "review-not-moved-at-both"
 
 def move_own_review(path: str, old: str, new: str) -> bool:
     """Move the user's own review of the app at `old` to `new`, its Source's new address (R2.10.1's Update
-    URL), in the review file at `path`: the file is written as a review's save writes it (review.save),
-    whole and then put in its place, and is not committed, which a save does only where the user asks.
+    URL), in the review file at `path`: the file is written by the writer a review's save has (review.write),
+    and is not committed, which a save does only where the user asks. A path with nothing at it, a link that
+    leads nowhere too, has no review.
     Whether there was a review to move. An OSError, or a ValueError for a file that isn't UTF-8, when the
     file can't be read or written: it is then as it was. A trustfile.ReviewAtBoth where the file has a review
     at the new address already: both stay. It is no part of :func:`move_source`'s
     transaction: the caller moves the Source first, and a review that can't follow leaves it moved."""
-    if not path or not os.path.lexists(path):
+    if not path or not os.path.exists(path):
         return False
     with open(path, encoding="utf-8") as f:
         text = trustfile.move_review(f.read(), old, new)
     if text is None:
         return False
-    tmp = path + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as f:
-        f.write(text)
-    os.replace(tmp, path)
+    review.write(path, text)
     return True
 
 

@@ -9,6 +9,7 @@ engine with the real Backend -- and the Python side must see plain data.
 
 import json
 import os
+import shutil
 
 import pytest
 
@@ -593,7 +594,7 @@ def test_update_url_goes_through_where_the_users_own_review_cant_be_saved_and_sa
     from appkata_core import sync
     moved_source(be)
     path = own_reviews(be, tmp_path)
-    os.mkdir(str(path) + ".tmp")                        # the file a save writes first can't be made: a folder is at its name
+    monkeypatch.setattr(shutil, "copymode", lambda a, b: (_ for _ in ()).throw(PermissionError(13, "Access is denied", b)))      # it can't be put in place
     synced = []
     monkeypatch.setattr(sync, "sync_app", lambda db, http, url, root=None: synced.append(url))
     toasts = []
@@ -609,6 +610,86 @@ def test_update_url_goes_through_where_the_users_own_review_cant_be_saved_and_sa
     assert len(threads) == 1
     threads.pop().run()
     assert synced == [MOVED] and "wasn't moved" in caplog.text
+    assert os.listdir(path.parent) == ["AppKata.md"]            # and nothing is left beside the file (P2-14)
+
+
+# Pass 2 of #1096's review, P2-14 and question 5. How it slipped past: the review file of every test was a plain
+# file with the mode the test run gave it, and the one failure a test made was before the temporary file existed.
+# The class is "written as X writes it" said of two copies of a writer: there is one writer now (review.write),
+# and each property of the file is held through both of its callers, a save and the move.
+def _by_a_save(path):
+    from appkata_core import review
+    return review.save(str(path), "Demo Studio", URL, ["editor"], 4, 5, "Works.").saved
+
+
+def _by_the_move(path):
+    from appkata_core import sync
+    return sync.move_own_review(str(path), URL, MOVED)
+
+
+@pytest.mark.parametrize("written", [_by_a_save, _by_the_move], ids=["a-save", "the-move"])
+def test_the_review_file_is_written_through_its_link_with_its_mode_and_nothing_left_beside_it(tmp_path, monkeypatch, written):
+    from appkata_core import review, sync
+    repo, home = tmp_path / "reviews-repo", tmp_path / "home"
+    repo.mkdir(), home.mkdir()
+    real, link = repo / "AppKata.md", home / "AppKata.md"
+    real.write_text(OWN_REVIEWS.format(url=URL), encoding="utf-8")
+    mode = 0o600 if os.name != "nt" else os.stat(real).st_mode & 0o777
+    os.chmod(real, mode)
+    try:
+        os.symlink(real, link)
+    except OSError:
+        pytest.skip("this account may not make a link")
+    assert written(link)
+    # the link is a link still, the file it leads to is the one written, with the mode it had
+    assert os.path.islink(link) and os.path.realpath(link) == os.path.realpath(real)
+    assert real.read_text(encoding="utf-8") != OWN_REVIEWS.format(url=URL) and os.stat(real).st_mode & 0o777 == mode
+    assert os.listdir(repo) == ["AppKata.md"] and os.listdir(home) == ["AppKata.md"]
+    # a write that fails once its temporary file is made leaves nothing beside the file, and the file as it was
+    was = real.read_bytes()
+    real.write_text(OWN_REVIEWS.format(url=URL), encoding="utf-8")
+    was = real.read_bytes()
+    monkeypatch.setattr(shutil, "copymode", lambda a, b: (_ for _ in ()).throw(PermissionError(13, "Access is denied", b)))
+    with pytest.raises(PermissionError):
+        written(link)
+    assert os.listdir(repo) == ["AppKata.md"] and real.read_bytes() == was
+    monkeypatch.undo()
+    # a file the user made read-only can't be written (question 5: A): it is refused, and is as it was
+    os.chmod(real, 0o444)
+    try:
+        if os.access(real, os.W_OK):
+            pytest.skip("this account may write a read-only file (root)")
+        with pytest.raises(PermissionError, match="read-only"):
+            written(link)
+        assert real.read_bytes() == was and os.listdir(repo) == ["AppKata.md"]
+    finally:
+        os.chmod(real, 0o644)
+    # ...and a link that leads nowhere is no review to move, and a save makes the file it leads to
+    os.remove(real)
+    if written is _by_the_move:
+        assert sync.move_own_review(str(link), URL, MOVED) is False
+    else:
+        assert written(link) and os.path.islink(link) and "Demo Studio" in real.read_text(encoding="utf-8")
+
+
+def test_update_url_says_a_read_only_review_file_wasnt_written(ui, be, threads, monkeypatch, tmp_path):
+    from appkata_core import sync
+    moved_source(be)
+    path = own_reviews(be, tmp_path)
+    monkeypatch.setattr(sync, "sync_app", lambda *a, **k: None)
+    toasts = []
+    be.toast.connect(lambda kind, text: toasts.append((kind, text)))
+    os.chmod(path, 0o444)
+    try:
+        if os.access(path, os.W_OK):
+            pytest.skip("this account may write a read-only file (root)")
+        be.updateSourceUrl(URL)
+    finally:
+        os.chmod(path, 0o644)
+    assert toasts == [("error", f"Review not moved to the new URL: the file is read-only (change its Source in {path})")]
+    assert path.read_text(encoding="utf-8") == OWN_REVIEWS.format(url=URL) and "sources" in kept_by(be, MOVED)
+    import reqdocs
+    assert "Where it can't be written (a file you made read-only is one), the Source has moved all the same" in " ".join(reqdocs.item("R2.10.1").split())
 
 
 @pytest.mark.parametrize("source, moved", [
