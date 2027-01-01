@@ -9803,6 +9803,9 @@ def test_the_install_dialogs_values_are_one_trusts_recommendations_the_picked_on
             "the install dialog, else your own `AppKata.md`, else the highest Score, then name), as its review has the line for the version "
             "being installed, else for the installed version, else for its newest (R4.3.1.6). What another Trust says of a line this one "
             "leaves out is not added.") in rule
+    # (the owner's question Q4-10, A: the line recommends a way, so the app's one card of that way is the one)
+    assert ("The line names a way to install the app (R10.3.1), not a link: the card of that way is the one, whichever link the app has for it "
+            "(R16.1.3), an installed copy's own too.") in " ".join(reqdocs.item("R16.3.2").split())
     assert "The `Channel` line (R10.3.1) of the Trust whose recommendations apply to the app (R16.1.3: the Trust picked," in " ".join(reqdocs.item("R16.3.2").split())
     # the dialog itself: the line and its picker, and with no review the dim line
     with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "src", "appkata", "qml", "InstallDialog.qml"), encoding="utf-8") as f:

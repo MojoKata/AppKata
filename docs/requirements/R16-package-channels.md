@@ -215,7 +215,9 @@ the release files (R4.2.1), then each linked channel. A channel card shows:
 
 R16.3.2. **Which card is Recommended.** The `Channel` line (R10.3.1) of the Trust whose
 recommendations apply to the app (R16.1.3: the Trust picked, else your own, else the highest
-Score, then name), "Recommended by <Trust>". Otherwise, in this order: a verified Flatpak, the
+Score, then name), "Recommended by <Trust>". The line names a way to install the app (R10.3.1), not a
+link: the card of that way is the one, whichever link the app has for it (R16.1.3), an installed copy's
+own too. Otherwise, in this order: a verified Flatpak, the
 release files in the order of R4.2, a community Flatpak or one on a remote other than Flathub, the
 distribution's package. A channel that failed its link check (R16.1.4) comes last and is never
 Recommended, whoever recommends it: a `Channel` line that names it recommends nothing, and the
