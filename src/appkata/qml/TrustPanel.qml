@@ -131,7 +131,7 @@ Rectangle {
                         Text {
                             text: root.d.own ? "Your own file: applied without signature checks"
                                   : "Verified at " + (root.d.verifiedShort || "—") + " · " + (root.d.apps || 0) + " apps"
-                                    + ((root.d.warnings || []).length ? " · " + root.d.warnings.length + " parse warning" + (root.d.warnings.length > 1 ? "s" : "") : "")
+                                    + (root.d.warningCount ? " · " + root.d.warningCount + " parse warning" + (root.d.warningCount > 1 ? "s" : "") : "")
                             color: Theme.muted; font.pixelSize: 12
                         }
                     }

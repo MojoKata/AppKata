@@ -2256,6 +2256,40 @@ def test_a_reviews_settings_say_that_an_apps_windows_installer_installs_only_for
             "(R15.7.2), never from another review's line alone.") in rule
 
 
+# PR #1107's review, P1-13. A Trust file makes a parse warning for each bad line, every warning of an app's Settings
+# names the app, and all of them were kept with the Trust at every sync: a megabyte of `- Installs for: x` lines was
+# 55,555 warnings, and under an app name of 2,000 characters 52,631 warnings were 108 MB in every follower's
+# database. How it slipped past: each warning's test has one bad line under a short name, and nothing asked how many
+# a file can make or how long one can be. The class is what a file's author decides the size of, kept without a
+# bound; so a file's warnings are held to a number, with the rest counted as a toast counts ("(+N more)"), and each
+# name or word a warning repeats is held to a length.
+def test_a_files_parse_warnings_are_kept_to_a_number_and_each_names_the_app_in_a_few_characters():
+    import json
+    import reqdocs
+    name = "N" * 2000
+    text = (f"| App | Source | Tags | Trust | Rating |\n|---|---|---|---|---|\n| {name} | https://github.com/example/demo | foss | 4 | 4 |\n\n"
+            f"# {name}\n\n## {name}::Settings\n\n" + "- Installs for: x\n- Trust (linux): 3\n" * 5000)
+    read = trustfile.parse(text)
+    kept = read.warnings
+    assert len(kept) == trustfile.WARNINGS_KEPT + 1 == 101 and kept[-1] == "(+9900 more)" and trustfile.warning_count(kept) == 10000
+    assert kept[0] == "N" * 40 + "…::Settings: the Installs for value “x” isn't “everyone”, the one it takes; it's ignored."
+    assert kept[1] == "N" * 40 + "…::Settings: a platform on “Trust” is ignored."
+    assert max(len(w) for w in kept) < 200 and len(json.dumps(kept)) < 20000            # (it was 1.1 MB for these lines)
+    assert read.rows[0].app == name and name in read.sections                           # the name itself is the file's, whole
+    # what a place with room for three shows, and a file with fewer than the number keeps them all
+    assert trustfile.shown_warnings(kept, 3) == [*kept[:3], "(+9997 more)"]
+    few = trustfile.parse(text[:text.index("- Installs for")] + "- Installs for: x\n- Trust (linux): 3\n").warnings
+    assert len(few) == 2 and trustfile.warning_count(few) == 2 and trustfile.shown_warnings(few, 3) == few
+    assert trustfile.shown_warnings(kept[:4], 3) == [*kept[:3], "(+1 more)"] and trustfile.kept_warnings([]) == []
+    # the table's own warnings repeat a cell no longer either
+    rows = trustfile.parse(f"| App | Source | Tags | Trust | Rating |\n|---|---|---|---|---|\n| A | {'s' * 500} | foss | 4 | 4 |\n"
+                           f"| B | https://github.com/example/b | {'t' * 500}! | 4 | 4 |\n| C | https://github.com/example/c | foss | {'9' * 500} | 4 |\n").warnings
+    assert len(rows) == 3 and all(len(w) < 120 for w in rows), rows
+    rule = " ".join(reqdocs.item("R10.2").split())
+    assert ("The first 100 of a file's warnings are kept, and the rest are counted in a last line, \"(+N more)\"; Add trust's preview "
+            "shows the first three and \"(+N more)\" for the others.") in rule
+
+
 def test_source_archives_are_not_downloads():
     names = ["transmission-4.1.3.tar.xz", "OBS-Studio-32.2.2-Sources.tar.gz", "HandBrake-1.11.2-source.tar.bz2",
              "syncthing-linux-amd64-v2.1.5.tar.gz"]

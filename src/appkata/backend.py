@@ -1575,7 +1575,9 @@ class Backend(QObject):
             return {}
         auths = [authority_view(a) for a in catalog.authorities(self.db, tid)]
         n = self.db.one("SELECT COUNT(*) n FROM reviews WHERE trust_id=?", (tid,))["n"]
-        return {**t, "own": bool(t["own"]), "apps": n, "warnings": json.loads(t["warnings"] or "[]"), "score": catalog.trust_score(t),
+        warnings = json.loads(t["warnings"] or "[]")
+        return {**t, "own": bool(t["own"]), "apps": n, "warnings": warnings, "warningCount": trustfile.warning_count(warnings),
+                "score": catalog.trust_score(t),
                 "authorities": auths, "verifiedShort": (t["verified_commit"] or "")[:7]}
 
     # ---------------------------------------------------------------- prefs
@@ -2886,7 +2888,8 @@ class Backend(QObject):
             if not self._keep_preview(opening, text.strip(), p):
                 return                  # its dialog is closed: nothing shows it, and nothing could add it
             self.trustPreview.emit({"url": text.strip(), "error": p.error, "name": p.name, "path": p.path,
-                                    "commit": p.commit[:7], "apps": p.apps, "warnings": p.warnings,
+                                    "commit": p.commit[:7], "apps": p.apps,
+                                    "warnings": trustfile.shown_warnings(p.warnings, 3),       # the first three, and "(+N more)"
                                     "signers": [{**s, "shortFp": short_fp(s["fingerprint"]),
                                                  **catalog.avatar_for(s["name"] or s["email"], s["fingerprint"])} for s in p.signers]})
         threading.Thread(target=work, daemon=True).start()

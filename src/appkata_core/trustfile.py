@@ -88,6 +88,40 @@ def _quoted(value: str) -> str:
     return _UNSHOWN.sub("\ufffd", value if len(value) <= 80 else value[:80] + "…")
 
 
+def _named(value: str) -> str:
+    """A name or a word of the file as a parse warning repeats it: an app's name, a table cell, a tag. Its
+    first 40 characters, shown as a quoted value is (`_quoted`). Every warning of an app's Settings names
+    the app, so a name of any length made every such warning that long (#1107's review, P1-13: 52,631
+    warnings under a 2,000-character name were 108 MB, kept in the database at every sync)."""
+    return _UNSHOWN.sub("\ufffd", value if len(value) <= 40 else value[:40] + "…")
+
+
+# How many parse warnings of one file are kept; the rest are counted in one last line, "(+N more)", as a
+# toast counts the messages it doesn't say (R5.5.1). One line of a file can make a warning, so a file of a
+# megabyte made tens of thousands, all stored with its Trust.
+WARNINGS_KEPT = 100
+_MORE = re.compile(r"^\(\+(\d+) more\)$")
+
+
+def kept_warnings(warnings: list[str]) -> list[str]:
+    """A file's parse warnings as they are kept: the first WARNINGS_KEPT, then "(+N more)" for the rest."""
+    more = len(warnings) - WARNINGS_KEPT
+    return list(warnings) if more <= 0 else [*warnings[:WARNINGS_KEPT], f"(+{more} more)"]
+
+
+def warning_count(kept: list[str]) -> int:
+    """How many parse warnings a file had, from what is kept of them (`kept_warnings`)."""
+    m = _MORE.match(kept[-1]) if kept else None
+    return len(kept) - 1 + int(m.group(1)) if m else len(kept)
+
+
+def shown_warnings(kept: list[str], at_most: int) -> list[str]:
+    """What a place with room for `at_most` warnings shows of a file's: the first of them, then "(+N more)"
+    for every other the file had, those not kept too."""
+    count = warning_count(kept)
+    return list(kept[:count]) if count <= at_most else [*kept[:at_most], f"(+{count - at_most} more)"]
+
+
 def _filter_text(raw: str) -> str:
     """A Download filter line's pattern: best written in backticks, so Markdown leaves it alone."""
     raw = raw.strip()
@@ -194,20 +228,20 @@ def _parse_block(lines: list[str], where: str = "", room: _FilterRoom | None = N
         name = m.group(1).strip().lower()
         if name in VERDICT:
             if m.group(2):
-                warns.append(f"{where}: a platform on “{m.group(1).strip()}” is ignored.")
+                warns.append(f"{where}: a platform on “{_named(m.group(1).strip())}” is ignored.")
                 continue
             if name == "tags":
                 tags = [t.strip().lower() for t in m.group(3).split(",") if t.strip()]
                 bad = [t for t in tags if not TAG_RE.match(t)]
                 if bad:
-                    warns.append(f"{where}: invalid tag{'s' if len(bad) > 1 else ''} {', '.join(bad)}.")
+                    warns.append(f"{where}: invalid tag{'s' if len(bad) > 1 else ''} {_named(', '.join(bad))}.")
                     continue
                 verdict["tags"] = list(dict.fromkeys(tags))
             else:
                 try:
                     verdict[name] = parse_value(m.group(3))
                 except ValueError as e:
-                    warns.append(f"{where}: “{e}” isn't a value from 0 to 5.")
+                    warns.append(f"{where}: “{_named(str(e))}” isn't a value from 0 to 5.")
             continue
         key = SETTINGS_KEYS.get(name)
         if not key:
@@ -318,7 +352,7 @@ def parse_section(app: str, section: str, room: _FilterRoom | None = None) -> tu
             elif v in vers:
                 vers[v]["text"] += lines[s:e]
         elif kind == "appsettings":
-            opts, verdict, w = _parse_block(lines[s + 1:e], f"{app}::Settings", room)
+            opts, verdict, w = _parse_block(lines[s + 1:e], f"{_named(app)}::Settings", room)
             out["opts"] = merge_settings(out["opts"], {k: x for k, x in opts.items() if k != "platforms"}, "")
             for p, d in (opts.get("platforms") or {}).items():
                 out["opts"].setdefault("platforms", {}).setdefault(p, {}).update(d)
@@ -341,7 +375,7 @@ def parse_section(app: str, section: str, room: _FilterRoom | None = None) -> tu
         elif kind == "details":
             vers[v]["details"] += _details_lines(lines[s + 1:e])
         else:
-            opts, verdict, w = _parse_block(lines[s + 1:e], f"{app}[{v}]::Settings", room)
+            opts, verdict, w = _parse_block(lines[s + 1:e], f"{_named(app)}[{_named(v)}]::Settings", room)
             vers[v]["opts"], vers[v]["verdict"] = opts, verdict
             warns += w
     out["text"] = "\n".join(out["text"]).strip("\n")
@@ -623,11 +657,11 @@ def parse(text: str) -> TrustFile:
             tf.warnings.append(f"Line {n + 1}: the App column is empty.")
             continue
         if app.lower() in seen:
-            tf.warnings.append(f"Line {n + 1}: “{app}” is listed twice; the second row is skipped.")
+            tf.warnings.append(f"Line {n + 1}: “{_named(app)}” is listed twice; the second row is skipped.")
             continue
         url = try_normalize(_unlink(source))
         if not url:
-            tf.warnings.append(f"Line {n + 1}: “{source}” isn't a repository URL.")
+            tf.warnings.append(f"Line {n + 1}: “{_named(source)}” isn't a repository URL.")
             continue
         tags, bad = [], []
         for t in (x.strip().lower() for x in tags_s.split(",")):
@@ -635,13 +669,13 @@ def parse(text: str) -> TrustFile:
                 continue
             (tags if TAG_RE.match(t) else bad).append(t)
         if bad:
-            tf.warnings.append(f"Line {n + 1}: invalid tag{'s' if len(bad) > 1 else ''} {', '.join(bad)}.")
+            tf.warnings.append(f"Line {n + 1}: invalid tag{'s' if len(bad) > 1 else ''} {_named(', '.join(bad))}.")
             continue
         try:
             trust = parse_value(trust_s)
             rating = parse_value(rating_s)
         except ValueError as e:
-            tf.warnings.append(f"Line {n + 1}: “{e}” isn't a value from 0 to 5.")
+            tf.warnings.append(f"Line {n + 1}: “{_named(str(e))}” isn't a value from 0 to 5.")
             continue
         seen.add(app.lower())
         tf.rows.append(Row(app, source, url, list(dict.fromkeys(tags)), trust, rating, n + 1))
@@ -667,10 +701,10 @@ def parse(text: str) -> TrustFile:
                 row = rows[cur]
                 differ = [k for k in VERDICT if k in newest and newest[k] != getattr(row, k)]
                 if differ:
-                    tf.warnings.append(f"“{cur}”: the newest review's {', '.join(differ)} differ{'s' if len(differ) == 1 else ''}"
+                    tf.warnings.append(f"“{_named(cur)}”: the newest review's {', '.join(differ)} differ{'s' if len(differ) == 1 else ''}"
                                        " from the table row; the table row is used.")
             else:
-                tf.warnings.append(f"Section “# {cur}” has no row in the table; it's ignored.")
+                tf.warnings.append(f"Section “# {_named(cur)}” has no row in the table; it's ignored.")
     in_code = False
     for n, line in enumerate(lines):
         if line.lstrip().startswith("```"):
@@ -684,6 +718,7 @@ def parse(text: str) -> TrustFile:
         elif cur is not None:
             buf.append(line)
     flush()
+    tf.warnings = kept_warnings(tf.warnings)
     return tf
 
 

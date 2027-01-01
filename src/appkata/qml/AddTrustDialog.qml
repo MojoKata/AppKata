@@ -57,9 +57,9 @@ Dialog {
                     Text { textFormat: Text.PlainText; text: (modelData.kind === "ssh" ? "SSH" : "GPG") + " · " + modelData.fingerprint; color: Theme.muted; font.pixelSize: 11; font.family: Theme.mono } }
             }
         }
-        Repeater { model: root.p ? root.p.warnings.slice(0, 3) : []
+        Repeater { model: root.p ? root.p.warnings : []           // (the first of them and "(+N more)": Backend.previewTrust)
             Text { width: parent.width; wrapMode: Text.WordWrap; color: Theme.warn; font.pixelSize: 12
-                   textFormat: Text.PlainText; text: "⚠ " + modelData } }
+                   textFormat: Text.PlainText; text: (/^\(\+\d+ more\)$/.test(modelData) ? "" : "⚠ ") + modelData } }
     }
     footer: [
         FButton { text: "Cancel"; onClicked: root.close() },
