@@ -153,7 +153,7 @@ Dialog {
     property string pickFailed: ""
     function pick(trust) {
         pickFailed = ""
-        const request = backend.planPicked(plan.url, plan.version || "", trust)
+        const request = backend.planPicked(plan.url, plan.version || "", trust, plan.readAt || "")
         picking = request ? { request: request, trust: String(trust) } : null
     }
     Connections {

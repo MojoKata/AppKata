@@ -9455,7 +9455,8 @@ def test_a_trusts_options_are_read_at_the_version_being_installed_by_the_plan_th
     rule = " ".join(reqdocs.item("R4.3.1.6").split())
     assert ("That Trust's options are read from its review that applies to the version being installed (R10.3.5); where none is "
             "being installed, to the installed version, else from its newest review. **Install options…** of an app with an update "
-            "waiting reads them for the version that update would install, every value of the dialog alike (R4.9.5).") in rule
+            "waiting, or held by the minimum age, reads them for the version that update would install, every value of the dialog "
+            "alike (R4.9.5); with neither it reads them for the installed version, as the app's row does.") in rule
 
 
 # #1107's review, P3-9 and P3-31: Install took any options row as the dialog's saved answer and installed the default
@@ -9634,6 +9635,52 @@ def test_what_a_save_knew_of_the_updates_suggestion_goes_with_the_choice_it_mark
     if then != "a new choice in the Sandbox dialog":    # (that one is the user's own choice still, made at 1.0: 3.0's suggestion is new to it too)
         assert be._resolved_sandbox(URL)["source"] == "pinned"
     assert be.sandboxInfo(URL)["reviewBadge"] is True, "no badge for 3.0's suggestion, which no kept choice was made knowing"
+
+
+# #1107's review, P4-17, with the owner's question Q4-6 (A). How it slipped past: Q3-14's test of Install options…
+# had an update waiting, the one state in which "the newest release" and "what the requirement says" are the same
+# version. The class is P1-1's again, one value with two readers of different versions (the row and the dialog); the
+# dialog's version has one reader now (Backend._options_version), asked for each state a row has.
+@linux_files
+@pytest.mark.parametrize("state, reads", [("pinned", "1.0"), ("updates itself", "1.0"), ("up to date", "3.0"), ("an update waits", "3.0"), ("held", "3.0")])
+def test_install_options_reads_the_trusts_lines_at_the_installed_version_unless_an_update_waits_or_is_held(be, monkeypatch, state, reads):
+    """Zed says `Auto update: no` for Demo and `Auto update: yes` for 3.0; 1.0 is installed and 3.0 is out. Pinned
+    (or updating itself by the user's own word) no update waits, and the dialog read Zed's lines at 3.0, "Zed says
+    it updates itself", while the row read them at 1.0. The dialog reads at the installed version there, a pick
+    in it too, and at the update's version where one waits or the minimum age holds it."""
+    import reqdocs
+    from appkata_core import catalog
+    source(be, release("3.0", "demo-3.0-x86_64.AppImage"), release("1.0", APPIMAGE))
+    zed = reviews_over_versions(be, "Zed", "## Demo::Settings\n\n- Auto update: no\n- Command link: no\n\n"
+                                           "## Demo[3.0]\n\n### Demo[3.0]::Settings\n\n- Auto update: yes\n- Command link: yes\n", score=5)
+    installed(be, "3.0" if state == "up to date" else "1.0")
+    if state == "pinned":
+        be.db.x("INSERT OR REPLACE INTO app_settings(url, pinned) VALUES(?,?)", (URL, "1.0"))
+    elif state == "updates itself":
+        be._set_install_settings(URL, {"autoUpdate": True})
+    be.reload()
+    row = be._app(URL)
+    if state == "held":
+        row = {**row, "state": "held", "updateTo": ""}
+        monkeypatch.setattr(be, "_app", lambda url: row)
+    # (up to date at 3.0, Zed's line for 3.0 is the installed version's: the row says it updates itself, by Zed)
+    want = {"pinned": "pinned", "updates itself": "selfupdating", "up to date": "selfupdating", "an update waits": "update", "held": "held"}[state]
+    assert row["state"] == want and row["version"] == "3.0" and bool(row["updateTo"]) == (state == "an update waits"), row
+    assert be._options_version(row) == reads
+    plan = be.planFor(URL)
+    assert (plan["version"], plan["readAt"]) == ("3.0", reads)                  # the newest release's files, the lines of `reads`
+    if state != "updates itself":           # (there the user's own answer stands over any line)
+        assert (plan["autoUpdate"], plan["autoUpdateBy"]) == ((True, "Zed") if reads == "3.0" else (False, "Zed")), plan
+    picked = be._plan_picked(URL, plan["version"], str(zed), plan["readAt"])    # a pick reads at the same version
+    assert (picked["readAt"], picked["autoUpdate"], picked["autoUpdateBy"]) == (reads, reads == "3.0", "Zed")
+    assert be._options_version({"installed": "", "version": "3.0", "updateTo": "", "state": ""}) == "3.0"      # a first install: the release it installs
+    said = " ".join(reqdocs.item("R4.9.5").split())
+    assert ("With an update waiting, or held by the minimum age, what the Trusts recommend is read for the version that update would install "
+            "(R4.3.1.6), the Sandbox card's too, though its choice applies to the installed copy. With neither (an app that is pinned, updates "
+            "itself or is up to date), it is read for the installed version, whatever newer release is out.") in said
+    assert ("**Install options…** of an app with an update waiting, or held by the minimum age, reads them for the version that update would "
+            "install, every value of the dialog alike (R4.9.5); with neither it reads them for the installed version, as the app's row does."
+            ) in " ".join(reqdocs.item("R4.3.1.6").split())
 
 
 # #1107's review, P3-21: round 2's tests of "a Trust's lines are read for the version being installed" set the
@@ -10060,7 +10107,7 @@ def test_a_picked_trusts_plan_is_made_off_the_windows_thread_and_handed_back_by_
     # the window's side: the dialog takes the plan from the signal, and nothing of the slot's answer but its number
     with open(os.path.join(os.path.dirname(__file__), "..", "src", "appkata", "qml", "InstallDialog.qml"), encoding="utf-8") as f:
         qml = f.read()
-    assert qml.count("backend.planPicked(") == 1 and "const request = backend.planPicked(plan.url, plan.version || \"\", trust)" in qml
+    assert qml.count("backend.planPicked(") == 1 and "const request = backend.planPicked(plan.url, plan.version || \"\", trust, plan.readAt || \"\")" in qml
     assert "function onPickedPlan(res)" in qml
 
 

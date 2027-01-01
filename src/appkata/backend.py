@@ -1909,12 +1909,29 @@ class Backend(QObject):
 
     @Slot(str, result="QVariant")
     def planFor(self, url: str):
-        """The same probe for "Install options…" on an installed app (and the tour)."""
+        """The same probe for "Install options…" on an installed app (and the tour): the newest release's files,
+        with the Trusts' lines read at the version R4.3.1.6 names for it (_options_version)."""
         a = self._app(url)
-        return self._plan(url, a["updateTo"] or a["version"]) if a else {}
+        return self._plan(url, a["updateTo"] or a["version"], read_at=self._options_version(a)) if a else {}
+
+    @staticmethod
+    def _options_version(row: dict) -> str:
+        """The version Install options… reads a Trust's lines at (R4.3.1.6, R4.9.5), from the app's row: the
+        update that waits, or that the minimum age holds, which is what the next update installs (the owner's
+        questions Q3-14, B and Q4-6, A); with neither, the installed version, as the row itself reads; for an
+        app that isn't installed, the newest release. It was the newest release whenever one was out, so for a
+        pinned app and one that updates itself the dialog read another version's lines than the row: "updates
+        itself", the Download filter's cards, the Install for row, the channel lines and the sandbox's
+        questions (#1107's review, P4-17). The dialog, a pick in it and Save all ask here."""
+        if row.get("updateTo"):
+            return row["updateTo"]
+        if row.get("state") == "held" or not row.get("installed"):
+            return row.get("version") or ""
+        return row["installed"]
 
     @Slot(str, str, "QVariant", result=int)
-    def planPicked(self, url: str, version: str, trust) -> int:
+    @Slot(str, str, "QVariant", str, result=int)
+    def planPicked(self, url: str, version: str, trust, read_at: str = "") -> int:
         """Asks for the plan again with another Trust picked in the dialog's "Settings recommended by" (R4.9.2;
         _plan_picked). It is made on a worker thread, as install() makes the first one, and handed back by
         pickedPlan as {"request", "plan", "failed"}; the answer here is that request's number, which tells the dialog its
@@ -1924,7 +1941,8 @@ class Backend(QObject):
         A plan that can't be made comes back with "failed", the line the dialog then shows in place of the
         pick ("Settings recommended by <Trust> not shown: <cause> (pick it again)", a code of wording's): it came
         back empty or with an error nobody read, the picker went back to the Trust before and nothing said why
-        (#1107's review, P3-14)."""
+        (#1107's review, P3-14). read_at: the version the dialog's plan read the Trusts' lines at (its `readAt`),
+        where that isn't `version`: a pick reads at the same one."""
         if self._trust_picked(trust) is None or not self._app(url):
             return 0
         self._pick_requests += 1
@@ -1932,7 +1950,7 @@ class Backend(QObject):
 
         def work():
             try:
-                plan = self._plan_picked(url, version, trust)
+                plan = self._plan_picked(url, version, trust, **({"read_at": read_at} if read_at and read_at != version else {}))
             except Exception:
                 log.exception("the install options of %s with another Trust's recommendations", url)
                 plan = {"url": url, "error": "an unexpected error is in the log"}
@@ -1976,7 +1994,7 @@ class Backend(QObject):
         name = "You" if picked == "" else "Your review" if row and row["own"] else row["name"] if row else "that Trust"
         return wording.say(catalog.PICK_FAILED, trust=name, cause=plan.get("error") or "the app is no longer in the catalog")
 
-    def _plan_picked(self, url: str, version: str, trust) -> dict:
+    def _plan_picked(self, url: str, version: str, trust, read_at: str = "") -> dict:
         """The plan with the Trust of id `trust` picked (R4.9.2): every recommended value is that Trust's, the
         file cards too, whatever the app's saved options or the dialog had. trust "": the picker's "You", which
         is the plan with no pick made, the app's own saved options again. {} for an app that isn't there, and
@@ -1984,7 +2002,8 @@ class Backend(QObject):
         trust = self._trust_picked(trust)
         if trust is None or not self._app(url):
             return {}
-        return self._plan(url, version) if trust == "" else self._plan(url, version, trust)
+        other = {"read_at": read_at} if read_at and read_at != version else {}           # (named only where it is another version)
+        return self._plan(url, version, **other) if trust == "" else self._plan(url, version, trust, **other)
 
     def _install_for_here(self, url: str) -> dict:
         """What this computer recorded of the app's installer (R15.7.2): {"me": whether it installs for one
@@ -2062,13 +2081,16 @@ class Backend(QObject):
         return {"notes": row["notes"], "review": row["review"], "start": start, "silent": silent,
                 "why": row["notes"].get(silent, "") if start != silent else ""}
 
-    def _plan(self, url: str, version: str, pick=None) -> dict:
+    def _plan(self, url: str, version: str, pick=None, read_at: str = "") -> dict:
         """What the install dialog shows for `version`. pick: the Trust picked in the dialog just now (its id),
-        whose recommendations then stand over the app's saved options; with no pick, the app's own apply."""
-        with catalog.picking(url, pick), catalog.at_version(url, version):
-            return self._plan_of(url, version)
+        whose recommendations then stand over the app's saved options; with no pick, the app's own apply.
+        read_at: the version the Trusts' lines are read at where it isn't the one whose files are shown
+        (Install options… of an app with no update waiting: _options_version); the plan says it as `readAt`."""
+        with catalog.picking(url, pick), catalog.at_version(url, read_at or version):
+            other = {"read_at": read_at} if read_at and read_at != version else {}       # (named only where it is another version)
+            return {**self._plan_of(url, version, **other), "readAt": read_at or version}
 
-    def _plan_of(self, url: str, version: str) -> dict:
+    def _plan_of(self, url: str, version: str, read_at: str = "") -> dict:
         from appkata_core.assets import category, exe_kind_installed, exe_kind_saved, same_card
         from appkata_core.platform import OS, arch, linux_family
         a = self._app(url) or {}
@@ -2191,7 +2213,7 @@ class Backend(QObject):
                            "command": self._app_id(url), "commandRefusal": self._command_link_refusal(url), "keep": p.keep}
         # "This app updates itself" (R4.10.3): the app's own saved answer, else what the Trust whose recommendations
         # these are says for this version, which a pick in the dialog changes with every other value (Q2-2)
-        out["autoUpdate"], out["autoUpdateBy"] = self._auto_update_said(url, saved, version)
+        out["autoUpdate"], out["autoUpdateBy"] = self._auto_update_said(url, saved, read_at or version)
         # the Sandbox card (R17.3, C11): the chosen template, its live summary, and the disk cost of
         # unpacking an AppImage when it's sandboxed (R17.7).
         chosen_card = out["cards"][out["chosen"]] if out["cards"] else {}
@@ -2323,10 +2345,11 @@ class Backend(QObject):
             # the installed copy: the badge compares at the installed version until the update is made, so that
             # version's suggestion is the marker, and the one the dialog showed is kept for after the update.
             row = self._app(url) or {}
-            shown = row.get("updateTo") or row.get("version") or ""
+            installs = c.get("install", True) or not row.get("installed")
+            shown = (row.get("updateTo") or row.get("version") or "") if installs else self._options_version(row)
             with catalog.at_version(url, shown):
                 seen_shown = self._review_suggestion_summary(url)
-            if c.get("install", True) or not row.get("installed") or shown == row.get("installed"):
+            if installs or shown == row.get("installed"):
                 saved["sandboxReviewSeen"] = seen_shown
                 saved.pop("sandboxReviewSeenAt", None)          # (an earlier Save's marker was of the choice this one replaces)
             else:
