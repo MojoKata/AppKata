@@ -2189,6 +2189,30 @@ def test_a_tables_delimiter_row_is_padded_with_spaces_and_tabs_as_github_reads_o
 # the table ends was never held against the spec. The class is P3-1's: what GitHub shows as the table is one
 # here. The harness: the spec's own table rules (cmark-gfm's `table_marker`, examples 202 and 203), each with an
 # Avoid row whose verdict a Trust's readers would lose or wrongly get.
+# Pass 4 of #1096's review, P4-4 (latent). How it slipped past: the reader's "a title above the table isn't a
+# review section" had no twin in the writer, and every file a save's test wrote was titled by no app's name. The
+# class: the writer finding a part of the file by another rule than the reader. The harness: the reader's own
+# answer to "where is this app's section" held against the writer's, over a file whose title is an app's name.
+def test_a_save_of_the_app_the_file_is_titled_by_keeps_the_title_and_the_table():
+    text = ("# AppKata\n\nMy reviews, newest last.\n\n" + TABLE_HEAD + "|---|---|---|---|---|\n" + AVOID_ROW + OTHER_ROW
+            + "| AppKata | https://github.com/MojoKata/AppKata | foss | 5 | |\n\n# Demo\n\nAvoid it.\n")
+    saved = trustfile.set_review(text, "AppKata", "https://github.com/MojoKata/AppKata", ["foss"], 4, None, "Mine.")
+    tf = trustfile.parse(saved)
+    assert [(r.app, r.trust) for r in tf.rows] == [("Demo", 0), ("Other", 4), ("AppKata", 4)] and not tf.warnings
+    assert tf.sections == {"Demo": "Avoid it.", "AppKata": "Mine."}
+    # the title, the introduction, every other row and Demo's section as they were; the app's section after them
+    assert saved.startswith(text.replace("| foss | 5 | |", "| foss | 4 |  |")) and saved.count("# AppKata\n") == 2
+    # a second save finds the section the first one made, never the title
+    again = trustfile.set_review(saved, "AppKata", "https://github.com/MojoKata/AppKata", ["foss"], 3, None, "Mine still.")
+    assert again.startswith(text.replace("| foss | 5 | |", "| foss | 3 |  |")) and again.count("# AppKata\n") == 2
+    assert trustfile.parse(again).sections == {"Demo": "Avoid it.", "AppKata": "Mine still."}
+    # the writer's span is the reader's: no section before the table's end, whatever the title
+    lines = trustfile._lines(text)
+    span = trustfile._find_table(lines)
+    assert trustfile._section_span(lines, "AppKata", span[1]) == (None, len(lines))
+    assert trustfile._section_span(lines, "Demo", span[1]) == (lines.index("# Demo"), len(lines))
+
+
 TABLE_HEAD = "| App | Source | Tags | Trust | Rating |\n"
 AVOID_ROW = "| Demo | https://github.com/example/demo | malware | 0 | |\n"
 OTHER_ROW = "| Other | https://github.com/example/other | foss | 4 | |\n"

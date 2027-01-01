@@ -932,10 +932,14 @@ def move_review(text: str, old: str, new: str) -> str | None:
     return _text(lines, mark)
 
 
-def _section_span(lines: list[str], app: str) -> tuple[int | None, int]:
-    """(the `# <App>` heading line, the line after its section), or (None, len)."""
+def _section_span(lines: list[str], app: str, after: int) -> tuple[int | None, int]:
+    """(the `# <App>` heading line, the line after its section), or (None, len): of the sections the reader
+    reads (:func:`parse`), which come after the table, whose end is `after`. A title above the table is no
+    section to the reader, and was one to this: a file titled `# <App>` lost its title, its introduction and
+    its whole table, every other app's row with it, at a save of that app's review, which was written in their
+    place (pass 4 of #1096's review, P4-4)."""
     code = _fenced(lines)
-    named = [n for n, line in enumerate(lines) if not code[n] and _app_heading(line)]
+    named = [n for n, line in enumerate(lines) if n >= after and not code[n] and _app_heading(line)]
     start = next((n for n in named if _app_heading(lines[n]) == app), None)
     if start is None:
         return None, len(lines)
@@ -1000,7 +1004,7 @@ def set_review(text: str, app: str, source: str, tags: list[str], trust: int | N
                        "tags": [t.strip().lower() for t in c[2].split(",") if t.strip()]}
         except ValueError:
             old_row = None
-    start, end = _section_span(lines, app)
+    start, end = _section_span(lines, app, span[1])
     sec = lines[start + 1:end] if start is not None else []
     tail: list[str] = []            # the blank lines the section ends with: kept, whatever is written before them
     while sec and not sec[-1].strip():
