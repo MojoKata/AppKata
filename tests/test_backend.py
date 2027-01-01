@@ -3198,9 +3198,10 @@ def test_a_setups_reason_that_finds_no_appkata_running_opens_no_window_and_is_ke
 # installs nothing was tested from the AppKata that waits for it, open, and the one end that has no such AppKata was
 # asked nowhere: the setup closes it (Restart Manager) and then fails. [Run] starts AppKata only for a setup that
 # installed, so AppKata stayed closed and nothing said why. The class is an outcome whose only teller is the
-# program it ended. So each of the setup's reasons is sorted once (install.SETUP_CLOSED_APPKATA): one that comes
-# from a setup that had closed AppKata opens it again, unless the user's last word was Quit; every other opens
-# nothing. Here the start itself runs, as its own process, for each; the setup's half is read from its script.
+# program it ended. So each of the setup's reasons is sorted once (install.setup_may_have_closed_appkata): a reason
+# of a setup that may have closed AppKata, or one this version doesn't know, opens it again unless the user's last
+# word was Quit; other-account opens nothing. Here the start itself runs, as its own process, for each; the setup's
+# half is read from its script.
 @pytest.mark.parametrize("why", ["failed", "held-by-another-account", "held-by-a-thing-of-2028"])        # (the last: one this version doesn't know, P2-20)
 @pytest.mark.parametrize("quit_waited", [False, True], ids=["AppKata was closed by the setup", "a confirmed Quit waited for the setup"])
 def test_a_setup_that_failed_after_it_closed_appkata_starts_it_again_and_its_window_says_why_unless_a_quit_waited(be, pending, tmp_path, monkeypatch, quit_waited,
@@ -3220,7 +3221,7 @@ def test_a_setup_that_failed_after_it_closed_appkata_starts_it_again_and_its_win
         assert ran.returncode == 0, ran.stderr
         version, rec = own_install(be)
         assert rec["setupNote"] == reason and "quitWaited" not in rec and (version, rec["pendingSetup"]) == ("9.9.9", did.file)
-        assert (f"AppKata's setup installed nothing: {why}. It had closed AppKata: a Quit waited for it, so this start opens nothing "
+        assert (f"AppKata's setup installed nothing: {why}. No AppKata is open: a Quit waited for the setup, so this start opens none "
                 "and it is said at the next start") in _app_log(tmp_path)
         assert single.be_first() and single.let_go() is None    # its lock went with it
         return
@@ -3230,7 +3231,10 @@ def test_a_setup_that_failed_after_it_closed_appkata_starts_it_again_and_its_win
         assert wait(lambda: ran.poll() is not None or single.hand_over(msg, timeout_ms=200, answer_ms=1000) == single.TAKEN, 60)
         assert ran.poll() is None, ran.communicate()
         said = _app_log(tmp_path)
-        assert f"AppKata's setup installed nothing: {why}. It had closed AppKata: this start opens it again, and its window says so" in said
+        # (P3-38: it said "It had closed AppKata", which a setup stopped by another account's AppKata, or one of a
+        # reason this version doesn't know, may not have done; what the line knows is that none is open)
+        assert f"AppKata's setup installed nothing: {why}. No AppKata is open: this start opens one, and its window says so" in said
+        assert "had closed AppKata" not in said
         # kept for its window to say when it opens, which with no tray to start in (this test's platform) is at once
         version, rec = own_install(be)
         assert rec.get("setupNote") == reason or f"said as the window opens, why AppKata's setup installed nothing: {reason}" in said

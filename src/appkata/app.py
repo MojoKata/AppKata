@@ -467,9 +467,9 @@ def setup_closed_appkata(why: str) -> bool:
     kept = keep_setup_note(db, setup_stopped_says(why))
     quit_waited = take_quit_waited(db)
     logging.getLogger("appkata").warning(
-        "AppKata's setup installed nothing: %s. It had closed AppKata: %s%s", why,
-        "a Quit waited for it, so this start opens nothing and it is said at the next start" if quit_waited
-        else "this start opens it again, and its window says so",
+        "AppKata's setup installed nothing: %s. No AppKata is open: %s%s", why,
+        "a Quit waited for the setup, so this start opens none and it is said at the next start" if quit_waited
+        else "this start opens one, and its window says so",
         "" if kept else " (AppKata has no record to keep it in)")
     return not quit_waited
 
