@@ -54,7 +54,10 @@ Dialog {
     Text {
         id: questionWords
         objectName: "questionText"
-        width: parent.width; wrapMode: Text.WordWrap; color: Theme.text; font.pixelSize: 14
+        // The words name Trusts and the lines folders, each as long as its author made it and maybe one word:
+        // broken at a word's end where there is one, and inside the word where it is longer than the dialog.
+        // They wrapped at spaces alone and ran past the dialog's right edge (#1107's review, P4-12).
+        width: parent.width; wrapMode: Text.WrapAtWordBoundaryOrAnywhere; color: Theme.text; font.pixelSize: 14
         textFormat: Text.PlainText
         text: root.question.text || ""
     }
@@ -67,7 +70,7 @@ Dialog {
             Row {
                 spacing: 8; width: parent.width
                 Text { text: "•"; color: Theme.muted; font.pixelSize: 13; textFormat: Text.PlainText }
-                Text { objectName: "questionLine"; width: parent.width - 20; wrapMode: Text.WordWrap; color: Theme.muted; font.pixelSize: 13
+                Text { objectName: "questionLine"; width: parent.width - 20; wrapMode: Text.WrapAtWordBoundaryOrAnywhere; color: Theme.muted; font.pixelSize: 13
                        textFormat: Text.PlainText; text: modelData }
             }
         }

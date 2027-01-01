@@ -243,7 +243,8 @@ Dialog {
     }
     Text {
         objectName: "pickFailed"; visible: text !== ""
-        width: parent.width; wrapMode: Text.WordWrap; color: Theme.err; font.pixelSize: 13
+        // (broken inside a word too: a Trust's name or a folder's path may be one word longer than the dialog, P4-12)
+        width: parent.width; wrapMode: Text.WrapAtWordBoundaryOrAnywhere; color: Theme.err; font.pixelSize: 13
         textFormat: Text.PlainText          // (it names a Trust, and a cause that may be a forge's words)
         text: root.pickFailed
     }

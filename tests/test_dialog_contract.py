@@ -2193,6 +2193,24 @@ def test_the_question_dialogs_buttons_lie_inside_it_and_apart_whatever_the_lengt
     ask.answered.connect(said.append)
     long["answer-1"][4].clicked.emit()
     assert said == [1] and running(lambda: not ask.property("opened"), 5)[0]
+    # P4-12: the words that name the same Trusts, and a line that names a folder, keep to the dialog too. They
+    # wrapped only at spaces: a name of one 150-character word gave the text a content 1122 wide in a box of 500,
+    # and the line under the picker that says a pick failed was the same.
+    name, folder = "Desk" + "k" * 146, "/home/jo/" + "deep" * 48
+    q = {"code": "question.test", "text": f"{name}'s sandbox settings are not as strict as {name}'s. The difference:",
+         "lines": ["With " + folder + " (read-only)", "Without the network"], "answers": [{"code": "answer.test", "text": "Use it", "primary": True}]}
+    _call(ask, "ask", q, False)
+    assert running(lambda: ask.property("opened"), 5)[0]
+    words = lambda: [o for o in _items(ask) if isinstance(o, QQuickItem) and o.objectName() in ("questionText", "questionLine") and o.isVisible()]     # noqa: E731
+    assert running(lambda: len(words()) == 3 and all(o.width() > 0 and o.property("lineCount") >= 1 for o in words()), 60)[0], "the question's words were never laid out"
+    for o in words():
+        assert o.property("contentWidth") <= o.width() + 1, (o.objectName(), o.property("contentWidth"), o.width())
+    assert sorted(o.property("lineCount") > 1 for o in words()) == [False, True, True]       # (the two long ones on several lines, every character drawn)
+    ask.close()
+    dlg.setProperty("pickFailed", f"Settings recommended by {name} not shown: no download in {folder} (pick it again)")
+    failed = dlg.findChild(QObject, "pickFailed")
+    assert running(lambda: failed.property("visible") and failed.width() > 0 and failed.property("lineCount") > 1, 60)[0], "the pick-failed line was never laid out"
+    assert failed.property("contentWidth") <= failed.width() + 1, (failed.property("contentWidth"), failed.width())
     dlg.close()
 
 
