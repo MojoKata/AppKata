@@ -1328,6 +1328,11 @@ def test_what_the_user_said_an_exe_is_is_kept_and_comes_before_the_manifest(be, 
     be.install(URL)
     assert wait(lambda: handed and not be.busy)
     assert handed == [("tool-1.1.exe", "exe", "portable")] and be._install_settings(URL)["exeKind"] == "portable"
+    # (pass 3's question 2, A: the catalog's card judges an .exe by its name and the record, and R4.9.3 says so)
+    import reqdocs
+    assert ("The Catalog's card works an `.exe` out from its name, the manifest and the installed record alone, while the install dialog and "
+            "the install also read the downloaded file's first megabyte (R4.2.1), so the card may say otherwise than the download then shows"
+            ) in " ".join(reqdocs.item("R4.9.3").split())
     # Pass 3 of #1096's review, P3-19: Install options opens on the answer that is kept, not on what the manifest
     # says since, and a Save with nothing changed keeps it: it was dropped, and the next update moved the app
     (card,) = be._plan(URL, "1.1")["cards"]
