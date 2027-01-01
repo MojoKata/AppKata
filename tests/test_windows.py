@@ -261,7 +261,11 @@ def test_an_installer_run_asks_for_the_scope_it_is_given_and_reports_what_the_in
     with open(os.path.join(here, "src", "appkata", "qml", "InstallDialog.qml"), encoding="utf-8") as f:
         dialog = f.read()
     assert 'root.scopes[0] === "everyone" ? "Everyone: this installer installs for everyone"' in dialog
-    assert '(root.portableChoice || root.scopes.length <= 1 ? "" : " An installer that installs only for everyone still asks for them.")' in dialog
+    # (the note under the row is the row's case's, its words from wording.py since CR1 #1127: an installer asked for Just me)
+    assert 'if (scopes.length > 1) return scope === "everyone" ? everyone : portableChoice ? "me" : "me-asked"' in dialog
+    assert w.install_for_notes()["me-asked"] == ("Only you can use it. No administrator rights are needed. "
+                                                 "An installer that installs only for everyone still asks for them.")
+    assert w.install_for_notes()["me"] == "Only you can use it. No administrator rights are needed."
     assert 'scopes.length > 1 ? scope : scopes.length === 1 ? scopes[0]' in dialog and 'scope: root.win ? root.scopeAsked : undefined,' in dialog
     assert 'root.scopes.length === 1 ? "me"' not in dialog
     with open(os.path.join(here, "src", "appkata", "backend.py"), encoding="utf-8") as f:
