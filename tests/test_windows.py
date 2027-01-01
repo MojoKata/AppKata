@@ -1856,13 +1856,15 @@ def test_the_end_to_end_script_holds_the_run_times_version_to_windows_reading_of
 # The owner's decision of Dec 31, 6:51 PM: the offered run-time comes from Microsoft's vs/18 link, the v14
 # Redistributable (14.52 that day), which serves every v14 app. The vs/17 link is Visual Studio 2022's, whose 14.4x
 # stays older than an app built with a later toolset needs: the "still older" case of P1-18, made rare.
+# #1107's review, question Q2-3 (B): the vc14 link, which Microsoft's page names as the latest supported v14's and
+# which leads to the vs/18 link today, so R15.18.3's "the newest" holds by the link's own name.
 def test_the_offered_run_time_is_microsofts_v14_redistributable():
     import reqdocs
-    assert w.VC_REDIST_URL == "https://aka.ms/vs/18/release/vc_redist.x64.exe"
+    assert w.VC_REDIST_URL == "https://aka.ms/vc14/vc_redist.x64.exe"
     rule = " ".join(reqdocs.item("R15.18.3").split())
-    assert ("`vc_redist.x64.exe` (`https://aka.ms/vs/18/release/vc_redist.x64.exe`, the newest v14 Redistributable, which serves every "
-            "app of a v14 toolset)") in rule
-    assert "vs/17" not in reqdocs.text() and "**Microsoft Visual C++ v14 Redistributable**, x64" in " ".join(reqdocs.text().split())
+    assert ("`vc_redist.x64.exe` (`https://aka.ms/vc14/vc_redist.x64.exe`, Microsoft's link for the latest supported v14 Redistributable, "
+            "which serves every app of a v14 toolset)") in rule
+    assert "vs/17" not in reqdocs.text() and "vs/18" not in reqdocs.text() and "**Microsoft Visual C++ v14 Redistributable**, x64" in " ".join(reqdocs.text().split())
     assert w.msvcrt_state("14.52.37025.0", "14.50") == "" and w.msvcrt_state("14.44.35211.0", "14.50") == "older"
 
 
@@ -1883,9 +1885,16 @@ def test_the_version_in_a_version_resources_fixed_part_is_read_by_rules_every_sy
     assert w.fixed_file_version(real[:16]) == "14.44.35211.0"               # (the version is its first sixteen bytes)
     assert w.fixed_file_version(block(0xFEEF04BD, 0, 0)) == ""              # all zeros: no version (decision 13), never "0.0.0.0"
     assert w.fixed_file_version(block(0xFEEF04BD, 0, 1)) == "0.0.0.1"       # (any number in it is one)
-    assert w.fixed_file_version(block(0xFEEF04BE, (14 << 16) | 44, 0)) == ""         # another structure's signature
-    assert w.fixed_file_version(block(0xBD04EFFE, (14 << 16) | 44, 0)) == ""         # (the signature in the other byte order)
-    assert w.fixed_file_version(real[:15]) == "" and w.fixed_file_version(b"") == ""  # too short for a version
+    # a block that isn't a fixed part is told from one of no version (None, not ""): a damaged resource's, which
+    # file_version raises for, so the run-time counts as missing and the log says why (P2-16)
+    assert w.fixed_file_version(block(0xFEEF04BE, (14 << 16) | 44, 0)) is None       # another structure's signature
+    assert w.fixed_file_version(block(0xBD04EFFE, (14 << 16) | 44, 0)) is None       # (the signature in the other byte order)
+    assert w.fixed_file_version(real[:15]) is None and w.fixed_file_version(b"") is None  # too short for a version
+    with open(w.__file__, encoding="utf-8") as f:
+        reader = f.read()
+    assert 'raise OSError(0, "the version resource\'s fixed part isn\'t one", path)' in reader
+    assert 'raise OSError(0, "Windows couldn\'t read the version resource\'s fixed part", path)' in reader
+    assert '(ctypes.FormatError(error).strip() if error else "") or "Windows couldn\'t read the file\'s version"' in reader
     assert w.fixed_file_version(block(0xFEEF04BD, (65535 << 16) | 65535, (65535 << 16) | 65535)) == "65535.65535.65535.65535"
     assert w.fixed_file_version(block(0xFEEF04BD, (14 << 16) | 0, 65535)) == "14.0.0.65535"      # a low word of 65535 is the last number's
     # a version of no number AppKata reads serves any app, and the first two numbers are what is compared

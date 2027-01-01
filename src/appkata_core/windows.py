@@ -2654,8 +2654,11 @@ def inventory() -> dict[str, tuple[str, str]]:
 MSVC_DLL = re.compile(r"^(vcruntime140(_\d+)?|msvcp140(_\w+)?|concrt140|vcomp140|vccorlib140)\.dll$", re.I)
 # Microsoft's v14 Redistributable, the newest of the line that began with Visual Studio 2015 (14.52 on Dec 31,
 # 2026): it serves every app built with a v14 toolset. The vs/17 link before it stopped at Visual Studio 2022's
-# 14.4x, which stays older than an app of a later toolset needs (the owner's decision of Dec 31, 6:51 PM).
-VC_REDIST_URL = "https://aka.ms/vs/18/release/vc_redist.x64.exe"
+# 14.4x, which stays older than an app of a later toolset needs (the owner's decision of Dec 31, 6:51 PM). The
+# link is the one Microsoft's page of these downloads names as the "permalink for latest supported x64 version",
+# which follows the newest v14 whatever Visual Studio it comes with; the vs/18 link, which it leads to today, is
+# one Visual Studio's channel (#1107's review, question Q2-3, B).
+VC_REDIST_URL = "https://aka.ms/vc14/vc_redist.x64.exe"
 
 
 def pe_imports(path: str) -> list[str]:
@@ -2777,18 +2780,20 @@ def msvcrt_needed(folder: str) -> str:
     return "%d.%d" % floor if floor else ""
 
 
-def fixed_file_version(block: bytes) -> str:
+def fixed_file_version(block: bytes) -> str | None:
     """The file version in the fixed part of a version resource (VS_FIXEDFILEINFO, as Windows hands it), as
-    "14.44.35211.0": its four 16-bit numbers, the high word of each pair first. "" for a block that isn't one
-    (too short for the version, or without the structure's signature) and for one that names no version, all
-    zeros, which is read as none (the owner's decision 13, #1107): nothing says such a file is older than
+    "14.44.35211.0": its four 16-bit numbers, the high word of each pair first. None for a block that isn't one
+    (too short for the version, or without the structure's signature: a damaged resource's), and "" for one that
+    names no version, all zeros, which is read as none (the owner's decision 13, #1107): nothing says such a file is older than
     anything. The decision of `file_version`, apart from its calls into Windows, so every system's tests hold it
     (it ran only through ctypes on Windows, and no test held the signature or the zeros; #1107's review, P1-6)."""
     import struct
     if len(block) < 16:
-        return ""
+        return None
     signature, _, high, low = struct.unpack("<IIII", block[:16])
-    if signature != 0xFEEF04BD or not (high or low):
+    if signature != 0xFEEF04BD:
+        return None
+    if not (high or low):
         return ""
     return "%d.%d.%d.%d" % (high >> 16, high & 0xFFFF, low >> 16, low & 0xFFFF)
 
@@ -2824,7 +2829,8 @@ def file_version(path: str) -> str:
         error = ctypes.get_last_error()
         if no_version_resource(error):
             return ""
-        raise OSError(error, ctypes.FormatError(error).strip() or "Windows couldn't read the file's version", path)
+        # (error 0 has words of its own, "The operation completed successfully.", which are no reason)
+        raise OSError(error, (ctypes.FormatError(error).strip() if error else "") or "Windows couldn't read the file's version", path)
     size = api.GetFileVersionInfoSizeW(path, ctypes.byref(wintypes.DWORD()))
     if not size:
         return unread()
@@ -2832,9 +2838,17 @@ def file_version(path: str) -> str:
     if not api.GetFileVersionInfoW(path, 0, size, held):
         return unread()
     fixed, length = ctypes.c_void_p(), wintypes.UINT()
-    if not api.VerQueryValueW(held, "\\", ctypes.byref(fixed), ctypes.byref(length)) or not fixed.value:
-        return ""
-    return fixed_file_version(ctypes.string_at(fixed.value, length.value))
+    # A version resource Windows can't give the fixed part of, or whose fixed part isn't one, is a damaged file's,
+    # not a file with no version: it raises, as every other read that fails does. Both gave "", which is read as a
+    # run-time that serves every app, with nothing logged (#1107's review, P2-16). VerQueryValueW sets no error.
+    if not api.VerQueryValueW(held, "\\", ctypes.byref(fixed), ctypes.byref(length)):
+        raise OSError(0, "Windows couldn't read the version resource's fixed part", path)
+    if not fixed.value or not length.value:
+        return ""                       # (a version resource with no fixed part: no version to read)
+    version = fixed_file_version(ctypes.string_at(fixed.value, length.value))
+    if version is None:
+        raise OSError(0, "the version resource's fixed part isn't one", path)
+    return version
 
 
 def msvcrt_installed() -> str:

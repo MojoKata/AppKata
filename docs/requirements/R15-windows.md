@@ -480,7 +480,7 @@ no other record of it, and without that DLL the run-time is missing. A run-time 
 
 R15.18.3. **Installing it.** When an app that needs the run-time is installed and the run-time is
 missing, or older than the app needs (R15.18.2), AppKata offers **Install the Visual C++ run-time**. It downloads Microsoft's
-`vc_redist.x64.exe` (`https://aka.ms/vs/18/release/vc_redist.x64.exe`, the newest v14 Redistributable, which serves every app of a v14 toolset), checks its Authenticode
+`vc_redist.x64.exe` (`https://aka.ms/vc14/vc_redist.x64.exe`, Microsoft's link for the latest supported v14 Redistributable, which serves every app of a v14 toolset), checks its Authenticode
 signature (R15.11; the signer must be Microsoft Corporation), and runs it with
 `/install /quiet /norestart`, elevated as R15.7.5 says, from a copy held to the file whose
 signature was read; exit code 1638 (a newer copy is already installed) counts
