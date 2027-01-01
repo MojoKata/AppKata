@@ -10,14 +10,18 @@ rests on what was deleted, or on reading Markdown as Qt does. Two rules hold of 
 whatever went in and however Qt reads it, and `guard` alone makes them so, on the whole text, last:
 
 1. No `<` opens a tag. HTML starts only at a `<` followed by a letter, `/`, `!` or `?`. Every such `<` has a
-   backslash before it (Markdown's own escape: the `<` is drawn as text), or, in what is read here as code,
-   where a backslash would show, a word joiner after it (U+2060, no width, so the code reads the same and the
-   letter no longer follows the `<`). An autolink (`<https://…>`, `<name@host>`) stays: its form is no tag's.
-2. No `![` starts an image: the `!` is escaped, or in code the word joiner parts the two.
+   word joiner after it (U+2060, no width, so the text reads the same and a tag's first character no longer
+   follows the `<`), in prose as in code and whatever stands before it. An autolink (`<https://…>`,
+   `<name@host>`) stays: its form is no tag's, but for one that begins as `<script`, `<pre`, `<style` or
+   `<textarea` does, which Qt's reader takes for the start of an HTML block.
+2. No `![` starts an image: the word joiner parts the `!` from the `[`.
 
-If Qt reads as text what is taken for code here, the `<` is still not followed by a tag's first character;
-if it reads as code what is taken for text here, a backslash shows and nothing more. So where this reading
-and Qt's differ, a character is drawn differently, and nothing is fetched.
+Neither rule rests on a backslash. Markdown's escape was the first form of both, and Qt's reader (md4c, with
+its URL autolinks on) doesn't honor a backslash right after `http://`, `https://` or `ftp://`: it read
+`http://\\<x y>` as a tag and `http://\\![x](u)` as an image, which was fetched (#1107's review, P4-1, P4-2). A
+`<` with no first character of a tag after it opens none under any reading, a reader's own quirks too, so the
+joiner holds where this reading and Qt's differ, in text and in code, and nothing is fetched. appkata.wall then asks Qt itself what it reads of
+the text that comes out, and draws none it reads an image or HTML in (#1116).
 
 Before the guard, what a reader of a README would not want drawn as text is dropped: comments, `<style>` and
 `<script>` with what they hold, the tags of HTML's own elements (their words stay), images and badge links,
@@ -68,6 +72,9 @@ _TARGET = r"\([^)]{0,2000}\)"
 _IMAGE = re.compile(rf"!{_LABEL}(?:{_TARGET}|{_LABEL})")
 _BADGE = re.compile(rf"\[\s*(?:!{_LABEL}(?:{_TARGET}|{_LABEL})\s*){{1,50}}\](?:{_TARGET}|{_LABEL})")
 _OPENS = re.compile(r"<(?=[A-Za-z/!?])|!(?=\[)")
+# what Qt's reader takes for the start of an HTML block at a line's start whatever follows the name, an
+# autolink's scheme or an address's first letters too (`<stylehttp://x>`, `<pre@example.org>`)
+_BLOCK_NAME = re.compile(r"<(?:script|pre|style|textarea)", re.I)
 _PUNCTUATION = re.compile(r"""([!-/:-@\[-`{-~])""")
 
 
@@ -179,26 +186,18 @@ def _words(text: str, out: list) -> None:
     drop(size)
 
 
-def guard(pieces) -> str:
-    """The pieces' text as one, with the module's two rules made so: each `<` that a tag's first character
-    follows and each `!` before a `[` is escaped, or in code parted from it by a word joiner. One that already
-    has an odd number of backslashes before it is escaped already, where Qt reads it as text, and is code where
-    Qt doesn't; an autolink is no tag. It reads the whole text, so what two pieces make where they meet is held
-    too."""
-    text = "".join(p for p, _ in pieces)
-    code = bytearray().join(bytes([is_code]) * len(p) for p, is_code in pieces)
+def guard(text: str) -> str:
+    """`text` with the module's two rules made so: a word joiner after each `<` that a tag's first character
+    follows, and between the `!` and the `[` of each `![`, whatever stands before it (a backslash is no escape
+    Qt honors everywhere: P4-1, P4-2); an autolink is no tag. It reads the whole text, so what two pieces make
+    where they meet is held too. An autolink whose first letters are those of an element that starts an HTML
+    block to Qt's reader (`<stylehttp://x>`: tests/test_plainmd_qt.py's reader found it) is parted as a tag is."""
     out, kept = [], 0
     for m in _OPENS.finditer(text):
         at = m.start()
-        first = at
-        while first and text[first - 1] == "\\":
-            first -= 1
-        if (at - first) % 2 or (text[at] == "<" and _AUTOLINK.match(text, at)):
+        if text[at] == "<" and _AUTOLINK.match(text, at) and not _BLOCK_NAME.match(text, at):
             continue
-        if code[at]:
-            out.append(text[kept:at + 1] + WJ)
-        else:
-            out.append(text[kept:at] + "\\" + text[at])
+        out.append(text[kept:at + 1] + WJ)
         kept = at + 1
     out.append(text[kept:])
     return "".join(out)
@@ -216,7 +215,7 @@ def _once(text: str) -> str:
         else:
             _words("\n".join(lines), pieces)
     out, blank = [], 0
-    for line in guard(pieces).split("\n"):
+    for line in guard("".join(p for p, _ in pieces)).split("\n"):
         if not line.strip():
             blank += 1
             if blank > 1:
