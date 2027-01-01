@@ -45,8 +45,27 @@ _BADGE_AT = re.compile(r"(^|\.)(sonarcloud\.io/api|appveyor\.com/api|liberapay\.
                        r"opencollective\.com/[^/]+/(backers|sponsors)|aka\.ms/deploytoazurebutton|"
                        r"(dev\.azure\.com|visualstudio\.com)/.+/_apis/build/status)(/|\.|$)", re.I)
 _BADGE_FOLDERS = frozenset("badge badges button buttons".split())
-# (a forge's address of a file of a repository: what its path holds are the repository's own names)
-_A_REPOSITORYS_FILE = re.compile(r"/(raw|blob|media)/", re.I)
+# An address of a file of a repository, whose path holds the repository's own names (a folder `badges` of it is no
+# service's route): a forge's address of a file, by the form each forge gives it, and a copy of one on a CDN that
+# serves repositories' files by owner and name (pass 4 of #1096's review, question 6: B).
+#
+# The forges' forms were told by `raw`, `blob` or `media` as any folder of any address, which a GitLab group, a
+# project or a branch is named too: the pipeline badge of a group `media` or of a branch `media`, and any
+# service's badge under a site's `/media/` folder, were taken for a repository's file and were hero candidates
+# (P4-15). And one host was named, `raw.githubusercontent.com`: GitHub's older `raw.github.com`, which older
+# READMEs still write and which redirects there, has no `/raw/` in its path, so a screenshot under a `buttons`
+# folder there was a badge (P4-32).
+_RAW_HOSTS = frozenset({"raw.githubusercontent.com", "raw.github.com", "raw.githack.com", "rawcdn.githack.com"})
+_A_FORGES_FILE = re.compile(
+    r"^/[^/]+/[^/]+/(raw|blob)/"                            # GitHub, Bitbucket, Forgejo and Gitea (`raw/<ref>/`), an older GitLab
+    r"|/-/(raw|blob)/"                                      # GitLab, under any depth of groups
+    r"|^/[^/]+/[^/]+/(raw|media|src)/(branch|tag|commit)/", re.I)      # Gitea and Forgejo
+_A_CDNS_COPY = re.compile(r"^(cdn\.jsdelivr\.net|cdn\.statically\.io)/gh/", re.I)
+
+
+def _a_repositorys_file(host: str, path: str) -> bool:
+    host = host.lower()
+    return host in _RAW_HOSTS or bool(_A_FORGES_FILE.search(path)) or bool(_A_CDNS_COPY.search(host + path))
 _BADGE_WORDS = frozenset("badge badges visitor visitors button buttons".split())
 _BADGE_NAME = re.compile(r"get-it-on|download-on|^deploy\.svg$", re.I)
 
@@ -79,8 +98,8 @@ def _is_badge(url: str) -> bool:
         # servers route through `/api/project_badges/` and `/images/project_badges/`, were hero candidates
         # (pass 4 of #1096's review, P4-13)
         folders = {word for part in parts.path.split("/")[:-1] for word in re.split(r"[-_.]", unquote(part).lower())}
-        if (host and folders & _BADGE_FOLDERS and host.lower() != "raw.githubusercontent.com"
-                and not _A_REPOSITORYS_FILE.search(parts.path) and not _A_SCREENSHOT.search(name.lower())):
+        if (host and folders & _BADGE_FOLDERS and not _a_repositorys_file(host, parts.path)
+                and not _A_SCREENSHOT.search(name.lower())):
             return True
     return bool(_BADGE_NAME.search(name)) or any(w.lower() in _BADGE_WORDS for w in _WORD.findall(name))
 

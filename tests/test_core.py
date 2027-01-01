@@ -2542,6 +2542,11 @@ def test_a_readme_image_is_a_badge_by_its_service_or_its_files_name_never_by_its
     # a badge folder named with the word as one of its words: SonarQube's, on a server of one's own and on SonarCloud (P4-13)
     "https://sonar.example.org/api/project_badges/measure?project=acme_app&metric=coverage",
     "https://sonarcloud.io/images/project_badges/sonarcloud-white.svg", "https://ci.example.org/status-badges/main.svg",
+    # GitLab's badges of a group, a project and a branch named as a forge's file address is told (P4-15), and a
+    # service's badge under a site's `media` folder
+    "https://gitlab.com/media/player/badges/main/pipeline.svg", "https://gitlab.example.org/acme/raw/badges/main/coverage.svg",
+    "https://gitlab.com/acme/app/badges/media/pipeline.svg", "https://status.example.org/media/badges/up.svg",
+    "https://gitlab.com/acme/blob/badges/raw/pipeline.svg",
 ])
 def test_a_badge_in_a_readme_is_none_of_its_images(address):
     assert metadata.readme_images(f"# W\n\n![x]({address})\n", hero=False) == []
@@ -2564,6 +2569,13 @@ def test_a_badge_in_a_readme_is_none_of_its_images(address):
     "https://dev.azure.com/org/project/_git/repo?path=/docs/window.png",
     # a folder that only holds the letters of a badge word is none (P4-13's rule is a whole word of the folder's name)
     "https://example.org/docs/buttonsmith/window.png", "https://example.org/badger/window.png",
+    # GitHub's older address of a repository's file (P4-32), each forge's form, and the CDNs' copies of a repository's
+    # files (pass 4's question 6: B)
+    "https://raw.github.com/acme/app/master/docs/buttons/window.png", "https://bitbucket.org/acme/app/raw/main/docs/buttons/window.png",
+    "https://gitlab.com/group/sub/app/-/blob/main/docs/badges/window.png", "https://codeberg.org/acme/app/raw/branch/main/buttons/window.png",
+    "https://git.example.org/acme/app/src/commit/0123abcd/docs/badges/window.png",
+    "https://cdn.jsdelivr.net/gh/acme/app@main/docs/buttons/window.png", "https://raw.githack.com/acme/app/main/docs/buttons/window.png",
+    "https://rawcdn.githack.com/acme/app/0123abcd/docs/badges/window.png", "https://cdn.statically.io/gh/acme/app/main/buttons/window.png",
 ])
 def test_a_readme_image_is_no_badge_for_its_hosts_first_label_on_a_pages_host_or_a_folder_of_a_repository(address):
     assert metadata.readme_images(f"# W\n\n![x]({address})\n") == [address]
