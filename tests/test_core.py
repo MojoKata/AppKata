@@ -1991,6 +1991,8 @@ def test_a_save_and_a_move_keep_every_byte_of_the_review_file_they_werent_asked_
         at = before.index("# Demo")
         assert [l for n, l in enumerate(now_[:at]) if n != 5] == [l for n, l in enumerate(before[:at]) if n != 5]
         assert now_[5] == "| Demo | https://github.com/example/demo | foss | 5 | 5 |" and "Better." in now_[at:]
+        # ...and the blank lines the file ends with, after the saved review's own section, are as they were (P3-12)
+        assert after[len(after.rstrip("\r\n")):] == (tail or ending)
     # another review's words are as they were, whatever characters they hold (P2-21), and its heading as it was written
     assert OTHERS_TEXT in after.split(ending) and "# Other   ##" in now_
     assert trustfile.parse(after).sections["Other"] == OTHERS_TEXT
@@ -2163,6 +2165,46 @@ def test_parsing_a_review_file_makes_nothing_per_line_but_the_line(tmp_path):
     assert [(r.app, r.trust) for r in tf.rows] == [("Demo", 0), ("Other", 4)] and tf.sections["Demo"] == "Avoid it."
     assert peak < 3 * 8 * count, f"{peak / count:.0f} bytes a line"
     assert all(type(l) is str for l in trustfile._lines(text[:200]))
+
+
+# Pass 3 of #1096's review, P3-12. How it slipped past: the byte-for-byte harness compared the lines before the saved
+# app's section, and the file's end only for the move, so what a save did inside the section it writes, and after
+# it, was never compared. The class is "everything else is kept" held only outside the part that is rebuilt. The
+# harness: a section with more in it than the review being saved (another review with a run of blank lines, blank
+# lines before the next heading, blank lines at the file's end), each save held to the one change it was asked for.
+SECTIONS = ("| App | Source | Tags | Trust | Rating |\n|---|---|---|---|---|\n"
+            "| Demo | https://github.com/example/demo | foss | 4 | 5 |\n| Next | https://github.com/example/next |  | 3 |  |\n\n"
+            "# Demo\n\nGood.\n\n## Demo::Settings\n\n- Trust: 4\n- Rating: 5\n- Tags: foss\n\n"
+            "## Demo[1.0]\n\nFirst.\n\n\n\nStill the first, after a run of blank lines.\n\n"
+            "### Demo[1.0]::Settings\n\n- Trust: 4\n- Rating: 5\n- Tags: foss\n\n\n\n"
+            "# Next\n\nFine.\n\n## Next::Settings\n\n- Trust: 3\n\n\n")
+
+
+@pytest.mark.parametrize("ending", ["\n", "\r\n"], ids=["lf", "crlf"])
+def test_a_save_writes_only_its_own_review_and_keeps_every_other_line_of_the_apps_section(ending):
+    text = SECTIONS.replace("\n", ending)
+    demo, next_ = "https://github.com/example/demo", "https://github.com/example/next"
+    # the app review, in a section that holds a version review too: that review's run of blank lines, and the blank
+    # lines before the next app's heading, are as they were
+    assert trustfile.set_review(text, "Demo", demo, ["foss"], 4, 5, "Good.") == text              # the same review: no byte changes
+    assert trustfile.set_review(text, "Demo", demo, ["foss"], 4, 5, "Better.") == text.replace("Good.", "Better.")
+    # the file's last review: the blank lines at the file's end stay
+    assert trustfile.set_review(text, "Next", next_, [], 3, None, "Fine.") == text
+    assert trustfile.set_review(text, "Next", next_, [], 3, None, "Fine too.") == text.replace("Fine.", "Fine too.")
+    # a new version review goes after the other one, which is as it was, and before the blank lines the section ends with
+    after = trustfile.set_review(text, "Demo", demo, ["foss"], 5, 5, "Second.", version="2.0")
+    at, end = after.index("## Demo[2.0]"), after.index("# Next")
+    assert after[:at] == text[:text.index(ending * 3 + "# Next")].replace("| foss | 4 | 5 |", "| foss | 5 | 5 |") + ending
+    assert after[end:] == text[text.index("# Next"):] and after[at:end].endswith("- Tags: foss" + ending * 4)
+    assert after[at:end].split(ending)[:3] == ["## Demo[2.0]", "", "Second."]
+    # a review with no text and no verdict is its heading alone: no blank line is added after it
+    assert trustfile.set_review("", "Solo", "https://github.com/example/solo", [], None, None, "").endswith("# Solo\n")
+    added = trustfile.set_review(text, "Solo", "https://github.com/example/solo", [], None, None, "")
+    assert added.endswith(ending * 3 + "# Solo" + ending) and added.startswith(text[:text.index("| Next |")])
+    assert trustfile.set_review(added, "Solo", "https://github.com/example/solo", [], None, None, "") == added
+    import reqdocs
+    assert ("Everything else in the file is kept exactly as it was, byte for byte: each line's text and its line ending"
+            in " ".join(reqdocs.item("R8.5").split()))
 
 
 def test_the_moves_writer_keeps_a_crlf_file_with_no_final_newline_but_for_its_row_and_a_newline(tmp_path):

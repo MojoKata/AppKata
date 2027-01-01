@@ -826,8 +826,13 @@ def _section_span(lines: list[str], app: str) -> tuple[int | None, int]:
     return start, len(lines)
 
 
+def _joined(before: list[str], after: list[str]) -> list[str]:
+    """Two runs of a section's lines, with one blank line between them where neither has one there."""
+    return before + ([""] if before and after and before[-1].strip() and after[0].strip() else []) + after
+
+
 def _tidy(lines: list[str]) -> list[str]:
-    """No blank lines at either end, and no runs of them (outside code blocks)."""
+    """No blank lines at either end, and no runs of them (outside code blocks): of the lines a save writes."""
     out, in_code = [], False
     for l in lines:
         if l.lstrip().startswith("```"):
@@ -852,7 +857,13 @@ def set_review(text: str, app: str, source: str, tags: list[str], trust: int | N
     details: [[line, value]]; None keeps the review's Details.
 
     "As it was" is byte for byte (:func:`_kept`, :func:`_text`): every line the review isn't keeps its text and
-    its line ending, blank lines at the file's end and another app's heading as it is written among them."""
+    its line ending, blank lines at the file's end and another app's heading as it is written among them.
+    That holds inside the app's own section too: only the lines of the review being saved are written (and
+    tidied: no runs of blank lines, none at either end). The section's other reviews, and the blank lines it
+    ends with, before the next app's heading or at the file's end, stay as they were read. The whole section
+    was rebuilt and tidied, so a save of the file's last review took the blank lines at the file's end, runs of
+    blank lines in the app's other version reviews became one, and a review with no text and no verdict got a
+    blank line after its heading (pass 3 of #1096's review, P3-12)."""
     mark, lines = _kept(text)
     url = try_normalize(source)
     tags = [t.lower() for t in tags]
@@ -877,18 +888,18 @@ def set_review(text: str, app: str, source: str, tags: list[str], trust: int | N
             old_row = None
     start, end = _section_span(lines, app)
     sec = lines[start + 1:end] if start is not None else []
+    tail: list[str] = []            # the blank lines the section ends with: kept, whatever is written before them
+    while sec and not sec[-1].strip():
+        tail.insert(0, sec.pop())
     blocks = _section_blocks(app, sec)
     have = [v for k, v, _, _ in blocks if k == "version" and v]
     verdict = verdict_lines(trust, rating, tags)
-    body = _written((section or "").strip("\r\n"))
+    body = _tidy(_written((section or "").strip("\r\n")))
     if not version:
         mine = [b for b in blocks if b[0] in ("app", "appsettings") or (b[0] == "text" and b[1] == "")]
         keep = [l for i, l in enumerate(sec) if not any(s0 <= i < e0 for _, _, s0, e0 in mine)]
-        head = body + [""]
         st = format_settings(app, settings or {}, verdict)
-        if st:
-            head += _written(st) + [""]
-        sec = head + keep
+        sec = _joined(_joined(body, _tidy(_written(st)) if st else []), keep)
         newest = not have
     else:
         mine = [b for b in blocks if b[1] == version and b[0] in ("version", "text", "details", "vsettings")]
@@ -909,8 +920,7 @@ def set_review(text: str, app: str, source: str, tags: list[str], trust: int | N
         st = format_settings(app, settings or {}, verdict, version)
         if st:
             group += _written(st) + [""]
-        rest[at:at] = [""] + group
-        sec = rest
+        sec = _joined(_joined(rest[:at], _tidy(group)), rest[at:])
         if not have and old_row:          # the first version review: the app review keeps its values (R8.5)
             sb = _section_blocks(app, sec)
             aset = next((b for b in sb if b[0] == "appsettings"), None)
@@ -918,19 +928,25 @@ def set_review(text: str, app: str, source: str, tags: list[str], trust: int | N
             add = [l for l in verdict_lines(old_row["trust"], old_row["rating"], old_row["tags"])
                    if l.split(":")[0][2:].lower() not in own]
             if add:
-                if aset:
-                    sec[aset[2] + 1:aset[2] + 1] = [""] + add
+                if aset:            # after the heading and a blank line, before the lines the block has
+                    first = aset[2] + 1
+                    while first < aset[3] and not sec[first].strip():
+                        first += 1
+                    more = first < aset[3]
+                    sec[aset[2] + 1:first] = [""] + add + ([] if more or aset[3] == len(sec) else [""])
                 else:
                     first = next((b[2] for b in sb if b[0] == "version"), len(sec))
-                    sec[first:first] = [settings_heading(app), ""] + add + [""]
+                    sec[first:first] = ([""] if first and sec[first - 1].strip() else []) + [settings_heading(app), ""] + add + [""]
         newest = all((_cmp(v, version, dates) or 0) <= 0 for v in have if v != version)
-    sec = _tidy(sec)
+    gap = [""] if sec and sec[0].strip() else []        # a blank line after the app's heading, where the section has none
     if start is None:
         if lines and lines[-1].strip():         # a blank line before the new section, where the file ends in none
             lines.append("")
-        lines += [f"# {app}", ""] + sec
+        lines += [f"# {app}"] + gap + sec
     else:
-        lines[start:end] = [lines[start], ""] + sec + ([""] if end < len(lines) else [])
+        if not tail and end < len(lines):       # a blank line before the next app's heading, where there was none
+            tail = [""]
+        lines[start:end] = [lines[start]] + gap + sec + tail
     row = format_row(app, source, tags, trust, rating) if newest or old_row is None else None
     if row:
         if hit is None:
