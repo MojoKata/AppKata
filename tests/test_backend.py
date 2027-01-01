@@ -8923,6 +8923,35 @@ def test_a_trusts_options_are_read_at_the_version_being_installed_by_the_plan_th
 
 # ...and whose recommendations they are: one Trust's, picked in the dialog's first line, "Settings recommended by".
 @linux_files
+# #1107's review, P3-9 and P3-31: Install took any options row as the dialog's saved answer and installed the default
+# file with no dialog. A row holds more than answers: this computer's record of an installer (kept after an
+# uninstall), and a sandbox saved from the card of a first install that was then cancelled. How it slipped past: the
+# test of the saved choice used rows an answer leaves. The class is a record read by its presence, not its content.
+@linux_files
+def test_install_plans_and_asks_for_an_app_whose_options_hold_nothing_the_dialog_answered(be, monkeypatch):
+    source(be, release("1.0", APPIMAGE, TARBALL))
+    planned, direct = [], []
+    monkeypatch.setattr(be, "_install", lambda url, version, *a, **k: direct.append(version))
+    monkeypatch.setattr(be, "_plan", lambda url, version, pick=None: planned.append(version) or {"url": url, "cards": [], "ask": True, "reasons": ["both"]})
+    asked = []
+    be.installPlan.connect(asked.append)
+    for kept in ({"installFor": {"everyone": True}}, {"sandbox": {"template": "strict", "overrides": {}}, "sandboxReviewSeen": None},
+                 {"sandboxAnswered": {"trust": 1}}, {}):
+        be._set_install_settings(URL, kept)
+        be.reload()
+        del planned[:], asked[:]
+        be.install(URL)
+        assert wait(lambda: asked, 30), f"no plan came for an app whose options are {kept}"
+        assert planned == ["1.0"] and direct == [] and asked[0]["reasons"] == ["both"], kept
+    # an answer of the dialog's is a saved choice: installed with no plan, as before
+    for kept in ({"kind": "appimage", "file": APPIMAGE}, {"appMenu": False}, {"installFor": {"everyone": True}, "scope": "everyone"}):
+        be._set_install_settings(URL, kept)
+        be.reload()
+        del planned[:], direct[:]
+        be.install(URL)
+        assert direct == [""] and planned == [], kept
+
+
 # #1107's review, P3-33: the dialog's answer recorded the reviews' sandbox suggestion "the user chose knowing" with no
 # version set, so the installed version's, while the dialog had shown the plan's version's (round 2 moved the dialog
 # and not this line). Where a Trust's Sandbox line differs by version the two differ, and the review badge greeted
@@ -9345,13 +9374,13 @@ def test_a_picked_trusts_plan_is_made_off_the_windows_thread_and_handed_back_by_
 
 # The tour's Windows screen of the Install for row (W07; round 1's away decision 5): nothing of the row had been seen
 # on Windows, its tests running under a stand-in and in a window on Linux, and the tour's demo data said nothing of
-# any installer. The demo data has both facts of Upscayl's installer now, one from a Trust's line and one from this
-# computer's record, and the tour opens C06's dialog with the installer's card chosen. Here: the plan the tour's
+# any installer. The demo data has a Trust's fact of Upscayl's installer now (its line; this computer's record was
+# staged too until pass 3, in a state no install leaves), and the tour opens C06's dialog with the installer's card chosen. Here: the plan the tour's
 # step gets from the demo data, made from the snapshot, on a Windows stand-in, is the one screenshots/README.md says
 # the screen shows, and W02's plan has no warning.
 @linux_files
 @pytest.mark.skipif(not __import__("shutil").which("gpg"), reason="the demo data's build needs gpg")
-def test_the_demo_datas_install_for_screen_has_a_trusts_fact_and_this_computers_record(tmp_path, monkeypatch, windows):
+def test_the_demo_datas_install_for_screen_has_a_trusts_fact_and_no_state_that_no_install_leaves(tmp_path, monkeypatch, windows):
     import importlib.util
     import subprocess
     import sys
@@ -9391,7 +9420,10 @@ def test_the_demo_datas_install_for_screen_has_a_trusts_fact_and_this_computers_
         chosen = cards[step["installCard"]]
         assert (chosen["category"], chosen["scopes"]) == ("system", ["me", "everyone"])
         assert (chosen["scopeNotes"], chosen["scopeStart"], chosen["scopeWhy"]) == ({"me": not_me}, "everyone", not_me)
-        assert b._install_for_here(url) == {"everyone": True} and b._install_for_told(url, plan["version"]) == ({"me": False}, mara, False)
+        # (P3-9, Q3-11: this computer's record was staged as a "yes" with no saved choice beside it, which no install
+        # leaves and which drew nothing; and any options row made Install skip the dialog the screen shows)
+        assert b._install_for_here(url) == {} and b._install_for_told(url, plan["version"]) == ({"me": False}, mara, False)
+        assert not b._app(url).get("installChoice")
         # W02, Install options… of KeePassXC: both choices, no warning on either card
         kee = b.planFor(steps["W02-install-options"]["installOptions"])
         assert {c["kind"] for c in kee["cards"]} >= {"zip", "msi"} and all(c["scopeNotes"] == {} for c in kee["cards"])

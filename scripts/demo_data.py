@@ -648,8 +648,10 @@ PROMISES: dict = {
          lambda s: {".zip", ".exe"} <= s.latest_kinds("Upscayl"), "windows"),
         ("the review whose settings apply is a Trust's, and says Upscayl's installer doesn't install for one account (and nothing of everyone)",
          lambda s: s.install_for("Upscayl")[0] == {"me": False} and bool(s.trusted_only_by("Upscayl")), "windows"),
-        ("this computer recorded that Upscayl's installer installs for everyone (and nothing of one account)",
-         lambda s: s.install_for("Upscayl")[1] == {"everyone": True}, "windows"),
+        ("this computer has recorded nothing of Upscayl's installer: the row's one fact is the Trust's",
+         lambda s: s.install_for("Upscayl")[1] == {}, "windows"),
+        ("no app's options hold a recorded fact of an installer without who the app is for, which the install that records one saves",
+         lambda s: all("scope" in s.options(n) for n in s.apps if "installFor" in s.options(n)), "windows"),
     ],
     "X01-app-menu": "the ⋮ menu (its \"Last synced\" is the header's, under every screen)",
     "X03-settings": [
@@ -960,14 +962,9 @@ def finish(d: str) -> None:
     # tour's working system runs every other app sandboxed, and a sandboxed app is updated by AppKata
     # (R17.12; review 3, R3-27)
     set_sandbox("syncthing/syncthing", {"template": "off"})
-    # What this computer recorded of Upscayl's Windows installer (R15.7.2), kept with the app's options from an
-    # install since removed: asked for everyone, it installed for everyone. With Mara's review, which says it
-    # doesn't install for one account, the Install for row has one fact from each (W07). Upscayl isn't installed
-    # and no choice of who it is for is saved, so the row starts where the facts leave it.
-    row = db.one("SELECT install FROM app_settings WHERE url=?", (GH + "upscayl/upscayl",))
-    kept = {**(json.loads(row["install"]) if row and row["install"] else {}), "installFor": {"everyone": True}}
-    db.x("INSERT INTO app_settings(url, install) VALUES(?,?) ON CONFLICT(url) DO UPDATE SET install=excluded.install",
-         (GH + "upscayl/upscayl", json.dumps(kept)))
+    # (Upscayl's Windows installer, W07: the Install for row's one fact is Mara's review's. This computer has recorded
+    # none: a fact is recorded by an install, which saves who the app is for beside it, and then the row is fixed on
+    # that and says nothing. A recorded fact alone was a state no install leaves: #1107's review, P3-9)
     version_review(db, d)
     v = inst("ventoy/Ventoy", 2, "tarball")             # pinned at an older version
     if v:

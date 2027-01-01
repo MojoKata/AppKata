@@ -168,8 +168,8 @@ WINDOWS_STEPS = [
     ("W03-msvcrt", {"view": "apps", "detail": GH + "Zettlr/Zettlr", "msvcrt": GH + "Zettlr/Zettlr",
                     "confirm": ["msvcrt", {"url": GH + "Zettlr/Zettlr", "name": "Zettlr"}]}, 1500),
     # the Install for row with a warning (R15.7.2; its mockup is W06): C06's dialog with Upscayl's installer chosen,
-    # which a Trust's review says doesn't install for one account and this computer recorded as installing for
-    # everyone (the demo data's two facts); the warning's tooltip is shown as the pointer over Just me shows it
+    # which a Trust's review says doesn't install for one account (the demo data's one fact of it: this computer
+    # has recorded none); the warning's tooltip is shown as the pointer over Just me shows it
     ("W07-install-for", {"view": "catalog", "detail": GH + "upscayl/upscayl", "installPlan": GH + "upscayl/upscayl",
                          "installCard": "exe", "scopeTip": "me"}, 2500),
 ]

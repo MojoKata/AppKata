@@ -1821,8 +1821,13 @@ class Backend(QObject):
         if not a or self._taken(url, say_install=False):
             return
         saved = a.get("installChoice") or {}
+        # A saved choice is what the dialog's answer left: one of its own keys. The options row also holds what
+        # AppKata keeps beside them (this computer's record of the installer, a sandbox saved from the card of an
+        # install that was then cancelled), and any row at all counted as an answer: Install then took the
+        # default file with no dialog, for an app nobody had answered for (#1107's review, P3-9, P3-31)
+        answered = any(k in saved for k in self._PORTABLE_KEYS + self._CHANNEL_KEYS)
         channel = "" if a["installed"] else saved.get("channel") or ""
-        if a["installed"] or (saved and not channel):
+        if a["installed"] or (answered and not channel):
             self._install(url, "")
             return
         def work():
