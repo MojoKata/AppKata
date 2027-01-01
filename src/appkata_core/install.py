@@ -3477,8 +3477,11 @@ def _remove_earlier_copy(name: str, old: dict, new: dict, old_files: list[str]) 
             remove(path)
         except OSError as e:
             log.warning("couldn't remove %s of %s's earlier copy: %s", path, name, e)
+    # (inside the folder its apps are in: a root that is a drive's own, `D:\\`, ends in the separator already, and
+    # `root + os.sep` matched nothing under it, so an old copy under a Just me folder at a drive's root was never
+    # removed, with nothing said: pass 3 of #1096's review, P3-27)
     root = os.path.realpath(old.get("root") or apps_dir())
-    if target and os.path.isdir(target) and os.path.realpath(target).startswith(root + os.sep):
+    if target and os.path.isdir(target) and os.path.realpath(target).startswith(root.rstrip(os.sep) + os.sep):
         for n in old_files:
             try:
                 if windows.is_junction(os.path.join(target, n)):

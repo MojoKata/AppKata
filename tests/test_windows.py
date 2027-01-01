@@ -9125,6 +9125,22 @@ def test_a_moved_apps_command_link_stays_where_its_folder_is_named_another_way(e
     assert all(os.path.isfile(s) for s in stored["shims"]) and "note" not in rec
 
 
+def test_a_portable_old_copy_under_a_folder_at_a_drives_root_is_removed_by_a_move(registry_road, env, server, tmp_path, monkeypatch):
+    """R15.4.1 (pass 3 of #1096's review, P3-27, latent): `realpath("D:\\\\")` ends in the separator, so `root + os.sep`
+    matched no folder under it: the old copy stayed, and nothing was said. Here the root's path is given the
+    separator a drive's root has."""
+    from appkata_core import install
+    setup, program = _installer_of(server, "exe"), _portable_exe_of(server, "1.0")
+    p = install.Portable(folder=str(tmp_path / "apps"), command_dir="", scope="me", app_menu=False)
+    was = install.install(env, {**APP, "installVersion": "1.0", "exeKind": "portable"}, program, "exe", [program], portable=p)
+    real = os.path.realpath
+    at_a_root = real(str(tmp_path / "apps"))
+    monkeypatch.setattr(os.path, "realpath", lambda path, **k: at_a_root + os.sep if real(path, **k) == at_a_root else real(path, **k))
+    rec = install.install(env, {**APP, "installVersion": "2.0", "exeKind": "inno"}, setup, "exe", [setup], portable=p)
+    monkeypatch.undo()
+    assert not os.path.lexists(was["target"]) and "note" not in rec
+
+
 def test_a_portable_app_moved_to_everyone_and_back_keeps_its_command_link(everyone_road, env, server, tmp_path):
     import dataclasses
     import json
