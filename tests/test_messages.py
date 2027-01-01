@@ -109,7 +109,8 @@ def test_every_code_has_its_words_in_the_one_table_and_the_table_holds_nothing_n
     scope_moves = _constants(install, "install-")
     assert sorted(scope_moves.values()) == ["install-earlier-copy-not-deleted", "install-earlier-copy-not-uninstalled", "install-moved-out",
                                             "install-not-recorded"]
-    assert wording.say(install.NOT_RECORDED, cause="database is locked") == "installed, not recorded: database is locked (install it again)"
+    assert wording.say(install.NOT_RECORDED, cause="database is locked") == (
+        "installed, not recorded: database is locked (uninstall it from Windows Settings → Apps, then install it again)")      # (P4-5)
     assert [wording.say(install.MOVED_OUT, name="Widget", scope=scope) for scope in ("me", "everyone", "")] == [
         "Widget uninstalled: its install for you alone didn't run (install it again)",
         "Widget uninstalled: its install for everyone didn't run (install it again)",
@@ -120,7 +121,10 @@ def test_every_code_has_its_words_in_the_one_table_and_the_table_holds_nothing_n
     reviews = _constants(sync, "review-")
     assert reviews == {"REVIEW_NOT_MOVED": "review-not-moved", "REVIEW_AT_BOTH": "review-not-moved-at-both",
                        "REVIEW_MOVED_NOT_COMMITTED": "review-moved-not-committed", "REVIEW_MOVED_NOT_PUSHED": "review-moved-not-pushed",
-                       "REVIEW_MOVED_UNSIGNED": "review-moved-not-pushed-unsigned"}
+                       "REVIEW_MOVED_UNSIGNED": "review-moved-not-pushed-unsigned",
+                       "REVIEW_MOVED_SIGNATURE_NOT_READ": "review-moved-not-pushed-signature-not-read"}
+    assert wording.say(sync.REVIEW_MOVED_SIGNATURE_NOT_READ, commit="c0ffee1", cause="git log timed out", path="/home/jo/AppKata.md") == (
+        "Review moved, not pushed: commit c0ffee1's signature not read: git log timed out (push /home/jo/AppKata.md's commit yourself)")     # (P4-11)
     assert wording.say(sync.REVIEW_MOVED_NOT_COMMITTED, cause="restart in progress", path="/home/jo/AppKata.md") == (
         "Review moved, not committed: restart in progress (commit /home/jo/AppKata.md yourself)")
     assert wording.say(sync.REVIEW_MOVED_NOT_PUSHED, cause="no route to host", path="/home/jo/AppKata.md") == (
