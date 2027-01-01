@@ -2086,10 +2086,11 @@ SETUP_STOPPED_UNKNOWN = "Update not installed: setup ended without installing. R
 
 
 def setup_reason(word: str) -> str:
-    """The reason of `--setup-stopped=<why>` as its option reads it: any word of letters, digits, "-" and "_",
-    64 characters at most, known here or not. Anything else is no reason a setup sends (ValueError)."""
+    """The reason of `--setup-stopped=<why>` as its option reads it: any word of ASCII letters (A to Z, a to z),
+    digits, "-" and "_", 64 characters at most, known here or not. Anything else is no reason a setup sends
+    (ValueError): a letter outside ASCII too, which "letters" alone didn't say (#1107's review, P3-27)."""
     if not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", word or ""):
-        raise ValueError("a setup's reason is one word of letters, digits, - and _")
+        raise ValueError("a setup's reason is one word of ASCII letters, digits, - and _")
     return word
 
 

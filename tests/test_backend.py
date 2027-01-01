@@ -3374,7 +3374,7 @@ def test_a_setups_reason_this_version_doesnt_know_is_taken_and_said_and_its_star
     assert 'reopens = setup_may_have_closed_appkata(a.setup_stopped or "")' in code and "choices=sorted(SETUP_STOPPED)" not in code
     assert code.count("keep_setup_note(") - code.count("def keep_setup_note(") == code.count("setup_stopped_says(why))") == 3
     rule = " ".join(reqdocs.item("R2.11.5").split())
-    assert ("The option takes any one word as its reason, and the word's form is fixed for every later version's setup: letters, digits, `-` and `_`, "
+    assert ("The option takes any one word as its reason, and the word's form is fixed for every later version's setup: ASCII letters (A to Z, a to z), digits, `-` and `_`, "
             "1 to 64 characters (a value of another form is no reason, and the start ends at its argument): "
             "the setup is the new version's and the AppKata it starts the installed one, so a "
             "reason that AppKata doesn't know is said as \"Update not installed: setup ended without installing. Restart to try again\", "
@@ -10210,6 +10210,6 @@ def test_an_open_appkata_says_a_setups_reason_it_doesnt_know_in_the_one_sentence
     import reqdocs
     here = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "docs", "build.md")
     with open(here, encoding="utf-8") as f:
-        assert "A reason is one word of letters, digits, `-` and `_`, up to 64 characters, and every later version's Setup keeps to that form" in " ".join(f.read().split())
+        assert "A reason is one word of ASCII letters, digits, `-` and `_`, up to 64 characters, and every later version's Setup keeps to that form" in " ".join(f.read().split())
     assert reqdocs.item("R2.11.5")
 

@@ -425,7 +425,7 @@ scripts/build-windows.sh     # → releases/AppKata-<version>-setup.exe + .sha25
      with `--setup-stopped=held-by-another-account` where an `appkata.exe` of that folder runs in
      another session, which it looks for in Windows' own list of programs too (`ListedElsewhere`,
      no WMI: the case where `PrepareToInstall` couldn't list them and went on), and with
-     `--setup-stopped=failed` otherwise (R2.11.5). A reason is one word of letters, digits, `-`
+     `--setup-stopped=failed` otherwise (R2.11.5). A reason is one word of ASCII letters, digits, `-`
      and `_`, up to 64 characters, and every later version's Setup keeps to that form: the
      AppKata it starts is the installed, older one, which takes a word it doesn't know and ends
      at a value of any other form.
