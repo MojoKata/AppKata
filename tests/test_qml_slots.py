@@ -850,6 +850,10 @@ MOVED_COMMIT_SAYS = {
     "in no repository by then": (dict(error="The file isn't in a git repository, so it wasn't committed.", why="repository",
                                       cause="it is in no git repository"),
                                  "Review moved, not committed: it is in no git repository (commit {path} yourself)"),
+    # (pass 4 of #1096's review, P4-11: the commit is made, and the read of its signature ran out of time)
+    "committed, its signature not read": (dict(committed="c0ffee1234", why="signature", cause="git log timed out",
+                                               error="Commit c0ffee1's signature couldn't be read (git log timed out), so it wasn't pushed."),
+                                          "Review moved, not pushed: commit c0ffee1's signature not read: git log timed out (push {path}'s commit yourself)"),
     "an error nobody expected": (RuntimeError("something nobody\nexpected"),
                                  "Review moved, not committed: something nobody expected (commit {path} yourself)"),
     "a restart in progress": (None, "Review moved, not committed: restart in progress (commit {path} yourself)"),
@@ -887,6 +891,9 @@ def test_every_end_of_the_moved_reviews_commit_is_said_in_words_of_the_moves_own
     for kind, text in toasts:           # the owner's rule for a message
         assert "AppKata" not in text.replace(str(path), "") and not text.endswith(".")
     assert (be._unsigned_review == "c0ffee1234") == (ends == "not signed, so not pushed")
+    # a commit that was made is in the Audit, whatever came after it (R13.3)
+    audited = [json.loads(x["detail"]) for x in be.db.all("SELECT detail FROM audit WHERE kind='review' AND action='committed the moved review of'")]
+    assert bool(audited) == bool(isinstance(answer, dict) and answer.get("committed"))
     said = " ".join(reqdocs_item("R2.10.1").split())
     assert ('A commit step that doesn\'t end so says it: "Review moved, not committed: <cause> (commit <file> yourself)", as while AppKata is '
             'closing; "Review moved, not pushed: <cause> (push <file>\'s commit yourself)"; and for a commit that isn\'t signed "Review moved, '

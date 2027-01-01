@@ -742,6 +742,39 @@ def test_a_saves_commit_holds_what_the_save_wrote_and_a_move_beside_it_has_a_com
     assert git("status", "--porcelain").strip() == "A  notes.txt"
 
 
+# Pass 4 of #1096's review, P4-11. How it slipped past: every git run of the commit step was inside its `try` but the
+# last, the read of the signature, which a test only ever answered; a run out of time raises with `check=False`
+# too. The class: a step's later failure reported as the step's failure. The harness: that one run raising, through
+# the step itself, a save and the move's step, with what was committed and what is answered.
+@pytest.mark.parametrize("push", [False, True])
+def test_a_commit_whose_signature_read_fails_is_answered_as_committed(tmp_path, monkeypatch, push):
+    from appkata_core import gitsig, sync
+    repo = tmp_path / "reviews"
+    repo.mkdir()
+    subprocess.run(["git", "init", "-q", "-b", "main", str(repo)], check=True)
+    for k, v in (("user.name", "You"), ("user.email", "you@example.com"), ("commit.gpgsign", "false")):
+        subprocess.run(["git", "-C", str(repo), "config", k, v], check=True)
+    path = repo / "AppKata.md"
+    real, pushes = gitsig.git, []
+
+    def git(top, *args, **how):
+        if args[0] == "log" and "--format=%G?" in args:
+            raise gitsig.GitError("git log timed out")
+        if args[0] == "push":
+            pushes.append(args)
+        return real(top, *args, **how)
+    monkeypatch.setattr(gitsig, "git", git)
+    res = review.save(str(path), "Demo", "https://github.com/example/demo", ["foss"], 4, None, "Good.", commit=True, push=push)
+    head = subprocess.run(["git", "-C", str(repo), "log", "-1", "--format=%H %s"], check=True, capture_output=True, text=True).stdout.split(None, 1)
+    assert head[1].strip() == "Review Demo" and res.saved and res.committed == head[0] and not res.signed and not res.pushed and pushes == []
+    assert (res.why, res.cause) == ("signature", "git log timed out")
+    assert res.error == f"Commit {head[0][:7]}'s signature couldn't be read (git log timed out)" + (", so it wasn't pushed." if push else ".")
+    # the move's step answers the same way, of its own commit
+    assert sync.move_own_review(str(path), "https://github.com/example/demo", "https://github.com/example/demo-studio").apps == ["Demo"]
+    res = sync.commit_moved_review(str(path), ["Demo"], push)
+    assert res.committed and res.committed != head[0] and res.why == "signature" and pushes == []
+
+
 def test_a_linked_review_files_repository_is_the_files_own_for_the_state_the_commit_and_the_amend(tmp_path, monkeypatch):
     from appkata_core import gitsig, sync
     home, repo = tmp_path / "home", tmp_path / "reviews"

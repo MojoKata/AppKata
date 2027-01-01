@@ -3023,7 +3023,7 @@ class Backend(QObject):
             if res.committed:
                 self._audit("you", "review", "committed the moved review of", name, url,
                             {"commit": res.committed[:7], "signed": res.signed, "pushed": res.pushed})
-            said = self._moved_review_says(res, path)
+            said = self._moved_review_says(res, path, push)
             if said:
                 log.warning("the moved review of %s: %s", name, res.error or said)
                 self._toast.emit("error", said)
@@ -3035,7 +3035,7 @@ class Backend(QObject):
     # dialog to open on (reviewData): its whole id, "" when there is none
     _unsigned_review = ""
 
-    def _moved_review_says(self, res: review.SaveResult, path: str) -> str:
+    def _moved_review_says(self, res: review.SaveResult, path: str, push: bool = True) -> str:
         """What the moved review's commit step is said to have ended with, "" where it did what was asked: the
         words are the move's own, naming the review, what didn't happen, why, and what to do (R2.10.1).
 
@@ -3047,6 +3047,8 @@ class Backend(QObject):
         if res.why == "unsigned":
             self._unsigned_review = res.committed
             return wording.say(sync.REVIEW_MOVED_UNSIGNED, commit=res.committed[:7])
+        if res.why == "signature":          # committed, and whether it is signed wasn't read: not pushed for that (P4-11)
+            return wording.say(sync.REVIEW_MOVED_SIGNATURE_NOT_READ, commit=res.committed[:7], cause=res.cause, path=path) if push else ""
         if res.why == "push":
             return wording.say(sync.REVIEW_MOVED_NOT_PUSHED, cause=res.cause, path=path)
         if res.error:

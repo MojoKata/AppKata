@@ -281,7 +281,19 @@ def _commit(staged: tuple[SaveResult, str, str], message: str, push: bool = Fals
         return res
     st = RepoState(True, top)
     # %G? is N only when there's no signature at all; E/U/G all mean it was signed
-    res.signed = gitsig.git(st.top, "log", "-1", "--format=%G?", res.committed, check=False).strip() not in ("", "N")
+    try:
+        res.signed = gitsig.git(st.top, "log", "-1", "--format=%G?", res.committed, check=False).strip() not in ("", "N")
+    except gitsig.GitError as e:
+        # The commit is made, and whether it is signed wasn't read (the read runs the signature's check, which can
+        # wait on a key server or an agent until the run is out of time). That is an end of its own: committed,
+        # not known to be signed, and so not pushed (R8.5, item 3). The error left the step with the commit made
+        # and unsaid: a move said "Review moved, not committed" and wrote no Audit entry, and a save said "Review
+        # not saved" of a review that was saved and committed (pass 4 of #1096's review, P4-11).
+        res.signed = False
+        res.why, res.cause = "signature", str(e)
+        res.error = (f"Commit {res.committed[:7]}'s signature couldn't be read ({e})"
+                     + (", so it wasn't pushed." if push else "."))
+        return res
     if push:
         if not res.signed:
             res.error, res.why = f"Commit {res.committed[:7]} isn't signed, so it wasn't pushed.", "unsigned"

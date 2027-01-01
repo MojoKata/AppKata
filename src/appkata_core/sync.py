@@ -528,6 +528,7 @@ REVIEW_AT_BOTH = "review-not-moved-at-both"
 # ...and what the moved review's commit step says where it didn't end in a commit that is pushed when asked (R8.5)
 REVIEW_MOVED_NOT_COMMITTED = "review-moved-not-committed"
 REVIEW_MOVED_NOT_PUSHED = "review-moved-not-pushed"
+REVIEW_MOVED_SIGNATURE_NOT_READ = "review-moved-not-pushed-signature-not-read"
 REVIEW_MOVED_UNSIGNED = "review-moved-not-pushed-unsigned"
 
 

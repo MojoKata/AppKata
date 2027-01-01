@@ -103,6 +103,8 @@ TABLE = {
     # does, didn't commit it, or didn't push the commit: the review dialog then opens on an unsigned commit, R8.5)
     "review-moved-not-committed": "Review moved, not committed: {cause} (commit {path} yourself)",
     "review-moved-not-pushed": "Review moved, not pushed: {cause} (push {path}'s commit yourself)",
+    "review-moved-not-pushed-signature-not-read": ("Review moved, not pushed: commit {commit}'s signature not read: {cause} "
+                                                   "(push {path}'s commit yourself)"),
     "review-moved-not-pushed-unsigned": "Review moved, not pushed: commit {commit} isn't signed (open the app's review for Amend with signing)",
 
     # (a save of a review, R8.5: its file is there and can't be read, so nothing is written over it; or the save
