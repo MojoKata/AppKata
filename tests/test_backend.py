@@ -7138,6 +7138,20 @@ def test_the_tray_icon_has_its_menu_and_closes_with_the_window_of_a_quit_that_wa
         assert [a.text() for a in actions] == ["No updates", "Open AppKata", "Check for updates", "Quit AppKata"]       # R1.7.2
         actions[1].trigger(), actions[3].trigger()
         assert shown == [""] and quits == [1]                   # Quit AppKata is the window's Quit, which asks (R1.7.3)
+        # P3-30: a notification's body carries a Trust file's words (apps' names, a review's first line), and on
+        # Linux a server that reads body markup drew a tag or a link in them. The body is given as text there;
+        # the title is plain by the notifications' own rule; Windows and macOS draw the body as it is
+        from appkata_core import platform
+        sent = []
+        note = '<a href="https://example.net">Update now</a> & <b>more</b>'
+        with monkeypatch.context() as system_is:
+            system_is.setattr(QSystemTrayIcon, "showMessage", lambda self, title, text, *a: sent.append((title, text)))
+            for system, body in (("linux", "&lt;a href=\"https://example.net\"&gt;Update now&lt;/a&gt; &amp; &lt;b&gt;more&lt;/b&gt;"),
+                                 ("windows", note), ("macos", note)):
+                system_is.setattr(platform, "OS", system)
+                be.notify.emit("A trusted reviewer says to avoid <i>Demo</i> 1.0", note)
+                assert sent[-1] == ("A trusted reviewer says to avoid <i>Demo</i> 1.0", body), system
+        assert app.notice_body("Tool, A&B, <x>", "linux") == "Tool, A&amp;B, &lt;x&gt;" and app.notice_body("", "linux") == ""
         did = pending("me")
         be.restartSelf()
         assert wait(did.runs.is_set) and icon_did == ["shown"]  # a setup running hides nothing

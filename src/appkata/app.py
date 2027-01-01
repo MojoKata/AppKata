@@ -491,6 +491,21 @@ def quit_kept_over_update() -> bool:
     return True
 
 
+def notice_body(text: str, os_name: str | None = None) -> str:
+    """A desktop notification's body as the system is given it, so that its words are drawn as text. On Linux
+    the body goes to the desktop's notification server unchanged, and a server that reads body markup (GNOME
+    Shell, KDE, dunst) takes `<b>`, `<i>`, `<u>` and `<a href>` in it as markup: the body carries apps' names and
+    a review's first line, a Trust file's words, so a note of `<a href="…">Update now</a>` drew as a link in a
+    notice that says a trusted reviewer warns (#1107's review, P3-30). `&`, `<` and `>` are written as that
+    markup writes the characters themselves. Windows and macOS draw the body as text: it goes as it is. The
+    title is plain text by the notifications' own rule, and goes as it is everywhere. A server with no body
+    markup draws the three characters' written forms: rare in an app's name, and text either way."""
+    from appkata_core.platform import OS
+    if (OS if os_name is None else os_name) != "linux":
+        return text
+    return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+
+
 def make_tray(app, backend, icon, show_window, request_quit):
     """The tray icon with its menu (R1.7.2), shown and wired to the backend. `request_quit` is the
     window's Quit, which asks while something installs (R1.7.3). A function of its own, as from_other
@@ -515,7 +530,7 @@ def make_tray(app, backend, icon, show_window, request_quit):
     tray.setContextMenu(menu)
     tray.menu = menu            # the icon doesn't own its menu: it lives as long as the icon does
     tray.activated.connect(lambda reason: show_window() if reason == QSystemTrayIcon.ActivationReason.Trigger else None)
-    backend.notify.connect(lambda title, text: tray.showMessage(title, text, icon))
+    backend.notify.connect(lambda title, text: tray.showMessage(title, notice_body(text), icon))
     tray.messageClicked.connect(lambda: show_window("apps"))
     tray.show()
     # a Quit that waits for an install closes the window and the tray icon with it: the icon stayed, with
