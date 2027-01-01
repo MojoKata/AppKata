@@ -285,6 +285,38 @@ def test_update_url_goes_through_where_a_private_homes_owner_cant_be_rewritten(u
     assert len(said) == 2 and all(MOVED in line for line in said) and {"demo", "demo-two"} == {line.split("private home ")[1].split(" ")[0] for line in said}
 
 
+def test_update_url_goes_through_where_the_new_addresss_cache_folder_cant_be_made(be, threads, monkeypatch, caplog):
+    """Pass 2 of #1096's review, P2-15: P1-15's class (a step of the move with no failure path of its own), which
+    P1-17's fix brought inside the move's transaction. The move's tests gave every step a disk it could write."""
+    from appkata_core import sync
+    from appkata_core.platform import data_dir
+    moved_source(be)
+    old = sync.cache_dir(URL)
+    for name in ("icon.svg", "hero.png"):
+        with open(os.path.join(old, name), "wb") as f:
+            f.write(b"an image")
+    named = tuple(os.path.relpath(os.path.join(old, n), data_dir()) for n in ("icon.svg", "hero.png"))
+    be.db.x("UPDATE apps SET icon=?, hero=? WHERE url=?", (*named, URL))
+    with open(sync._cache_path(MOVED), "w") as f:              # a file is at the new folder's name: it can't be made
+        f.write("in the way")
+    monkeypatch.setattr(sync, "sync_app", lambda *a, **k: None)
+    toasts = []
+    be.toast.connect(lambda kind, text: toasts.append((kind, text)))
+    be.updateSourceUrl(URL)
+    # the Source moved, with its Audit entry, and its row names the images where they are
+    assert kept_by(be, URL) == {} and "sources" in kept_by(be, MOVED) and toasts == []
+    app = be.db.one("SELECT icon, hero FROM apps WHERE url=?", (MOVED,))
+    assert (app["icon"], app["hero"]) == named and sorted(os.listdir(old)) == ["hero.png", "icon.svg"]
+    assert be.db.one("SELECT action FROM audit ORDER BY id DESC LIMIT 1")["action"] == "updated the URL of"
+    assert "couldn't keep" in caplog.text
+    # ...and a move of an app with no image makes no folder at all
+    os.remove(sync._cache_path(MOVED))
+    be.db.x("UPDATE apps SET icon='', hero='', error_code='Renamed', error_extra=? WHERE url=?", (json.dumps({"new_url": URL}), MOVED))
+    os.rename(old, old + "-aside")
+    be.updateSourceUrl(MOVED)
+    assert "sources" in kept_by(be, URL) and not os.path.lexists(sync._cache_path(URL))
+
+
 def test_a_moved_apps_icon_and_hero_move_to_its_new_addresss_cache_folder(be, threads, monkeypatch):
     """PR #1096's review, P1-17: the moved row kept naming files of the old address's cache folder, which a Sync of
     another project at the old address may empty. How it slipped past: the moved app of the tests had no image. The

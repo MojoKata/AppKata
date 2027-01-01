@@ -25,8 +25,13 @@ MAX_IMAGE = 8 << 20
 log = logging.getLogger("appkata.sync")
 
 
+def _cache_path(url: str, root: str | None = None) -> str:
+    """Where an app's cache folder is, by its address: the path alone, with nothing made."""
+    return os.path.join(root or data_dir(), "cache", hashlib.sha1(url.encode()).hexdigest()[:16])
+
+
 def cache_dir(url: str, root: str | None = None) -> str:
-    d = os.path.join(root or data_dir(), "cache", hashlib.sha1(url.encode()).hexdigest()[:16])
+    d = _cache_path(url, root)
     os.makedirs(d, exist_ok=True)
     return d
 
@@ -305,9 +310,15 @@ def _images_at(db: DB, old: str, new: str, root: str | None) -> tuple[dict, list
     address (:func:`cache_dir`), and the moved row went on naming the old address's folder: a different
     project that later answers at the old address keeps its images there, and its Sync removes the
     moved app's file of another extension (PR #1096's review, P1-17). One that isn't a file of the old
-    folder, or can't be copied, is named as it was."""
+    folder, or can't be copied, is named as it was.
+
+    The new folder is made where an image is to be copied into it, and making it is part of that copy: it was
+    made first, for every move and outside the copy's own failure path, so a folder that couldn't be made (the
+    cache not writable, a full disk, a file at its name) ended the move's transaction with an error nothing
+    caught: Update URL did nothing and said nothing, for want of a copy the move doesn't need (pass 2 of #1096's
+    review, P2-15), and a move of an app with no image left an empty folder."""
     row = db.one("SELECT icon, hero FROM apps WHERE url=?", (old,)) or {}
-    base, here, there = root or data_dir(), cache_dir(old, root), cache_dir(new, root)
+    base, here, there = root or data_dir(), _cache_path(old, root), _cache_path(new, root)
     named, copied = {}, []
     for which in ("icon", "hero"):
         named[which], stored = row.get(which), row.get(which) or ""
@@ -315,6 +326,7 @@ def _images_at(db: DB, old: str, new: str, root: str | None) -> tuple[dict, list
         if not stored or os.path.dirname(os.path.abspath(path)) != os.path.abspath(here) or not os.path.isfile(path):
             continue
         try:
+            os.makedirs(there, exist_ok=True)
             fd, part = tempfile.mkstemp(dir=there, prefix=".part-")
             os.close(fd)
             try:
@@ -366,7 +378,7 @@ def move_source(db: DB, old: str, new: str, root: str | None = None) -> None:
     # the row names the copies now: the files they were made from go, and what an earlier app at the new address left
     for which in ("icon", "hero") if images else ():
         if images[which]:
-            _drop_older(os.path.join(root or data_dir(), images[which]), cache_dir(new, root), which)
+            _drop_older(os.path.join(root or data_dir(), images[which]), _cache_path(new, root), which)
     for path in left:
         try:
             os.remove(path)
