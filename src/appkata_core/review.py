@@ -32,7 +32,14 @@ NOT_SAVED = "review-not-saved"
 # write, which is on the window's thread, waits on no git run. A save that commits holds `_GIT` from before its
 # write to the end of its commit, so its review is written only when its commit can follow at once, and no
 # commit step that ran meanwhile took its text. (`_GIT` is taken before `_FILE`, never after.)
-_FILE = threading.Lock()        # a read, change and write of the file is one step (:func:`change`)
+#
+# And a commit step commits the text it staged, never what the file holds by the time `git commit` reads it: a
+# save keeps `_FILE` from its write to the end of its `git add` (short, and no wait on the user), so the text
+# staged is the save's own, and the commit is made of that staged text (:func:`_commit`). The save's commit was
+# `git commit -- <file>`, which reads the file again: Update URL's write, which takes `_FILE` alone, could land
+# between the save's write and that read, so "Review <Other>" took the moved row, and the move's own commit
+# step then found nothing to commit, made no commit and no Audit entry, and said nothing (pass 4, P4-20).
+_FILE = threading.RLock()       # a read, change and write of the file is one step (:func:`change`), and a save's `git add` with it
 _GIT = threading.RLock()        # one commit step or amend on the file's repository at a time (:func:`_one_at_a_time`)
 
 
@@ -208,38 +215,71 @@ def save(path: str, app: str, source: str, tags: list[str], trust: int | None, r
         written()
         return SaveResult(True)
     with _GIT:                      # its write and its commit are one step among the git runs (see `_GIT`)
-        written()
-        return commit_file(path, f"Review {app} {version}" if version else f"Review {app}", push)
+        with _FILE:                 # ...and what is staged is what it wrote (see `_FILE`)
+            written()
+            staged = _stage(path)
+        return _commit(staged, f"Review {app} {version}" if version else f"Review {app}", push)
 
 
 @_one_at_a_time
 def commit_file(path: str, message: str, push: bool = False) -> SaveResult:
     """The commit step of a written review file (R8.5, items 2 to 4): commit only that file, with `message`, and
-    push only if that commit is signed and `push` is asked. The one step, for a review's save and for a review
-    that Update URL moved (sync.move_own_review; the walk thru of Dec 31, item 18). The file is the one the
-    path names, through a link (:func:`write`). One such step runs at a time, and no Amend with signing
-    beside it (`_GIT`): the file is committed as it is when the step's turn comes."""
+    push only if that commit is signed and `push` is asked. The one step (:func:`_stage`, :func:`_commit`), for a
+    review's save and for a review that Update URL moved (sync.move_own_review; the walk thru of Dec 31, item
+    18). The file is the one the path names, through a link (:func:`write`). One such step runs at a time, and no
+    Amend with signing beside it (`_GIT`): the file is committed as it is when the step's turn comes."""
+    with _FILE:
+        staged = _stage(path)
+    return _commit(staged, message, push)
+
+
+def _stage(path: str) -> tuple[SaveResult, str, str]:
+    """Stage the review file as it is now (`git add`): (the step's answer so far, its repository, the file's path
+    in it). The answer has an error where the step ends here (no repository, a git run that failed), and `why`
+    "nothing" where the file is as its last commit has it."""
     res = SaveResult(True)
     try:                            # (git not installed, or a run of it out of time: no answer, and no state)
         st = repo_state(path)
     except gitsig.GitError as e:
         res.error, res.why, res.cause = f"Commit failed: {e}", "commit", str(e)
-        return res
+        return res, "", ""
     if not st.in_repo:
         res.error, res.why, res.cause = "The file isn't in a git repository, so it wasn't committed.", "repository", "it is in no git repository"
-        return res
+        return res, "", ""
     rel = os.path.relpath(os.path.realpath(path), os.path.realpath(st.top))
     try:
         gitsig.git(st.top, "add", "--", rel)
         if not gitsig.git(st.top, "diff", "--cached", "--name-only", "--", rel).strip():
-            return res                                     # nothing changed
-        # (the save's commit and its push are what the user asked for and waits for: a program that signs, or the
-        # remote's sign-in, may ask them, R1.3)
-        gitsig.git(st.top, "commit", "--quiet", "-m", message, "--", rel, user_waits=True)
-        res.committed = gitsig.git(st.top, "rev-parse", "HEAD").strip()
+            res.why = "nothing"                            # nothing changed
     except gitsig.GitError as e:
         res.error, res.why, res.cause = f"Commit failed: {e}", "commit", str(e)
+    return res, st.top, rel
+
+
+@_one_at_a_time
+def _commit(staged: tuple[SaveResult, str, str], message: str, push: bool = False) -> SaveResult:
+    """Commit what :func:`_stage` staged of the review file, and nothing else: not what else the user has staged
+    in that repository, and not what the file holds by now (another write of it may have come since). The
+    commit is made from an index of its own, the last commit's files with the staged text of this one file, as
+    `git commit -- <file>` makes one from the file itself."""
+    res, top, rel = staged
+    if res.error or res.why == "nothing":
         return res
+    try:
+        mode, blob = gitsig.git(top, "ls-files", "--stage", "--", rel).split()[:2]
+        with tempfile.TemporaryDirectory(prefix="appkata-index-") as folder:
+            its = {"GIT_INDEX_FILE": os.path.join(folder, "index")}
+            if gitsig.git(top, "rev-parse", "--verify", "--quiet", "HEAD", check=False).strip():      # (none in a new repository)
+                gitsig.git(top, "read-tree", "HEAD", env=its)
+            gitsig.git(top, "update-index", "--add", "--cacheinfo", f"{mode},{blob},{rel.replace(os.sep, '/')}", env=its)
+            # (the save's commit and its push are what the user asked for and waits for: a program that signs, or
+            # the remote's sign-in, may ask them, R1.3)
+            gitsig.git(top, "commit", "--quiet", "-m", message, env=its, user_waits=True)
+        res.committed = gitsig.git(top, "rev-parse", "HEAD").strip()
+    except (gitsig.GitError, ValueError) as e:
+        res.error, res.why, res.cause = f"Commit failed: {e}", "commit", str(e)
+        return res
+    st = RepoState(True, top)
     # %G? is N only when there's no signature at all; E/U/G all mean it was signed
     res.signed = gitsig.git(st.top, "log", "-1", "--format=%G?", res.committed, check=False).strip() not in ("", "N")
     if push:
@@ -252,6 +292,21 @@ def commit_file(path: str, message: str, push: bool = False) -> SaveResult:
         except gitsig.GitError as e:
             res.error, res.why, res.cause = f"Push failed: {e}", "push", str(e)
     return res
+
+
+@_one_at_a_time
+def last_commit_of(path: str) -> tuple[str, bool]:
+    """(The id of the last commit that changed the review file, whether it carries a signature): ("", False) where
+    there is none or it can't be read."""
+    try:
+        st = repo_state(path)
+        if not st.in_repo:
+            return "", False
+        rel = os.path.relpath(os.path.realpath(path), os.path.realpath(st.top))
+        found = gitsig.git(st.top, "log", "-1", "--format=%H %G?", "--", rel, check=False).split()
+    except gitsig.GitError:
+        return "", False
+    return (found[0], len(found) > 1 and found[1] != "N") if found else ("", False)
 
 
 @_one_at_a_time

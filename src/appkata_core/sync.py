@@ -545,8 +545,17 @@ class ReviewMove:
 def commit_moved_review(path: str, apps: list[str], push: bool = False) -> review.SaveResult:
     """Commit the review file after a move of these apps' review, by the save's own commit step
     (review.commit_file): as `Review <App>`, or `Review <App>, <App>` where several reviews at the address moved
-    together (R2.10.1), pushed only if that commit is signed and `push` is asked (R8.5)."""
-    return review.commit_file(path, "Review " + ", ".join(apps), push)
+    together (R2.10.1), pushed only if that commit is signed and `push` is asked (R8.5).
+
+    Where the step finds the file as its last commit has it, the moved review is committed already: a save that
+    was written after the move and before this step's turn committed the file, which is the whole file, the
+    moved row with it. The answer then names that commit, so the move is recorded with the commit that holds
+    it: it answered as if nothing had been committed, and the move had no Audit entry (pass 4 of #1096's
+    review, P4-20). That commit is its own step's to push."""
+    res = review.commit_file(path, "Review " + ", ".join(apps), push)
+    if res.why == "nothing" and not res.committed and not res.error:
+        res.committed, res.signed = review.last_commit_of(path)
+    return res
 
 
 def move_own_review(path: str, old: str, new: str, commit: bool = False, push: bool = False) -> ReviewMove:

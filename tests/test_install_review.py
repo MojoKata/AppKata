@@ -671,6 +671,77 @@ def test_review_commit_and_push_rules(tmp_path):
 # held the file itself. The class is "which repository is the file in" answered in more than one place. The
 # harness: a link in one repository to the file in another, through every asker of that question (the dialog's
 # state, a save's commit, Update URL's, Amend with signing), each git run's repository recorded.
+# Pass 4 of #1096's review, P4-20. How it slipped past: round 3's test of the two steps side by side held the order
+# the lock's comment names (a commit step that ran meanwhile), and the save's commit read the file again after its
+# `git add`, so the other order was open: a write of the file inside a save's own step. The class is P3-4's, two
+# writers of one file with a commit between. The harness: the move's write at each point of a save's step where
+# another thread could run (as the window's thread does), with what each commit holds and what the move's step
+# then answers.
+@pytest.mark.parametrize("lands", ["before the save's add", "before the save's commit", "before the save's write"])
+def test_a_saves_commit_holds_what_the_save_wrote_and_a_move_beside_it_has_a_commit_to_name(tmp_path, monkeypatch, lands):
+    import threading
+    from appkata_core import gitsig, sync
+    repo = tmp_path / "reviews"
+    repo.mkdir()
+
+    def git(*args):
+        return subprocess.run(["git", "-C", str(repo), *args], check=True, capture_output=True, text=True).stdout
+    subprocess.run(["git", "init", "-q", "-b", "main", str(repo)], check=True)
+    for k, v in (("user.name", "You"), ("user.email", "you@example.com"), ("commit.gpgsign", "false")):
+        git("config", k, v)
+    path = repo / "AppKata.md"
+    old, new = "https://github.com/example/demo", "https://github.com/example/demo-studio"
+    path.write_text("# Mine\n\n| App | Source | Tags | Trust | Rating |\n|---|---|---|---|---|\n"
+                    f"| Demo | {old} | foss | 4 | |\n", encoding="utf-8")
+    (repo / "notes.txt").write_text("mine\n")
+    git("add", "AppKata.md")
+    git("commit", "-q", "-m", "Reviews")
+    git("add", "notes.txt")                 # something of the user's own, staged for a commit of theirs
+    real, moved = gitsig.git, []
+
+    def the_move():                         # as the window's thread does: the write, which takes the file's lock alone
+        moved.append(sync.move_own_review(str(path), old, new))
+
+    def with_a_move(top, *args, **how):
+        if not moved and ((lands == "before the save's add" and args[0] == "add")
+                          or (lands == "before the save's commit" and args[0] == "commit")):
+            other = threading.Thread(target=the_move)
+            other.start()
+            other.join(1 if args[0] == "add" else 30)       # (held out until the save's text is staged: it waits for the file's lock)
+            assert other.is_alive() == (args[0] == "add")
+            out = real(top, *args, **how)
+            return out
+        return real(top, *args, **how)
+    monkeypatch.setattr(gitsig, "git", with_a_move)
+    if lands == "before the save's write":
+        the_move()
+    saved = review.save(str(path), "Other", "https://github.com/example/other", ["foss"], 3, None, "Fine.", commit=True)
+    for thread in [t for t in threading.enumerate() if t is not threading.current_thread() and t.name.startswith("Thread-")]:
+        thread.join(30)
+    assert saved.committed and not saved.error and moved and moved[0].apps == ["Demo"]
+    text = path.read_text(encoding="utf-8")
+    assert f"| Demo | {new} |" in text and "| Other |" in text                  # the file has both, whatever the order
+    in_save = git("show", "HEAD:AppKata.md")
+    assert git("log", "-1", "--format=%s").strip() == "Review Other" and "| Other |" in in_save
+    assert git("show", "--name-only", "--format=", "HEAD").split() == ["AppKata.md"]        # the review file alone
+    assert "A  notes.txt" in git("status", "--porcelain").split("\n")                        # the user's own is staged still
+    if lands == "before the save's write":
+        # the save wrote over the moved file, and its commit is of the whole file: the moved row is in it
+        assert f"| Demo | {new} |" in in_save
+    else:
+        # the move's write came inside the save's step: the save's commit holds what the save wrote, and no more
+        assert f"| Demo | {old} |" in in_save and new not in in_save
+    # the move's own commit step, in its turn: a commit of its own, or the commit that holds its row already
+    res = sync.commit_moved_review(str(path), ["Demo"])
+    subjects = git("log", "--format=%s").split("\n")[:-1]
+    if lands == "before the save's write":
+        assert subjects == ["Review Other", "Reviews"] and res.committed == git("rev-parse", "HEAD").strip() and not res.error
+    else:
+        assert subjects == ["Review Demo", "Review Other", "Reviews"] and res.committed == git("rev-parse", "HEAD").strip()
+        assert f"| Demo | {new} |" in git("show", "HEAD:AppKata.md")
+    assert git("status", "--porcelain").strip() == "A  notes.txt"
+
+
 def test_a_linked_review_files_repository_is_the_files_own_for_the_state_the_commit_and_the_amend(tmp_path, monkeypatch):
     from appkata_core import gitsig, sync
     home, repo = tmp_path / "home", tmp_path / "reviews"
