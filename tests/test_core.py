@@ -2029,9 +2029,10 @@ def test_a_review_file_of_mixed_line_endings_keeps_each_lines_own_and_writes_new
     assert "Fine.\r\n" in added and "# New App\r\n" in added and all(l.endswith("\r\n") for l in added), added
     import reqdocs
     said = " ".join(reqdocs.item("R8.5").split())
+    # (which line's ending "the file's own" is, where its lines differ: pass 3's question 6, A)
     assert ("Everything else in the file is kept exactly as it was, byte for byte: each line's text and its line ending (a line AppKata "
-            "writes takes the file's own), and the blank lines at its end. One thing is added: the file always ends in a newline, so a "
-            "last line that has none gets one.") in said
+            "writes takes the file's own, its first line's), and the blank lines at its end. One thing is added: the file always ends in "
+            "a newline, so a last line that has none gets one.") in said
     assert "nothing else of it changes, its line endings included, but that a file with no newline at its end gets one (R8.5)" in " ".join(
         reqdocs.item("R2.10.1").split())
 
@@ -2063,8 +2064,8 @@ def test_a_lone_carriage_return_ends_a_line_of_a_review_file_as_github_ends_it()
     # the two together are one line ending, never two: no empty line between the table's lines
     assert [(r.app, r.line) for r in trustfile.parse(TRUSTS_FILE.replace("\n", "\r\n")).rows] == [("Demo", 5), ("Other", 6)]
     import reqdocs
-    assert ("a line ends at a line feed, at a carriage return, or at the two together, as GitHub reads it"
-            in " ".join(reqdocs.item("R10.1").split()))
+    assert ("In an `AppKata.md` file, yours or a Trust's, a line ends at a line feed, at a carriage return, or at the two together, as "
+            "GitHub reads it (R10.1), and at no other character") in " ".join(reqdocs.item("R8.5").split())
 
 
 def test_the_users_own_review_file_has_one_reader_for_the_catalog_the_dialog_a_save_and_the_move(tmp_path):
@@ -2142,7 +2143,8 @@ def test_a_byte_order_mark_before_the_table_is_passed_over_and_kept_as_the_files
         made = trustfile.set_review(was, "Demo", "https://github.com/example/demo", [], 2, None, "")
         assert made.startswith("\ufeff") and made.count("\ufeff") == 1 and [r.app for r in trustfile.parse(made).rows] == ["Demo"]
     import reqdocs
-    assert "a byte-order mark the file starts with is passed over" in " ".join(reqdocs.item("R10.1").split())
+    assert ("a byte-order mark the file starts with is passed over, so a table on the first line is found, and a save keeps the mark"
+            in " ".join(reqdocs.item("R8.5").split()))
 
 
 def test_parsing_a_review_file_makes_nothing_per_line_but_the_line(tmp_path):
