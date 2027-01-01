@@ -11,8 +11,9 @@ Dialog {
     app: src
     dialogWidth: 520
     function openFor(s) { src = s; open() }
-    Text { text: (root.src.host || "") + "/" + (root.src.repo || ""); color: Theme.muted; font.pixelSize: 12; font.family: Theme.mono }
+    Text { textFormat: Text.PlainText; text: (root.src.host || "") + "/" + (root.src.repo || ""); color: Theme.muted; font.pixelSize: 12; font.family: Theme.mono }
     Text {
+        textFormat: Text.PlainText
         width: parent.width; wrapMode: Text.WordWrap; color: Theme.text; font.pixelSize: 14; lineHeight: 1.2
         text: root.installed ? (root.src.name + " " + root.src.installed + " is installed. You can uninstall it too, or keep it installed.")
                              : "It will no longer be one of your sources."
@@ -25,6 +26,7 @@ Dialog {
             AvatarStack { visible: root.trusts > 0; people: (root.src.trusts || []).map(t => t.avatars[0]); size: 18; ring: Theme.accentSoft; anchors.verticalCenter: parent.verticalCenter }
             Icon { visible: root.trusts === 0; name: "warn"; color: Theme.warn; lineWidth: 1.7; anchors.verticalCenter: parent.verticalCenter }
             Text {
+                textFormat: Text.PlainText
                 anchors.verticalCenter: parent.verticalCenter; color: Theme.text; font.pixelSize: 13
                 text: root.trusts > 0 ? "Also listed by " + root.trusts + " trust" + (root.trusts > 1 ? "s" : "") + ", so it stays in the Catalog."
                                       : "If you keep it, it won’t get any more updates here."

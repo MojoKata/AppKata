@@ -19,6 +19,7 @@ Item {
         }
         Rectangle { anchors.fill: parent; radius: parent.radius; color: "transparent"; border.color: "#ffffff"; opacity: 0.14 }
         Text {
+            textFormat: Text.PlainText
             anchors.centerIn: parent
             text: root.app.init || "?"
             color: "#ffffff"; font.bold: true; font.pixelSize: root.size * 0.38
@@ -34,7 +35,7 @@ Item {
         Image {
             id: img
             anchors.fill: parent; anchors.margins: root.size * 0.1
-            source: Theme.fileUrl(root.app.icon || "")
+            source: backend.ownImage(root.app.icon || "")     // (AppKata's own file, or none: R5.2.3)
             sourceSize: Qt.size(root.size * 2, root.size * 2)
             fillMode: Image.PreserveAspectFit
             smooth: true; mipmap: true; asynchronous: true

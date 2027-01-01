@@ -1302,14 +1302,16 @@ function trustDetail(T, x0, iw, idx) {
   s += para(x0, y0 + 148, iw, 'How much this Trust’s reviews count: a 5-star Trust weighs five times a 1-star one.', T, { size: 11, lh: 15, fill: T.faint }).s;
   // pending signer
   let y = y0 + 176;
-  s += rect(x0, y, iw, 100, 11, T.warnSoft, { stroke: T.warn });
+  s += rect(x0, y, iw, 116, 11, T.warnSoft, { stroke: T.warn });
   s += `<circle cx="${x0 + 26}" cy="${y + 24}" r="13" fill="${T.track}"/>` + text(x0 + 26, y + 28.5, '?', { size: 13, weight: 700, fill: T.muted, anchor: 'middle' });
   s += text(x0 + 48, y + 20, 'New signer · not trusted', { size: 12.5, weight: 700, fill: T.warn });
-  s += text(x0 + 48, y + 37, 'nadia@desk.coop · SSH SHA256:Lq9v…', { size: 11, fill: T.text, mono: true });
-  s += text(x0 + 48, y + 54, 'Signed 3 commits since c41e7d3 · not applied', { size: 11.5, fill: T.muted });
-  const tsb = button(x0 + iw - 10, y + 64, 'Trust signer', T, { anchor: 'end', h: 28, primary: true, size: 12 });
-  s += tsb.s + button(x0 + iw - 18 - tsb.w, y + 64, 'Ignore', T, { anchor: 'end', h: 28, size: 12 }).s;
-  y += 112;
+  // the key's fingerprint on a line of its own, first and whole; the signer's own address under it (R7.6.6)
+  s += text(x0 + 48, y + 37, 'SSH SHA256:Lq9v…x2Kd', { size: 11, fill: T.text, mono: true });
+  s += text(x0 + 48, y + 53, 'nadia@desk.coop', { size: 11, fill: T.text, mono: true });
+  s += text(x0 + 48, y + 72, 'Signed 3 changes since c41e7d3 · not applied', { size: 11.5, fill: T.muted });
+  const tsb = button(x0 + iw - 10, y + 80, 'Trust signer', T, { anchor: 'end', h: 28, primary: true, size: 12 });
+  s += tsb.s + button(x0 + iw - 18 - tsb.w, y + 80, 'Ignore', T, { anchor: 'end', h: 28, size: 12 }).s;
+  y += 128;
   s += text(x0, y + 8, 'AUTHORITIES · 6', { size: 10.5, weight: 700, fill: T.faint, ls: 1.1 });
   y += 18;
   const list = ['jo', 'rp', 'tk', 'ab'];
@@ -2145,15 +2147,36 @@ function aboutDialog(T) {
 }
 
 // ---------------------------------------------------------------- Install options (R4.9)
+// The install dialog's first line (R4.9.2): whose recommendations its values are, with a picker of the Trusts
+// that have a review of this version (`open`: the picker's list, yours first), or that there is none.
+function recommendedByLine(T, x0, y, o = {}) {
+  if (o.none) return text(x0, y + 19, 'No reviews found for this application or version', { size: 13, fill: T.faint });
+  const label = 'Settings recommended by', lx = x0 + tw(label, 13) + 10, names = o.open || [];
+  let s = text(x0, y + 19, label, { size: 13, fill: T.muted });
+  s += dropdown(lx, y, 190, o.by || 'mara-dev / foss-picks', T, { h: 28 });
+  if (names.length) {
+    s += rect(lx, y + 34, 220, 12 + names.length * 34, 12, T.surface, { stroke: T.border, filter: 'lift' });
+    names.forEach((n, i) => {
+      if (n === (o.by || 'mara-dev / foss-picks')) s += rect(lx + 6, y + 40 + i * 34, 208, 34, 8, T.hover);
+      s += text(lx + 18, y + 62 + i * 34, n, { size: 14, weight: 700, fill: T.text });
+    });
+  }
+  return s;
+}
+
 function installDialog(T, o = {}) {
   let s = catalogView(T, { detail: 'krita' });
   s += scrim(T);
-  const a = APPS.krita, dw = 680, dh = 588 + (o.sandbox ? 112 : 0), dx = (W - dw) / 2, dy = (H - dh) / 2, x0 = dx + 30, iw = dw - 60;
+  const a = APPS.krita, dw = 680, dh = 602 + (o.sandbox ? 112 : 0), dx = (W - dw) / 2, dy = (H - dh) / 2, x0 = dx + 30, iw = dw - 60;
   s += rect(dx, dy, dw, dh, 20, T.surface, { filter: 'lift' });
   s += appIconArt(x0, dy + 28, 40, a, T);
   s += text(x0 + 54, dy + 55, 'Install Krita 5.2.11', { size: 20, weight: 700, fill: T.text });
   s += iconBtn(x0 + iw - 12, dy + 48, 'x', T);
-  let y = dy + 92;
+  let y = dy + 88;
+  const byLine = recommendedByLine(T, x0, y, { ...o.recommended, open: null });
+  const byOpen = o.recommended && o.recommended.open ? recommendedByLine(T, x0, y, o.recommended) : '';     // (drawn last, over the cards)
+  s += byLine;
+  y += 40;
   s += para(x0, y + 14, iw, 'This release can be installed two ways on Linux x86_64. Choose one; updates keep to it.', T, { size: 14, lh: 20, fill: T.text }).s;
   y += 52;
   const cards = [
@@ -2174,15 +2197,14 @@ function installDialog(T, o = {}) {
     s += text(x0 + iw - 16, cy + 42, size, { size: 12, fill: T.faint, anchor: 'end' });
   });
   y += 176;
-  s += rect(x0, y, iw, 96, 12, T.input, { stroke: T.border });
+  s += rect(x0, y, iw, 74, 12, T.input, { stroke: T.border });
   s += icon('folder', x0 + 16, y + 12, 14, T.muted) + text(x0 + 36, y + 24, 'Installs to ~/bin/apps/krita', { size: 12, fill: T.muted, mono: true });
   s += checkbox(x0 + 16, y + 40, true, T) + text(x0 + 44, y + 54, 'Add to the app menu', { size: 13, weight: 700, fill: T.text });
   s += checkbox(x0 + 220, y + 40, false, T) + text(x0 + 248, y + 54, 'Command', { size: 13, weight: 700, fill: T.text });
   s += text(x0 + 248 + tw('Command ', 13, { bold: true }), y + 54, 'krita', { size: 12.5, fill: T.text, mono: true });
   s += text(x0 + 248 + tw('Command ', 13, { bold: true }) + tw('krita ', 12.5, { mono: true }), y + 54, 'in ~/bin', { size: 13, fill: T.text });
   s += checkbox(x0 + 440, y + 40, true, T) + text(x0 + 468, y + 54, 'Stable name link', { size: 13, weight: 700, fill: T.text });
-  s += text(x0 + 16, y + 82, 'Options recommended by mara-dev / foss-picks', { size: 12, fill: T.accent });
-  y += 108;
+  y += 86;
   if (o.sandbox) {   // A1
     const right = x0 + iw;
     s += rect(x0, y, iw, 100, 12, T.input, { stroke: T.border });
@@ -2193,9 +2215,8 @@ function installDialog(T, o = {}) {
       const p = pill(px, y + 48, l, { bg: T.track, fg: T.muted, ic, size: 11.5 }); s += p.s; px += p.w + 6;
     });
     s += icon('chevRight', px + 2, y + 52, 12, T.accent, 2) + text(px + 16, y + 63, 'Customize…', { size: 12, weight: 700, fill: T.accent });
-    const sug = 'Offline editor, suggested by mara-dev / foss-picks';
-    s += text(x0 + 16, y + 88, sug, { size: 12, fill: T.accent });
-    s += text(x0 + 16 + tw(sug, 12), y + 88, '\u00a0· unpacked to run sandboxed: 312 MB → about 870 MB', { size: 12, fill: T.muted });
+    // (the card names no Trust: what the Trust of "Settings recommended by" suggests is asked, C14 to C16)
+    s += text(x0 + 16, y + 88, 'Unpacked to run sandboxed: 312 MB → about 870 MB', { size: 12, fill: T.muted });
     y += 112;
   }
   // "Disable the app's own updater" — its own option; required (and on) when sandboxed (A1)
@@ -2210,23 +2231,57 @@ function installDialog(T, o = {}) {
   const t1 = 'You can change this later from the app’s ';
   s += text(x0, by + 22, t1, { size: 12, fill: T.faint }) + icon('more', x0 + tw(t1, 12) + 2, by + 11, 13, T.faint);
   s += text(x0 + tw(t1, 12) + 19, by + 22, 'menu.', { size: 12, fill: T.faint });
+  return s + byOpen;
+}
+
+// A question of the install dialog about the sandbox (R4.9.2), one of a series, each in a dialog of its own over the
+// install dialog: its words, what the answer changes as lines, Cancel and its answers, and Back after a first one.
+function sandboxQuestion(T, o) {
+  let s = installDialog(T, { sandbox: true, recommended: o.recommended }) + scrim(T);
+  const dw = 560, x0 = (W - dw) / 2 + 30, iw = dw - 60;
+  const words = wrap(o.text, iw, 14, 99, {}), lines = o.lines || [];
+  const dh = 88 + words.length * 20 + (lines.length ? 10 + lines.length * 22 : 0) + 84, dx = (W - dw) / 2, dy = (H - dh) / 2;
+  s += rect(dx, dy, dw, dh, 20, T.surface, { filter: 'lift' });
+  s += text(x0, dy + 55, 'Sandbox settings', { size: 20, weight: 700, fill: T.text });
+  s += iconBtn(x0 + iw - 12, dy + 48, 'x', T);
+  let y = dy + 100;
+  s += para(x0, y, iw, o.text, T, { size: 14, lh: 20, fill: T.text }).s;
+  y += words.length * 20 + 10;
+  lines.forEach((l, i) => { s += text(x0, y + i * 22, '•', { size: 13, fill: T.muted }) + text(x0 + 16, y + i * 22, l, { size: 13, fill: T.muted }); });
+  const by = dy + dh - 58;
+  let bx = x0 + iw;
+  o.answers.slice().reverse().forEach(([label, primary]) => { const b = button(bx, by, label, T, { primary, anchor: 'end' }); s += b.s; bx -= b.w + 10; });
+  s += button(bx, by, 'Cancel', T, { anchor: 'end' }).s;
+  if (o.back) s += button(x0, by, 'Back', T).s;
   return s;
 }
 
 // ---------------------------------------------------------------- Install options on Windows (R4.9, R15.4, R15.11.1)
-function installDialogWindows(T) {
-  let s = appsView(T, { detail: 'keepassxc' }) + scrim(T);
-  const a = APPS.keepassxc, dw = 680, dh = 752, dx = (W - dw) / 2, dy = (H - dh) / 2, x0 = dx + 30, iw = dw - 60;
+// o.scopeWarning: a first install (the dialog is "Install <App> <version>", with Install), the installer's card chosen,
+// and a Trust's review saying its installer doesn't install for one account: the sentence on its own line, the icon on
+// Just me with these words as its tooltip, and the row on Everyone. An installed app's row starts on the scope it is
+// installed for, so Install options… is never in that state (#1107's review, P2-7).
+function installDialogWindows(T, o = {}) {
+  const first = !!o.scopeWarning;
+  let s = (first ? catalogView(T, { detail: 'keepassxc' }) : appsView(T, { detail: 'keepassxc' })) + scrim(T);
+  const a = APPS.keepassxc, dw = 680, dh = first ? 622 : 790, dx = (W - dw) / 2, dy = (H - dh) / 2, x0 = dx + 30, iw = dw - 60;
   s += rect(dx, dy, dw, dh, 20, T.surface, { filter: 'lift' });
   s += appIconArt(x0, dy + 28, 40, a, T);
-  s += text(x0 + 54, dy + 55, 'Install options for KeePassXC', { size: 20, weight: 700, fill: T.text });
+  s += text(x0 + 54, dy + 55, first ? 'Install KeePassXC 2.7.10' : 'Install options for KeePassXC', { size: 20, weight: 700, fill: T.text });
   s += iconBtn(x0 + iw - 12, dy + 48, 'x', T);
-  let y = dy + 88;
+  let y = dy + 86;
+  s += recommendedByLine(T, x0, y, o.recommended || {});      // ("You" in Install options…: the app's own saved options, R4.9.2)
+  y += 40;
   s += para(x0, y + 14, iw, 'This release can be installed two ways on Windows x86_64. Choose one; updates keep to it.', T, { size: 14, lh: 20, fill: T.text }).s;
   y += 50;
+  if (first) {        // the review's sentence, on a line of its own whatever else the dialog asks (R4.9.1)
+    s += text(x0, y + 2, o.scopeWarning + '. Check who it is installed for.', { size: 14, fill: T.text });
+    y += 22;
+  }
   const cards = [
     ['zip archive', 'Portable', 'Runs from your install folder; no admin password. Updates replace the file.', 'KeePassXC-2.7.10-Win64.zip', '33 MB', true],
     ['.msi installer', 'System package', 'Installed by its own installer, which Windows lists in Settings → Apps.', 'KeePassXC-2.7.10-Win64.msi', '38 MB', false]];
+  if (o.scopeWarning) { cards[0][5] = false; cards[1][5] = true; }      // the installer's card is the one chosen
   cards.forEach(([kind, cat, desc, file, size, on], i) => {
     const cy = y + i * 80;
     s += rect(x0, cy, iw, 72, 12, on ? T.accentSoft : T.input, { stroke: on ? T.accent : T.border, sw: on ? 2 : 1 });
@@ -2242,32 +2297,57 @@ function installDialogWindows(T) {
     s += text(x0 + iw - 16, cy + 40, size, { size: 12, fill: T.faint, anchor: 'end' });
   });
   y += 168;
-  s += rect(x0, y, iw, 74, 12, T.input, { stroke: T.border });
-  s += icon('folder', x0 + 16, y + 12, 14, T.muted) + text(x0 + 36, y + 24, 'Installs to C:\\Users\\you\\AppData\\Local\\Programs\\keepassxc', { size: 12, fill: T.muted, mono: true });
-  s += checkbox(x0 + 16, y + 40, true, T) + text(x0 + 44, y + 54, 'Add to the app menu', { size: 13, weight: 700, fill: T.text });
-  s += checkbox(x0 + 210, y + 40, true, T) + text(x0 + 238, y + 54, 'Command', { size: 13, weight: 700, fill: T.text });
-  s += text(x0 + 238 + tw('Command ', 13, { bold: true }), y + 54, 'keepassxc', { size: 12.5, fill: T.text, mono: true });
-  s += text(x0 + 238 + tw('Command ', 13, { bold: true }) + tw('keepassxc ', 12.5, { mono: true }), y + 54, 'in …\\bin', { size: 13, fill: T.text });
-  s += checkbox(x0 + 490, y + 40, true, T) + text(x0 + 518, y + 54, 'Stable name link', { size: 13, weight: 700, fill: T.text });
-  y += 86;            // who it's for (R15.4)
+  if (!first) {       // (the portable options, which the installer's card doesn't have)
+    s += rect(x0, y, iw, 74, 12, T.input, { stroke: T.border });
+    s += icon('folder', x0 + 16, y + 12, 14, T.muted) + text(x0 + 36, y + 24, 'Installs to C:\\Users\\you\\AppData\\Local\\Programs\\keepassxc', { size: 12, fill: T.muted, mono: true });
+    s += checkbox(x0 + 16, y + 40, true, T) + text(x0 + 44, y + 54, 'Add to the app menu', { size: 13, weight: 700, fill: T.text });
+    s += checkbox(x0 + 210, y + 40, true, T) + text(x0 + 238, y + 54, 'Command', { size: 13, weight: 700, fill: T.text });
+    s += text(x0 + 238 + tw('Command ', 13, { bold: true }), y + 54, 'keepassxc', { size: 12.5, fill: T.text, mono: true });
+    s += text(x0 + 238 + tw('Command ', 13, { bold: true }) + tw('keepassxc ', 12.5, { mono: true }), y + 54, 'in …\\bin', { size: 13, fill: T.text });
+    s += checkbox(x0 + 490, y + 40, true, T) + text(x0 + 518, y + 54, 'Stable name link', { size: 13, weight: 700, fill: T.text });
+    y += 86;
+  }
+  // who it's for (R15.4)
   s += rect(x0, y, iw, 76, 12, T.input, { stroke: T.border });
   s += text(x0 + 16, y + 28, 'Install for', { size: 13, weight: 700, fill: T.text });
-  const p1 = pill(x0 + 100, y + 12, 'Just me', { bg: T.accentSoft, fg: T.accent, stroke: T.accent, size: 12, h: 30 });
-  s += p1.s + pill(x0 + 110 + p1.w, y + 12, 'Everyone on this computer', { bg: T.surface, fg: T.text, stroke: T.border, size: 12, h: 30 }).s;
-  s += text(x0 + 16, y + 62, 'Only you can use it. No administrator rights are needed.', { size: 12, fill: T.muted });
-  y += 88;            // Mark of the Web (R15.11.1)
-  s += rect(x0, y, iw, 70, 12, T.input, { stroke: T.border });
-  s += checkbox(x0 + 16, y + 14, false, T) + text(x0 + 44, y + 28, 'Mark downloads as from the internet', { size: 13, weight: 700, fill: T.text });
-  s += text(x0 + 16, y + 54, 'Windows SmartScreen then checks this app’s installers and programs, as it does a browser download.', { size: 12, fill: T.muted });
-  y += 82;
+  // both choices, always; one believed not to work for this installer has a warning icon, whose tooltip says why
+  // (here a Trust's review says it), and the row starts on the other (R15.7.2)
+  const chosen = { bg: T.accentSoft, fg: T.accent, stroke: T.accent, size: 12, h: 30 }, other = { bg: T.surface, fg: T.text, stroke: T.border, size: 12, h: 30 };
+  let scopeTip = '';
+  if (o.scopeWarning) {
+    const label = 'Just me', w1 = tw(label, 12, { bold: true }) + 44;
+    s += rect(x0 + 100, y + 12, w1, 30, 15, T.surface, { stroke: T.border });
+    s += icon('warn', x0 + 111, y + 20, 14, T.warn, 1.8) + text(x0 + 131, y + 31.5, label, { size: 12, weight: 700, fill: T.text });
+    s += pill(x0 + 110 + w1, y + 12, 'Everyone on this computer', chosen).s;
+    s += text(x0 + 16, y + 62, 'Every account on this computer can use it. Windows asks for administrator rights when it installs.', { size: 12, fill: T.muted });
+    const words = o.scopeWarning, tipW = tw(words, 12) + 20;
+    scopeTip = rect(x0 + 100, y + 46, tipW, 28, 6, T.text) + text(x0 + 110, y + 64.5, words, { size: 12, fill: T.surface });
+  } else {
+    const p1 = pill(x0 + 100, y + 12, 'Just me', chosen);
+    s += p1.s + pill(x0 + 110 + p1.w, y + 12, 'Everyone on this computer', other).s;
+    s += text(x0 + 16, y + 62, 'Only you can use it. No administrator rights are needed.', { size: 12, fill: T.muted });
+  }
+  y += 88;
+  if (!first) {       // Mark of the Web, in Install options… (R15.11.1)
+    s += rect(x0, y, iw, 70, 12, T.input, { stroke: T.border });
+    s += checkbox(x0 + 16, y + 14, false, T) + text(x0 + 44, y + 28, 'Mark downloads as from the internet', { size: 13, weight: 700, fill: T.text });
+    s += text(x0 + 16, y + 54, 'Windows SmartScreen then checks this app’s installers and programs, as it does a browser download.', { size: 12, fill: T.muted });
+    y += 82;
+  }
   s += rect(x0, y, iw, 76, 12, T.input, { stroke: T.border });
   s += checkbox(x0 + 16, y + 14, false, T) + text(x0 + 44, y + 28, 'This app updates itself', { size: 13, weight: 700, fill: T.text });
   s += para(x0 + 16, y + 48, iw - 32, 'It is installed and its new releases are shown, but updating is left to the app. An app’s own updater can’t be turned off.', T, { size: 12, lh: 16 }).s;
   const by = dy + dh - 58;
-  const sb = button(x0 + iw, by, 'Save', T, { primary: true, anchor: 'end' });
+  const sb = first ? button(x0 + iw, by, 'Install', T, { primary: true, anchor: 'end', ic: 'download' }) : button(x0 + iw, by, 'Save', T, { primary: true, anchor: 'end' });
   s += sb.s + button(x0 + iw - sb.w - 10, by, 'Cancel', T, { anchor: 'end' }).s;
-  s += text(x0, by + 22, 'Applies from the next update.', { size: 12, fill: T.faint });
-  return s;
+  if (first) {
+    const t1 = 'You can change this later from the app’s ';
+    s += text(x0, by + 22, t1, { size: 12, fill: T.faint }) + icon('more', x0 + tw(t1, 12) + 2, by + 11, 13, T.faint);
+    s += text(x0 + tw(t1, 12) + 19, by + 22, 'menu.', { size: 12, fill: T.faint });
+  } else {
+    s += text(x0, by + 22, 'Applies from the next update.', { size: 12, fill: T.faint });
+  }
+  return s + scopeTip;
 }
 
 
@@ -2622,6 +2702,18 @@ const SCREENS = [
     note: '1 app hidden by a trusted reviewer is shown because it matches your search.' }), ['dark', 'light']],
   ['C05-catalog-tags', T => catalogView(T, { tagsHover: 'keepassxc' }), ['dark', 'light']],
   ['C06-install-options', T => installDialog(T), ['dark', 'light']],
+  ['C12-install-recommended-by', T => installDialog(T, { recommended: { by: 'Your review', open: ['Your review', 'mara-dev / foss-picks'] } }), ['dark', 'light']],
+  ['C13-install-no-reviews', T => installDialog(T, { recommended: { none: true } }), ['dark', 'light']],
+  ['C14-sandbox-replace', T => sandboxQuestion(T, { recommended: { by: 'desk-collective / apps' },
+    text: 'Replace the sandbox settings? desk-collective / apps suggests Standard, without notifications, with ~/Pictures (read-write)',
+    answers: [['Yes', true], ['No', false]] }), ['dark', 'light']],
+  ['C15-sandbox-less-strict-one', T => sandboxQuestion(T, { recommended: { by: 'desk-collective / apps' }, back: true,
+    text: 'desk-collective / apps’s sandbox settings are not as strict as mara-dev / foss-picks’s. The difference:',
+    lines: ['Without the network'], answers: [['Use desk-collective / apps', false], ['Use mara-dev / foss-picks', true]] }), ['dark', 'light']],
+  ['C16-sandbox-less-strict-several', T => sandboxQuestion(T, { recommended: { by: 'desk-collective / apps' }, back: true,
+    text: 'desk-collective / apps’s sandbox settings are not as strict as those of mara-dev / foss-picks and Kenji’s app reviews together. The difference:',
+    lines: ['Without the network and sound', 'With ~/Pictures (read-only)'],
+    answers: [['Use desk-collective / apps', false], ['Use stricter settings', true]] }), ['dark', 'light']],
   ['C08-catalog-empty', T => emptyState(T, 'catalog'), ['dark', 'light']],
   ['C09-install-windows-exe', T => exeChoiceDialog(T), ['dark']],
   ['C07-catalog-all-tags', T => catalogView(T, { allTags: true, busyTile: 'krita' }), ['dark', 'light']],
@@ -2708,7 +2800,8 @@ const SCREENS = [
   // Windows only (R15)
   ['W01-close-app', onWindows(T => confirmDialog(T, appsView(T), { app: 'keepassxc', title: 'Close KeePassXC to continue', action: 'Try again', ic: 'sync', danger: false,
     body: 'KeePassXC is running (KeePassXC.exe). Windows can’t replace or remove a running program’s files. Close it, then try again.' })), ['dark', 'light']],
-  ['W02-install-options', onWindows(T => installDialogWindows(T)), ['dark', 'light']],
+  ['W02-install-options', onWindows(T => installDialogWindows(T, { recommended: { by: 'You' } })), ['dark', 'light']],
+  ['W06-install-for-warning', onWindows(withData({ INSTALLED: { keepassxc: null }, STATE: { keepassxc: null } }, T => installDialogWindows(T, { scopeWarning: 'mara-dev / foss-picks says this installer doesn’t install only for you' }))), ['dark', 'light']],
   ['W03-msvcrt', onWindows(T => confirmDialog(T, appsView(T, { detail: 'flameshot' }), { app: 'flameshot', title: 'Install the Visual C++ run-time?',
     action: 'Install run-time', ic: 'download', danger: false,
     body: 'Flameshot needs the Microsoft Visual C++ Run-time, which isn’t on this computer. It is downloaded from Microsoft and installed for every account on this computer, so Windows asks for administrator rights once.' }), 'flameshot'), ['dark', 'light']],

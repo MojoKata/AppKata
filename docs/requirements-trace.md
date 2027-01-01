@@ -89,6 +89,7 @@ differ from its list (review 3, harness B).
 | R17.3.3 | Electron links GTK) and no shared library beside it | test_a_tarballs_program_is_an_app_when_it_or_a_library_beside_it_links_a_display_library |
 | R17.3.3 | What can't be told (a script, no bwrap) | test_a_tarball_says_so_in_its_desktop_file_else_its_program_decides, test_an_appimage_without_bwrap_is_unknown |
 | R17.3.3 | The user's own choice in the install options | test_an_apps_kind_is_the_users_word_then_the_downloads_then_an_app, test_the_install_dialogs_kind_choice_moves_the_sandbox_card_and_is_saved, test_the_install_dialogs_sandbox_card_is_what_planfor_computes |
+| R17.3.3 | An app whose Trusts have a Sandbox line keeps the grants it runs with | test_correcting_an_installed_apps_kind_applies_only_what_the_kind_decides_and_the_card_shows_it_before_save |
 | R17.3.3 | A command-line tool gets no app-menu entry when | test_a_tarballs_kind_comes_from_its_program_and_a_tool_gets_no_menu_entry |
 | R17.3.3 | The cli-tool template binds the directory the tool | test_cli_tool_sees_and_writes_the_project_folder_it_is_run_in, test_a_cli_tool_run_from_a_refused_folder_is_still_given_its_file_arguments |
 | R17.3.3 | The directory is not shared when it is | test_cli_tool_never_gets_the_home_or_above_or_appkata_areas, test_cli_launcher_protects_the_persistence_dirs_and_the_runtime_folder, test_a_tool_run_where_the_session_bus_socket_is_is_not_shown_it, test_a_tool_is_shown_no_folder_where_the_session_bus_names_a_file_it_cannot_read |
@@ -269,6 +270,7 @@ differ from its list (review 3, harness B).
 | R17.11 | Access is never silently widened. | test_a_changed_review_never_changes_an_installed_apps_grants, test_merging_never_widens_and_is_symmetric |
 | R17.11 | The badge stands until the user acts on | test_the_review_badge_clears_once_the_user_acts_on_the_suggestion, test_use_theirs_in_the_sandbox_dialog_adopts_the_suggestion, test_a_sandbox_chosen_in_the_install_dialog_counts_as_seen |
 | R17.11 | A later, different suggestion raises it again; a | test_the_review_badge_clears_once_the_user_acts_on_the_suggestion |
+| R17.11 | A Trust picked in the install dialog's "Settings recommended by" (R4.9 | test_what_a_picked_trust_suggests_for_the_sandbox_is_asked_and_the_merge_stays_whatever_is_picked, test_the_install_dialog_asks_about_a_trusts_sandbox_as_it_opens_and_after_a_pick_and_sends_what_was_answered |
 | R17.12 | An app that updates itself (R4.10) can't while | test_a_self_updating_appimage_can_change_its_unpacked_copy_but_never_the_appimage_itself |
 | R17.12 | So while it runs sandboxed — whenever it | test_a_self_updating_app_is_updated_by_appkata_while_it_runs_sandboxed, test_a_self_updating_app_that_runs_sandboxed_moves_to_versions_when_appkata_updates_it |
 | R17.12 | App Detail says "It would update itself, but | test_app_detail_says_appkata_updates_a_self_updating_app_while_it_runs_sandboxed |

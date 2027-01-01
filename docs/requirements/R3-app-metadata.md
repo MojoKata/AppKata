@@ -127,10 +127,11 @@ R3.4. **README.**
   no ending or one of `.md`, `.markdown`, `.rst` and `.txt`; of several, `README.md` comes first.
   Where the forge cut the list of files short (R2.7.1), it is asked for by its usual names, and
   where none of them answers, the README the last Sync read stays.
-- The README is rendered as Markdown.
-- Relative links and images are resolved against the repository's raw-file URL at the default
-  branch.
-- Raw HTML is reduced to a safe subset; scripts, iframes and forms are removed.
+- The README is rendered as Markdown, without images and without HTML, as R5.2.2 says of all
+  Markdown the window draws.
+- The images read for the hero image (R3.3) are resolved against the repository's raw-file URL at
+  the default branch. A relative link in the README's text is not resolved: clicked, it is refused
+  as any text that names no scheme is (R1.3).
 
 R3.4.1. The **summary** is the README's first prose paragraph. Headings, badge-only lines,
 images and HTML-only blocks are skipped. A heading, an image or an HTML-only line that opens a

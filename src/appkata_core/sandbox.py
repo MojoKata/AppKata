@@ -330,18 +330,46 @@ def _and(xs: list[str]) -> str:
 
 def describe(template: str, gs: dict) -> str:
     """A set as its template and the changes: "Standard, without the network and notifications, with
-    ~/Shared (read-write)"; the template's name alone when nothing changed (review 2, F9, F10)."""
+    ~/Shared (read-write)"; the template's name alone when nothing changed (review 2, F9, F10). Its words are
+    from codes (SETTINGS…, wording.TABLE), as the question that names it is (R5.5.2; the owner's question Q3-8, B)."""
+    from .wording import say
     if level_of(gs) == "off":
-        return TEMPLATE_LABELS["off"]
+        return say(SETTINGS, template=TEMPLATE_LABELS["off"])
     if template not in TEMPLATES:
         template = _closest_template(gs)
     added, removed = changes(resolve_template(template), gs)
-    out = TEMPLATE_LABELS[template]
+    name = TEMPLATE_LABELS[template]
+    if removed and added:
+        return say(SETTINGS_WITHOUT_WITH, template=name, removed=_and(removed), added=_and(added))
     if removed:
-        out += ", without " + _and(removed)
-    if added:
-        out += ", with " + _and(added)
-    return out
+        return say(SETTINGS_WITHOUT, template=name, removed=_and(removed))
+    return say(SETTINGS_WITH, template=name, added=_and(added)) if added else say(SETTINGS, template=name)
+
+
+# The codes of the install dialog's questions about the sandbox, and of their answers (R4.9.2; their words are
+# wording.TABLE's): whether a picked Trust's suggestion replaces the card's settings, and which to use where that
+# Trust's isn't the strictest of the user's Trusts, by one other Trust's or by several together.
+ASK_REPLACE = "question.sandbox-replace"
+ASK_LESS_STRICT_THAN_ONE, ASK_LESS_STRICT_THAN_SEVERAL = "question.sandbox-less-strict-than-one", "question.sandbox-less-strict-than-several"
+YES, NO, USE_TRUST, USE_STRICTER = "answer.yes", "answer.no", "answer.use-trust", "answer.use-stricter"
+# ...of the lines that say a question's difference (stricter_lines), and of the settings a question names (describe)
+LINE_LEVEL, LINE_WITHOUT, LINE_WITH = "question.sandbox-line-level", "question.sandbox-line-without", "question.sandbox-line-with"
+SETTINGS, SETTINGS_WITHOUT, SETTINGS_WITH = "question.sandbox-settings", "question.sandbox-settings-without", "question.sandbox-settings-with"
+SETTINGS_WITHOUT_WITH = "question.sandbox-settings-without-with"
+
+
+def stricter_lines(wide: dict, strict: dict) -> list[str]:
+    """What is stricter about `strict` than `wide`, each a line, for the install dialog's question about a Trust
+    whose sandbox isn't the strictest (R4.9.2, R17.3.2): the level, what it leaves out, and a folder it gives with
+    another mode ("Strict instead of Standard", "Without the network and notifications", "With ~/Notes
+    (read-only)"). An empty list for two that :func:`differs` says run alike. Each line's words are a code's
+    (LINE_LEVEL, LINE_WITHOUT, LINE_WITH): they were built here, while R5.5.2 names the dialog's questions among
+    the messages made from codes (the owner's question Q3-8, B)."""
+    from .wording import say
+    a, b = normalize(wide), normalize(strict)
+    added, removed = ([], []) if b["level"] == "off" or a["level"] == "off" else changes(a, b)
+    lines = [say(LINE_LEVEL, level=LEVEL_LABELS[b["level"]], before=LEVEL_LABELS[a["level"]])] if a["level"] != b["level"] else []
+    return lines + ([say(LINE_WITHOUT, things=_and(removed))] if removed else []) + ([say(LINE_WITH, things=_and(added))] if added else [])
 
 
 def suggestion_text(current: dict, suggested: dict, who: str = "A reviewer") -> str:

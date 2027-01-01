@@ -47,27 +47,24 @@ def distro_name() -> str:
 
 # ---------------------------------------------------------------- Trusts' lines (R10.3.1)
 def _trusts_for(db: DB, url: str) -> list[dict]:
-    """Trusts' channel lines for an app (`Flatpak`, `Debian package`, `Fedora package`, `Channel`, as
-    trustfile parses them), for the installed version, else the newest review (10.3.3); yours first,
-    then Score, then name (R16.1.3)."""
-    from . import trustfile
-    rows = db.all("""SELECT r.settings, t.name, t.own, t.score FROM reviews r JOIN trusts t ON t.id=r.trust_id
-                     WHERE r.url=? AND t.enabled=1 AND (t.own=1 OR t.verified_commit IS NOT NULL)""", (url,))
-    inst = db.one("SELECT version FROM installs WHERE url=?", (url,))
-    meta = db.one("SELECT releases FROM apps WHERE url=?", (url,))
-    dates = {r.get("version"): r.get("date", "") for r in json.loads((meta or {}).get("releases") or "[]")}
-    out = []
-    for r in rows:
-        try:
-            s = json.loads(r["settings"] or "{}")
-        except ValueError:
-            s = {}
-        o = trustfile.resolve_settings(s, "linux", inst["version"] if inst else None, dates)
-        ch = str(o.get("channel") or "").lower()
-        out.append({"name": r["name"], "own": r["own"], "score": r["score"], "flatpak": str(o.get("flatpak") or ""),
-                    "debian": str(o.get("debianPackage") or ""), "fedora": str(o.get("fedoraPackage") or ""),
-                    "channel": ch if ch in ("release", "flatpak", "package") else ""})
-    return sorted(out, key=lambda r: (not r["own"], -(5 if r["own"] else int(r["score"] or 3)), (r["name"] or "").lower()))
+    """A Trust's channel lines for an app (`Flatpak`, `Debian package`, `Fedora package`, `Channel`, as trustfile
+    parses them): those of the one Trust whose recommendations apply to the app (catalog.recommender: the Trust
+    picked for it, else yours, else the highest Score's, then name), as its review has them for the version being
+    installed, else the installed version, else its newest (R16.1.3, R4.3.1.6). None or one: what another Trust
+    says of a line this one leaves out is not added, as for every recommended value. They were the first Trust's
+    that had each line, read at the installed version, so the dialog said "Settings recommended by" one Trust over
+    another's Flatpak, and a line written for a later version was offered for an older one (#1107's review,
+    question Q2-5 and P2-9). Only a Trust that is yours or whose file was verified: another's lines aren't read."""
+    from .catalog import recommender
+    one = recommender(db, url, "linux")
+    t = db.one("SELECT name, own, score, verified_commit FROM trusts WHERE id=? AND enabled=1", (one["id"],)) if one else None
+    if not t or not (t["own"] or t["verified_commit"] is not None):
+        return []
+    o = one["options"]
+    ch = str(o.get("channel") or "").lower()
+    return [{"name": t["name"], "own": t["own"], "score": t["score"], "flatpak": str(o.get("flatpak") or ""),
+             "debian": str(o.get("debianPackage") or ""), "fedora": str(o.get("fedoraPackage") or ""),
+             "channel": ch if ch in ("release", "flatpak", "package") else ""}]
 
 
 # ---------------------------------------------------------------- links (R16.1.3)
@@ -77,7 +74,7 @@ class Link:
     value: str                # app ID, or package name
     remote: str = "flathub"   # for a Flatpak
     manager: str = ""         # for a package: "apt" | "dnf"
-    source: str = ""          # "you" | "trust" | "appstream"
+    source: str = ""          # "you" | "installed" | "trust" | "appstream"
     via: str = ""             # the Trust's name, or the AppStream component ID
     extra: dict = field(default_factory=dict)
 
@@ -92,9 +89,16 @@ def _flatpak_value(v: str) -> tuple[str, str]:
 
 
 def links(db: DB, url: str, catalog=None, mgr: str | None = None, ignore_mine: bool = False) -> dict[str, Link]:
-    """The app's Flatpak and package, the first that applies of: yours (Source settings), a Trust's
-    lines, AppStream (R16.1.3). A name match alone never links. `ignore_mine`: what would
-    apply without yours (Source settings' placeholders, R2.6.7)."""
+    """The app's Flatpak and package, the first that applies of: yours (Source settings), the channel
+    the app is installed through, a Trust's lines, AppStream (R16.1.3). A name match alone never links.
+    `ignore_mine`: what would apply without yours (Source settings' placeholders, R2.6.7).
+
+    The installed channel is the install record's, whoever's line linked it when it was installed: since a
+    Trust's lines are those of the one Trust whose recommendations apply (Q2-5), an app installed through
+    Bob's Flatpak line lost the link as soon as another Trust became that one (the user's own review of it,
+    a higher Score's), unsaid: App Detail listed no channel, Install options… had no card of the installed
+    Flatpak and no Updates choice, and the link was no longer checked, while updates still went through
+    the record (#1107's review, P3-23)."""
     mgr = manager() if mgr is None else mgr
     out: dict[str, Link] = {}
     src = None if ignore_mine else db.one("SELECT settings FROM sources WHERE url=?", (url,))
@@ -104,6 +108,16 @@ def links(db: DB, url: str, catalog=None, mgr: str | None = None, ignore_mine: b
         out["flatpak"] = Link("flatpak", app_id, remote, source="you")
     if mine.get("package") and mgr:
         out["package"] = Link("package", mine["package"], manager=mgr, source="you")
+    row = db.one("SELECT record FROM installs WHERE url=?", (url,))
+    try:
+        rec = json.loads(row["record"] or "{}") if row else {}
+    except ValueError:
+        rec = {}
+    rec = rec if isinstance(rec, dict) else {}
+    if rec.get("channel") == "flatpak" and rec.get("flatpak") and "flatpak" not in out:
+        out["flatpak"] = Link("flatpak", str(rec["flatpak"]), str(rec.get("remote") or "flathub"), source="installed")
+    if rec.get("channel") == "package" and rec.get("package") and "package" not in out and (rec.get("manager") or mgr):
+        out["package"] = Link("package", str(rec["package"]), manager=str(rec.get("manager") or mgr), source="installed")
     for t in _trusts_for(db, url):
         if "flatpak" not in out and t["flatpak"]:
             remote, app_id = _flatpak_value(t["flatpak"])
@@ -130,7 +144,7 @@ def links(db: DB, url: str, catalog=None, mgr: str | None = None, ignore_mine: b
 
 
 def recommended_channel(db: DB, url: str) -> tuple[str, str]:
-    """(channel, Trust name) from the first Trust with a `Channel` line (R16.3.2), or ("", "")."""
+    """(channel, Trust name) from the `Channel` line of the Trust whose recommendations apply (R16.3.2), or ("", "")."""
     for t in _trusts_for(db, url):
         if t["channel"]:
             return t["channel"], t["name"]

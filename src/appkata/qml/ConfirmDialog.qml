@@ -102,7 +102,7 @@ Dialog {
         open()
     }
     onClosed: ended()
-    Text { width: parent.width; wrapMode: Text.WordWrap; color: Theme.text; font.pixelSize: 14; lineHeight: 1.15; text: root.cur[4] }
+    Text { textFormat: Text.PlainText; width: parent.width; wrapMode: Text.WordWrap; color: Theme.text; font.pixelSize: 14; lineHeight: 1.15; text: root.cur[4] }
     Rectangle {     // offer to delete the app's private sandbox home (R17.14, A23)
         visible: root.kind === "uninstall" && !!root.homeOf
         width: parent.width; height: shCol.height + 20; radius: 10; color: Theme.input; border.color: Theme.border
@@ -112,7 +112,7 @@ Dialog {
                     border.width: cbHome.checked ? 0 : 1.6; border.color: Theme.borderStrong
                     Icon { anchors.centerIn: parent; visible: cbHome.checked; name: "check"; size: 13; lineWidth: 2.2; color: "#ffffff" } }
                 contentItem: Text { leftPadding: 26; text: "Also delete its sandbox home folder"; color: Theme.text; font.pixelSize: 13; font.bold: true; verticalAlignment: Text.AlignVCenter } }
-            Text { x: 26; text: (root.homeOf ? root.homeOf.home : "").replace(backend.locations.home, "~"); color: Theme.muted; font.pixelSize: 12; font.family: Theme.mono } }
+            Text { textFormat: Text.PlainText; x: 26; text: (root.homeOf ? root.homeOf.home : "").replace(backend.locations.home, "~"); color: Theme.muted; font.pixelSize: 12; font.family: Theme.mono } }
     }
     Rectangle {     // apps that only this Trust lists (R7.5)
         visible: root.kind === "removeTrust" && (root.t.alone || []).length > 0
@@ -123,7 +123,7 @@ Dialog {
             Row { spacing: 8
                 Icon { name: "warn"; color: Theme.warn; lineWidth: 1.7; anchors.verticalCenter: parent.verticalCenter }
                 Text { text: "No other origin, so no more updates:"; color: Theme.text; font.bold: true; font.pixelSize: 13 } }
-            Text { width: parent.width; wrapMode: Text.WordWrap; color: Theme.text; font.pixelSize: 13
+            Text { textFormat: Text.PlainText; width: parent.width; wrapMode: Text.WordWrap; color: Theme.text; font.pixelSize: 13
                    text: (root.t.alone || []).map(x => x.name + " " + x.installed).join(", ") }
             Text { width: parent.width; wrapMode: Text.WordWrap; color: Theme.muted; font.pixelSize: 12
                    text: "Keep updating as my sources adds them as your own Sources first." }
@@ -137,7 +137,7 @@ Dialog {
             x: 14; y: 10; width: parent.width - 28; spacing: 4
             Repeater {
                 model: root.kind === "plan" ? (root.args.lines || []) : []
-                Text { width: planCol.width; wrapMode: Text.WordWrap; text: modelData; font.pixelSize: 12; font.family: Theme.mono
+                Text { textFormat: Text.PlainText; width: planCol.width; wrapMode: Text.WordWrap; text: modelData; font.pixelSize: 12; font.family: Theme.mono
                        color: root.args.refused ? Theme.err : Theme.text }
             }
         }
@@ -148,6 +148,7 @@ Dialog {
         text: "Check the list before you go on. The package manager asks for your admin password."
     }
     Text {
+        textFormat: Text.PlainText
         visible: root.kind === "quit"
         width: parent.width; wrapMode: Text.WordWrap; color: Theme.muted; font.pixelSize: 13
         // the installs, then what else a quit finishes first: an uninstall, the Visual C++ run-time, the sandbox's setup (R1.7.3)

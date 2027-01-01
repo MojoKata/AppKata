@@ -33,7 +33,7 @@ Dialog {
         BusyIndicator { width: 22; height: 22; running: root.checking }
         Text { text: "Checking…"; color: Theme.muted; font.pixelSize: 13; anchors.verticalCenter: parent.verticalCenter }
     }
-    Text { visible: !!root.p && !root.p.ok; width: parent.width; wrapMode: Text.WordWrap; color: Theme.err; font.pixelSize: 13; text: root.p ? (root.p.error || "") : "" }
+    Text { textFormat: Text.PlainText; visible: !!root.p && !root.p.ok; width: parent.width; wrapMode: Text.WordWrap; color: Theme.err; font.pixelSize: 13; text: root.p ? (root.p.error || "") : "" }
     Column {
         visible: !!root.p && !!root.p.ok
         width: parent.width; spacing: 12
@@ -67,8 +67,8 @@ Dialog {
                 Rectangle { width: 22; height: 22; radius: 11; color: parent.good ? Theme.okSoft : Theme.warnSoft
                             Icon { anchors.centerIn: parent; name: parent.parent.good ? "check" : "warn"; size: 12; lineWidth: 2; color: parent.parent.good ? Theme.ok : Theme.warn } }
                 Column { spacing: 3
-                    Text { text: modelData[0]; color: Theme.text; font.bold: true; font.pixelSize: 14 }
-                    Text { text: modelData[1]; color: Theme.muted; font.pixelSize: 12; font.family: modelData[2] ? Theme.mono : Qt.application.font.family } }
+                    Text { textFormat: Text.PlainText; text: modelData[0]; color: Theme.text; font.bold: true; font.pixelSize: 14 }
+                    Text { textFormat: Text.PlainText; text: modelData[1]; color: Theme.muted; font.pixelSize: 12; font.family: modelData[2] ? Theme.mono : Qt.application.font.family } }
             }
         }
         Rectangle {
@@ -77,7 +77,7 @@ Dialog {
             Column {
                 x: 14; anchors.verticalCenter: parent.verticalCenter; spacing: 3; width: parent.width - 28
                 Text { width: parent.width; elide: Text.ElideRight; color: Theme.text; font.pixelSize: 13; textFormat: Text.StyledText
-                       text: root.p && root.p.listedBy ? "Already listed by <b>" + root.p.listedBy.join(", ") + "</b>" : "" }
+                       text: root.p && root.p.listedBy ? "Already listed by <b>" + Theme.asText(root.p.listedBy.join(", ")) + "</b>" : "" }
                 Text { text: "Adding it makes it your own source too."; color: Theme.muted; font.pixelSize: 12 }
             }
         }
@@ -87,7 +87,7 @@ Dialog {
             spacing: 6
             readonly property int n: Object.keys(root.pendingSettings).filter(k => { const v = root.pendingSettings[k]; return v !== "" && v !== null && v !== false }).length
             Icon { name: "gear"; size: 14; color: Theme.accent; anchors.verticalCenter: parent.verticalCenter }
-            Text { text: "Source settings" + (parent.n ? " · " + parent.n + " changed" : ""); color: Theme.accent; font.bold: true; font.pixelSize: 13
+            Text { textFormat: Text.PlainText; text: "Source settings" + (parent.n ? " · " + parent.n + " changed" : ""); color: Theme.accent; font.bold: true; font.pixelSize: 13
                    MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: ssd.openFor(root.p.url, true, root.pendingSettings) } }
             Icon { name: "chevRight"; size: 12; lineWidth: 1.8; color: Theme.accent; anchors.verticalCenter: parent.verticalCenter }
         }

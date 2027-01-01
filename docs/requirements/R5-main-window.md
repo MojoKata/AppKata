@@ -33,6 +33,32 @@ Windows, DejaVu Sans Mono elsewhere), with the system's default fixed font only 
 installed. Qt would give it the system's default fixed font, on Windows Courier New whatever the user
 set.
 
+Words AppKata didn't write (a Trust file's, a forge's or a service's, a key's, a folder's) are drawn as
+text, every character of them: none is read as markup, whatever is in it, and nothing is fetched for
+them. That holds for every place such words show: a row, a tile, a title, a pill, a tooltip, a
+placeholder. Markdown (a README, release notes, a review) is drawn without images and without HTML:
+an image, a comment, and a style or a script with what it holds are left out; an HTML element's tags
+are left out and its words kept; anything else written between `<` and `>` is drawn as it is
+written, and code is drawn character for character where AppKata's reading and Markdown's agree on
+what is code (they differ inside a list item and a quote, where a tag may then show as its characters
+or be left out of code). What is drawn is the same text however many
+times it is reduced. The first 60,000 characters of one are read.
+
+R5.2.3. **Nothing is fetched for what the window draws.** The window reads only AppKata's own files.
+Nothing it is handed (a README's, a review's or a Trust file's words, an app's icon or hero image) makes
+it ask a host for anything, or read a file outside AppKata's own folders, a file server's on Windows
+among them (a path that names a server would offer it the account's credentials). Three things hold
+that, whatever the words are:
+
+- Every network request the window's drawing makes is refused, and named in the log.
+- Markdown is drawn only where Qt's own reader, asked first, reads no image and no HTML in it after the
+  reduction (R5.2.2), and as its plain words otherwise.
+- An image the window shows that isn't part of the window itself is a file under AppKata's data folder
+  or its program folder, and is left out otherwise.
+
+What AppKata itself downloads is under its own rules (R3.1.1): an icon or a hero image is fetched by a
+sync into the data folder, and drawn from there.
+
 R5.3. **Header bar.** The window draws its own header bar instead of a system title bar. Dragging
 it moves the window, and double-clicking maximizes or restores. It holds:
 
@@ -92,7 +118,7 @@ an app shows" in the shared [`agents/CLAUDE.md`](../../agents/CLAUDE.md), which 
 here: the form a message takes, on a value's field or of an action; every error found and shown;
 a stable code for each problem, from which its words are made; words that are text, never
 markup; and the app never named as the speaker. Only the faults of a Trust's address (R7.6.1)
-and of a link (R1.3), the App log's line for its level (R14.6.3), why a Source didn't take its
+and of a link (R1.3), the warnings of the install dialog's Install for row (R15.7.2), what is said of a run-time still older after its install (R15.18.3), the install dialog's questions about the sandbox with their answers, the lines of what differs and the settings they name among them, and its line of a pick whose values couldn't be shown (R4.9.2), the App log's line for its level (R14.6.3), why a Source didn't take its
 project's new URL (R2.10) or its review didn't follow it there (R2.10.1), why Add trust added none (R7.6.2), that an app has an install or
 an uninstall running, and what a move to the other of Just me and Everyone left (R15.4.1), are made from codes; every other message is a gap,
 [G#1071](https://github.com/MojoKata/AppKata/issues/1071). What those rules leave to the app is
@@ -179,7 +205,9 @@ lists the app. Each row shows:
 
 - The Trust's avatar stack and name. The name links to the Trust (R2.9.5).
 - The Trust value (R10.1.4), Rating and tags it gives the app.
-- A disclosure arrow that expands the review section (R10.3) as rendered Markdown.
+- A disclosure arrow that expands the review section (R10.3) as rendered Markdown. A review shows no
+  image: one its text names is left out, as in a README, and nothing is fetched for a review's text
+  (R5.2.2). The review dialog's preview (R8.4) draws the text the same way.
 
 The first review with a section starts expanded. The user's own review, when there is one,
 comes first and is labeled "Your review".

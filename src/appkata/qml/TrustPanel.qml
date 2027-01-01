@@ -44,7 +44,7 @@ Rectangle {
             x: 22; y: 26; spacing: 8
             Icon { name: "shieldCheck"; size: 18; color: Theme.accent; anchors.verticalCenter: parent.verticalCenter }
             Text { text: "Trusts"; color: Theme.text; font.bold: true; font.pixelSize: 19; anchors.verticalCenter: parent.verticalCenter }
-            Text { text: backend.trustItems.length; color: Theme.faint; font.pixelSize: 14; anchors.verticalCenter: parent.verticalCenter }
+            Text { textFormat: Text.PlainText; text: backend.trustItems.length; color: Theme.faint; font.pixelSize: 14; anchors.verticalCenter: parent.verticalCenter }
         }
         IconButton { id: collapse; anchors.right: parent.right; anchors.rightMargin: 22; y: 22; icon: "panel"; onClicked: backend.setPref("trustPanelOpen", false) }
         FButton { anchors.right: collapse.left; anchors.rightMargin: 8; y: 22; implicitHeight: 34; text: "Add"; icon: "plus"; onClicked: root.addTrust() }
@@ -77,10 +77,10 @@ Rectangle {
                         Column {
                             x: 12 + 26 + 4 * 26 * 0.68 + 18; anchors.verticalCenter: parent.verticalCenter; spacing: 3
                             width: parent.width - x - 44
-                            Text { text: modelData.name; color: Theme.text; font.bold: true; font.pixelSize: 14; width: parent.width; elide: Text.ElideRight }
+                            Text { textFormat: Text.PlainText; text: modelData.name; color: Theme.text; font.bold: true; font.pixelSize: 14; width: parent.width; elide: Text.ElideRight }
                             Row { spacing: 6; width: parent.width
                                 Stars { value: modelData.score; r: 4.4; color: Theme.accent; anchors.verticalCenter: parent.verticalCenter }     // the Score
-                                Text { text: modelData.own ? "Your file · always applied" : modelData.apps + " apps · synced " + Theme.ago(modelData.synced)
+                                Text { textFormat: Text.PlainText; text: modelData.own ? "Your file · always applied" : modelData.apps + " apps · synced " + Theme.ago(modelData.synced)
                                        color: Theme.muted; font.pixelSize: 12; width: parent.width - 56; elide: Text.ElideRight } }
                         }
                         Rectangle {
@@ -114,8 +114,8 @@ Rectangle {
                 Column {
                     id: dcol
                     width: parent.width; spacing: 8
-                    Text { text: root.d.name || ""; color: Theme.text; font.bold: true; font.pixelSize: 16; width: parent.width; elide: Text.ElideRight }
-                    Text { text: (root.d.url || "").replace("https://", ""); color: Theme.muted; font.pixelSize: 11; font.family: Theme.mono; width: parent.width; elide: Text.ElideMiddle }
+                    Text { textFormat: Text.PlainText; text: root.d.name || ""; color: Theme.text; font.bold: true; font.pixelSize: 16; width: parent.width; elide: Text.ElideRight }
+                    Text { textFormat: Text.PlainText; text: (root.d.url || "").replace("https://", ""); color: Theme.muted; font.pixelSize: 11; font.family: Theme.mono; width: parent.width; elide: Text.ElideMiddle }
                     Row {       // the Score weights this Trust's reviews (R10.6.2)
                         spacing: 10
                         Text { text: "Score"; color: Theme.text; font.bold: true; font.pixelSize: 13; anchors.verticalCenter: parent.verticalCenter }
@@ -129,9 +129,10 @@ Rectangle {
                         spacing: 6
                         Icon { name: root.d.problem ? "warn" : "check"; size: 13; lineWidth: 1.8; color: root.d.problem ? Theme.warn : Theme.ok; anchors.verticalCenter: parent.verticalCenter }
                         Text {
+                            textFormat: Text.PlainText
                             text: root.d.own ? "Your own file: applied without signature checks"
                                   : "Verified at " + (root.d.verifiedShort || "—") + " · " + (root.d.apps || 0) + " apps"
-                                    + ((root.d.warnings || []).length ? " · " + root.d.warnings.length + " parse warning" + (root.d.warnings.length > 1 ? "s" : "") : "")
+                                    + (root.d.warningCount ? " · " + root.d.warningCount + " parse warning" + (root.d.warningCount > 1 ? "s" : "") : "")
                             color: Theme.muted; font.pixelSize: 12
                         }
                     }
@@ -140,16 +141,22 @@ Rectangle {
                     Repeater {     // pending new signers (R7.6.6)
                         model: (root.d.authorities || []).filter(a => a.pending)
                         Rectangle {
-                            width: dcol.width; height: 100; radius: 11; color: Theme.warnSoft; border.color: Theme.warn
+                            objectName: "newSigner"
+                            width: dcol.width; height: 116; radius: 11; color: Theme.warnSoft; border.color: Theme.warn
                             Rectangle { x: 13; y: 11; width: 26; height: 26; radius: 13; color: Theme.track
                                         Text { anchors.centerIn: parent; text: "?"; color: Theme.muted; font.bold: true; font.pixelSize: 13 } }
                             Text { x: 48; y: 9; text: "New signer · not trusted"; color: Theme.warn; font.bold: true; font.pixelSize: 13 }
-                            Text { x: 48; y: 27; width: parent.width - 60; elide: Text.ElideRight; text: (modelData.email || modelData.name) + " · " + modelData.kindLabel + " " + modelData.shortFp
+                            // The key's fingerprint is the one word here that the signer doesn't choose, and what the
+                            // user trusts by: a line of its own, first and never cut. The signer's own address, of any
+                            // length, is cut on the line under it and can't push the fingerprint out of sight (P2-24).
+                            Text { objectName: "signerKey"; textFormat: Text.PlainText; x: 48; y: 27; text: modelData.kindLabel + " " + modelData.shortFp
                                    color: Theme.text; font.pixelSize: 11; font.family: Theme.mono }
-                            Text { x: 48; y: 46; text: "Signed " + modelData.pending_commits + " change" + (modelData.pending_commits === 1 ? "" : "s") + " since " + (root.d.verifiedShort || "") + " · not applied"
+                            Text { objectName: "signerWho"; textFormat: Text.PlainText; x: 48; y: 43; width: parent.width - 60; elide: Text.ElideRight; text: modelData.email || modelData.name
+                                   color: Theme.text; font.pixelSize: 11; font.family: Theme.mono }
+                            Text { textFormat: Text.PlainText; x: 48; y: 62; text: "Signed " + modelData.pending_commits + " change" + (modelData.pending_commits === 1 ? "" : "s") + " since " + (root.d.verifiedShort || "") + " · not applied"
                                    color: Theme.muted; font.pixelSize: 12 }
                             Row {
-                                anchors.right: parent.right; anchors.rightMargin: 10; y: 64; spacing: 8
+                                anchors.right: parent.right; anchors.rightMargin: 10; y: 80; spacing: 8
                                 FButton { implicitHeight: 28; text: "Ignore"
                                           onClicked: root.confirmAction("ignoreSigner", { trust: root.selected, fp: modelData.fingerprint, name: modelData.email || modelData.name, trustName: root.d.name }) }
                                 FButton { implicitHeight: 28; text: "Trust signer"; primary: true
@@ -157,15 +164,15 @@ Rectangle {
                             }
                         }
                     }
-                    Text { visible: !root.d.own; text: "AUTHORITIES · " + (root.d.authorities || []).filter(a => !a.pending).length; color: Theme.faint; font.bold: true; font.pixelSize: 11; font.letterSpacing: 1.1; topPadding: 4 }
+                    Text { textFormat: Text.PlainText; visible: !root.d.own; text: "AUTHORITIES · " + (root.d.authorities || []).filter(a => !a.pending).length; color: Theme.faint; font.bold: true; font.pixelSize: 11; font.letterSpacing: 1.1; topPadding: 4 }
                     Repeater {    // R7.6.5: remove or disable each
                         model: (root.d.authorities || []).filter(a => !a.pending)
                         Item {
                             width: dcol.width; height: 48
                             Avatar { x: 2; anchors.verticalCenter: parent.verticalCenter; person: modelData; size: 30; ring: Theme.surface; dim: !modelData.enabled }
-                            Text { x: 44; y: 6; text: modelData.name || modelData.email; color: modelData.enabled ? Theme.text : Theme.faint; font.bold: true; font.pixelSize: 13
+                            Text { textFormat: Text.PlainText; x: 44; y: 6; text: modelData.name || modelData.email; color: modelData.enabled ? Theme.text : Theme.faint; font.bold: true; font.pixelSize: 13
                                    width: parent.width - 44 - 90; elide: Text.ElideRight }
-                            Text { x: 44; y: 25; text: modelData.kindLabel + " · " + modelData.shortFp; color: Theme.muted; font.pixelSize: 11; font.family: Theme.mono
+                            Text { textFormat: Text.PlainText; x: 44; y: 25; text: modelData.kindLabel + " · " + modelData.shortFp; color: Theme.muted; font.pixelSize: 11; font.family: Theme.mono
                                    width: parent.width - 44 - 90; elide: Text.ElideRight }
                             Switch {
                                 id: sw
@@ -201,18 +208,18 @@ Rectangle {
         readonly property var p: root.hoverInfo ? root.hoverInfo.person : ({})
         Rectangle { z: -1; anchors.fill: parent; anchors.topMargin: 6; radius: 15; color: "#000000"; opacity: Theme.dark ? 0.35 : 0.1 }
         Avatar { x: 14; y: 16; person: parent.p; size: 40; ring: Theme.raised }
-        Text { x: 66; y: 18; text: parent.p.name || parent.p.email || ""; color: Theme.text; font.bold: true; font.pixelSize: 15 }
-        Text { x: 66; y: 38; text: parent.p.email || ""; color: Theme.muted; font.pixelSize: 12 }
+        Text { textFormat: Text.PlainText; x: 66; y: 18; text: parent.p.name || parent.p.email || ""; color: Theme.text; font.bold: true; font.pixelSize: 15 }
+        Text { textFormat: Text.PlainText; x: 66; y: 38; text: parent.p.email || ""; color: Theme.muted; font.pixelSize: 12 }
         Grid {
             x: 16; y: 74; columns: 2; columnSpacing: 14; rowSpacing: 6
             Text { text: "Key"; color: Theme.faint; font.pixelSize: 12 }
-            Text { text: (parent.parent.p.kindLabel || "") + " · " + (parent.parent.p.shortFp || ""); color: Theme.text; font.pixelSize: 12; font.family: Theme.mono }
+            Text { textFormat: Text.PlainText; text: (parent.parent.p.kindLabel || "") + " · " + (parent.parent.p.shortFp || ""); color: Theme.text; font.pixelSize: 12; font.family: Theme.mono }
             Text { text: "First seen"; color: Theme.faint; font.pixelSize: 12 }
-            Text { text: Theme.shortDate(parent.parent.p.first_at) + " · commit " + (parent.parent.p.first_commit || "").slice(0, 7); color: Theme.text; font.pixelSize: 12 }
+            Text { textFormat: Text.PlainText; text: Theme.shortDate(parent.parent.p.first_at) + " · commit " + (parent.parent.p.first_commit || "").slice(0, 7); color: Theme.text; font.pixelSize: 12 }
             Text { text: "Last signed"; color: Theme.faint; font.pixelSize: 12 }
-            Text { text: Theme.shortDate(parent.parent.p.last_at) + " · commit " + (parent.parent.p.last_commit || "").slice(0, 7); color: Theme.text; font.pixelSize: 12 }
+            Text { textFormat: Text.PlainText; text: Theme.shortDate(parent.parent.p.last_at) + " · commit " + (parent.parent.p.last_commit || "").slice(0, 7); color: Theme.text; font.pixelSize: 12 }
             Text { text: "Status"; color: Theme.faint; font.pixelSize: 12 }
-            Text { text: parent.parent.p.enabled ? "Enabled authority" : "Disabled"; color: parent.parent.p.enabled ? Theme.ok : Theme.faint; font.pixelSize: 12 }
+            Text { textFormat: Text.PlainText; text: parent.parent.p.enabled ? "Enabled authority" : "Disabled"; color: parent.parent.p.enabled ? Theme.ok : Theme.faint; font.pixelSize: 12 }
         }
         Rectangle { x: 14; y: parent.height - 8; width: parent.width - 28; height: 2.5; radius: 1.2; color: Theme.track
                     Rectangle { width: parent.width * 0.6; height: parent.height; radius: 1.2; color: Theme.accent } }

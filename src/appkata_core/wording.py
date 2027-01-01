@@ -10,8 +10,10 @@ file is agents' formatter as it is at the pin, copied here since a build doesn't
 What a template makes is text, never markup: a QML `Text` that shows it sets `textFormat: Text.PlainText`.
 
 Here are the messages that have codes: each fault of a Trust's address (R7.6.1, `gitsig.address_faults`) and of a
-link's text (R1.3, `desktop.link_faults`), the labels they are told after, and the App log's line of the level it
-keeps (R14.6, `applog.set_level`), why a Source didn't take its project's new URL (R2.10.1), that the user's own
+link's text (R1.3, `desktop.link_faults`), the labels they are told after, the warnings of the install dialog's
+Install for row (R15.7.2), what is said of a run-time still older after its install (R15.18.3), the dialog's questions
+about the sandbox and their answers and the line of a pick that couldn't be shown (R4.9.2), the App log's line of the
+level it keeps (R14.6, `applog.set_level`), why a Source didn't take its project's new URL (R2.10.1), that the user's own
 review didn't follow one that did (`sync.REVIEW_NOT_MOVED`), and why Add trust added
 none (R7.6.2), that an app is taken by an install or an uninstall (`Backend._taken`), and what a move to the other
 of Just me and Everyone says where it left the app uninstalled or its old copy in place (R15.4.1, `install.install`)."""
@@ -84,6 +86,49 @@ TABLE = {
     "link-escape": '{label} must have two hex digits after each "%"',
     "link-half-a-character": "{label} must have whole characters only",
 
+    # The install dialog's Install for row, on Windows (R15.7.2): why one of its two choices has a warning. What a
+    # review says of the app's installer (`- Install for me (windows): no`, `- Install for everyone (windows): no`),
+    # by the Trust whose review it is or the user's own, and what this computer saw the installer do.
+    "installer-trust-not-everyone": "{trust} says this installer doesn't install for everyone",
+    "installer-trust-not-me": "{trust} says this installer doesn't install only for you",
+    "installer-own-not-everyone": "Your review says this installer doesn't install for everyone",
+    "installer-own-not-me": "Your review says this installer doesn't install only for you",
+    "installer-did-everyone": "This installer installed for everyone when asked for just you",
+    "installer-did-me": "This installer installed for just you when asked for everyone",
+
+    # After the offered install of the Visual C++ run-time, where the DLL Windows loads is still older than an
+    # app needs (R15.18.3): Microsoft's download is older than the app needs too, or the install didn't replace
+    # the DLL. {apps}: one app's name, two names, or "3 apps"; {many}: "yes" for more than one.
+    "msvcrt-no-newer": "Visual C++ run-time still older than {apps} {many, select, yes {need} other {needs}}: Microsoft's download has no newer one",
+    "msvcrt-not-replaced": "Visual C++ run-time still older than {apps} {many, select, yes {need} other {needs}}: "
+                           "its install didn't replace the DLL Windows loads (repair Microsoft Visual C++ Redistributable in Windows' installed apps)",
+
+    # The install dialog's questions about the sandbox when the Trust in "Settings recommended by" changes, or as it
+    # opens (R4.9.2, R17.3.2), a series of questions, one a dialog: what will change, then what it means. {trust}, {other},
+    # {others}: a Trust's name, or "your review"; {settings}: a template with what the review adds to it and removes.
+    # Each question's answers are codes of the `answer.` set below; Cancel is no answer, and every question has it.
+    "question.sandbox-replace": "Replace the sandbox settings? {trust} suggests {settings}",
+    "question.sandbox-less-strict-than-one": "{trust}'s sandbox settings are not as strict as {other}'s. The difference:",
+    "question.sandbox-less-strict-than-several": "{trust}'s sandbox settings are not as strict as those of {others} together. The difference:",
+    # ...the lines of a question's difference (sandbox.stricter_lines), and the settings a question names, a template
+    # with what is taken from it and added to it (sandbox.describe): {level}, {before}, {template} are the window's own
+    # names for a level and a template; {things}, {removed}, {added} lists of what a set gives, a folder among them.
+    "question.sandbox-line-level": "{level} instead of {before}",
+    "question.sandbox-line-without": "Without {things}",
+    "question.sandbox-line-with": "With {things}",
+    "question.sandbox-settings": "{template}",
+    "question.sandbox-settings-without": "{template}, without {removed}",
+    "question.sandbox-settings-with": "{template}, with {added}",
+    "question.sandbox-settings-without-with": "{template}, without {removed}, with {added}",
+    "answer.yes": "Yes",
+    "answer.no": "No",
+    "answer.use-trust": "Use {trust}",
+    "answer.use-stricter": "Use stricter settings",
+
+    # The install dialog's line where a Trust picked in "Settings recommended by" couldn't be shown (R4.9.2): {trust} as
+    # the picker names it ("You", "Your review", a Trust's name), {cause} what kept its plan from being made.
+    "pick-failed": "Settings recommended by {trust} not shown: {cause} (pick it again)",
+
     # (a Source row's Update URL, R2.10: why the Source didn't take its project's new address)
     "source-url-built-in": "Source URL not updated: built in",
     "source-url-taken": "Source URL not updated: {url} is a Source already (remove this one)",
@@ -149,6 +194,9 @@ TABLE = {
     # (...and each further part of the old copy that stayed, joined to the first with "; ": the note is the only
     # place they are named. Pass 5 of #1096's review, question 1: B.)
     "install-earlier-copy-not-deleted-also": "{cause} (delete {folder})",
+    # (an action ended by an error nothing expected: what didn't happen, the error's own words, and where the rest is)
+    "install-runtime-not-installed": "Visual C++ run-time not installed: {cause} (the log has the details)",
+    "install-app-not-uninstalled": "{name} not uninstalled: {cause} (the log has the details)",
 
     # (a line of the App log, which names a level as Settings' control does)
     "app-log-level": "App log level: {level, select, debug {Debug} other {Info}}",

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import dataclasses
 import hashlib
 import json
@@ -27,7 +28,7 @@ from appkata_core.http import IN_IDNA_2008, LIMIT_STATUSES, Http, SourceError, t
 from appkata_core import APPKATA_REPO, __version__ as APPKATA_VERSION
 from appkata_core.platform import data_dir
 
-from . import prefs as prefs_mod
+from . import prefs as prefs_mod, wall
 from .channelui import Channels
 from appkata_core.pkgbackend import NeedsConfirmation as PackageNeedsConfirmation, Refused as PackageRefused
 
@@ -86,26 +87,17 @@ def keep_setup_note(db, text: str, kind: str = "error") -> bool:
 
 
 def _plain_readme(md: str) -> str:
-    """README as Markdown that Qt's renderer shows well: no HTML, no images or badge rows."""
-    t = re.sub(r"<!--.*?-->", "", md or "", flags=re.S)
-    t = re.sub(r"<(picture|details|summary|p|div|span|a|img|br|h\d|sup|sub|kbd|table|tr|td|th|thead|tbody|center)\b[^>]*>", "", t, flags=re.I)
-    t = re.sub(r"</(picture|details|summary|p|div|span|a|h\d|sup|sub|kbd|table|tr|td|th|thead|tbody|center)>", "", t, flags=re.I)
-    t = re.sub(r"\[!\[[^\]]*\]\([^)]*\)\]\([^)]*\)", "", t)          # linked badges
-    t = re.sub(r"!\[[^\]]*\]\([^)]*\)", "", t)                        # images
-    t = re.sub(r"!\[[^\]]*\]\[[^\]]*\]", "", t)                       # reference-style images
-    t = re.sub(r"(?m)^\s*\[[^\]]+\]:\s*\S+.*$", "", t)                # link reference definitions
-    t = re.sub(r"(?m)^\.\. (\|[^|]+\| )?image::.*$|^\s+:(target|alt|width|height|align):.*$", "", t)   # rst images
-    t = t.replace("![", "[")             # anything image-like left: never fetch from the network
-    out, blank = [], 0
-    for l in t.splitlines():
-        if not l.strip():
-            blank += 1
-            if blank > 1:
-                continue
-        else:
-            blank = 0
-        out.append(l)
-    return "\n".join(out).strip()[:60000]
+    """A README or release notes as the window draws them (R3.4, R5.2.2): Markdown with no image and no HTML, so
+    nothing is fetched for it. plainmd has the two rules its text holds, and the wall asks Qt's own reader
+    whether it reads an image or HTML in what comes out, and draws no text it does (wall.shown; R5.2.3)."""
+    return wall.shown(md or "")
+
+
+def plain_review(md: str) -> str:
+    """A review's text as the window draws it (R5.7.6): Markdown reduced as a README is, so a review shows no image
+    and nothing is fetched for its words, whoever wrote them (#1107's review, P2-23, P3-1). Every place that draws
+    a review takes its text through this: App Detail's rows, the earlier reviews, the review dialog's preview."""
+    return wall.shown(md or "")
 
 
 def markdown_fold(text_item, lines: int) -> float:
@@ -234,6 +226,7 @@ class Backend(QObject):
     notify = Signal(str, str)                    # title, text (tray)
     exploreResults = Signal("QVariant")
     installPlan = Signal("QVariant")
+    pickedPlan = Signal("QVariant")              # {request, plan, failed}: the plan planPicked was asked for (R4.9.2)
     inUse = Signal("QVariant")                   # {url, name, action, version}: "Close <App> to continue" (R15.9)
     _inUse = Signal("QVariant")
     msvcrtNeeded = Signal("QVariant")            # {url, name}: offer the Visual C++ run-time (R15.18.3)
@@ -260,6 +253,8 @@ class Backend(QObject):
     _quitStopped = Signal(str)                   # a worker's: its install ended as one a Quit stopped (_say_stopped)
     passwordServiceNoteChanged = Signal()
     _passwordServiceAnswered = Signal(int, str)  # an opening's number, and its ask's answer: from its worker (R17.5.1)
+
+    _pick_requests = 0                           # planPicked's requests so far: each one's number is its own
 
     def __init__(self, db_path: str | None = None, heal: bool = True):
         super().__init__()
@@ -485,12 +480,31 @@ class Backend(QObject):
         def run():
             try:
                 work()
+            except Exception:       # noqa: BLE001
+                self._ended_unexpectedly(what)
             finally:
                 with self._closing_lock:
                     self._work.remove(held)
                 self.busyChanged.emit()         # queued from here: _settle runs on the main thread
         threading.Thread(target=run, daemon=True).start()
         return True
+
+    def _ended_unexpectedly(self, what: str) -> None:
+        """Called where an error nothing expected has just ended a piece of work (`what`: "the uninstall of
+        Demo"): it is in the log, with where it came from, before the thread ends (a start with no console has
+        nowhere else to say it, and the run-time's install ended so unheard: #1107's review, P3-2), and the
+        window reads everything again, its settings too, since the work may have changed part of what it shows.
+        Every work a quit waits for ends here (_start_held), and the uninstall that runs in the slot. The
+        reload was the run-time install's alone, so an uninstall ended by an error it doesn't name left its row
+        as it was, its uninstaller run or not, until some other reload (P4-32)."""
+        log.exception("%s ended by an error it didn't expect", what)
+        self._refresh.emit()
+        self.prefsChanged.emit()
+
+    @staticmethod
+    def _cause(e: BaseException) -> str:
+        """An unexpected error as the cause in a message: its words on one line, or its kind where it has none."""
+        return install.one_line(str(e)) or type(e).__name__
 
     def _closing_says(self) -> str:
         """Why AppKata takes nothing on while it is closing (_closing), as the start of a sentence, for
@@ -1247,16 +1261,23 @@ class Backend(QObject):
         app.py), which reaches this AppKata, still open: the user who pressed Restart AppKata is told.
         The setup still waits, so the button is there to press again (R2.11.5; CR1, #671).
 
-        The App log names the reason only where it is one this version knows, and says of any other that it
-        is one it doesn't know, as the line of the hand-over does (app.brought). The reason is whatever came
-        over AppKata's socket, and it was written as it came: any process that reaches the socket could put a
-        line of its choosing into the App log, as long as it liked and with line breaks of its own, each one
-        starting a line that reads as AppKata's (CR1 #1016)."""
+        A reason has a reason's form (install.setup_reason_named; R2.11.5), known here or not, and the App log
+        names it by its word. A value of another form is no reason, and changes nothing here: nothing is told,
+        and the wait for the setup's exit code goes on. The hand-over's line has said its kind already
+        (app.brought). The slot holds that itself, whoever calls it: it took any value as a reason this version
+        doesn't know, ended the wait and told the user the sentence for one, with the form held only by
+        its one caller (#1107's review, P4-22). What came over AppKata's socket was once written as it came:
+        any process that reaches the socket could put a line of its choosing into the App log, as long as it
+        liked and with line breaks of its own, each one starting a line that reads as AppKata's (CR1 #1016)."""
+        named = install.setup_reason_named(why)
+        if not named:
+            return
         with self.db.lock:              # the worker's own note for a Quit that waits, if it comes, comes before this one
             self._setup_said = True
         self._setup_reason.set()
-        log.warning("AppKata's setup installed nothing: %s", why if why in install.SETUP_STOPPED else "a reason this version doesn't know")
-        self._tell(install.SETUP_STOPPED.get(why) or "Update not installed: setup ended without installing. Restart to try again")
+        log.warning("AppKata's setup installed nothing: %s", named if named in install.SETUP_STOPPED else
+                    f"a reason this version doesn't know ({named})")
+        self._tell(install.setup_stopped_says(named))           # (the one sentence for a reason this version doesn't know: P2-30)
 
     @Property(str, constant=True)
     def selfUrl(self):
@@ -1287,6 +1308,7 @@ class Backend(QObject):
         if OS == "windows" and any(a.get("msvcrt") for a in self._apps):
             from appkata_core.windows import msvcrt_installed
             runtime = msvcrt_installed()
+            self._msvcrt_settle(runtime)        # (before the chips: a restart state that is over is read as its install owed)
         demo_rt = getattr(self, "_demo_msvcrt", set())
         for a in self._apps:
             if a["url"] in demo_rt:             # the tour (R15.18)
@@ -1296,6 +1318,7 @@ class Backend(QObject):
             state = self._msvcrt_state(a["url"], runtime, a.get("msvcrtNeeds", "")) if a.get("msvcrt") else ""
             a["msvcrtMissing"] = bool(a.get("msvcrt") and (a["url"] in demo_rt or state in ("missing", "older")))
             a["msvcrtOlder"] = state in ("older", "still-older") and a["url"] not in demo_rt
+            a["msvcrtRestart"] = state == "restart" and a["url"] not in demo_rt       # its install waits for a restart of Windows
             a["iconTone"] = icon_tone(a["icon"])
             if a.get("self") and getattr(self, "_demo_self_updated", False):     # the tour: just after a self-update
                 a.update(installed=a["version"], state="installed", updateTo="", restartNeeded=True, selfManaged=True)
@@ -1504,7 +1527,7 @@ class Backend(QObject):
             chain = catalog.review_chain(r, OS, dates)
             cur = trustfile.review_for({}, None, shown, OS, dates, chain=chain)     # the review for this version (10.6.5)
             others = [{"version": x["version"] or "Any version", "trust": x["trust"], "rating": x["rating"], "tags": x["tags"],
-                       "text": x["text"] if x["version"] else (r["section"] or ""),
+                       "text": plain_review(x["text"] if x["version"] else (r["section"] or "")),
                        "date": next((d[1] for d in x["details"] if d[0].lower() == "date"), ""),
                        "newer": bool(x["version"] and cur["version"] and (vcmp.compare(x["version"], cur["version"]) or 0) > 0)}
                       for x in reversed(chain) if x is not cur and (x["version"] or x["text"] or r["section"])]
@@ -1513,7 +1536,7 @@ class Backend(QObject):
             same.append((r["tname"] if not r["own"] else "you", det.get("sha-256", ""), det.get("commit", ""), cur["version"]))
             revs.append({"trustId": r["trust_id"], "name": "Your review" if r["own"] else r["tname"], "own": bool(r["own"]),
                          "avatars": auths or [catalog.avatar_for(r["tname"], r["tname"])], "trust": cur["trust"],
-                         "rating": cur["rating"], "tags": cur["tags"], "section": text or "",
+                         "rating": cur["rating"], "tags": cur["tags"], "section": plain_review(text),
                          "reviewedVersion": cur["version"], "others": others,
                          "othersLabel": ("Other reviews" if any(o["newer"] for o in others) else "Earlier reviews") + f" ({len(others)})",
                          "score": catalog.trust_score(r)})
@@ -1614,7 +1637,9 @@ class Backend(QObject):
             return {}
         auths = [authority_view(a) for a in catalog.authorities(self.db, tid)]
         n = self.db.one("SELECT COUNT(*) n FROM reviews WHERE trust_id=?", (tid,))["n"]
-        return {**t, "own": bool(t["own"]), "apps": n, "warnings": json.loads(t["warnings"] or "[]"), "score": catalog.trust_score(t),
+        warnings = json.loads(t["warnings"] or "[]")
+        return {**t, "own": bool(t["own"]), "apps": n, "warnings": warnings, "warningCount": trustfile.warning_count(warnings),
+                "score": catalog.trust_score(t),
                 "authorities": auths, "verifiedShort": (t["verified_commit"] or "")[:7]}
 
     # ---------------------------------------------------------------- prefs
@@ -1855,8 +1880,13 @@ class Backend(QObject):
         if not a or self._taken(url, say_install=False):
             return
         saved = a.get("installChoice") or {}
+        # A saved choice is what the dialog's answer left: one of its own keys. The options row also holds what
+        # AppKata keeps beside them (this computer's record of the installer, a sandbox saved from the card of an
+        # install that was then cancelled), and any row at all counted as an answer: Install then took the
+        # default file with no dialog, for an app nobody had answered for (#1107's review, P3-9, P3-31)
+        answered = any(k in saved for k in self._PORTABLE_KEYS + self._CHANNEL_KEYS)
         channel = "" if a["installed"] else saved.get("channel") or ""
-        if a["installed"] or (saved and not channel):
+        if a["installed"] or (answered and not channel):
             self._install(url, "")
             return
         def work():
@@ -1894,24 +1924,65 @@ class Backend(QObject):
 
     @Slot(str, result="QVariant")
     def planFor(self, url: str):
-        """The same probe for "Install options…" on an installed app (and the tour)."""
+        """The same probe for "Install options…" on an installed app (and the tour): the newest release's files,
+        with the Trusts' lines read at the version R4.3.1.6 names for it (_options_version)."""
         a = self._app(url)
-        return self._plan(url, a["updateTo"] or a["version"]) if a else {}
+        return self._plan(url, a["updateTo"] or a["version"], read_at=self._options_version(a)) if a else {}
 
-    def _installer_scope(self, url: str) -> str:
-        """"everyone" for an app whose installer installed for everyone when it was asked for Just me, else "".
-        install._run_installer learns it and keeps it with the install, and _install copies it to the options
-        AppKata keeps for the app, which is where it is read: an uninstall deletes the install's record, and
-        R15.7.2's "from then on" is not "while it is installed". Read from the record alone, Install options
-        offered Just me again after an uninstall, and the installer asked Windows for administrator rights
-        itself once more (PR #1085's review, P1-8)."""
-        if self._install_settings(url).get("installerScope") == "everyone":
-            return "everyone"
-        row = self.db.one("SELECT record FROM installs WHERE url=?", (url,))
-        try:
-            return str((json.loads(row["record"] or "{}") if row else {}).get("installerScope") or "")
-        except ValueError:
+    @staticmethod
+    def _options_version(row: dict) -> str:
+        """The version Install options… reads a Trust's lines at (R4.3.1.6, R4.9.5), from the app's row: the
+        update that waits, or that the minimum age holds, which is what the next update installs (the owner's
+        questions Q3-14, B and Q4-6, A); with neither, the installed version, as the row itself reads; for an
+        app that isn't installed, the newest release. It was the newest release whenever one was out, so for a
+        pinned app and one that updates itself the dialog read another version's lines than the row: "updates
+        itself", the Download filter's cards, the Install for row, the channel lines and the sandbox's
+        questions (#1107's review, P4-17). The dialog, a pick in it and Save all ask here."""
+        if row.get("updateTo"):
+            return row["updateTo"]
+        if row.get("state") == "held" or not row.get("installed"):
+            return row.get("version") or ""
+        return row["installed"]
+
+    @Slot(str, str, "QVariant", result=int)
+    @Slot(str, str, "QVariant", str, result=int)
+    def planPicked(self, url: str, version: str, trust, read_at: str = "") -> int:
+        """Asks for the plan again with another Trust picked in the dialog's "Settings recommended by" (R4.9.2;
+        _plan_picked). It is made on a worker thread, as install() makes the first one, and handed back by
+        pickedPlan as {"request", "plan", "failed"}; the answer here is that request's number, which tells the dialog its
+        own pick's plan from an earlier pick's, or 0 where no plan will come (no such app, a trust that is no
+        number). Made in the slot, it ran on the window's thread, where the plan reads up to 1 MiB of each .exe
+        from its host with a 30 s timeout: a slow host froze the window at every pick (#1107's review, P2-8).
+        A plan that can't be made comes back with "failed", the line the dialog then shows in place of the
+        pick ("Settings recommended by <Trust> not shown: <cause> (pick it again)", a code of wording's): it came
+        back empty or with an error nobody read, the picker went back to the Trust before and nothing said why
+        (#1107's review, P3-14). read_at: the version the dialog's plan read the Trusts' lines at (its `readAt`),
+        where that isn't `version`: a pick reads at the same one."""
+        if self._trust_picked(trust) is None or not self._app(url):
+            return 0
+        self._pick_requests += 1
+        request = self._pick_requests
+
+        def work():
+            try:
+                plan = self._plan_picked(url, version, trust, **({"read_at": read_at} if read_at and read_at != version else {}))
+            except Exception:
+                log.exception("the install options of %s with another Trust's recommendations", url)
+                plan = {"url": url, "error": "an unexpected error is in the log"}
+            # handed over by a signal, which Qt queues to the main thread (as install() hands its plan over)
+            self.pickedPlan.emit({"request": request, "plan": plan, "failed": self._pick_failed(trust, plan)})
+        threading.Thread(target=work, daemon=True, name="picked-plan").start()
+        return request
+
+    @staticmethod
+    def _trust_picked(trust):
+        """The picker's key as a pick: a Trust's id, "" for the picker's "You", None for anything else."""
+        if trust == "":
             return ""
+        try:
+            return int(trust)
+        except (TypeError, ValueError):
+            return None
 
     @staticmethod
     def _exe_kind(a: dict, asset, assets: list) -> str:
@@ -1927,7 +1998,114 @@ class Backend(QObject):
             return "portable"
         return manifest.exe_kind(declared, exe_type(asset.name, install.head_bytes(asset.url), names), asset.name, names, arch())
 
-    def _plan(self, url: str, version: str) -> dict:
+    def _pick_failed(self, trust, plan: dict) -> str:
+        """What the dialog says of a picked Trust whose plan couldn't be made (R4.9.2; wording's `pick-failed`),
+        or "" for a plan that was: the Trust as the picker names it, and the plan's own error as the cause."""
+        from appkata_core import wording
+        if plan.get("url") and not plan.get("error"):
+            return ""
+        picked = self._trust_picked(trust)
+        row = self.db.one("SELECT name, own FROM trusts WHERE id=?", (picked,)) if isinstance(picked, int) else None
+        name = "You" if picked == "" else "Your review" if row and row["own"] else row["name"] if row else "that Trust"
+        return wording.say(catalog.PICK_FAILED, trust=name, cause=plan.get("error") or "the app is no longer in the catalog")
+
+    def _plan_picked(self, url: str, version: str, trust, read_at: str = "") -> dict:
+        """The plan with the Trust of id `trust` picked (R4.9.2): every recommended value is that Trust's, the
+        file cards too, whatever the app's saved options or the dialog had. trust "": the picker's "You", which
+        is the plan with no pick made, the app's own saved options again. {} for an app that isn't there, and
+        for a trust that is no number."""
+        trust = self._trust_picked(trust)
+        if trust is None or not self._app(url):
+            return {}
+        other = {"read_at": read_at} if read_at and read_at != version else {}           # (named only where it is another version)
+        return self._plan(url, version, **other) if trust == "" else self._plan(url, version, trust, **other)
+
+    def _install_for_here(self, url: str) -> dict:
+        """What this computer recorded of the app's installer (R15.7.2): {"me": whether it installs for one
+        account when asked to, "everyone": whether it installs for everyone when asked to}, each True or False,
+        and absent where no install here showed it. An install sets them (windows.install_facts, of what
+        install._run_installer reports of a run that made or changed the app's Uninstall entry), the latest
+        over an earlier one's. Kept with the app's options, so they outlive an uninstall, which deletes the
+        install's record: R15.7.2's "from then on" is not "while it is installed" (PR #1085's review, P1-8)."""
+        kept = self._install_settings(url).get("installFor")
+        return {k: v for k, v in kept.items() if k in ("me", "everyone") and isinstance(v, bool)} if isinstance(kept, dict) else {}
+
+    def _install_for_told(self, url: str, version: str = "") -> tuple[dict, str, bool]:
+        """What a review says of the app's Windows installer, in its Settings (`- Install for me (windows): no`,
+        `- Install for everyone (windows): yes`; R10.3.1): (the two facts as _install_for_here has them, the
+        Trust's name, whether the review is the user's own). The review is the one whose recommendations apply
+        to the app (catalog.recommender), as it has the lines for `version`, the version being installed
+        (catalog.options_version: read from the newest review, a line written for a later version decided an
+        older one's install; #1107's review, P1-1). The user's own is told by the Trust being theirs, never by
+        its name: a followed Trust named "you" had its line shown as "Your review says" (#1107's review, P2-2).
+        It is about Windows' installers: nothing on another system."""
+        from appkata_core.platform import OS
+        one = catalog.recommender(self.db, url, OS, version) if OS == "windows" else None
+        if not one:
+            return {}, "", False
+        told = {c: one["options"][k] for c, k in trustfile.INSTALL_FOR.items() if isinstance(one["options"].get(k), bool)}
+        return told, one["name"], bool(one["own"])
+
+    def _scope_row(self, url: str, version: str = "") -> dict:
+        """The dialog's Install for row for an installer that can be asked for either scope (R15.7.2): both
+        choices stay, and one whose fact is "no" has a warning, which says why ("notes": {choice: the words}).
+        This computer's recorded fact wins; for a fact not recorded here, the review's counts, in the Trust's
+        name. So a choice the installer did install for here has no warning from a review's line. "review":
+        the choices whose warning is a review's. "start": the choice the row starts on where nobody chose
+        one, the one that isn't warned ("" with no warning, or with one on both); "startHere": the same by
+        this computer's facts alone, which is what an install that shows no dialog asks for (_scope_of). A
+        choice with a warning can still be picked: the installer is then asked for it, and what it does is
+        recorded."""
+        from appkata_core import windows as w, wording
+        here, (told, by, own) = self._install_for_here(url), self._install_for_told(url, version)
+        other = {"me": "everyone", "everyone": "me"}
+        saw = {"me": w.DID_EVERYONE_FOR_ME, "everyone": w.DID_ME_FOR_EVERYONE}
+        mine, trust = {"me": w.OWN_SAYS_NOT_ME, "everyone": w.OWN_SAYS_NOT_EVERYONE}, {"me": w.TRUST_SAYS_NOT_ME, "everyone": w.TRUST_SAYS_NOT_EVERYONE}
+        notes, review = {}, []
+        for choice in ("me", "everyone"):
+            if here.get(choice) is False:
+                notes[choice] = wording.say(saw[choice])
+            elif choice not in here and told.get(choice) is False:
+                notes[choice] = wording.say(mine[choice]) if own else wording.say(trust[choice], trust=by)
+                review.append(choice)
+
+        def start(warned: list) -> str:
+            return other[warned[0]] if len(warned) == 1 else ""
+        return {"notes": notes, "review": review, "start": start(list(notes)), "startHere": start([c for c in notes if c not in review])}
+
+    def _scope_of(self, url: str, version: str, kind: str, exe_kind: str, chosen: str, settings: str) -> dict:
+        """Who a file of this kind is installed for, for the plan and for the install alike (R15.7.2): the one
+        place that decides it. They were two computations, which differed where both choices had a warning, so
+        an install with no dialog asked for a choice whose warning was never on screen (#1107's review, P2-3).
+        chosen: the user's choice for the app or the scope it is installed for, which nothing moves; settings:
+        where it goes with nothing believed of the installer (Settings' Install apps for).
+        "start": where the dialog's row starts: the choice that isn't warned, and with a warning on both the
+        one this computer's own record leaves, else `settings`. "silent": what an install that shows no dialog
+        asks the installer for: the same by this computer's record alone, since a review's line moves no
+        install unseen. "why": where the two differ, the review's warning on the choice such an install would
+        have asked for: the plan then opens the dialog (R4.9.1), so wherever no dialog opens, "start" is
+        "silent". "notes", "review": the row's warnings (_scope_row); none for a file that isn't an installer
+        that can be asked for either scope, which goes where `settings` says."""
+        from appkata_core.assets import category
+        from appkata_core.platform import OS
+        from appkata_core.windows import scopes
+        asked = OS == "windows" and category(kind, exe_kind) == "system" and {"me", "everyone"} <= set(scopes(kind, exe_kind))
+        row = self._scope_row(url, version) if asked else {"notes": {}, "review": [], "start": "", "startHere": ""}
+        start = chosen or row["start"] or row["startHere"] or settings
+        silent = chosen or row["startHere"] or settings
+        return {"notes": row["notes"], "review": row["review"], "start": start, "silent": silent,
+                "why": row["notes"].get(silent, "") if start != silent else ""}
+
+    def _plan(self, url: str, version: str, pick=None, read_at: str = "") -> dict:
+        """What the install dialog shows for `version`. pick: the Trust picked in the dialog just now (its id),
+        whose recommendations then stand over the app's saved options; with no pick, the app's own apply.
+        read_at: the version the Trusts' lines are read at where it isn't the one whose files are shown
+        (Install options… of an app with no update waiting: _options_version); the plan says it as `readAt`."""
+        with catalog.picking(url, pick), catalog.at_version(url, read_at or version):
+            other = {"read_at": read_at} if read_at and read_at != version else {}       # (named only where it is another version)
+            return {**self._plan_of(url, version, **other), "readAt": read_at or version}
+
+    def _plan_of(self, url: str, version: str, read_at: str = "") -> dict:
         from appkata_core.assets import category, exe_kind_installed, exe_kind_saved, same_card
         from appkata_core.platform import OS, arch, linux_family
         a = self._app(url) or {}
@@ -1940,8 +2118,25 @@ class Backend(QObject):
         assets = [Asset(**x) for x in (rel or {}).get("assets", [])]
         saved = a.get("installChoice") or {}
         p = self.portable()
-        # with the Source's download filter, as the catalog and the install choose (R4.2; CR1 #788)
-        for ch in catalog.candidates_with(a.get("sourceSettings") or {}, assets, OS, arch(), linux_family()):
+        # with the Source's download filter, as the catalog and the install choose (R4.2; CR1 #788): the one
+        # the reviews recommend for this version (catalog.options_version)
+        # who it's for, where nothing is believed of an installer: the app's own option, the scope it is installed
+        # for, or Settings' (_app_options). `chose`: it is one of the first two, which no belief moves
+        plain = self._app_options(url, version=version)
+        chose = bool(self._installed_scope(url) or (catalog.live_pick(url) is None and saved.get("scope")))
+        found = catalog.reviewers_of(self.db, url, OS, version)
+        one = catalog.reviewer(found, catalog.saved_pick(self.db, url))
+        # "Settings recommended by" (R4.9.2): the Trusts with a review, and the one whose recommendations these are
+        out["reviewers"] = [{"id": r["id"], "label": "Your review" if r["own"] else r["name"]} for r in found]
+        out["reviewer"] = one["id"] if one else None
+        # ...and whether the dialog's values are the app's own saved options, which stand before any Trust's
+        # (R4.3.1.6): Install options… of an app that was installed or answered for, until a Trust is picked here.
+        # The line then says "You", not a Trust whose values these aren't (#1107's review, question Q2-6)
+        out["valuesOwn"] = catalog.live_pick(url) is None and any(k in saved for k in ("appMenu", "stableName", "commandLink"))
+        kept = self._install_settings(url).get(catalog.OPTIONS_FROM)
+        out["reviewerKept"] = kept if any(r["id"] == kept for r in found) else None      # (a removed Trust's pick is dropped)
+        source = catalog.source_at(self.db, url, version, OS, arch())
+        for ch in catalog.candidates_with(source, assets, OS, arch(), linux_family()):
             ek, answered = "", False
             if ch.kind == "exe":
                 # The user's own answer about this file's card comes first, as the catalog's card and the install
@@ -1958,13 +2153,15 @@ class Backend(QObject):
             cat = category(ch.kind, ek)
             from appkata_core.windows import scopes
             offered = scopes(ch.kind, ek) if OS == "windows" else []
-            if "everyone" in offered and cat == "system" and self._installer_scope(url) == "everyone":
-                offered = ["everyone"]      # its installer installed for everyone when asked for Just me (R15.7.2; CR1, #977)
+            # Install for (R15.4): where the row starts for this card, its warnings, and the review's warning
+            # that moved the start, which opens the dialog (_scope_of, the one place that decides them)
+            row = self._scope_of(url, version, ch.kind, ek, plain.scope if chose else "", plain.scope)
             # what each answer to "This file is" can be installed for, for a card the dialog asks about: one
             # nothing classifies, or one answered before, whose answer the dialog lets the user change (P4-2)
             asks = {"scopesAs": {said: scopes("exe", said) if OS == "windows" else [] for said in ("portable", "installer")}} \
                 if ch.kind == "exe" and (answered or cat == "unknown") else {}
-            out["candidates"].append({"scopes": offered, **({"answered": True} if answered else {}), **asks,
+            out["candidates"].append({"scopes": offered, "scopeNotes": row["notes"], "scopeStart": row["start"], "scopeWhy": row["why"],
+                                      **({"answered": True} if answered else {}), **asks,
                 "name": ch.asset.name, "kind": ch.kind, "exeKind": ek, "category": cat, "size": ch.asset.size,
                 "label": {"appimage": "AppImage", "tarball": "tar archive", "zip": "zip archive", "flatpak": "Flatpak bundle",
                           "exe": ".exe", "deb": ".deb package", "rpm": ".rpm package", "msi": ".msi installer", "msix": ".msix package",
@@ -2010,18 +2207,29 @@ class Backend(QObject):
             # on the portable .exe's card, and Save kept that one (CR1 #792). And of a card's files
             # that rank the same, each on a card, it is the one an install takes: that file's own
             # card, or in a later release the card whose file is most like it (assets.best)
-            takes = catalog.choose_with(a.get("sourceSettings") or {}, assets, OS, arch(), linux_family(), "", file).asset if file else None
+            takes = catalog.choose_with(source, assets, OS, arch(), linux_family(), "", file).asset if file else None
             mine = (lambda c: same_card(file, c.get("name") or "")) if file else (lambda c: want and c.get("kind") == want)
             out["chosen"] = next((i for i, c in enumerate(out["cards"]) if takes and mine(c) and c.get("name") == takes.name),
                                  next((i for i, c in enumerate(out["cards"]) if mine(c)), 0))
+        # An install that would show no dialog opens it where a review's line moved who the chosen file is
+        # installed for (R4.9.1): the row's warning, with the Trust's name, is then seen before any prompt of
+        # Windows for administrator rights. Only a review's line: what this computer recorded is its own. The
+        # card says the words (its "scopeWhy"), which the dialog shows on a line of their own while that card
+        # is the chosen one, whatever else it asks (#1107's review, P2-5)
+        picked = out["cards"][out["chosen"]] if out["cards"] else {}
+        if OS == "windows" and picked.get("channel") == "release" and picked.get("scopeWhy"):
+            out["reasons"].append("scope")
+            out["ask"] = True
         out["updates"] = saved.get("updates", "")
         out["distro"] = self.ch.distro if self.ch.enabled else ""
-        eff, rec = self._app_options(url), self._recommended(url)
+        eff = self._app_options(url, version=version)
         out["portable"] = {"folder": eff.root, "appMenu": eff.app_menu, "commandLink": bool(eff.command_dir),
                            "stableName": eff.stable_name, "commandDir": self._prefs.get("commandDir") or "~/bin",
-                           "command": self._app_id(url), "commandRefusal": self._command_link_refusal(url), "keep": p.keep,
-                           "recommendedBy": rec.get("by", "") if not saved else ""}
-        out["autoUpdate"], out["autoUpdateBy"] = bool(a.get("autoUpdate")), a.get("autoUpdateBy", "")
+                           "command": self._app_id(url), "commandRefusal": self._command_link_refusal(url), "keep": p.keep}
+        # "This app updates itself" (R4.10.3): the app's own saved answer, else what the Trust whose recommendations
+        # these are says for this version, which a pick in the dialog changes with every other value (Q2-2)
+        first = out["candidates"][out["chosen"]] if out["chosen"] < len(out["candidates"]) else {}
+        out["autoUpdate"], out["autoUpdateBy"] = self._auto_update_said(url, saved, read_at or version, squirrel=bool(first.get("updatesItself")))
         # the Sandbox card (R17.3, C11): the chosen template, its live summary, and the disk cost of
         # unpacking an AppImage when it's sandboxed (R17.7).
         chosen_card = out["cards"][out["chosen"]] if out["cards"] else {}
@@ -2035,19 +2243,35 @@ class Backend(QObject):
                               "grants": gs, "suggestsOff": self._suggests_off(url),
                               "templates": self.sandboxTemplates,
                               "isCli": self._is_cli(url), "appImage": chosen_card["kind"] == "appimage",
-                              "recommendedBy": self._sandbox_reviewer(url),
+                              "recommendedBy": self._sandbox_reviewer(url),         # (who suggests Off, for "Use theirs")
                               "support": self._sb_support(self._app_options(url).root), "sessionWarning": self._sb_session_warning(),
                               "freshWarning": self._fresh_warning(url), "notYet": self._not_yet_note(url),
                               "extractMb": round(img_mb * 2.5) if chosen_card["kind"] == "appimage" and sandbox.level_of(gs) != "off" else 0}
             # the app's kind (R17.3.3, review 2 F4): what the download showed, the user's own choice, and
             # the card as each kind would have it, so the dialog's kind choice moves the card live
-            by_kind = {}
+            # For an installed app the entry of the kind it doesn't have is what Save applies where the user
+            # corrects the kind to it (_kind_corrected_sandbox), and `applies` says that this changes what the
+            # app runs with, for the footer. Both entries were the pin, whatever Save then did: the card stayed
+            # on Strict under "Applies from the next update." while Save put the app on today's merged reviews,
+            # with the network, at once (#1107's review, P4-3).
+            by_kind, runs_as = {}, self._is_cli(url)
             for k in ("gui", "cli"):
                 rk = self._resolved_sandbox(url, kind=chosen_card["kind"], is_cli=k == "cli") or {}
+                corrected = self._kind_corrected_sandbox(url, k == "cli", chosen_card["kind"]) if (k == "cli") != runs_as else None
+                if corrected is not None:
+                    corrected["moves"] = sandbox.normalize(corrected["grants"]) != sandbox.normalize(rk.get("grants") or gs)
+                    rk = corrected
                 gk = rk.get("grants") or gs
                 by_kind[k] = {"template": rk.get("template", "strict"), "level": sandbox.level_of(gk), "source": rk.get("source", "default"),
+                              "applies": bool(rk.get("moves")),
                               "chips": sandbox.summary_chips(gk, eff.root, own=eff.own) + sandbox.refused_chips(rk.get("refused"))}
             out["sandbox"]["byKind"] = by_kind
+            # what the Trust whose recommendations these are suggests for the sandbox is asked, never applied by
+            # a pick (R4.9.2): after a pick, and as the dialog opens, which an install with no dialog then does
+            out["sandbox"]["ask"] = self._sandbox_questions(url, out["reviewer"], r, catalog.live_pick(url) is not None)
+            if (out["sandbox"]["ask"]["stricter"] or {}).get("atOpening"):
+                out["reasons"].append("sandbox")
+                out["ask"] = True
             out["kind"] = {"detected": self._detected_kind(url), "choice": self._install_settings(url).get("cliKind") or ""}
         else:
             out["sandbox"] = {"applicable": False}
@@ -2064,7 +2288,9 @@ class Backend(QObject):
     # sandbox choice — belongs to other code and survives a dialog answer.
     # `file` is the name of the picked card's file: the install takes that file, and an update the
     # later release's file of its card, where the kind alone names the first of two .exe cards (CR1 #792)
-    _PORTABLE_KEYS = ("kind", "file", "exeKind", "appMenu", "commandLink", "stableName", "autoUpdate", "scope", "motw", "cliKind")
+    # `optionsFrom` is the Trust picked in "Settings recommended by" (catalog.OPTIONS_FROM), kept for later installs
+    _PORTABLE_KEYS = ("kind", "file", "exeKind", "appMenu", "commandLink", "stableName", "autoUpdate", "scope", "motw", "cliKind",
+                      catalog.OPTIONS_FROM)
     # `value` and `remote` are the picked channel card's own: the Flatpak's app ID and remote, or the
     # package's name. A later Install goes through the channel unasked only for that card (R16.3.3; P1-3)
     _CHANNEL_KEYS = ("channel", "updates", "value", "remote")
@@ -2118,6 +2344,16 @@ class Backend(QObject):
         kind_was = self._is_cli(url)
         before_options = self._resolved_sandbox(url)          # what the Audit compares a sandbox change with (R17.16)
         settings_before = self._install_settings(url)         # what goes back if it can't be applied (P5-3)
+        # "This app updates itself" is an answer only where the user ticked or unticked the box (the dialog sends it
+        # then alone, as it sends the Sandbox card only where it was touched). It was sent at every Save, as read
+        # for the version the dialog read at, and kept as the user's own: a Save with nothing changed, at an
+        # update whose review says "yes", marked the installed copy as updating itself, and it was never updated
+        # again (#1107's review, P4-18). An answer of an earlier Save stays, unless a Trust was picked in this
+        # one: every value then follows the pick (R4.9.2).
+        if c.get("autoUpdate") is None:
+            c.pop("autoUpdate", None)
+            if not c.get("picked") and "autoUpdate" in settings_before:
+                c["autoUpdate"] = settings_before["autoUpdate"]
         saved = {k: c[k] for k in self._PORTABLE_KEYS if k in c and not (k == "cliKind" and c[k] not in ("cli", "gui"))}
         if not self._said_what_the_exe_is(c):
             saved.pop("exeKind", None)          # what AppKata found the file to be is found again at each install (R4.9.3)
@@ -2126,9 +2362,29 @@ class Backend(QObject):
             c.pop("sandbox")
         if c.get("sandbox") is not None:         # the Sandbox card's choice, when the user changed it (R17.11)
             saved["sandbox"] = dict(c["sandbox"])
-            # the card shows "suggested by <reviewer>" beside the dropdown, so this choice was made
-            # knowing the suggestion: the review badge must not greet the user after the install (R17.11)
-            saved["sandboxReviewSeen"] = self._review_suggestion_summary(url)
+            # the dialog asks about the reviewers' suggestion where it isn't what the card shows, so this choice
+            # was made knowing it: the review badge must not greet the user after the install (R17.11).
+            # The suggestion known is the one the dialog showed, which is the plan's version's (planFor's, the
+            # version an install of it installs); read here with no version it was the installed version's, and
+            # where a review's Sandbox line differs by version the badge was raised at once after the very
+            # install the user answered (#1107's review, P3-33). Save alone, with an update waiting, applies to
+            # the installed copy: the badge compares at the installed version until the update is made, so that
+            # version's suggestion is the marker, and the one the dialog showed is kept for after the update.
+            row = self._app(url) or {}
+            installs = c.get("install", True) or not row.get("installed")
+            shown = (row.get("updateTo") or row.get("version") or "") if installs else self._options_version(row)
+            with catalog.at_version(url, shown):
+                seen_shown = self._review_suggestion_summary(url)
+            if installs or shown == row.get("installed"):
+                saved["sandboxReviewSeen"] = seen_shown
+                saved.pop("sandboxReviewSeenAt", None)          # (an earlier Save's marker was of the choice this one replaces)
+            else:
+                saved["sandboxReviewSeen"] = self._review_suggestion_summary(url)
+                saved["sandboxReviewSeenAt"] = {"version": shown, "terms": seen_shown}
+        if isinstance(c.get("sandboxAnswered"), dict):
+            # the dialog's question about a Trust whose sandbox isn't the strictest was answered, for what the
+            # Trusts suggest now: kept with the pick, so it isn't asked again until a suggestion changes (R4.9.2)
+            saved["sandboxAnswered"] = dict(c["sandboxAnswered"])
         self._answer_install_dialog(url, saved)
         a = self._app(url)
         self._audit("you", "app", "chose how to install", a["name"] if a else url, url,
@@ -2141,10 +2397,16 @@ class Backend(QObject):
         elif (a and a.get("installed") and not a.get("foreign") and c.get("sandbox") is None and kind_was != self._is_cli(url)
               and self._user_sandbox_config(url) is None):
             # the user corrected the app's kind (R17.3.3): with no sandbox of their own, the default for
-            # that kind applies now, as a choice in the dialog would (review 2, F4)
+            # that kind applies now, as a choice in the dialog would (review 2, F4). Only what the kind
+            # decides: where the app's Trusts say what its sandbox is, the grants it is pinned to stay, and
+            # what the reviews have come to suggest since the install stays the review badge's to say
+            # (R17.11). The pin was dropped here and today's merged reviews pinned in its place, so a
+            # correction of the kind alone widened what the app ran with, with nothing shown, and cleared the
+            # badge, a deliberate "Keep mine" undone too (#1107's review, P4-3; the owner's question Q4-4, A).
             before = self._resolved_sandbox(url)
-            self._pin_sandbox(url, None)
-            self._pin_sandbox(url, self._resolved_sandbox(url))
+            corrected = self._kind_corrected_sandbox(url, self._is_cli(url))
+            if corrected is not None:
+                self._pin_sandbox(url, corrected)
             if self._apply_sandbox(url, settings_before, self._SANDBOX_KEYS + ("cliKind",)):     # else both went back (P5-3)
                 r = self._resolved_sandbox(url)
                 self._audit("you", "app", "set the sandbox of", a["name"], url,
@@ -2165,7 +2427,8 @@ class Backend(QObject):
         opt = dict(c.get("option") or {})
         saved = {"channel": c["channel"], "value": opt.get("value") or "",
                  **({"remote": opt["remote"]} if c["channel"] == "flatpak" and opt.get("remote") else {}),
-                 **({"updates": c["updates"]} if c.get("updates") else {})}
+                 **({"updates": c["updates"]} if c.get("updates") else {}),
+                 **({catalog.OPTIONS_FROM: c[catalog.OPTIONS_FROM]} if c.get(catalog.OPTIONS_FROM) is not None else {})}
         self._answer_install_dialog(url, saved)
         self._audit("you", "app", "chose how to install", a["name"] if a else url, url,
                     {"as": c.get("label") or c["channel"], **({"updates": c["updates"]} if c.get("updates") else {})})
@@ -2372,6 +2635,10 @@ class Backend(QObject):
             return url in self._cancel
 
         def work():
+            # the version being installed, for every reader of a Trust's options on this thread that is given none:
+            # the reviews' sandbox lines are this version's (catalog.at_version; #1107's review, P2-9)
+            reading = contextlib.ExitStack()
+            reading.enter_context(catalog.at_version(url, target))
             self._install_lock.acquire()
             try:
                 if url in self._cancel or self._closing:
@@ -2389,7 +2656,9 @@ class Backend(QObject):
                 # file of that card (R4.9.2, R4.9.3). By the card's kind alone, the installer .exe's
                 # card downloaded the portable .exe, the first of that kind, and what the card said
                 # an .exe is was said of that other file (CR1 #792)
-                ch = catalog.choose_with(a.get("sourceSettings") or {}, assets, OS, arch(), linux_family(), prefer,
+                # ...with the download filter, and below the options, that the reviews recommend for the version
+                # being installed (catalog.options_version)
+                ch = catalog.choose_with(catalog.source_at(self.db, url, target, OS, arch()), assets, OS, arch(), linux_family(), prefer,
                                          saved.get("file") or "")
                 if not rel or not ch.asset:
                     raise install.InstallError(f"no download for this computer in {target}")
@@ -2403,10 +2672,19 @@ class Backend(QObject):
                     # is, a portable program (R4.9.3), as the catalog's card and the dialog's take it
                     from appkata_core.assets import exe_kind_installed
                     ek = exe_kind_installed(self._exe_kind(a, ch.asset, assets), self._install_record(url))
-                port = self._app_options(url, choice)
+                port = self._app_options(url, choice, target)
+                if OS == "windows":
+                    # Who it's for, as the dialog's row would start (R15.7.2, _scope_of): the user's choice or
+                    # the scope it is installed for, else, where nobody chose (an install that shows no dialog,
+                    # of an app not installed), the choice this computer's record of the installer leaves. Only
+                    # this computer's: a review's line moves no install that shows no dialog, which opens the
+                    # dialog instead (_plan_of). And only an installer that can be asked for either scope; a
+                    # portable app goes where Settings says
+                    port = dataclasses.replace(port, scope=self._scope_of(url, target, ch.kind, ek, saved.get("scope") or self._installed_scope(url),
+                                                                          port.scope)["silent"])
                 sbx = self._sandbox_for_install(url, kind=ch.kind)    # the grant set to bake in (R17.4, R17.11)
                 refused = self._command_refused(url)      # before: a refusal is said when it is news (R4.3.1.3)
-                rec = {}
+                rec, facts = {}, {}
                 if pin and target in install.kept_versions(self.db, url):      # a kept version: no download (R4.3.1.5)
                     # ...and no phase of switch_to's own: it is an install that can't be stopped from its start
                     # (`current`, the links, the menu entry and the record are changed one after the other), as
@@ -2420,29 +2698,37 @@ class Backend(QObject):
                     # when that option was only Settings' default
                     ck = self._install_settings(url).get("cliKind")
                     rec = install.install(self.db, {**a, "date": rel["date"], "installVersion": target, "exeKind": ek,
-                                                    "autoUpdate": self._updates_itself(a, sbx), "selfSetup": bool(a.get("self")),
+                                                    "autoUpdate": self._updates_itself({"autoUpdate": self._auto_update_said(
+                                                        url, self._install_settings(url), target, squirrel=ch.kind == "exe" and ek == "squirrel")[0]}, sbx),
+                                                    "selfSetup": bool(a.get("self")),
                                                     "sandbox": sbx, "confirmed": confirmed, "addFlathub": add_flathub,
                                                     "sandbox_for_kind": lambda is_cli, k=ch.kind: self._sandbox_for_install(url, kind=k, is_cli=is_cli),
-                                                    "menuFromDefault": self._menu_from_default(url, choice, a),
-                                                    "installerScope": self._installer_scope(url),
+                                                    "menuFromDefault": self._menu_from_default(url, choice, a, target),
                                                     **({"cliKind": ck} if ck in ("cli", "gui") else {})},
                                           ch.asset, ch.kind, assets, prog, cancel=cancel, portable=port,
                                           phase=phase)
                     if rec.get("restart"):
                         self._toast.emit("info", f"Restart Windows to finish installing {a['name']}.")
-                    if rec.get("installerScope") == "everyone" and port.scope != "everyone":
-                        # asked for Just me, and its installer installed for everyone: said, and the app's option
-                        # follows what is installed, so the next install asks for what it will get (CR1, #977)
-                        self._toast.emit("info", f"{a['name']} installed for everyone: its installer installs for no single account")
-                        import dataclasses
-                        port = dataclasses.replace(port, scope="everyone")
-                    elif rec.get("installer") and rec.get("scope") in ("me", "everyone") and rec["scope"] != port.scope:
+                    did = rec.get("installerDid") if isinstance(rec.get("installerDid"), dict) else {}
+                    facts = {}
+                    for asked, got in did.items():
+                        from appkata_core.windows import install_facts
+                        facts.update(install_facts(asked, got))
+                        if got != asked and got in ("me", "everyone"):
+                            # asked for one scope, and its installer installed for the other: said, and the app's
+                            # option follows what is installed, so the next install asks for what it will get
+                            # (CR1, #977; the other way round by the walk thru of Dec 31, item 3)
+                            if got == "everyone":
+                                self._toast.emit("info", f"{a['name']} installed for everyone: its installer installs for no single account")
+                            else:
+                                self._toast.emit("info", f"{a['name']} installed for you only: its installer doesn't install for everyone")
+                            port = dataclasses.replace(port, scope=got)
+                    if not did and rec.get("installer") and rec.get("scope") in ("me", "everyone") and rec["scope"] != port.scope:
                         # An installer that decides its scope itself (it can't be asked): what it installed for is
                         # the app's option from now on, as for the one above, so the dialog shows what is
                         # installed and the next install asks for what it will get (#1104).
                         from appkata_core import windows as _windows
                         if "everyone" not in _windows.scopes(ch.kind, ek):
-                            import dataclasses
                             port = dataclasses.replace(port, scope=rec["scope"])
                     if rec.get("msvcrt"):
                         from appkata_core.windows import msvcrt_installed
@@ -2452,7 +2738,9 @@ class Backend(QObject):
                 if "appMenu" in (rec.get("options") or {}):       # what install() applied (a tool's menu entry dropped)
                     port.app_menu = bool(rec["options"]["appMenu"])
                 self._save_options(url, port, {"kind": ch.kind, "file": ch.asset.name, "exeKind": said,
-                                               **({"installerScope": "everyone"} if rec.get("installerScope") == "everyone" else {})})
+                                               # the facts this run showed of the installer, over those an earlier
+                                               # run recorded (_install_for_here)
+                                               **({"installFor": {**self._install_for_here(url), **facts}} if facts else {})})
                 self._settle_sandbox(url, ch.kind, had if was else None)
                 action = "updated" if was and not version else "installed" if pin else "reinstalled"
                 if version and pin:      # an older version stays put until unpinned
@@ -2536,6 +2824,7 @@ class Backend(QObject):
                 log.exception("install %s %s crashed", a["name"], target)
                 self._toast.emit("error", f"{a['name']}: {e}")
             finally:
+                reading.close()
                 self._install_lock.release()
                 self._cancel.discard(url)
                 self._stopped.discard(url)
@@ -2546,56 +2835,137 @@ class Backend(QObject):
 
     def _msvcrt_state(self, url: str, runtime: str, needs: str) -> str:
         """What the installed run-time is to the app at `url` (windows.msvcrt_state: "", "missing" or "older"),
-        and one more: "still-older", for a run-time older than the app needs that the offered install has already
-        left so (_msvcrt_left_older). The install is offered for "missing" and "older" alone (R15.18.3)."""
+        and two more: "still-older", for a run-time older than the app needs that the offered install has already
+        left so (_msvcrt_left_older), and "restart", for one that is missing or older while the offered install
+        waits for a restart of Windows (_msvcrt_restart). The install is offered for "missing" and "older" alone
+        (R15.18.3)."""
         from appkata_core.windows import msvcrt_state
         state = msvcrt_state(runtime, needs)
+        waits = self._msvcrt_restart(runtime)
+        if state in ("missing", "older") and waits:
+            return "restart"
         if state == "older" and self._install_settings(url).get("msvcrtStillOlder") == runtime:
             return "still-older"
         return state
 
-    def _msvcrt_left_older(self) -> list[str]:
-        """After the offered install of the run-time: the names of the apps it is still older than, each kept with
-        the run-time's version in the options AppKata keeps for the app, so the install is offered for that app
-        again only once the computer's run-time is another (R15.18.3). An app named here before, for the same
-        run-time, is not named again: it is said once.
+    def _msvcrt_mark(self) -> dict:
+        """The restart state the offered install of the run-time left, as kept: {"runtime": what the DLL read
+        before it ("none" for no DLL), "boot": when Windows had started, "download": the version of Microsoft's
+        file that was installed}, or {} with none."""
+        try:
+            kept = json.loads(self.db.get("msvcrt_restart", "") or "{}")
+        except ValueError:
+            return {}
+        return kept if isinstance(kept, dict) and kept.get("runtime") else {}
 
-        The download is Microsoft's newest for Visual Studio 2015 to 2022. An app built with a later toolset
-        (linker 14.5x) counts a run-time of that line as older for good: the chip warned and the install was
+    def _msvcrt_restart(self, runtime: str, pending: bool | None = None, download: str = "") -> bool:
+        """Whether the offered install of the run-time ended with a restart of Windows pending that hasn't
+        happened yet. Microsoft's installer can't replace a DLL some program has loaded: Windows puts the new one
+        in at its next start, and until then the DLL reads as it did before. So the version it read before that
+        install is kept, with when Windows had started (`pending` True; "none" for no DLL), and the restart is
+        pending while the DLL still reads so and Windows hasn't started since; an install that ends with none
+        pending (`pending` False) drops the mark. Read at once, the old DLL made AppKata say "Microsoft's
+        download has no newer one", which wasn't so, and stop offering the install (#1107's review, P1-5).
+
+        The state ends in _msvcrt_settle, at the next reload after the DLL reads another version or Windows has
+        started again. It ended only when the DLL read another version: a restart that left the DLL as it was kept
+        "restart Windows" for good with no offer and no way back to one, and one that put in a DLL still older
+        was never read as its install owed (P2-10). The mark is this account's: another account of the computer
+        reads the DLL by the usual rule until the restart (R15.18.3; P2-11)."""
+        from appkata_core import windows
+        if pending is not None:
+            self.db.put("msvcrt_restart", json.dumps({"runtime": runtime or "none", "boot": windows.boot_time(), "download": download}) if pending else "")
+            return pending
+        kept = self._msvcrt_mark()
+        return bool(kept) and kept["runtime"] == (runtime or "none") and not windows.started_since(kept.get("boot"), windows.boot_time())
+
+    def _msvcrt_settle(self, runtime: str) -> None:
+        """End a restart state that is over (_msvcrt_restart), and make the read its install owed, once: the DLL
+        as it is now, against every app that needs the run-time, said as after an install that asked for no
+        restart (_say_still_older). So a DLL the restart left still older is said, and the chip then offers the
+        install again only where that could help."""
+        kept = self._msvcrt_mark()
+        if not kept or self._msvcrt_restart(runtime):
+            return
+        self.db.put("msvcrt_restart", "")
+        log.info("the Visual C++ run-time's restart state ended: the DLL Windows loads reads %s (it read %s before the install)",
+                 runtime or "none", kept["runtime"])
+        self._say_still_older(*self._msvcrt_left_older(str(kept.get("download") or ""), runtime))
+
+    def _msvcrt_left_older(self, download: str, runtime: str | None = None) -> tuple[list[str], list[str]]:
+        """After the offered install of the run-time: the names of the apps it is still older than, in two lists.
+        First those Microsoft's download is older than too (`download`: the version of the file that was
+        installed): each is kept with the run-time's version in the options AppKata keeps for the app, so the
+        install is offered for that app again only once the computer's run-time is another (R15.18.3), and an
+        app named here before, for the same run-time, is not named again: it is said once. Then those the
+        download would serve, or whose download's version isn't known: the install didn't replace the DLL
+        Windows loads (Windows' record of the redistributable is as new as the download, so its installer
+        changed nothing: exit 1638, or 0), which is said, and the offer stays. They were all told "Microsoft's
+        download has no newer one" and closed, which for the second list wasn't so (#1107's review, P2-12).
+
+        The download is Microsoft's newest v14 Redistributable. An app built with a toolset later than the
+        download's counts that run-time as older for good: the chip warned and the install was
         offered at every install of the app, changing nothing (PR #1085's review, P1-18)."""
         from appkata_core.windows import msvcrt_installed, msvcrt_state
-        runtime, names = msvcrt_installed(), []
+        runtime = msvcrt_installed() if runtime is None else runtime
+        closed, unreplaced = [], []
         for a in list(self._apps):
             if not a.get("msvcrt") or msvcrt_state(runtime, a.get("msvcrtNeeds", "")) != "older":
+                continue
+            name = a.get("name") or a["url"]
+            if not download or msvcrt_state(download, a.get("msvcrtNeeds", "")) != "older":
+                unreplaced.append(name)
                 continue
             saved = self._install_settings(a["url"])
             if saved.get("msvcrtStillOlder") != runtime:
                 saved["msvcrtStillOlder"] = runtime
                 self._set_install_settings(a["url"], saved)
-                names.append(a.get("name") or a["url"])
-        if names:
-            log.warning("the Visual C++ run-time is %s after its install, still older than %s need", runtime, ", ".join(names))
-        return names
+                closed.append(name)
+        if closed or unreplaced:
+            log.warning("the Visual C++ run-time is %s after its install (Microsoft's download is %s), still older than %s need",
+                        runtime, download or "of no version read", ", ".join(closed + unreplaced))
+        return closed, unreplaced
+
+    def _say_still_older(self, closed: list[str], unreplaced: list[str]) -> None:
+        """The run-time is still older than these apps need, after its install (_msvcrt_left_older's two lists)."""
+        from appkata_core import windows, wording
+        for code, names in ((windows.MSVCRT_NO_NEWER, closed), (windows.MSVCRT_NOT_REPLACED, unreplaced)):
+            if names:
+                who = names[0] if len(names) == 1 else f"{names[0]} and {names[1]}" if len(names) == 2 else f"{len(names)} apps"
+                self._toast.emit("error", wording.say(code, apps=who, many="no" if len(names) == 1 else "yes"))
 
     @Slot()
     def installMsvcrt(self) -> None:
         """Microsoft's Visual C++ run-time, for every app that needs it (R15.18.3)."""
         def work():
             try:
-                meaning = install.install_msvcrt()
+                from appkata_core.windows import msvcrt_installed
+                before, read = msvcrt_installed(), {}
+                meaning = install.install_msvcrt(read)
                 self._audit("you", "app", "installed", "Microsoft Visual C++ Run-time", "", {"from": "Microsoft"})
                 self._toast.emit("info", "Microsoft Visual C++ Run-time installed." +
                                  (" Restart Windows to finish." if meaning == "restart" else ""))
-                still = self._msvcrt_left_older()
-                if still:
-                    who = still[0] if len(still) == 1 else f"{still[0]} and {still[1]}" if len(still) == 2 else f"{len(still)} apps"
-                    need = "needs" if len(still) == 1 else "need"
-                    self._toast.emit("error", f"Visual C++ run-time still older than {who} {need}: Microsoft's download has no newer one")
+                # a restart pending, and the DLL as it was: the new one is in place only after it, so nothing is
+                # concluded from this one (P1-5). With the DLL already another, or no restart asked, the usual read
+                download = str(read.get("download") or "")
+                waits = self._msvcrt_restart(before, meaning == "restart" and msvcrt_installed() == before, download)
+                if not waits:
+                    self._say_still_older(*self._msvcrt_left_older(download))
             except install.Cancelled:
                 self._toast.emit("info", "Visual C++ run-time: cancelled.")
             except install.InstallError as e:
                 self._toast.emit("error", f"Visual C++ run-time: {e}")
-            self._refresh.emit()
+            except Exception as e:      # noqa: BLE001
+                # an error nothing here names (the signature's check timing out, say): the user is told the
+                # install didn't happen and why, as for any action that fails (the owner's question Q4-2, A).
+                # "Installing…" went away and only the log said why. It goes on to the log (_ended_unexpectedly)
+                from appkata_core import wording
+                self._toast.emit("error", wording.say(install.RUNTIME_NOT_INSTALLED, cause=self._cause(e)))
+                raise
+            finally:
+                # whatever ended it, the window reads the run-time again: an error nothing here expects left the
+                # chip as it was before the install, with nothing said (P3-2; _start_held logs it)
+                self._refresh.emit()
         self._start_held("the Visual C++ run-time's install", "Microsoft Visual C++ Run-time (Installing…)", work)
 
     @Slot(str)
@@ -2670,17 +3040,26 @@ class Backend(QObject):
                                   "programs": [os.path.basename(x) for x in e.programs]})
             except install.InstallError as e:
                 self._toast.emit("error", str(e))
+            except Exception as e:      # noqa: BLE001
+                # an error the uninstall doesn't name (a record that can't be read, a file that can't be removed):
+                # said, as any action's failure is (Q4-2, A), and then logged with the window read again
+                from appkata_core import wording
+                self._toast.emit("error", wording.say(install.NOT_UNINSTALLED, name=a["name"] if a else "App", cause=self._cause(e)))
+                raise
             finally:
                 self._uninstalling.discard(url)
-            self._refresh.emit()
+                self._refresh.emit()        # whatever ended it: its uninstaller may have run (P4-32)
         from appkata_core.platform import OS
+        name = a["name"] if a else "an app"
         if OS == "windows" or (a and (a.get("ch") or a.get("installKind") in ("deb", "rpm"))):
             # installers, UAC and package managers take a while: on a thread, which a quit waits for (R1.7.3)
-            name = a["name"] if a else "an app"
             if not self._start_held(f"the uninstall of {name}", f"{name} (Uninstalling…)", work):
                 self._uninstalling.discard(url)     # AppKata is quitting: it never started
         else:
-            work()
+            try:
+                work()
+            except Exception:       # noqa: BLE001  (as a held work's is: the slot ends, and the window goes on)
+                self._ended_unexpectedly(f"the uninstall of {name}")
 
     @Slot(str)
     def openApp(self, url: str) -> None:
@@ -2838,7 +3217,10 @@ class Backend(QObject):
                 return {"found": "", "from": "", "check": "", "detail": ""}
             c = chmod.get_check(self.db, url, kind, l.value, l.remote)
             return {"found": (l.remote + " " + l.value) if kind == "flatpak" and l.remote != "flathub" else l.value,
-                    "from": l.via if l.source == "trust" else "AppStream" if l.source == "appstream" else "",
+                    # (where it comes from, R2.6.7: the install's own record has no Trust's name, and the placeholder
+                    # dropped "from <Trust>" for nothing as soon as the app was installed: #1107's review, P4-19)
+                    "from": l.via if l.source == "trust" else "AppStream" if l.source == "appstream" else
+                            "the installed copy" if l.source == "installed" else "",
                     "check": c.get("state", ""), "detail": c.get("detail", "")}
         return {"channels": True, "flatpak": st.get("flatpak", ""), "package": st.get("package", ""),
                 "flatpakHint": hint("flatpak"), "packageHint": hint("package"), "distro": self.ch.distro}
@@ -3153,7 +3535,8 @@ class Backend(QObject):
             if not self._keep_preview(opening, text.strip(), p):
                 return                  # its dialog is closed: nothing shows it, and nothing could add it
             self.trustPreview.emit({"url": text.strip(), "error": p.error, "name": p.name, "path": p.path,
-                                    "commit": p.commit[:7], "apps": p.apps, "warnings": p.warnings,
+                                    "commit": p.commit[:7], "apps": p.apps,
+                                    "warnings": trustfile.shown_warnings(p.warnings, 3),       # the first three, and "(+N more)"
                                     "signers": [{**s, "shortFp": short_fp(s["fingerprint"]),
                                                  **catalog.avatar_for(s["name"] or s["email"], s["fingerprint"])} for s in p.signers]})
         threading.Thread(target=work, daemon=True).start()
@@ -3211,7 +3594,9 @@ class Backend(QObject):
             for a in info["alone"]:
                 self.db.x("INSERT OR IGNORE INTO sources(url, input_url, added_at) VALUES(?,?,?)", (a["url"], a["url"], now()))
                 self._audit("you", "source", "added", a["name"], a["url"], {"kept from": info["name"]})
-        self.db.x("DELETE FROM trusts WHERE id=?", (tid,))
+        with self.db.tx() as db:         # the Trust and every app's pick of it, together (catalog.forget_picks)
+            catalog.forget_picks(db.c, tid)
+            db.c.execute("DELETE FROM trusts WHERE id=?", (tid,))
         left = sync.remove_clone(info["url"]) if cloned else ""
         if info["name"]:
             self._audit("you", "trust", "removed", info["name"], info["url"],
@@ -3290,6 +3675,12 @@ class Backend(QObject):
             opts["forge"] = ss["forge"]
         if (ss.get("asset_filters") or {}).get(f"{OS}-{arch()}"):
             opts["assetFilter"] = ss["asset_filters"][f"{OS}-{arch()}"]
+        # what this computer recorded of the app's installer travels too, as the Source settings that describe
+        # the app do: a reader's first install then starts on the choice that works, with the other one's
+        # warning (R10.3.1, R15.7.2). Only a fact recorded here: a line the file has of the other stays as it is
+        if OS == "windows":
+            here = self._install_for_here(url)
+            opts.update({key: here[choice] for choice, key in trustfile.INSTALL_FOR.items() if choice in here})
         rv = self._review_versions(url, a, cur)
         sbx = self._review_sandbox_lines(url)
         return {**cur, **rv, "installSettings": opts, "settingsHeading": trustfile.settings_heading(a.get("name", "")),
@@ -3498,28 +3889,28 @@ class Backend(QObject):
                 roots.add(rec["root"])
         return sandbox.Own(commands=tuple(sorted(commands)), roots=tuple(sorted(roots)))
 
-    def _recommended(self, url: str) -> dict:
-        """Install options recommended in the Trusts' AppKata.md files (R10.3.1): for each
-        option, yours first, then the highest-Score Trust's, then by name."""
-        rows = self.db.all("""SELECT r.settings, t.name, t.own, t.score FROM reviews r JOIN trusts t ON t.id=r.trust_id
-                              WHERE r.url=? AND t.enabled=1""", (url,))
-        out, by = {}, ""
+    def _recommended(self, url: str, version: str = "") -> dict:
+        """Install options recommended in a Trust's AppKata.md file (R10.3.1): those of the Trust picked for the
+        app (in the dialog just now, else the one its options keep, else yours, else the highest Score's), as
+        its review has them for `version`, the version being installed (without one the installed version's,
+        else the newest: catalog.options_version, the one rule of every reader). "by" is that Trust."""
         from appkata_core.platform import OS
-        for r in sorted(rows, key=lambda r: catalog.trust_order(dict(r))):
-            for k, v in trustfile.resolve_settings(json.loads(r["settings"] or "{}"), OS).items():
-                if k not in out and k != "autoUpdate":
-                    out[k] = v
-                    by = by or ("you" if r["own"] else r["name"])
-        return {"settings": out, "by": by} if out else {}
+        rec, by = catalog.recommended_for(self.db, url, OS, version)
+        # (the two facts of its installer are no options, R15.7.2)
+        out = {k: v for k, v in rec.items() if k != "autoUpdate" and k not in trustfile.INSTALL_FOR.values()}
+        return {"settings": out, "by": by[next(iter(out))]} if out else {}
 
-    def _app_options(self, url: str, choice: dict | None = None) -> install.Portable:
-        """The portable options for one app: its own (saved at install), else a Trust's recommendation,
-        else Settings (R4.3.1.6)."""
+    def _app_options(self, url: str, choice: dict | None = None, version: str = "") -> install.Portable:
+        """The portable options for one app: its own (saved at install), else a Trust's recommendation
+        for `version` (the version being installed; _recommended), else Settings (R4.3.1.6). While a Trust
+        is picked in the install dialog (catalog.picking), that Trust's stand over the app's own (R4.9.2)."""
         p = self.portable()
         p.others = self._own_folders()
         a = self._app(url) or {}
         own = dict(choice or {}) or a.get("installChoice") or {}
-        rec = self._recommended(url).get("settings", {})
+        rec = self._recommended(url, version).get("settings", {})
+        if catalog.live_pick(url) is not None:
+            own = {k: v for k, v in own.items() if k not in ("appMenu", "stableName", "commandLink", "scope")}
         def pick(k, default):
             return own[k] if k in own else rec[k] if k in rec else default
         p.app_menu = bool(pick("appMenu", p.app_menu))
@@ -3630,11 +4021,11 @@ class Backend(QObject):
         row = self.db.one("SELECT record FROM installs WHERE url=?", (url,))
         return (json.loads(row["record"] or "{}") if row else {}).get("appKind") or ""
 
-    def _menu_from_default(self, url: str, choice: dict | None, a: dict) -> bool:
+    def _menu_from_default(self, url: str, choice: dict | None, a: dict, version: str = "") -> bool:
         """Whether this install's app-menu option is only Settings' default -- not the user's (an
         install dialog answer, a saved option) nor a Trust's: then a command-line tool gets none."""
         saved = dict(choice or {}) or a.get("installChoice") or {}
-        return "appMenu" not in saved and "appMenu" not in self._recommended(url).get("settings", {})
+        return "appMenu" not in saved and "appMenu" not in self._recommended(url, version).get("settings", {})
 
     def _app_id(self, url: str) -> str:
         """The name an app's folder, launcher, identity and private home are keyed on: the id its
@@ -3656,16 +4047,135 @@ class Backend(QObject):
 
     def _review_sandbox_named(self, url: str) -> list[tuple[str, dict]]:
         """(reviewer name, sandbox config) for each enabled Trust with a Sandbox line, highest Score first."""
-        rows = self.db.all("""SELECT r.settings, t.name, t.own, t.score FROM reviews r JOIN trusts t ON t.id=r.trust_id
-                              WHERE r.url=? AND t.enabled=1""", (url,))
+        return [(s["name"], s["config"]) for s in self._review_sandboxes(url)]
+
+    def _review_sandboxes(self, url: str) -> list[dict]:
+        """Each enabled Trust's suggested sandbox for the app, yours first, then by Score: {"id", "name" ("you" for
+        yours), "own", "config"}; only Trusts whose review has a Sandbox line. Every Trust's, whatever Trust is
+        picked in "Settings recommended by": the merge across Trusts is the sandbox's rule (R17.3.2), and a pick
+        is made for the file and the options. Round 1 read the picked Trust alone here, so a pick of a careless
+        Trust, or of one with no Sandbox line, dropped a careful Trust's strict line (#1107's review, question
+        Q2-1). What a picked Trust suggests is asked instead (_sandbox_questions)."""
         from appkata_core.platform import OS
-        out = []
-        for r in sorted(rows, key=lambda r: catalog.trust_order(dict(r))):
-            opts = trustfile.resolve_settings(json.loads(r["settings"] or "{}"), OS)
-            cfg = sandbox.config_from_review(opts)
-            if cfg:
-                out.append(("you" if r["own"] else r["name"], cfg))
+        # each Trust's lines from its review for the version being installed (catalog.at_version), else the installed
+        # version, else its newest: the one rule of every reader of a Trust's options (R10.3.1; #1107's review, P2-9)
+        return [{"id": r["id"], "name": r["name"], "own": r["own"], "config": cfg}
+                for r in catalog.reviewers_of(self.db, url, OS) if (cfg := sandbox.config_from_review(r["options"]))]
+
+    def _sandbox_questions(self, url: str, trust, resolved: dict, picked_now: bool) -> dict:
+        """The install dialog's two questions about the sandbox of the Trust whose recommendations its values are
+        (R4.9.2), as {"replace", "stricter"}, each with no question (its value None) while it isn't asked. trust: that Trust's id; resolved: the
+        sandbox the plan's card shows (_resolved_sandbox); picked_now: the plan is made for a Trust picked in the
+        dialog just now.
+
+        "replace", only for a pick made just now, of a Trust whose review has a Sandbox line: "Replace the
+        sandbox settings? <Trust> suggests <its template, with what it adds and removes>", answered Yes or No.
+        Yes puts the Trust's suggestion on the Sandbox card, as the user's own choice; No leaves the card.
+
+        "stricter", where that Trust's suggestion isn't the strictest of the user's Trusts, which is R17.3.2's
+        merge of them all: "<Trust>'s sandbox settings are not as strict as <Other>'s. The difference:" where
+        one other Trust's, merged with it, is that merge, answered "Use <Trust>" or "Use <Other>"; else "...as
+        those of <A> and <B> together", answered "Use <Trust>" or "Use stricter settings". After a pick it
+        follows a Yes. As the dialog opens it is asked alone ("atOpening"): where it wasn't answered yet for
+        what the Trusts suggest now ("of", kept as the app's `sandboxAnswered` by the dialog's answer) and the
+        sandbox is neither the user's own choice already nor the grants an installed app is pinned to. Then an
+        install that would show no dialog opens it (_plan_of). A suggestion that changes later is another "of":
+        asked again at the next first install, as the review badge is raised again (R17.11).
+
+        Over pinned grants it was asked too, at every Install options… of an installed app: its answers put the
+        Trust's suggestion or today's merge on the card, either of which can be wider than the pin (a review
+        loosened since the install), Save applied it at once and cleared the review badge, and Cancel closed the
+        dialog, so nothing else could be changed there without an answer. Running access was widened by the
+        answer to a question that named only what it removed (#1107's review, P3-3; the owner's question Q3-5, B).
+        What the Trusts suggest since an install is the review badge's to say; a pick still asks both questions,
+        whose first names what the Trust suggests.
+
+        Each has "code", "text", "answers" [{"code", "text", "primary"}], and what its answer puts on the card:
+        "config" (a sandbox choice as installWith takes it), "template" (the card's select), "chips", and for
+        the Sandbox dialog that "Customize…" opens from the card, "grants" and "customized" as sandboxInfo has them. A
+        review grants no secret folder (R17.3.1): the Trust's suggestion is given without them. Nothing is asked while
+        "Follow reviewers' suggestions" is off (R17.15)."""
+        from appkata_core import wording
+        none = {"replace": None, "stricter": None}
+        if trust is None or not self._prefs.get("followReviewerSandbox", True):
+            return none
+        found = self._review_sandboxes(url)
+        mine = next((s for s in found if s["id"] == trust), None)
+        if not mine:
+            return none
+        eff = self._app_options(url)
+
+        def grants(s: dict) -> dict:
+            gs = sandbox.grants_from_config(s["config"])
+            return gs if sandbox.level_of(gs) == "off" else sandbox.strip_secrets(gs)[0]
+
+        def card(gs: dict, template: str) -> dict:
+            if sandbox.level_of(gs) == "off":
+                return {"config": {"template": "off"}, "template": "off", "chips": [["No sandbox", "ban", "warn"]],
+                        "grants": sandbox.to_json(gs), "customized": False}
+            named = template in sandbox.TEMPLATES
+            return {"config": {"template": template, "overrides": sandbox.as_overrides(template, gs)} if named
+                    else {"custom": sandbox.to_json(gs)},
+                    "template": template if named else "custom",
+                    "chips": sandbox.summary_chips(gs, eff.root, template if named else None, eff.own),
+                    # for the Sandbox dialog, which "Customize…" opens on what the card shows (sandboxInfo's words)
+                    "grants": sandbox.to_json(gs), "customized": sandbox.customized(template, gs)}
+
+        def name(s: dict, first: bool = False) -> str:
+            return ("Your review" if first else "your review") if s["own"] else s["name"]
+
+        def answer(code: str, primary: bool = False, **values) -> dict:
+            return {"code": code, "text": wording.say(code, **values), "primary": primary}
+        theirs, template = grants(mine), mine["config"].get("template", "custom")
+        out = dict(none)
+        if picked_now:
+            code = sandbox.ASK_REPLACE
+            out["replace"] = {"code": code, "text": wording.say(code, trust=name(mine, True), settings=sandbox.describe(template, theirs)),
+                              "lines": [], "answers": [answer(sandbox.YES, True), answer(sandbox.NO)], **card(theirs, template)}
+        merged, _ = self._suggestion(url)
+        if merged is None or not sandbox.differs(theirs, merged):
+            return out
+        others = [s for s in found if s is not mine]
+        one = next((s for s in others if not sandbox.differs(sandbox.intersect(theirs, grants(s)), merged)), None)
+        adding = [s for s in others if sandbox.differs(theirs, sandbox.intersect(theirs, grants(s)))]
+        if one:
+            code = sandbox.ASK_LESS_STRICT_THAN_ONE
+            text = wording.say(code, trust=name(mine, True), other=name(one))
+            answers = [answer(sandbox.USE_TRUST, trust=name(mine)), answer(sandbox.USE_TRUST, True, trust=name(one))]
+        else:
+            code = sandbox.ASK_LESS_STRICT_THAN_SEVERAL
+            names = [name(s) for s in adding]
+            text = wording.say(code, trust=name(mine, True), others=", ".join(names[:-1]) + " and " + names[-1] if len(names) > 1 else names[0])
+            answers = [answer(sandbox.USE_TRUST, trust=name(mine)), answer(sandbox.USE_STRICTER, True)]
+        of = {"trust": trust, "theirs": sandbox.grant_terms(theirs), "strictest": sandbox.grant_terms(merged)}
+        answered = self._install_settings(url).get("sandboxAnswered") == of
+        strict = card(merged, "custom")
+        out["stricter"] = {"code": code, "text": text, "lines": sandbox.stricter_lines(theirs, merged), "answers": answers, "of": of,
+                           "answered": answered, "atOpening": not answered and resolved.get("source") not in ("user", "pinned"),
+                           "theirs": card(theirs, template), "strict": strict,
+                           # the card shows the strictest already (a first install's, from the reviews): "Use stricter
+                           # settings" as the dialog opens then leaves it as it is, and nothing becomes the user's own
+                           "strictIsShown": not sandbox.differs(sandbox.normalize(resolved["grants"]), merged) if resolved.get("grants") else False}
         return out
+
+    def _auto_update_said(self, url: str, saved: dict, version: str, squirrel: bool = False) -> tuple[bool, str]:
+        """Whether the app updates itself, and who said so (R4.10.3), for the install of `version`: the app's own
+        saved answer ("you"), else the `Auto update` line of the Trust whose recommendations apply, as its review
+        has it for that version (its name), else yes by nobody for a file Squirrel installs (`squirrel`; R15.7.1),
+        else no and nobody. The plan and the install both read it here. Squirrel's rule was the dialog's alone,
+        a box it ticked itself, so an install that shows no dialog, the ordinary one for such an app, left the
+        app as one AppKata updates, with an Update button over an app that updates itself (#1107's review,
+        P4-21). The
+        install read the catalog's row, which has the line for the installed version, else the newest: an update
+        with no dialog to a version whose review says "yes" was laid out in version folders, as an app AppKata
+        updates, under a plan that said it updates itself (#1107's review, P3-20)."""
+        from appkata_core.platform import OS
+        if "autoUpdate" in saved and catalog.live_pick(url) is None:
+            return bool(saved["autoUpdate"]), "you"
+        says = catalog.recommender(self.db, url, OS, version)
+        if says and "autoUpdate" in says["options"]:
+            return bool(says["options"]["autoUpdate"]), says["trust"]
+        return bool(squirrel), ""
 
     @staticmethod
     def _updates_itself(a: dict, sbx: dict | None) -> bool:
@@ -3694,11 +4204,12 @@ class Backend(QObject):
             return None
         return cfg
 
-    def _resolved_sandbox(self, url: str, kind: str | None = None, is_cli: bool | None = None) -> dict | None:
+    def _resolved_sandbox(self, url: str, kind: str | None = None, is_cli: bool | None = None, unpinned: bool = False) -> dict | None:
         """The grant set that applies and where it came from (R17.11, :func:`sandbox.choose`): the user's
         choice, else the grants the installed app was pinned to, else merged reviews, else the default by
         kind. Returns {"source", "grants", "template"} or None when the app can't be sandboxed (not
-        Linux, or not a portable AppImage/tarball)."""
+        Linux, or not a portable AppImage/tarball). unpinned: the set with no pin in its way, which is what a
+        corrected kind asks for (_kind_corrected_sandbox)."""
         from appkata_core.platform import OS
         kind = kind if kind is not None else self._sandbox_kind(url)
         if OS != "linux" or kind not in ("appimage", "tarball"):
@@ -3711,7 +4222,7 @@ class Backend(QObject):
         is_cli = self._is_cli(url) if is_cli is None else is_cli
         user = self._user_sandbox_config(url)
         installed = bool(self.db.one("SELECT 1 FROM installs WHERE url=?", (url,)))
-        pinned = self._install_settings(url).get("sandboxPinned") if installed else None
+        pinned = self._install_settings(url).get("sandboxPinned") if installed and not unpinned else None
         # "Follow reviewers' suggestions" off (R17.15) takes the reviews out of sandboxing altogether:
         # neither their Sandbox lines nor the reviewed baseline apply, so the user's own default for
         # the kind does. Round two, R6: the baseline still applied with the pref off.
@@ -3726,6 +4237,21 @@ class Backend(QObject):
         if src == "reviews":            # a review can't grant a secret folder (R17.3.1, review 2 F8)
             gs, refused = sandbox.strip_secrets(gs)
         return {"source": src, "grants": sandbox.to_json(gs), "template": template, "refused": refused}
+
+    def _kind_corrected_sandbox(self, url: str, is_cli: bool, kind: str | None = None) -> dict | None:
+        """What an installed app with no sandbox of the user's own runs with once its kind is corrected to
+        `is_cli` (R17.3.3), as _resolved_sandbox gives a set: the default for that kind, for an app none of
+        whose Trusts says what its sandbox is (the user's own default for the kind, or the reviewed baseline).
+        None where the correction changes no grants: an app that isn't installed or has a sandbox of the
+        user's own, and an app whose Trusts have a Sandbox line, which keeps the grants it is pinned to: a
+        reviewed set doesn't follow the kind, and adopting what the reviews suggest now is the review
+        badge's road, never a side effect of another answer (R17.11). The one reader of this rule: the
+        install dialog's card for the other kind and Save both ask here, so the card shows what Save does."""
+        if self._user_sandbox_config(url) is not None or not self.db.one("SELECT 1 FROM installs WHERE url=?", (url,)):
+            return None
+        if self._prefs.get("followReviewerSandbox", True) and self._review_sandbox_configs(url):
+            return None
+        return self._resolved_sandbox(url, kind=kind, is_cli=is_cli, unpinned=True)
 
     def _suggestion(self, url: str) -> tuple[dict | None, list]:
         """The merged reviews' suggestion as a grant set, without the secret folders a review can't
@@ -4053,7 +4579,7 @@ class Backend(QObject):
                 "reviewBadge": bool(self._prefs.get("sandboxReviewBadge", True)
                                     and self._prefs.get("followReviewerSandbox", True) and suggested is not None
                                     and sandbox.differs(given, offered)
-                                    and sandbox.grant_terms(suggested) != self._install_settings(url).get("sandboxReviewSeen")),
+                                    and not self._review_seen(url, sandbox.grant_terms(suggested))),
                 # a suggestion that differs from what's in force: the dialog offers to adopt it
                 "hasSuggestion": suggested is not None and sandbox.differs(given, offered),
                 "reviewBy": self._sandbox_reviewer(url),
@@ -4129,6 +4655,20 @@ class Backend(QObject):
         isn't UTF-8 is shown as the replacement character."""
         return self._launcher_bytes(url).decode("utf-8", "replace")
 
+    @Slot(str, result=str)
+    def markdownShown(self, text: str) -> str:
+        """Markdown as the window draws it, for the one item that draws Markdown (MarkdownText.qml): reduced, and
+        only what Qt's own reader reads no image and no HTML in (wall.shown; R5.2.3). What detail() hands the
+        page has been through it already and comes back as it is; the review dialog's preview gives it what is
+        being typed."""
+        return wall.shown(text or "")
+
+    @Slot(str, result=str)
+    def ownImage(self, path: str) -> str:
+        """The address an `Image` reads for `path`: a file under AppKata's own folders, else "" (wall.own_image;
+        R5.2.3). Every image the window draws that isn't written in its own files is asked for here."""
+        return wall.own_image(path)
+
     @Slot(QObject, str, result=int)
     def markdownCodeFont(self, text_item, family: str) -> int:
         """Markdown's code in the window's own monospace font (markdown_code_font; R5.2.2)."""
@@ -4177,6 +4717,7 @@ class Backend(QObject):
         else:
             saved["sandbox"] = cfg
         saved["sandboxReviewSeen"] = self._review_suggestion_summary(url)      # chosen knowing it (R17.11)
+        saved.pop("sandboxReviewSeenAt", None)      # ...and only it: what an earlier Save knew of a later version went with that choice (P4-13)
         self._set_install_settings(url, saved)
         r = self._resolved_sandbox(url)
         if cfg is None and a and a.get("installed"):
@@ -4186,6 +4727,17 @@ class Backend(QObject):
             return
         self._audit("you", "app", "set the sandbox of", a["name"] if a else url, url, self._sandbox_detail(url, before, r))
         self.reload()
+
+    def _review_seen(self, url: str, terms: list) -> bool:
+        """Whether the user has acted on the reviews' suggestion `terms` (sandbox.grant_terms) for this app: it is
+        the one their last choice was made knowing (`sandboxReviewSeen`), or the one Install options… showed them
+        for the version that is installed now (`sandboxReviewSeenAt`, kept by a Save made while that version was
+        an update still waiting)."""
+        kept = self._install_settings(url)
+        at = kept.get("sandboxReviewSeenAt")
+        installed = self.db.one("SELECT version FROM installs WHERE url=?", (url,))
+        return terms == kept.get("sandboxReviewSeen") or bool(isinstance(at, dict) and installed and at.get("version") == installed["version"]
+                                                               and at.get("terms") == terms)
 
     def _review_suggestion_summary(self, url: str) -> list | None:
         """The merged reviews' suggestion in the terms the badge compares (sandbox.grant_terms), or None
@@ -4210,6 +4762,7 @@ class Backend(QObject):
         this suggestion; a later, different one raises it again."""
         saved = self._install_settings(url)
         saved["sandboxReviewSeen"] = self._review_suggestion_summary(url)
+        saved.pop("sandboxReviewSeenAt", None)      # (this suggestion is the one kept against: P4-13)
         self._set_install_settings(url, saved)
         a = self._app(url)
         suggested, _ = self._suggestion(url)
@@ -4249,7 +4802,10 @@ class Backend(QObject):
 
     # the keys of an app's settings row that say which sandbox it runs with (R17.11): the user's
     # choice, the grant set it was pinned to, and the review suggestion it was chosen knowing
-    _SANDBOX_KEYS = ("sandbox", "sandboxPinned", "sandboxReviewSeen")
+    # (`sandboxReviewSeenAt` marks the choice as `sandboxReviewSeen` does, for the version an update will install:
+    # it goes back with the choice too, and a later choice takes it away. It outlived both, so after the update
+    # the badge didn't come for a suggestion no kept choice was made knowing: #1107's review, P4-13)
+    _SANDBOX_KEYS = ("sandbox", "sandboxPinned", "sandboxReviewSeen", "sandboxReviewSeenAt")
 
     def _apply_sandbox(self, url: str, settings_before: dict, keys: tuple[str, ...] = _SANDBOX_KEYS) -> bool:
         """A sandbox choice the user has just saved for an installed app, applied now (R17.4).
@@ -4431,8 +4987,9 @@ class Backend(QObject):
             ok = True
         except sandbox.SandboxError as e:
             self._toast.emit("error", f"Sandbox setup: {e}")
-        self.prefsChanged.emit()
-        self._refresh.emit()
+        finally:                        # whatever ended it (P4-32)
+            self.prefsChanged.emit()
+            self._refresh.emit()
         return ok
 
     def _setup_prompt_needed(self, url: str, choice=None) -> bool:
@@ -4485,8 +5042,9 @@ class Backend(QObject):
                 self._toast.emit("info", "Old AppArmor profile removed: sandboxes run under the system's own.")
             except sandbox.SandboxError as e:
                 self._toast.emit("error", f"Sandbox repair: {e}")
-            self.prefsChanged.emit()
-            self._refresh.emit()
+            finally:                    # whatever ended it (P4-32)
+                self.prefsChanged.emit()
+                self._refresh.emit()
         self._start_held("the sandbox's repair", "Sandbox support (Repairing…)", work)
 
     @Slot(str, bool)

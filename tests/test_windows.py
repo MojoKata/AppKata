@@ -208,8 +208,14 @@ def _installer_ran(monkeypatch, tmp_path, entries, prev, app=None, before=None):
 # deletes the record it was kept in. How they slipped past: this test's first case was itself an entry that was there
 # before the run, and no case had the app uninstalled between two installs. The class is a fact learned from more
 # than what was seen, and kept in less than what it is said to last. So only an entry the run made or changed
-# teaches it, and it is told with the app at each install (tests/test_backend.py has where AppKata keeps it).
-def test_an_installer_that_installs_for_everyone_when_asked_for_just_me_is_remembered_and_asked_for_everyone_after(monkeypatch, tmp_path):
+# teaches it (tests/test_backend.py has where AppKata keeps it).
+#
+# The walk thru of Dec 31, item 3. "Learned" was one case, everyone when asked for Just me, kept as its conclusion and
+# then acted on by the run itself (asked for everyone, whatever the user chose). The row now keeps both choices, so a
+# run asks for the scope it is given and reports what the installer did with it, either way round; the readers of
+# that are the backend's (tests/test_backend.py).
+def test_an_installer_run_asks_for_the_scope_it_is_given_and_reports_what_the_installer_did_with_it(monkeypatch, tmp_path):
+    import types
     import reqdocs
     from appkata_core import install
     machine, mine = entry("HKLM", "Foo_is1", "Foo", "1.0"), entry("HKCU", "Foo_is1", "Foo", "1.0")
@@ -217,37 +223,38 @@ def test_an_installer_that_installs_for_everyone_when_asked_for_just_me_is_remem
     monkeypatch.setattr(w, "run_elevated", lambda file, sha256, args, **how: ran.append(("elevated", args)) or 0)
     held = w.run_held
     rec = _installer_ran(monkeypatch, tmp_path, {"HKLM\\Foo_is1": machine}, {}, before={})      # asked for Just me, installed for everyone
-    assert rec["scope"] == "everyone" and rec["installerScope"] == "everyone" and ran == []
-    # the next install of that app: asked for everyone, with administrator rights, from AppKata's own copy
-    rec = _installer_ran(monkeypatch, tmp_path, {"HKLM\\Foo_is1": machine}, rec)
-    assert ran == [("elevated", "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /ALLUSERS")]
-    assert rec["scope"] == "everyone" and rec["installerScope"] == "everyone"            # ...and kept with each install after
-    # an installer that did as it was asked is not marked, and neither is a kind that can't be asked
-    assert "installerScope" not in _installer_ran(monkeypatch, tmp_path, {"HKCU\\Foo_is1": mine}, {})
+    assert rec["scope"] == "everyone" and rec["installerDid"] == {"me": "everyone"} and ran == []
+    # an installer that did as it was asked is reported so (what this computer saw stands over a review's line)
+    assert _installer_ran(monkeypatch, tmp_path, {"HKCU\\Foo_is1": mine}, {}, before={})["installerDid"] == {"me": "me"}
+    # asked for everyone, which AppKata starts with administrator rights from its own copy: for everyone, or for one account
+
+    def for_everyone(entries, prev, before):
+        listed = iter([before])
+        monkeypatch.setattr(w, "uninstall_entries", lambda: {k: dict(e) for k, e in next(listed, entries).items()})
+        return install._run_installer({"name": "Foo", "repo": "x/foo"}, str(tmp_path / "Foo-Setup.exe"), "0" * 64, "exe", "inno",
+                                      types.SimpleNamespace(scope="everyone"), prev, str(tmp_path))
+    rec = for_everyone({"HKLM\\Foo_is1": machine}, {}, {})
+    assert ran == [("elevated", "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /ALLUSERS")] and rec["installerDid"] == {"everyone": "everyone"}
+    rec = for_everyone({"HKCU\\Foo_is1": mine}, {}, {})
+    assert rec["scope"] == "me" and rec["installerDid"] == {"everyone": "me"} and len(ran) == 2
+    # nothing the record or the app is told moves what is asked for: the scope given is the scope asked
+    told = {"name": "Foo", "repo": "x/foo", "installerScope": "everyone", "installerDid": {"me": "everyone"}}
+    rec = _installer_ran(monkeypatch, tmp_path, {"HKCU\\Foo_is1": mine}, {"installerDid": {"me": "everyone"}}, told, before={})
+    assert rec["installerDid"] == {"me": "me"} and len(ran) == 2                      # (asked for Just me: not elevated by AppKata)
+    # a kind that can't be asked for either scope reports nothing
     monkeypatch.setattr(w, "uninstall_entries", lambda: {"HKLM\\Foo_is1": dict(machine)})
-    import types
     nsis = install._run_installer({"name": "Foo", "repo": "x/foo"}, str(tmp_path / "Foo-Setup.exe"), "0" * 64, "exe", "nsis",
                                   types.SimpleNamespace(scope="me"), {}, str(tmp_path))
-    assert nsis["scope"] == "everyone" and "installerScope" not in nsis and len(ran) == 1
-    # P1-17: an all-users entry this run didn't write teaches nothing of its installer. One of the app's name that was
-    # there, untouched, is the app's entry (#999) and its scope, and so is the record's own
+    assert nsis["scope"] == "everyone" and "installerDid" not in nsis and len(ran) == 2
+    # P1-17: an entry this run didn't write teaches nothing of its installer. One of the app's name that was there,
+    # untouched, is the app's entry (#999) and its scope, and so is the record's own
     for prev in ({}, {"entry": dict(machine)}):
         untouched = _installer_ran(monkeypatch, tmp_path, {"HKLM\\Foo_is1": machine}, prev)
-        assert untouched["scope"] == "everyone" and untouched["entry"] == machine and "installerScope" not in untouched, prev
+        assert untouched["scope"] == "everyone" and untouched["entry"] == machine and "installerDid" not in untouched, prev
     # ...and one the run changed (a new version) does, as one it made
     newer = entry("HKLM", "Foo_is1", "Foo", "1.1")
     rec = _installer_ran(monkeypatch, tmp_path, {"HKLM\\Foo_is1": newer}, {"entry": dict(machine)}, before={"HKLM\\Foo_is1": machine})
-    assert rec["installerScope"] == "everyone" and rec["entry"] == newer
-    assert "installerScope" not in _installer_ran(monkeypatch, tmp_path, {"HKCU\\Foo_is1": mine}, {}, before={})      # (made, for Just me)
-    assert len(ran) == 1
-    # P1-8: after an uninstall there is no record, and the app is told with what was learned of its installer: asked for
-    # everyone outright, with administrator rights, and kept again with the new install
-    told = {"name": "Foo", "repo": "x/foo", "installerScope": "everyone"}
-    rec = _installer_ran(monkeypatch, tmp_path, {"HKLM\\Foo_is1": machine}, {}, told, before={})
-    assert ran[1:] == [("elevated", "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /ALLUSERS")] and rec["installerScope"] == "everyone"
-    monkeypatch.setattr(w, "uninstall_entries", lambda: {"HKLM\\Foo_is1": dict(machine)})
-    nsis = install._run_installer(told, str(tmp_path / "Foo-Setup.exe"), "0" * 64, "exe", "nsis", types.SimpleNamespace(scope="me"), {}, str(tmp_path))
-    assert "installerScope" not in nsis and len(ran) == 2       # (a kind that can't be asked is not, whatever was learned)
+    assert rec["installerDid"] == {"me": "everyone"} and rec["entry"] == newer
     monkeypatch.setattr(w, "run_held", held)
     # what the dialog says before it runs, and after
     here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -259,13 +266,20 @@ def test_an_installer_that_installs_for_everyone_when_asked_for_just_me_is_remem
     assert 'root.scopes.length === 1 ? "me"' not in dialog
     with open(os.path.join(here, "src", "appkata", "backend.py"), encoding="utf-8") as f:
         backend = f.read()
-    assert 'if "everyone" in offered and cat == "system" and self._installer_scope(url) == "everyone":\n                offered = ["everyone"]' in backend
+    assert 'offered = ["everyone"]' not in backend                # (both choices stay, with a warning on one)
     assert """self._toast.emit("info", f"{a['name']} installed for everyone: its installer installs for no single account")""" in backend
+    assert """self._toast.emit("info", f"{a['name']} installed for you only: its installer doesn't install for everyone")""" in backend
     rule = " ".join(reqdocs.item("R15.7.2").split())
-    assert ('When that happens (the installer made or changed an all-users entry) the install says "<App> installed for everyone: its '
-            'installer installs for no single account", the app is recorded as for everyone, and from then on, also once it has been '
-            "uninstalled, the dialog offers that app's installer for everyone alone and AppKata starts it with administrator rights "
-            "itself (R15.7.5)") in rule
+    assert ('When that happens (the installer made or changed an entry of the other scope than the one it was asked for) the install says '
+            '"<App> installed for everyone: its installer installs for no single account", or "<App> installed for you only: its '
+            'installer doesn\'t install for everyone", and the app is recorded as for the scope it was installed for. AppKata keeps two facts '
+            "of such an installer with the app's options, also once the app has been uninstalled: **Install for me** and **Install for "
+            "everyone**, each yes, no or not recorded.") in rule
+    assert ("The row starts on the choice that has no warning (with none, or with one on both that no fact of this computer decided, "
+            "where Settings has it; with one on both and one of them this computer's own, on the other choice), unless the user "
+            "chose one for the app or the app is installed, and an install that shows no dialog asks the installer for the choice this "
+            "computer's own facts leave; so an installer that installs only for everyone is started with administrator rights by AppKata "
+            "itself (R15.7.5).") in rule
 
 
 # CR1, #1003 (seen on the Windows VM). WinMerge's portable zip was recorded with WinMerge32BitPluginProxy.exe as its
@@ -787,6 +801,63 @@ def test_on_windows_no_command_link_is_made_for_a_name_that_is_a_command_or_a_re
         assert not any("%" in f for f in folders) and ".EXE" in NEW_PROCESS_VARIABLE("PATHEXT").upper().split(";")
         assert NEW_PROCESS_VARIABLE("AppKata no such variable") == ""
     assert install.WINDOWS_RESERVED_COMMANDS.isdisjoint(n for n in install.WINDOWS_RESERVED_COMMANDS if n != n.lower())
+
+
+# The walk thru of Dec 31, item 28 (B). Windows' list of names no command link takes had its shells and tools, and
+# not the optional parts of Windows a user reaches by name in a terminal: its OpenSSH tools, the Linux subsystem's
+# commands and the terminal. Five of the eight were refused all the same, through R4.3.1.3's list, which is Linux's
+# and holds them for Linux's reasons; `ssh-keygen`, `wsl` and `wt` were free, so on a computer without that part an
+# app of the name got the command, and answered for a part of Windows that isn't installed.
+# How it slipped past: #687's list was written from the commands AppKata itself runs and the Command Prompt's own,
+# and what is kept "whether or not they are installed" was never asked of Windows' optional parts. So Windows' own
+# list holds all eight by itself, and a link made before a name was kept goes at AppKata's next start.
+# (#1107's review, question 7: the requirement names a class, "its OpenSSH tools, its Linux subsystem's commands", and
+# the list held eight names of it; `ssh-keyscan`, `wslconfig` and `wslg` were free, and `ssh-add` held only by Linux's list)
+WINDOWS_OPTIONAL_PARTS = ("ssh", "scp", "sftp", "ssh-keygen", "ssh-agent", "ssh-add", "ssh-keyscan", "wsl", "wslconfig", "wslg", "bash", "wt")
+
+
+def test_on_windows_no_command_link_takes_the_name_of_its_ssh_tools_its_linux_subsystem_or_its_terminal(windows_road, env, server, tmp_path,
+                                                                                                         monkeypatch):
+    import json
+    import re
+    import reqdocs
+    from appkata_core import install
+    monkeypatch.setattr(install, "RESERVED_COMMANDS", frozenset())      # Windows' own list holds them, whatever Linux's does
+
+    def ask(name):
+        return install.command_link_refusal_windows(name, os.path.join("c:\\links", name + ".cmd"), "C:\\Empty", ".COM;.EXE;.BAT;.CMD",
+                                                    lambda p: False, lambda a, b: False)
+    for name in WINDOWS_OPTIONAL_PARTS:
+        assert name in install.WINDOWS_RESERVED_COMMANDS, name
+        for said in (name, name.upper(), name.capitalize()):    # none of them is installed here: kept all the same
+            assert ask(said) == f"{said} is a name kept for the system's own command", said
+    assert ask("ssh-copy-id") == "" and ask("wtf") == ""        # the names themselves, and nothing that starts with one
+    # the start-time check (#687): a link of such a name, made while the name was free, goes at AppKata's next start
+    root, base = server
+    monkeypatch.setattr(w, "new_process_variable", lambda name: {"path": str(tmp_path / "none"), "pathext": ".COM;.EXE;.CMD"}[name.lower()])
+    a = Asset(_plain_zip(root, "1.0", "wt.exe"), f"{base}/tool-1.0-win-x64.zip")
+    p = install.Portable(folder=str(tmp_path / "apps"), app_menu=True, stable_name=True, command_dir=str(tmp_path / "bin"))
+    app = {**APP, "name": "wt", "installVersion": "1.0"}
+    link = str(tmp_path / "bin" / "wt.cmd")
+    with monkeypatch.context() as before:
+        before.setattr(install, "WINDOWS_RESERVED_COMMANDS", install.WINDOWS_RESERVED_COMMANDS - set(WINDOWS_OPTIONAL_PARTS))
+        rec = install.install(env, app, a, "zip", [a], portable=p)
+        assert rec["shims"] == [link] and w.is_shim(link) and "commandRefused" not in rec
+        assert not install.refresh_command_link(env, app, p)    # as it was: the link stays
+
+    def record():
+        return json.loads(env.one("SELECT record FROM installs WHERE url=?", (APP["url"],))["record"])
+    assert install.refresh_command_link(env, app, p)
+    assert record()["shims"] == [] and not os.path.exists(link)
+    assert record()["commandRefused"] == "wt is a name kept for the system's own command"
+    assert record()["options"]["commandLink"] is True and not install.refresh_command_link(env, app, p)
+    install.uninstall(env, APP["url"])
+    rule = " ".join(reqdocs.item("R15.6").split())
+    assert ("and on Windows also the Command Prompt's built-in commands (`dir`, `copy`, `start`), the shells and tools of Windows (`cmd`, "
+            "`powershell`, `winget`, `reg`), its OpenSSH tools, its Linux subsystem's commands and its terminal (`ssh`, `scp`, `sftp`, "
+            "`ssh-keygen`, `ssh-agent`, `ssh-add`, `ssh-keyscan`, `wsl`, `wslconfig`, `wslg`, `bash`, `wt`) and the device names (`con`, `nul`).") in rule
+    listed = rule[rule.index("its OpenSSH tools"):rule.index("and the device names")]
+    assert set(re.findall(r"`([^`]+)`", listed)) == set(WINDOWS_OPTIONAL_PARTS)
 
 
 ME = "S-1-5-21-1-2-3-1001"
@@ -1619,10 +1690,11 @@ def test_a_run_time_older_than_the_app_needs_counts_as_missing_and_what_it_needs
     none.mkdir()
     make_pe(none / "rg.exe", ["KERNEL32.dll"])
     assert w.msvcrt_needed(str(none)) == "" and not w.needs_msvcrt(str(none))
-    # the installed one against it: as the registry writes its Version, and System32's copy with none
+    # the installed one against it: as the DLL's version reads (and as the registry wrote one), and a DLL with none
     for installed, needed, state in [
             ("", "14.38", "missing"), ("", "", "missing"),
-            ("v14.0.24215.01", "14.38", "older"), ("v14.29.30139.00", "14.38", "older"), ("14.37.32822", "14.38", "older"),
+            ("v14.0.24215.01", "14.38", "older"), ("14.29.30139.0", "14.38", "older"), ("14.37.32822", "14.38", "older"),
+            ("14.38.33135.0", "14.38", ""), ("14.44.35211.0", "14.38", ""),
             ("v14.38.33135.00", "14.38", ""), ("v14.40.33810.00", "14.38", ""), ("v14.44.35211.00", "14.0", ""),
             ("v14.9.1.0", "14.10", "older"), ("v14.10.1.0", "14.9", ""),          # numbers, not text
             ("v15.0.1.0", "14.44", ""),
@@ -1631,14 +1703,14 @@ def test_a_run_time_older_than_the_app_needs_counts_as_missing_and_what_it_needs
     rule = " ".join(reqdocs.item("R15.18.2").split())
     assert ('A run-time older than the app needs counts as missing: the chip warns, its tooltip says "Microsoft Visual C++ Run-time: '
             'older than this app needs", and the install is offered.') in rule
-    assert "A copy found only in `System32` has no version AppKata reads, and serves any app." in rule
+    assert "A DLL with no version resource, or one whose version is all zeros, has no version AppKata reads, and serves any app." in rule
     assert "missing, or older than the app needs (R15.18.2), AppKata offers **Install the Visual C++ run-time**" in " ".join(reqdocs.item("R15.18.3").split())
     # the chip, on the row and in the panel, and the dialog's reason
     here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     for file, of in (("AppRow.qml", "app"), ("AppDetail.qml", "d")):
         with open(os.path.join(here, "src", "appkata", "qml", file), encoding="utf-8") as f:
             chip = f.read()
-        assert (f'tip: "Microsoft Visual C++ Run-time" + (root.{of}.msvcrtOlder ? ": older than this app needs" : '
+        assert (f'tip: "Microsoft Visual C++ Run-time" + (root.{of}.msvcrtRestart ? ": restart Windows to finish its install" : root.{of}.msvcrtOlder ? ": older than this app needs" : '
                 f'root.{of}.msvcrtMissing ? ": not installed" : "")') in chip
         assert f"backend.msvcrtNeeded({{ url: root.{of}.url, name: root.{of}.name, older: !!root.{of}.msvcrtOlder }})" in chip
     with open(os.path.join(here, "src", "appkata", "qml", "ConfirmDialog.qml"), encoding="utf-8") as f:
@@ -1662,6 +1734,61 @@ def test_an_install_records_the_run_time_its_app_needs(tmp_path):
     assert source.count("_note_msvcrt(rec)") == 2 and "windows.needs_msvcrt(" not in source      # both placings of a portable app
 
 
+# The walk thru of Dec 31, item 26 (D). The run-time's version came from the registry's `VC\\Runtimes\\x64` key, the
+# redistributable's record of its own last install, and System32's DLL was only looked for without that key
+# ("present", no version). So the version compared was not always the one of the file Windows gives an app: a DLL
+# another product replaced, or removed, changed nothing the chip read. How it slipped past: #650 asked for a version
+# and took the first place that had one, and no test named which file an app is served. The class is a fact read from
+# a record about a thing in place of the thing. So the one source is the DLL Windows loads, read by a stand-in here
+# (and by Windows itself in test_runtime_on_real_programs, and on the VM against the installed redistributable).
+def test_the_run_times_version_comes_only_from_the_dll_windows_loads(tmp_path, monkeypatch):
+    import ntpath
+    import sys
+    import reqdocs
+    system = str(tmp_path / "System32")
+    dll = ntpath.join(system, "vcruntime140.dll")
+    read, files = [], set()
+    here = {"version": "14.44.35211.0"}
+
+    def file_version(path):
+        read.append(path)
+        return here["version"]
+
+    def no_folder():
+        raise OSError("Windows names no system folder")
+    with monkeypatch.context() as m:
+        m.setattr(w, "IS_WINDOWS", True)
+        m.setattr(w, "system_folder", lambda: system)
+        m.setattr(w, "file_version", file_version)
+        m.setattr(os.path, "isfile", lambda p: p in files)
+        m.setitem(sys.modules, "winreg", None)                  # the registry isn't read: importing it fails here
+        assert w.msvcrt_installed() == "" and read == []        # no DLL: not installed, whatever else says
+        assert w.msvcrt_state(w.msvcrt_installed(), "14.38") == "missing"
+        files.add(dll)
+        assert w.msvcrt_installed() == "14.44.35211.0" and read == [dll]
+        assert w.msvcrt_state(w.msvcrt_installed(), "14.38") == "" and w.msvcrt_state(w.msvcrt_installed(), "14.50") == "older"
+        here["version"] = "14.29.30139.0"                       # the DLL is another: so is the answer, at once
+        assert w.msvcrt_state(w.msvcrt_installed(), "14.38") == "older"
+        here["version"] = ""                                    # a DLL with no version resource serves any app
+        assert w.msvcrt_installed() == "present" and w.msvcrt_state("present", "14.50") == ""
+        m.setattr(w, "system_folder", no_folder)
+        assert w.msvcrt_installed() == ""
+        m.setattr(w, "system_folder", lambda: system)
+        m.setattr(w, "IS_WINDOWS", False)
+        assert w.msvcrt_installed() == ""
+    assert not hasattr(w, "VC_RUNTIME_KEY")
+    with open(w.__file__, encoding="utf-8") as f:
+        source = f.read()
+    reader = source[source.index("def msvcrt_installed("):source.index("def msvcrt_state(")]
+    assert "import winreg" not in reader and "SystemRoot" not in reader
+    rule = " ".join(reqdocs.item("R15.18.2").split())
+    assert ("The installed run-time is the DLL Windows loads for an app, `vcruntime140.dll` in `System32`, and its version is that "
+            "file's own (its version resource's file version): AppKata reads no other record of it, and without that DLL the run-time "
+            "is missing.") in rule
+    assert "Runtimes" not in rule and "it is compared with the first two numbers of the DLL's version." in rule
+    assert "After it AppKata reads the installed version again, from the same DLL:" in " ".join(reqdocs.item("R15.18.3").split())
+
+
 @on_windows
 def test_runtime_on_real_programs(tmp_path):
     import shutil
@@ -1672,20 +1799,363 @@ def test_runtime_on_real_programs(tmp_path):
     assert not w.needs_msvcrt(home)
     shutil.copy(os.path.join(home, dll), tmp_path / dll)  # the same library without the run-time beside it
     assert w.needs_msvcrt(str(tmp_path))
-    w.msvcrt_installed()                              # reads the registry without failing
+    # the walk thru of Dec 31, item 26, on real files: Windows' own reading of a version resource is what .NET reads
+    # of the same file, for a library of Windows' and for the run-time this Python carries; a file with no version
+    # resource has none; and this computer's run-time is read without failing, as a version or as none
+    def net_says(file):                 # (read as scripts/windows_e2e.py reads it, each answer through w.reading_said: P2-14, P2-15)
+        said = subprocess.run([os.path.join(w.system_folder(), "WindowsPowerShell", "v1.0", "powershell.exe"), "-NoProfile", "-Command",
+                               "$v = (Get-Item -LiteralPath $env:READ).VersionInfo; "
+                               "'{0}.{1}.{2}.{3}' -f $v.FileMajorPart, $v.FileMinorPart, $v.FileBuildPart, $v.FilePrivatePart"],
+                              env={**os.environ, "READ": file}, capture_output=True, text=True, timeout=120)
+        return w.reading_said(said.returncode, said.stdout, said.stderr)
+    import re
+    import subprocess
+    kernel = os.path.join(w.system_folder(), "kernel32.dll")
+    assert re.fullmatch(r"\d+\.\d+\.\d+\.\d+", w.file_version(kernel)) and w.file_version(kernel) == net_says(kernel)
+    # P2-13, each file held to the one answer. Of a file that is no whole program (kernel32.dll and this Python's
+    # run-time, each damaged every way damaged_copies has), Windows itself says "no version resource", as recorded
+    # on the VM on Jan 1 2027: that is why AppKata reads the file's headers first, raises, and counts such a
+    # run-time as missing. The try/except that took either answer is gone
+    carried_runtime = os.path.join(home, "vcruntime140.dll")
+    for source in [kernel] + ([carried_runtime] if os.path.isfile(carried_runtime) else []):
+        with open(source, "rb") as f:
+            data = f.read()
+        stem = os.path.basename(source)[:-4]
+        headers, sections = pe_parts(data)
+        resources = next(start + size for name, start, size in sections if name == ".rsrc")
+        assert resources < len(data) and {"before-rsrc.dll", "mid-rsrc.dll"} <= set(damaged_copies(data))
+        for name, cut in damaged_copies(data).items():
+            path = str(tmp_path / (stem + "-" + name))
+            with open(path, "wb") as f:
+                f.write(cut)
+            if len(cut) >= resources:           # (cut past its resources: Windows still reads the version there)
+                assert name in ("before-last.dll", "mid-last.dll", "less-one.dll") and sections[-1][0] != ".rsrc", path
+                assert w.windows_file_version(path) == w.windows_file_version(source) != "", path
+            else:
+                assert w.windows_file_version(path) == "", (path, "Windows' own answer of it is no longer \"no version resource\"")
+            with pytest.raises(OSError) as e:
+                w.file_version(path)
+            assert e.value.errno == 193 and "not a whole program" in e.value.strerror, (path, e.value)
+            assert w.version_or_present(path, w.file_version) == "", path
+        # ...and a copy that lost only what follows its last section (a signature) is whole, with the file's version
+        if len(data) > sections[-1][1] + sections[-1][2]:
+            path = str(tmp_path / (stem + "-no-signature.dll"))
+            with open(path, "wb") as f:
+                f.write(data[:sections[-1][1] + sections[-1][2]])
+            assert w.file_version(path) == w.file_version(source) != "", path
+    # a whole program with no version resource, made here: Windows says so, and it is "present", which serves any app
+    make_pe(tmp_path / "made.dll", ["KERNEL32.dll", "VCRUNTIME140.dll"])
+    made = str(tmp_path / "made.dll")
+    assert w.windows_file_version(made) == "" and w.file_version(made) == "" and w.version_or_present(made, w.file_version) == "present"
+    with pytest.raises(OSError) as e:       # a file that isn't there
+        w.file_version(str(tmp_path / "missing.dll"))
+    assert e.value.errno == 2 and w.version_or_present(str(tmp_path / "missing.dll"), w.file_version) == ""
+    system = os.path.join(w.system_folder(), "vcruntime140.dll")
+    if os.path.isfile(system):          # (Windows' own reading of the same file is the check: the line before it repeated the code)
+        assert w.msvcrt_installed() == w.reading_expected(net_says(system))      # ("present" where Windows prints 0.0.0.0: P2-14)
+    else:
+        assert w.msvcrt_installed() == ""
     # CR1, #650, on real files: the library names the toolset that made it, a 14.x, and that is what the app needs
     made = w.pe_linker(os.path.join(home, dll))
     assert made and made[0] == 14, made
     assert w.msvcrt_needed(str(tmp_path)) == "%d.%d" % made
     # the run-time this Python carries is at least as new as the toolset that made it (Microsoft's own rule, which
     # is what makes the linker's version a floor), read from the carried DLL's version resource by PowerShell
-    import subprocess
     carried = os.path.join(home, "vcruntime140.dll")
     if os.path.isfile(carried):
-        said = subprocess.run([os.path.join(w.system_folder(), "WindowsPowerShell", "v1.0", "powershell.exe"), "-NoProfile", "-Command",
-                               "(Get-Item -LiteralPath $env:CARRIED).VersionInfo.FileVersion"],
-                              env={**os.environ, "CARRIED": carried}, capture_output=True, text=True, timeout=120).stdout.strip()
-        assert w.msvcrt_state("v" + said, "%d.%d" % made) == "", (said, made)
+        said = w.file_version(carried)
+        assert said == net_says(carried) and w.msvcrt_state(said, "%d.%d" % made) == "", (said, made)
+
+
+# PR #1107's review, P1-9. The end-to-end script, which runs on a real Windows, held the DLL's version to the
+# redistributable's own record of its install, all three numbers: the equality item 26 says doesn't always hold. On
+# a computer with a vcruntime140.dll and no such record, or a DLL with no version, a correct AppKata failed, and the
+# script's first failure ends its run, so no later app was reached. How it slipped past: it was written beside the
+# one VM it ran on, where the two agree. It runs only there, so here its text: the check is against Windows' own
+# reading of the same file, and the record decides nothing (P2-15; P3-35: the script's own words still said its
+# first two numbers were held).
+def test_the_end_to_end_script_holds_the_run_times_version_to_windows_reading_of_the_dll_not_to_the_redistributables_record():
+    here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    with open(os.path.join(here, "scripts", "windows_e2e.py"), encoding="utf-8") as f:
+        script = f.read()
+    assert 'said = windows_reads(os.path.join(windows.system_folder(), "vcruntime140.dll"))' in script
+    assert 'check(read == windows.reading_expected(said),' in script                   # (the mapping is windows.py's: P2-14)
+    # the record is printed and held to nothing: all three of its numbers, then its first two, each failed a correct reading (P2-15)
+    assert "== recorded," not in script and "== recorded[:2]," not in script
+    assert 'print("      note: the redistributable recorded no version of its own' in script
+    assert "first two numbers" not in script
+    # P3-34: the download's own version, which decides what is said where the DLL is still older, is read from
+    # Microsoft's real bundle by the run, and held to a version's form (never to the DLL's, P2-15)
+    assert "meaning = install.install_msvcrt(took)" in script and 'check(version_form(took.get("download")),' in script
+    assert "install.install_msvcrt()\n                        check(bool(" not in script
+    names = {}
+    exec(script[script.index("def version_form("):script.index("def check(")], names)
+    form = names["version_form"]
+    assert form("14.52.37025.0") and not any(form(v) for v in ("", None, "14.52", "14.52.37025.x", "present", 14))
+    compile(script, "windows_e2e.py", "exec")
+
+
+# The owner's decision of Dec 31, 6:51 PM: the offered run-time comes from Microsoft's vs/18 link, the v14
+# Redistributable (14.52 that day), which serves every v14 app. The vs/17 link is Visual Studio 2022's, whose 14.4x
+# stays older than an app built with a later toolset needs: the "still older" case of P1-18, made rare.
+# #1107's review, question Q2-3 (B): the vc14 link, which Microsoft's page names as the latest supported v14's and
+# which leads to the vs/18 link today, so R15.18.3's "the newest" holds by the link's own name.
+def test_the_offered_run_time_is_microsofts_v14_redistributable():
+    import reqdocs
+    assert w.VC_REDIST_URL == "https://aka.ms/vc14/vc_redist.x64.exe"
+    rule = " ".join(reqdocs.item("R15.18.3").split())
+    assert ("`vc_redist.x64.exe` (`https://aka.ms/vc14/vc_redist.x64.exe`, Microsoft's link for the latest supported v14 Redistributable, "
+            "which serves every app of a v14 toolset)") in rule
+    assert "vs/17" not in reqdocs.text() and "vs/18" not in reqdocs.text() and "**Microsoft Visual C++ v14 Redistributable**, x64" in " ".join(reqdocs.text().split())
+    assert w.msvcrt_state("14.52.37025.0", "14.50") == "" and w.msvcrt_state("14.44.35211.0", "14.50") == "older"
+
+
+# PR #1107's review, P1-6. The rules file_version decides (the structure's signature, a version of all zeros, a block
+# too short, the split into four numbers) were in one body with its three calls into Windows, so they ran only on
+# Windows, where one test reads real files: none of all zeros, none with another signature. Returning "0.0.0.0" for
+# zeros, which the owner's decision 13 reads as no version, passed every test. How it slipped past: the module's own
+# rule ("the decisions are pure functions, tested on any OS") wasn't kept for a function written around ctypes. The
+# class is a decision that only one system's tests can reach; so it is a function of the bytes Windows hands over.
+def test_the_version_in_a_version_resources_fixed_part_is_read_by_rules_every_systems_tests_hold():
+    import struct
+    import reqdocs
+
+    def block(signature, high, low, more=b"\0" * 36):
+        return struct.pack("<IIII", signature, 0x00010000, high, low) + more
+    real = block(0xFEEF04BD, (14 << 16) | 44, (35211 << 16) | 0)            # vcruntime140.dll of the 14.44 redistributable
+    assert len(real) == 52 and w.fixed_file_version(real) == "14.44.35211.0"
+    assert w.fixed_file_version(real[:16]) == "14.44.35211.0"               # (the version is its first sixteen bytes)
+    assert w.fixed_file_version(block(0xFEEF04BD, 0, 0)) == ""              # all zeros: no version (decision 13), never "0.0.0.0"
+    assert w.fixed_file_version(block(0xFEEF04BD, 0, 1)) == "0.0.0.1"       # (any number in it is one)
+    # a block that isn't a fixed part is told from one of no version (None, not ""): a damaged resource's, which
+    # file_version raises for, so the run-time counts as missing and the log says why (P2-16)
+    assert w.fixed_file_version(block(0xFEEF04BE, (14 << 16) | 44, 0)) is None       # another structure's signature
+    assert w.fixed_file_version(block(0xBD04EFFE, (14 << 16) | 44, 0)) is None       # (the signature in the other byte order)
+    assert w.fixed_file_version(real[:15]) is None and w.fixed_file_version(b"") is None  # too short for a version
+    with open(w.__file__, encoding="utf-8") as f:
+        reader = f.read()
+    assert 'raise OSError(0, "the version resource\'s fixed part isn\'t one", path)' in reader
+    assert 'raise OSError(0, "Windows couldn\'t read the version resource\'s fixed part", path)' in reader
+    assert '(ctypes.FormatError(error).strip() if error else "") or "Windows couldn\'t read the file\'s version"' in reader
+    assert w.fixed_file_version(block(0xFEEF04BD, (65535 << 16) | 65535, (65535 << 16) | 65535)) == "65535.65535.65535.65535"
+    assert w.fixed_file_version(block(0xFEEF04BD, (14 << 16) | 0, 65535)) == "14.0.0.65535"      # a low word of 65535 is the last number's
+    # a version of no number AppKata reads serves any app, and the first two numbers are what is compared
+    assert w.msvcrt_state(w.fixed_file_version(real), "14.38") == "" and w.msvcrt_state(w.fixed_file_version(real), "14.50") == "older"
+    assert w.msvcrt_state(w.fixed_file_version(block(0xFEEF04BD, 0, 0)) or "present", "14.50") == ""
+    rule = " ".join(reqdocs.item("R15.18.2").split())
+    assert "the first two numbers of the DLL's version" in rule
+    # (P1-8: the requirement named only "no version resource", and the decision on all zeros was in the code alone)
+    assert "A DLL with no version resource, or one whose version is all zeros, has no version AppKata reads, and serves any app." in rule
+
+
+# PR #1107's review, P1-7. file_version gave "" for a file with no version resource and for every failure of the
+# read, and msvcrt_installed made every "" a run-time "of a version nothing says", which serves any app: a
+# vcruntime140.dll cut short by a failed copy, which Windows can't load, showed no warning and no offer. With the
+# registry's key no longer read (item 26) the DLL's read decides alone. How it slipped past: the one value "" stood
+# for two answers. The class is a failure read as the harmless case; so the error is told apart (Windows' three
+# "no version resource" errors), and the rest is no run-time, said in the log.
+def test_a_runtime_dll_whose_version_windows_cant_read_counts_as_missing_and_one_with_no_version_as_present(caplog):
+    import reqdocs
+    assert [e for e in (0, 2, 5, 32, 193, 1812, 1813, 1814, 1815) if w.no_version_resource(e)] == [1812, 1813, 1814]
+    dll = r"C:\Windows\System32\vcruntime140.dll"
+    assert w.version_or_present(dll, lambda path: "14.44.35211.0") == "14.44.35211.0"
+    assert w.version_or_present(dll, lambda path: "") == "present" and w.msvcrt_state("present", "14.50") == ""
+    assert caplog.text == ""
+
+    def damaged(path):
+        raise OSError(193, "%1 is not a valid Win32 application", path)
+    with caplog.at_level("WARNING"):
+        assert w.version_or_present(dll, damaged) == "" and w.msvcrt_state("", "14.0") == "missing"
+    assert "the Visual C++ run-time counts as missing: Windows couldn't read the version of " + dll in caplog.text and "193" in caplog.text
+    with open(w.__file__, encoding="utf-8") as f:
+        code = f.read()
+    assert "    return version_or_present(dll, file_version)\n" in code and "return unread()" in code       # (what runs on Windows only)
+    assert ("A DLL that isn't a whole program (it has no program's headers, or one of its sections ends past the file's end, as after "
+            "a copy cut short), or whose version Windows can't read for another reason, counts as missing, and the log says why; "
+            "Windows itself reports a file cut short as one with no version resource, so AppKata reads the file's headers for it."
+            in " ".join(reqdocs.item("R15.18.2").split()))
+
+
+def pe_parts(data):
+    """(Where a program's headers end, [(a section's name, where its bytes start, how many)])."""
+    import struct
+    pe = struct.unpack_from("<I", data, 0x3C)[0]
+    count, optional = struct.unpack_from("<H", data, pe + 6)[0], struct.unpack_from("<H", data, pe + 20)[0]
+    table = pe + 24 + optional
+    return table + 40 * count, [(data[at:at + 8].rstrip(b"\0").decode("ascii"), *struct.unpack_from("<II", data, at + 16)[::-1])
+                                for at in range(table, table + 40 * count, 40)]
+
+
+def damaged_copies(data):
+    """A program's bytes damaged each way a cut-short copy or a wrong file is: {name: bytes}. Where the cut takes
+    any of the program's resources (its `.rsrc` section) or more, Windows 10 22H2 answers a version read of the
+    copy as it answers one of a whole program with no version resource (recorded on the VM, Jan 1 2027, for
+    kernel32.dll and vcruntime140.dll: 1812 of the first three here, 1813 of the rest); where the cut is past the
+    resources, it still reads the version."""
+    headers, sections = pe_parts(data)
+    first, last = sections[0], sections[-1]
+    out = {"zeros.dll": b"MZ" + b"\0" * 200, "empty.dll": b"", "text.dll": b"not a program\r\n" * 40,
+           "headers.dll": data[:headers], "half.dll": data[:(last[1] + last[2]) // 2],
+           "mid-first.dll": data[:first[1] + first[2] // 2], "before-last.dll": data[:last[1]],
+           "mid-last.dll": data[:last[1] + last[2] // 2], "less-one.dll": data[:last[1] + last[2] - 1]}
+    for name, start, size in sections:
+        if name == ".rsrc":
+            out.update({"before-rsrc.dll": data[:start], "mid-rsrc.dll": data[:start + size // 2]})
+    return out
+
+
+# #1107's review, P2-13. P1-7's fix rested on one assumption, that Windows reports a file it can't read as a program
+# with an error other than its three "no version resource" ones, and the one Windows test of a damaged file took
+# either answer. Recorded on the VM (Windows 10 22H2, Jan 1 2027), the assumption is false: Windows answers 1812 of
+# "MZ" and zeros, of an empty file and of text, and 1813 of a library cut to its headers, to half its length, or
+# before or within its resources, which is what it answers of a whole program with no version resource. So a
+# vcruntime140.dll cut short by a failed copy was still "present", a run-time that serves every app. How it
+# slipped past: the fix was written from the documentation, which names none of the function's errors, and proven
+# with a made-up error; the test that met a real damaged file accepted both outcomes. The class is a rule about
+# another system's answer that no run on that system decided. Whole is told by the file now (pe_damage), on any
+# system, and the Windows test (test_runtime_on_real_programs) holds each file to the one answer.
+def test_a_runtime_dll_that_is_no_whole_program_counts_as_missing_whatever_windows_says_of_its_version(tmp_path, monkeypatch, caplog):
+    make_pe(tmp_path / "whole.dll", ["KERNEL32.dll", "VCRUNTIME140.dll"], delay=["MSVCP140.dll"])
+    whole = (tmp_path / "whole.dll").read_bytes()
+    headers, sections = pe_parts(whole)
+    assert len(sections) == 1 and sections[0][1] + sections[0][2] == len(whole) and w.pe_damage(whole, len(whole)) == ""
+    assert w.pe_head(str(tmp_path / "whole.dll")) == (whole[:headers] if headers > 4096 else whole[:4096], len(whole))
+    # what follows the last section (a signature) is not asked for, and a program of no section is whole
+    assert w.pe_damage(whole[:headers], len(whole) + 4096) == ""
+    none = bytearray(whole[:headers])
+    none[none.index(b"PE\0\0") + 6] = 0
+    assert w.pe_damage(bytes(none), len(none)) == ""
+    asked = []
+
+    def windows_says(path):             # Windows' recorded answer of each of these files: no version resource
+        asked.append(os.path.basename(path))
+        return ""
+    monkeypatch.setattr(w, "windows_file_version", windows_says)
+    copies = damaged_copies(whole)
+    why = {"zeros.dll": "it has no program's header (PE)", "empty.dll": "it has no program's header (MZ)",
+           "text.dll": "it has no program's header (MZ)", "headers.dll": "its .idata section ends at byte",
+           "half.dll": "its headers end past the file's end", "mid-first.dll": "its .idata section ends at byte",
+           "before-last.dll": "its .idata section ends at byte", "mid-last.dll": "its .idata section ends at byte",
+           "less-one.dll": f"its .idata section ends at byte {len(whole)}, past the file's end at {len(whole) - 1}"}
+    assert sorted(why) == sorted(copies)
+    for name, data in copies.items():
+        path = tmp_path / name
+        path.write_bytes(data)
+        assert w.pe_damage(*w.pe_head(str(path))).startswith(why[name]), (name, w.pe_damage(*w.pe_head(str(path))))
+        with pytest.raises(OSError) as e:
+            w.file_version(str(path))
+        assert e.value.errno == 193 and e.value.strerror.startswith("not a whole program: " + why[name]), (name, e.value)
+        caplog.clear()
+        with caplog.at_level("WARNING"):
+            assert w.version_or_present(str(path), w.file_version) == "" and w.msvcrt_state("", "14.0") == "missing", name
+        assert "the Visual C++ run-time counts as missing" in caplog.text and "not a whole program" in caplog.text, name
+    assert asked == []                  # (Windows isn't asked of a file that is no whole program)
+    # a whole program: what Windows reads of it decides, a version, or none ("present", which serves any app)
+    assert w.file_version(str(tmp_path / "whole.dll")) == "" and w.version_or_present(str(tmp_path / "whole.dll"), w.file_version) == "present"
+    monkeypatch.setattr(w, "windows_file_version", lambda path: "14.44.35211.0")
+    assert w.version_or_present(str(tmp_path / "whole.dll"), w.file_version) == "14.44.35211.0"
+    # a section table past the first 4096 bytes is read too, and a file that isn't there raises as before
+    far = bytearray(whole)
+    far[0x3C:0x40] = (8192).to_bytes(4, "little")
+    moved = bytes(far[:0x40]) + b"\0" * (8192 - 0x40) + whole[0x40:]
+    (tmp_path / "far.dll").write_bytes(moved)
+    data, size = w.pe_head(str(tmp_path / "far.dll"))
+    assert size == len(moved) and len(data) == 8192 + headers - 0x40 and w.pe_damage(data, size) == ""
+    with pytest.raises(OSError) as e:
+        w.file_version(str(tmp_path / "missing.dll"))
+    assert e.value.errno == 2
+    # a file shorter than a program's first header, with its first two letters or without
+    for short in (b"MZ", b"MZ" + b"\0" * 61, b"M", b"\0" * 63):
+        assert w.pe_damage(short, len(short)) == "it has no program's header (MZ)", short
+        (tmp_path / "short.dll").write_bytes(short)
+        assert w.pe_head(str(tmp_path / "short.dll")) == (short, len(short))
+    assert w.pe_damage(b"MZ" + b"\0" * 62, 64) == "it has no program's header (PE)"
+    with open(w.__file__, encoding="utf-8") as f:
+        code = f.read()
+    assert "    cut = pe_damage(*pe_head(path))\n    if cut:\n        raise OSError(193," in code
+
+
+def test_a_pe_header_placed_far_into_a_large_file_is_no_programs_and_the_file_isnt_read_to_it(tmp_path, monkeypatch):
+    """P3-26: `pe_head` read up to where the first header says the PE header is, bounded by the file's length
+    alone: a 200 MB file with its PE header 4096 bytes before its end was read whole, twice. A file of that
+    shape (sparse here), and one with the header just past the limit: the first 4096 bytes are all that is read,
+    and it counts as no program; a header at the limit is still read, with its section table."""
+    import builtins
+    import struct
+    got = []
+    real_open = builtins.open
+
+    class Counted:
+        def __init__(self, f):
+            self.f = f
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            self.f.close()
+
+        def read(self, n=-1):
+            data = self.f.read(n)
+            got.append(len(data))
+            return data
+
+        def seek(self, at):
+            return self.f.seek(at)
+    monkeypatch.setattr(w, "open", lambda path, mode="r", **k: Counted(real_open(path, mode, **k)), raising=False)
+
+    def program(name, pe, size, sections=3):
+        with real_open(tmp_path / name, "wb") as f:
+            f.write(b"MZ" + b"\0" * 58 + struct.pack("<I", pe))
+            f.seek(pe)
+            f.write(b"PE\0\0" + struct.pack("<HH", 0x8664, sections) + b"\0" * 12 + struct.pack("<HH", 240, 0x22))
+            f.truncate(size)
+        return str(tmp_path / name)
+    size = 64 * 1024 * 1024
+    for name, pe in (("end.dll", size - 4096), ("past.dll", w.PE_HEADER_WITHIN + 1)):
+        del got[:]
+        data, length = w.pe_head(program(name, pe, size))
+        assert (len(data), length, got) == (4096, size, [4096]), (name, len(data), got)
+        assert w.pe_damage(data, length) == "it has no program's header (PE)"
+    del got[:]
+    data, length = w.pe_head(program("at.dll", w.PE_HEADER_WITHIN, size))
+    end = w.PE_HEADER_WITHIN + 24 + 240 + 40 * 3
+    assert (len(data), length, got) == (end, size, [4096, w.PE_HEADER_WITHIN + 24, end]) and w.pe_damage(data, length) == ""
+    # the most a file can make it read: the limit and a full section table
+    del got[:]
+    data, _ = w.pe_head(program("most.dll", w.PE_HEADER_WITHIN, size, sections=65535))
+    assert max(got) == len(data) == w.PE_HEADER_WITHIN + 24 + 240 + 40 * 65535 < 4 * 1024 * 1024
+
+
+def test_boot_time_reads_windows_own_uptime_and_its_windows_lines_run_on_any_system(monkeypatch):
+    """P3-2: `boot_time` read `ctypes`, which this module imports only inside its other functions, so on Windows
+    it raised NameError, in the thread of a run-time install that ended with a restart pending: no restart mark,
+    no refresh, nothing logged. Every test stood the function in. Its Windows lines run here with Windows' call
+    stood in, so a name they read and nothing binds fails on any system (tests/test_names_bound.py holds the
+    class)."""
+    import ctypes
+    import time
+    import types
+    asked = []
+
+    def ticks():
+        asked.append(ticks.restype)
+        return 5_000_000            # milliseconds: up for 5000 s
+    monkeypatch.setattr(ctypes, "windll", types.SimpleNamespace(kernel32=types.SimpleNamespace(GetTickCount64=ticks)), raising=False)
+    monkeypatch.setattr(w, "IS_WINDOWS", True)
+    before = int(time.time())
+    assert before - 5001 <= w.boot_time() <= int(time.time()) - 5000 and asked == [ctypes.c_ulonglong]
+    monkeypatch.setattr(w, "IS_WINDOWS", False)
+    assert w.boot_time() == 0 and len(asked) == 1
+
+
+@on_windows
+def test_on_windows_boot_time_is_a_moment_before_now_and_two_readings_are_one_start_of_windows():
+    """P3-2, P3-34: Windows' own reading, which no test or script had called."""
+    import time
+    one, two = w.boot_time(), w.boot_time()
+    assert isinstance(one, int) and 0 < one <= time.time() and time.time() - one < 20 * 365 * 86400, one
+    assert not w.started_since(one, two) and w.started_since(one, two + w.BOOT_SLACK + 1)
 
 
 # ---------------------------------------------------------------- an installer run with administrator rights (R15.7.5; CR1, #327)
@@ -7208,15 +7678,16 @@ def test_appkatas_own_setup_is_told_data_dirs_folder_and_gives_it_to_each_appkat
     monkeypatch.setattr(platform, "_own", {})                           # ...and with none: nothing is added
     assert platform.own_data_dir() == "" and install.start_own_setup(rec, "/VERYSILENT /RELAUNCH=1") == 0
     assert started == [f'/VERYSILENT /RELAUNCH=1 /DATADIR="{folder}"', "/VERYSILENT /RELAUNCH=1"]
-    # the setup's half: the name it reads is the one AppKata writes, and both of its starts of AppKata take the argument
+    # the setup's half: the name it reads is the one AppKata writes, and every start it makes of AppKata takes the argument
     with open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "packaging", "windows", "appkata.iss"), encoding="utf-8") as f:
         iss = f.read()
     assert "ExpandConstant('{param:DATADIR|}')" in iss and "Result := ' --data-dir \"' + Folder + '\"';" in iss
     starts = [line.strip() for line in iss.splitlines() if re.search(r"^Filename:.*Check: WantRelaunch|ExecAsOriginalUser\(", line.strip())]
-    assert len(starts) == 3 and "--after-update{code:DataDirArgument}" in starts[0] and "'--setup-stopped=other-account' + DataDirArgument('')" in starts[1]
-    assert "'--setup-stopped=failed' + DataDirArgument('')" in starts[2]        # (CR1, #869)
+    assert len(starts) == 4 and "--after-update{code:DataDirArgument}" in starts[0] and "'--setup-stopped=other-account' + DataDirArgument('')" in starts[1]
+    assert "'--setup-stopped=held-by-another-account' + DataDirArgument('')" in starts[2]       # (the walk thru of Dec 31, item 44)
+    assert "'--setup-stopped=failed' + DataDirArgument('')" in starts[3]        # (CR1, #869)
     # ...which is one AppKata's own start knows beside each of the setup's words
-    for word in ("--after-update", "--setup-stopped=other-account", "--setup-stopped=failed"):
+    for word in ("--after-update", "--setup-stopped=other-account", "--setup-stopped=held-by-another-account", "--setup-stopped=failed"):
         assert app.parser().parse_args([word, "--data-dir", folder]).data_dir == folder
     assert ("AppKata's own setup is such a program too: an AppKata it starts is given `--data-dir`'s folder as that argument (R2.11.5)."
             ) in " ".join(reqdocs.item("R1.3").split())
@@ -8498,6 +8969,30 @@ def inspect_source(what) -> str:
     return inspect.getsource(what)
 
 
+def test_windows_own_reading_of_a_version_is_mapped_to_appkatas_answer_in_one_place_and_a_failed_reader_raises():
+    """#1107's review, P2-14 and P2-15: the Windows test held the run-time's reading to PowerShell's as it came,
+    where PowerShell prints `0.0.0.0` for a DLL with no usable version and a correct reading is "present"; the
+    end-to-end script mapped that itself, took a failed PowerShell's empty answer for "no version", and failed a
+    correct reading where the DLL and the redistributable's record are of different releases. The mapping and
+    reading of PowerShell's answer are windows.py's now, used by both; here their rules, which hold on any system."""
+    import re
+    assert w.reading_expected("0.0.0.0") == "present" and w.reading_expected("14.44.35211.0") == "14.44.35211.0"
+    assert w.reading_expected("0.0.0.1") == "0.0.0.1"
+    assert w.reading_said(0, "14.44.35211.0\r\n", "") == "14.44.35211.0" and w.reading_said(0, "0.0.0.0\n", "") == "0.0.0.0"
+    for code, out, err, words in ((1, "", "Get-Item : Cannot find path", "Get-Item : Cannot find path"), (0, "", "", "it said nothing"),
+                                  (0, "...", "", "..."), (5, "14.44.35211.0", "", "14.44.35211.0")):
+        with pytest.raises(OSError, match=re.escape(words)):
+            w.reading_said(code, out, err)
+    here = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
+    with open(os.path.join(here, "scripts", "windows_e2e.py"), encoding="utf-8") as f:
+        script = f.read()
+    assert "check(read == windows.reading_expected(said)," in script and "return windows.reading_said(said.returncode, said.stdout, said.stderr)" in script
+    assert "the same release as the DLL's" not in script and 'said != "0.0.0.0"' not in script      # the record is printed, and held to nothing
+    with open(__file__, encoding="utf-8") as f:
+        assert f.read().count("w.msvcrt_installed() == w.reading_expected(net_says(system))") == 2       # (the test, and this line)
+
+
+
 # ---------------------------------------------------------------- a move to the other of Just me and Everyone (R15.4.1; CR1, #1106)
 # How it slipped past: every test of a move was of a portable app, whose new copy is placed before the old one goes
 # (the one above), and the installers' tests each ran one installer once, over a registry that is always empty
@@ -8751,8 +9246,14 @@ def test_an_installer_that_decides_its_own_scope_is_updated_with_no_uninstall_be
     assert install._scope_is_asked("exe", "inno") and install._scope_is_asked("msi", "") and install._scope_is_asked("zip", "")
     assert not install._scope_is_asked("exe", exe_kind) and not install._scope_is_asked("msix", "")
     import reqdocs
-    assert ("An installer that decides its scope itself (R15.7.2) is never moved for a scope: what it installed for is recorded and becomes "
-            "the app's setting, and its update is an update.") in " ".join(reqdocs.item("R15.4.1").split())
+    said = " ".join(reqdocs.item("R15.4.1").split())
+    assert ("An installer AppKata can't ask for a scope (R15.7.2's table: \"The installer decides\") is never moved for a scope: what it installed "
+            "for is recorded and becomes the app's setting, and its update is an update.") in said
+    # P4-26: "decides its scope itself" was R15.7.2's word too for an installer that can be asked and may not
+    # obey (WinMerge's Inno Setup), which the code does move; R15.4.1 names the ones that can't be asked, and
+    # the kind that can is moved as before
+    assert "decides its scope itself" not in said and "may still decide for itself" in " ".join(reqdocs.item("R15.7.2").split())
+    assert install._scope_is_asked("exe", "inno")
 
 
 # Pass 4 of #1096's review, P4-9. How it slipped past: every test hands the install the kind of its `.exe`, as if the
@@ -8812,7 +9313,11 @@ def test_a_move_whose_new_install_doesnt_run_says_whom_the_new_install_was_for(r
     assert registry_road["entries"] == {} and _installed_by(env) == {}
     # (an installer of a kind that is for the user alone, or that is known to install for everyone, is said the same way)
     assert install._scope_of_the_new_copy({"exeKind": "squirrel"}, "exe", everyone) == "me"
-    assert install._scope_of_the_new_copy({"exeKind": "inno", "installerScope": "everyone"}, "exe", install.Portable(scope="me")) == "everyone"
+    # (...and one that can be asked for either is said by the scope asked, which is what _run_installer asks it for,
+    # whatever the app is told of it: #1096 had "everyone" here of one learned to install for everyone, which was then
+    # started so; #1107 asks an installer for the scope the user chose, R15.7.2, and the two were stacked)
+    for asked in ("me", "everyone"):
+        assert install._scope_of_the_new_copy({"exeKind": "inno", "installerScope": "everyone"}, "exe", install.Portable(scope=asked)) == asked
     assert install._scope_of_the_new_copy({"exeKind": "portable"}, "exe", everyone) == "everyone"
 
 
@@ -8835,7 +9340,7 @@ def test_a_move_to_an_installer_that_decides_its_scope_and_doesnt_run_names_no_o
     for scope in ("me", "everyone"):
         assert install._scope_of_the_new_copy({"exeKind": exe_kind}, "exe", install.Portable(scope=scope)) == ""
     import reqdocs
-    assert ("""or, of an installer that decides its scope itself, for whom nothing is known, "<App> uninstalled: its install didn't run """
+    assert ("""or, of an installer AppKata can't ask, for whom nothing is known, "<App> uninstalled: its install didn't run """
             """(install it again)\"""") in " ".join(reqdocs.item("R15.4.1").split())
 
 

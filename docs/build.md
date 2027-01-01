@@ -66,6 +66,13 @@ release's PySide6. `APPKATA_TOUR_THEMES=dark` limits it to one theme; `--tour-on
 to some screens. On each screen it saves, it checks every visible text against the card, chip,
 menu or dialog it is drawn in (`src/appkata/layout.py`). It writes what runs past to
 `DIR/layout.txt` and exits 1 if anything does, apart from what `STILL_OUTSIDE` in `tour.py` lists.
+Before its first screen it checks the window's wall (R5.2.3; `WallCheck` in `tour.py`) in the build it
+runs in, since the wall's network half runs Python on Qt's image thread, which a packaged build has
+to be seen doing: an item handed a host's address must be refused and named in the log, and Markdown
+and an app's icon that name a picture in a folder that isn't AppKata's must not read it, while a
+control item with no wall before it does. `APPKATA_TOUR_UNC` names a picture on a file server to
+check the same way (a Windows run), and `APPKATA_TOUR_UNC_CONTROL=1` hands it to the control item
+too. The results are `DIR/wall.txt`, and one that doesn't hold is a fault like a text past its box.
 `scripts/test-layout.sh` runs it on `build/tour-data` in tier 1's container, into
 `build/layout-tour`. Run it after a change to the QML; CI runs it on every pull request, and the
 screens it makes are the pull request's `tour` artifact ([`github-workflows.md`](github-workflows.md#the-tour)).
@@ -420,7 +427,15 @@ scripts/build-windows.sh     # → releases/AppKata-<version>-setup.exe + .sha25
      has no step of `[Code]` that can stop it there: an exception in a `Check:` or a
      `BeforeInstall:` is logged and Setup goes on (tried in the VM). An AppKata that Restart
      Manager fails to close ends a `/SUPPRESSMSGBOXES` Setup before that, by Inno Setup's own
-     default (Abort, exit code 5, nothing changed).
+     default (Abort, exit code 5, nothing changed). With `/RELAUNCH=1`, a Setup that stopped
+     once it began to install starts the installed AppKata again to say why (`DeinitializeSetup`):
+     with `--setup-stopped=held-by-another-account` where an `appkata.exe` of that folder runs in
+     another session, which it looks for in Windows' own list of programs too (`ListedElsewhere`,
+     no WMI: the case where `PrepareToInstall` couldn't list them and went on), and with
+     `--setup-stopped=failed` otherwise (R2.11.5). A reason is one word of ASCII letters, digits, `-`
+     and `_`, up to 64 characters, and every later version's Setup keeps to that form: the
+     AppKata it starts is the installed, older one, which takes a word it doesn't know and ends
+     at a value of any other form.
    - The uninstaller removes the start-at-login entry, offers to delete `%LOCALAPPDATA%\AppKata`
      (No by default, and kept when silent), and says the apps AppKata installed stay installed.
      The entry and the folder are those of the account the uninstaller runs as: for an Everyone
@@ -470,7 +485,7 @@ It uses the shared VM (below), starting it if needed, and:
    come back 1920 × 1040. It prints the tour's `layout.txt` and fails if the tour found a text
    drawn outside its box, after uninstalling. Session 0 (plain SSH) has no real
    display: there the dialogs land off-center. The demo data was made on Linux, so its installed apps show
-   Linux file kinds (AppImage, .deb); the Windows-only screens are `W01` to `W03`, and the
+   Linux file kinds (AppImage, .deb); the Windows-only screens are `W01` to `W03` and `W07` (`WINDOWS_STEPS` in `tour.py`), and the
    Linux-only ones (`LINUX_ONLY` in `tour.py`: the sandbox, package channels, the AppImage's first
    start) are left out.
 5. With `--tests`: unpacks the Python the release carries, python-build-standalone's Windows build of

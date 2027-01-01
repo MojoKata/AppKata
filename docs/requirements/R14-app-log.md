@@ -13,7 +13,8 @@ console AppKata was started from, or to where the start's standard error was red
 debugger output (what DebugView shows) when AppKata was started with neither (the Start menu,
 Explorer). An output the start was given (`> file`, `2> file`) stays the one it was given.
 A start that the running AppKata takes (R1.9) is a line here that says what the start brought (a
-link, a start in the tray, the setup's reason), and never the link itself.
+link, a start in the tray, the setup's reason, by its word where it has R2.11.5's form and by its kind
+otherwise), and never the link itself.
 A start writes "AppKata started", with its process id and the system, once it knows it is the one
 AppKata (R1.9), and the tour, which asks nobody, writes it too. A start that hands over to the
 running AppKata, or ends before it knows it is the one AppKata, writes no such line. A start that

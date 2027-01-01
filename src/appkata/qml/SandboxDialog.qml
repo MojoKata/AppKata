@@ -28,8 +28,12 @@ Dialog {
     app: backend.detail(url || "")
     dialogWidth: 640
 
-    function openFor(u) { openWith(u, "") }
-    function openWith(u, preset) {       // preset: the template the install card has picked, not yet saved
+    function openFor(u) { openWith(u, "", null) }
+    // preset: the template the install card has picked, not yet saved. put: what an answered question put on
+    // that card (R4.9.2), a Trust's suggestion or the strictest of the Trusts', as {template, grants, customized}:
+    // the dialog opens on it, as the card shows it. Opened from the template alone, it lost what the suggestion
+    // adds to its template and removes from it, and Save then replaced the card's settings with the bare template.
+    function openWith(u, preset, put) {
         url = u
         info = backend.sandboxInfo(u) || ({})
         backend.askPasswordService()
@@ -39,7 +43,9 @@ Dialog {
         widened = false
         expanded = false
         flick.contentY = 0
-        if (preset && preset !== tpl) pickTemplate(preset)
+        if (put && put.grants && put.template !== "off") {
+            tpl = put.template; gs = JSON.parse(JSON.stringify(put.grants)); customized = !!put.customized
+        } else if (preset && preset !== tpl) pickTemplate(preset)
         open()
     }
     function scrollTo(what) {        // the tour: A25 shows Customize expanded, scrolled to the groups
@@ -131,7 +137,7 @@ Dialog {
                                        onClicked: root.pickTemplate(root.tpl) } }
                 }
             }
-            Text { visible: !!root.info.reviewBy && root.tpl !== "off" && !root.info.hasSuggestion
+            Text { textFormat: Text.PlainText; visible: !!root.info.reviewBy && root.tpl !== "off" && !root.info.hasSuggestion
                    text: "suggested by " + (root.info.reviewBy || ""); color: Theme.accent; font.pixelSize: 12 }
             Text { visible: root.widened; width: parent.width; wrapMode: Text.WordWrap; color: Theme.muted; font.pixelSize: 12
                    text: "Strict has no folders, network, sound or services, so this is now Standard with what you added." }
@@ -141,24 +147,24 @@ Dialog {
                 width: parent.width; height: fwCol.height + 20; radius: 10; color: Theme.warnSoft
                 Icon { x: 12; y: 12; name: "warn"; size: 15; color: Theme.warn; lineWidth: 1.6 }
                 Column { id: fwCol; x: 38; y: 11; width: parent.width - 50; spacing: 6
-                    Text { visible: !!root.info.freshWarning; width: parent.width; wrapMode: Text.WordWrap; color: Theme.warn; font.pixelSize: 12
+                    Text { textFormat: Text.PlainText; visible: !!root.info.freshWarning; width: parent.width; wrapMode: Text.WordWrap; color: Theme.warn; font.pixelSize: 12
                            text: root.info.freshWarning || "" }
-                    Text { objectName: "notYet"; visible: !!root.info.notYet; width: parent.width; wrapMode: Text.WordWrap; color: Theme.warn; font.pixelSize: 12
+                    Text { textFormat: Text.PlainText; objectName: "notYet"; visible: !!root.info.notYet; width: parent.width; wrapMode: Text.WordWrap; color: Theme.warn; font.pixelSize: 12
                            text: root.info.notYet || "" } }
             }
             Rectangle {     // the reviewers suggest something else: adopt it in one click (R17.11)
                 visible: !!root.info.hasSuggestion
                 width: parent.width; height: rsCol.height + 20; radius: 10; color: Theme.accentSoft
                 Column { id: rsCol; x: 12; y: 10; width: parent.width - 24 - 110; spacing: 4
-                    Text { text: (root.info.reviewBy || "A reviewer") + " suggests"; color: Theme.accent; font.bold: true; font.pixelSize: 12 }
-                    Text { width: parent.width; wrapMode: Text.WordWrap; color: Theme.text; font.pixelSize: 12
+                    Text { textFormat: Text.PlainText; text: (root.info.reviewBy || "A reviewer") + " suggests"; color: Theme.accent; font.bold: true; font.pixelSize: 12 }
+                    Text { textFormat: Text.PlainText; width: parent.width; wrapMode: Text.WordWrap; color: Theme.text; font.pixelSize: 12
                            text: (root.info.reviewSuggests || []).map(c => c[0]).join(" · ") } }
                 FButton { anchors.right: parent.right; anchors.rightMargin: 10; anchors.verticalCenter: parent.verticalCenter
                           text: "Use theirs"; implicitHeight: 28; objectName: "useTheirs"
                           onClicked: { backend.useSuggestion(root.url); root.close() } }     // a suggested Off becomes the user's own choice (R17.3.2)
             }
 
-            Text { width: parent.width; wrapMode: Text.WordWrap; color: Theme.text; font.pixelSize: 13; lineHeight: 1.2
+            Text { textFormat: Text.PlainText; width: parent.width; wrapMode: Text.WordWrap; color: Theme.text; font.pixelSize: 13; lineHeight: 1.2
                    objectName: "blurb"
                    // a customized template is described by its changes, not the template's own blurb: a
                    // widened Strict read "Network and notifications" over a set with neither (review 2's nit)
@@ -189,7 +195,7 @@ Dialog {
                 visible: !!(root.info.sessionWarning && root.info.sessionWarning.text) && root.tpl !== "off"
                 width: parent.width; height: swText.height + 20; radius: 10; color: Theme.warnSoft
                 Icon { x: 12; y: 12; name: "info"; size: 15; color: Theme.warn }
-                Text { id: swText; x: 38; y: 11; width: parent.width - 50; wrapMode: Text.WordWrap; color: Theme.warn; font.pixelSize: 12
+                Text { textFormat: Text.PlainText; id: swText; x: 38; y: 11; width: parent.width - 50; wrapMode: Text.WordWrap; color: Theme.warn; font.pixelSize: 12
                        text: root.info.sessionWarning ? root.info.sessionWarning.text : "" }
             }
 
@@ -215,7 +221,7 @@ Dialog {
                                         return Object.keys(f).map(p => [p, f[p]]) })() : []
                     Row { width: body.width; height: 34; spacing: 8
                         Icon { name: "folder"; size: 15; color: Theme.muted; anchors.verticalCenter: parent.verticalCenter }
-                        Text { text: modelData[0] === "$cwd" ? "The folder it's run in" : modelData[0]; color: Theme.text; font.pixelSize: 13
+                        Text { textFormat: Text.PlainText; text: modelData[0] === "$cwd" ? "The folder it's run in" : modelData[0]; color: Theme.text; font.pixelSize: 13
                                anchors.verticalCenter: parent.verticalCenter; font.family: modelData[0] === "$cwd" ? undefined : Theme.mono }
                         Pill { text: modelData[1] === "rw" ? "read-write" : "read-only"; color: Theme.track; fg: Theme.muted; u: 0.82
                                anchors.verticalCenter: parent.verticalCenter }
@@ -298,12 +304,12 @@ Dialog {
                 visible: root.tpl !== "off"; width: parent.width; height: 30
                 Text { anchors.left: parent.left; anchors.verticalCenter: parent.verticalCenter
                        text: "Its home folder"; color: Theme.text; font.bold: true; font.pixelSize: 13 }
-                Text { anchors.right: parent.right; anchors.verticalCenter: parent.verticalCenter; width: parent.width - 120; elide: Text.ElideMiddle
+                Text { textFormat: Text.PlainText; anchors.right: parent.right; anchors.verticalCenter: parent.verticalCenter; width: parent.width - 120; elide: Text.ElideMiddle
                        horizontalAlignment: Text.AlignRight; text: root.home(root.info.home || ""); color: Theme.muted; font.pixelSize: 12; font.family: Theme.mono }
             }
         }
     }
-    footerLeft: Text { width: 300; wrapMode: Text.WordWrap; color: Theme.faint; font.pixelSize: 12
+    footerLeft: Text { textFormat: Text.PlainText; width: 300; wrapMode: Text.WordWrap; color: Theme.faint; font.pixelSize: 12
                        text: root.info.installed ? "Applies the next time " + (root.app ? root.app.name : "the app") + " starts."
                                                  : "Applies when you install it." }
     footer: [
@@ -324,6 +330,7 @@ Dialog {
     ]
 
     component SbxHeader: Text {
+        textFormat: Text.PlainText
         width: body.width; color: Theme.faint; font.bold: true; font.pixelSize: 11; font.letterSpacing: 1.1
         topPadding: 12; bottomPadding: 2
     }
@@ -339,9 +346,9 @@ Dialog {
         signal toggled(bool on)
         width: body.width; height: Math.max(44, hintText.height + 30)
         Icon { x: 0; y: 4; name: tg.ic; size: 16; color: tg.warn ? Theme.warn : Theme.muted }
-        Text { id: lab; x: 26; y: 2; text: tg.label; color: tg.warn ? Theme.warn : Theme.text; font.bold: true; font.pixelSize: 14 }
+        Text { textFormat: Text.PlainText; id: lab; x: 26; y: 2; text: tg.label; color: tg.warn ? Theme.warn : Theme.text; font.bold: true; font.pixelSize: 14 }
         Pill { visible: tg.badge !== ""; text: tg.badge; x: 26 + lab.implicitWidth + 8; y: 1; color: Theme.accentSoft; fg: Theme.accent; u: 0.76 }
-        Text { id: hintText; x: 26; y: 22; width: body.width - 90; wrapMode: Text.WordWrap; text: tg.hint
+        Text { textFormat: Text.PlainText; id: hintText; x: 26; y: 22; width: body.width - 90; wrapMode: Text.WordWrap; text: tg.hint
                color: tg.warn ? Theme.warn : Theme.muted; font.pixelSize: 12 }
         Switch {
             id: sw; checked: tg.on; enabled: !tg.disabled; opacity: tg.disabled ? 0.45 : 1

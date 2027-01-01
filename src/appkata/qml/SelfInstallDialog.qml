@@ -15,7 +15,7 @@ Dialog {
     Row {
         spacing: 14
         Image { source: "assets/appkata.svg"; width: 48; height: 48; sourceSize: Qt.size(96, 96) }
-        Text { width: root.dialogWidth - 60 - 62; wrapMode: Text.WordWrap; color: Theme.text; font.pixelSize: 14; lineHeight: 1.15
+        Text { textFormat: Text.PlainText; width: root.dialogWidth - 60 - 62; wrapMode: Text.WordWrap; color: Theme.text; font.pixelSize: 14; lineHeight: 1.15
                anchors.verticalCenter: parent.verticalCenter
                text: "AppKata " + (root.offer.version || "") + " is running from where it was downloaded. Install it to keep it in your app"
                      + " menu and let it update itself." }
@@ -27,7 +27,7 @@ Dialog {
             x: 16; y: 12; width: parent.width - 32; spacing: 8
             Row { spacing: 6
                 Icon { name: "folder"; size: 14; color: Theme.muted; anchors.verticalCenter: parent.verticalCenter }
-                Text { text: "Installs to " + root.home(root.offer.dest); color: Theme.muted; font.pixelSize: 12; font.family: Theme.mono } }
+                Text { textFormat: Text.PlainText; text: "Installs to " + root.home(root.offer.dest); color: Theme.muted; font.pixelSize: 12; font.family: Theme.mono } }
             Text { width: parent.width; wrapMode: Text.WordWrap; color: Theme.muted; font.pixelSize: 12
                    text: "Adds AppKata to the app menu with its icon, and points appkata:// links and starting at login at the installed copy." }
             CheckBox { id: cbDel; checked: root.deleteDownload; onToggled: root.deleteDownload = checked
@@ -35,7 +35,7 @@ Dialog {
                     Icon { anchors.centerIn: parent; visible: cbDel.checked; name: "check"; size: 13; lineWidth: 2.2; color: "#ffffff" } }
                 contentItem: Text { leftPadding: 26; verticalAlignment: Text.AlignVCenter; font.pixelSize: 13; font.bold: true; color: Theme.text
                                     text: "Delete the downloaded file" } }
-            Text { leftPadding: 26; width: parent.width; elide: Text.ElideMiddle; text: root.home(root.offer.image)
+            Text { textFormat: Text.PlainText; leftPadding: 26; width: parent.width; elide: Text.ElideMiddle; text: root.home(root.offer.image)
                    color: Theme.muted; font.pixelSize: 12; font.family: Theme.mono }
         }
     }

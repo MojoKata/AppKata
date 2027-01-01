@@ -37,6 +37,7 @@ Rectangle {
             anchors.verticalCenter: parent.verticalCenter
         }
         Text {
+            textFormat: Text.PlainText
             text: root.text
             color: root.fg
             font.pixelSize: Math.round(root.size * root.u)
@@ -50,6 +51,6 @@ Rectangle {
         anchors.fill: parent; hoverEnabled: true; enabled: root.tip !== ""
         cursorShape: Qt.PointingHandCursor
         onClicked: root.clicked()
-        ToolTip.visible: root.tip !== "" && (containsMouse || root.showTip); ToolTip.text: root.tip; ToolTip.delay: 300
+        Tip { text: root.tip; shown: tipArea.containsMouse || root.showTip; delay: 300 }
     }
 }

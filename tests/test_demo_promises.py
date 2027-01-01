@@ -25,18 +25,21 @@ def _demo():
     return mod
 
 
-def _tour():
-    """tour.py's screen names and its Linux-only set, read without starting Qt."""
+def _tour(windows_only=False):
+    """tour.py's screen names and its Linux-only set, read without starting Qt: the screens of both systems
+    and Linux's own, then those Windows alone has (`windows_only`: only these)."""
     with open(os.path.join(ROOT, "src", "appkata", "tour.py"), encoding="utf-8") as f:
         tree = ast.parse(f.read())
-    names, linux_only = [], set()
+    names, windows, linux_only = [], [], set()
     for node in tree.body:
         if isinstance(node, ast.Assign) and isinstance(node.targets[0], ast.Name):
             if node.targets[0].id == "STEPS":
                 names = [step.elts[0].value for step in node.value.elts]
+            elif node.targets[0].id == "WINDOWS_STEPS":
+                windows = [step.elts[0].value for step in node.value.elts]
             elif node.targets[0].id == "LINUX_ONLY":
                 linux_only = ast.literal_eval(node.value)
-    return names, linux_only
+    return (windows if windows_only else names + windows), linux_only
 
 
 def test_every_tour_screen_has_an_entry():
@@ -45,6 +48,18 @@ def test_every_tour_screen_has_an_entry():
     assert len(names) > 50
     assert [n for n in names if n not in promises] == []
     assert [n for n in promises if n not in names and n != "every screen"] == []
+    # ...the screens Windows alone has among them. They had none: the tour's Windows steps were a list made only on
+    # Windows, which nothing here read, so what screenshots/README.md says of W02 was checked of no data
+    windows, _ = _tour(windows_only=True)
+    assert {"W01-close-app", "W02-install-options", "W03-msvcrt", "W07-install-for"} <= set(windows) <= set(promises)
+
+
+def test_a_windows_only_screen_makes_no_claim_for_linux():
+    windows, linux_only = _tour(windows_only=True)
+    assert windows and not set(windows) & linux_only
+    for screen in windows:
+        claims = _demo().PROMISES[screen]
+        assert isinstance(claims, str) or all(c[2:] == ("windows",) for c in claims), screen
 
 
 def test_an_entry_checks_something_or_says_why():

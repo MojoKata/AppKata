@@ -25,8 +25,23 @@ Dialog {
     property bool commandLink: true
     property bool stableName: true
     property bool autoUpdate: false     // the app updates itself: a fact AppKata records, not a switch (R4.10)
+    // the user ticked or unticked it here: only then is it their answer, and sent (R4.10.3; #1107's review, P4-18)
+    property bool autoUpdateTouched: false
     property bool change: false        // opened from "Install options…": saves without installing
     property string scope: "me"        // Windows: "me" or "everyone" (R15.4)
+    // where the row starts for the chosen card (R15.7.2): the plan's word for that card, which for an installer
+    // believed to install for one scope only is that scope; it follows the card until a choice is clicked
+    property bool scopeTouched: false
+    property string scopeTipFor: ""    // the tour: the choice whose warning's tooltip is shown, as the pointer over it shows it
+    // the tour's step on an open dialog (Main.qml's hook gives its installCard and scopeTip): the card of that kind
+    // chosen, as a click on it chooses it ("": the plan's own), and the tooltip of that choice's warning shown. Here,
+    // where the dialog's tests run it: as lines of the hook they ran in no test off Windows (#1107's review, P3-10)
+    function tourShow(kind, tip) {
+        if (kind) sel = Math.max(0, cands.findIndex(c => c.kind === kind))
+        scopeTipFor = tip || ""
+    }
+    readonly property string scopeStart: !win ? "me" : cur.scopeStart || win.scope || "me"
+    onScopeStartChanged: if (!scopeTouched) scope = scopeStart
     property bool motw: false          // Windows: Mark of the Web (R15.11.1)
     property string sandboxTpl: ""     // the chosen sandbox template (R17.3), "" = follow the plan's default/reviews
     property bool sandboxTouched: false
@@ -35,29 +50,43 @@ Dialog {
     property string appKindChoice: ""
     readonly property string effKind: appKindChoice || (plan.kind ? plan.kind.detected : "") || "gui"
     readonly property var kindEntry: sbx && sbx.byKind ? sbx.byKind[effKind] : null
+    // an installed app's kind, corrected here to one whose default isn't what the app runs with: Save applies
+    // that default at once (R17.3.3), so the card shows it and the footer says when (#1107's review, P4-3)
+    readonly property bool kindMovesSandbox: change && !sandboxTouched && !!kindEntry && !!kindEntry.applies
     onEffKindChanged: {     // read the entry here: kindEntry's own binding may not have caught up yet
         const e = sbx && sbx.byKind ? sbx.byKind[effKind] : null
         if (!sandboxTouched && e) sandboxTpl = e.level === "off" ? "off" : e.template
     }
-    signal openSandbox(string url, string template)
+    // "Customize…": the Sandbox dialog opens on what the card shows: the template picked here and not yet saved,
+    // or what an answered question put on it (`put`, else null)
+    signal openSandbox(string url, string template, var put)
+    function customize() { openSandbox(plan.url, sandboxTouched ? sandboxTpl : "", sandboxPut) }
     // what the Sandbox dialog saved while this card was open: the card follows it (review 2, F10: the card
     // kept its own pick, and Install sent it over what was saved there)
     property var savedSbx: null
     function sandboxSaved(u) {
         if (u !== plan.url) return
         savedSbx = backend.sandboxInfo(u)
-        sandboxTouched = false
+        sandboxTouched = false; sandboxPut = null
         sandboxTpl = savedSbx.level === "off" ? "off" : savedSbx.template
     }
     readonly property var sbx: plan.sandbox && plan.sandbox.applicable ? plan.sandbox : null
     readonly property var sbxTplEntry: sbx ? (sbx.templates || []).find(t => t.key === root.sandboxTpl) : null
-    readonly property var sbxChips: !sbx ? [] : root.sandboxTpl === "off" ? [["No sandbox", "ban", "warn"]]
+    // What an answered question put on the card (R4.9.2): a Trust's suggestion, or the strictest of the Trusts',
+    // as {config, template, chips}. It is the user's own choice from then on, sent as the card's; another template
+    // picked on the card replaces it. And the question answered, which the answer keeps (sandboxAnswered).
+    property var sandboxPut: null
+    property var sandboxAnswered: null
+    readonly property var sbxChips: !sbx ? [] : root.sandboxPut ? root.sandboxPut.chips
+                                   : root.sandboxTpl === "off" ? [["No sandbox", "ban", "warn"]]
                                    : !root.sandboxTouched && root.savedSbx ? root.savedSbx.chips
                                    : !root.sandboxTouched && root.kindEntry ? root.kindEntry.chips
                                    : root.sbxTplEntry ? root.sbxTplEntry.chips : sbx.chips
     readonly property var win: plan.windows || null
     // (the card is read by its place: `cur`, a binding on `sel`, may not have followed yet when this runs)
-    onSelChanged: { const c = cands[sel] || ({}); if (c.updatesItself) autoUpdate = true; exeAs = exeAnswer(c) }
+    // (a file Squirrel installs updates itself where nobody says otherwise, R15.7.1: the box shows what the
+    // install will take, for the card chosen, until the user sets it)
+    onSelChanged: { const c = cands[sel] || ({}); if (!autoUpdateTouched && !plan.autoUpdateBy) autoUpdate = !!c.updatesItself; exeAs = exeAnswer(c) }
     // (`scopesAs`: what the plan says each answer can be installed for; a plan without it has the card's own)
     readonly property var scopes: !win ? [] : asksExe && exeAs !== "" && (cur.scopesAs || {})[exeAs] ? cur.scopesAs[exeAs]
                                   : asksExe && exeAs === "portable" ? ["me", "everyone"] : (cur.scopes || [])
@@ -80,12 +109,29 @@ Dialog {
     app: backend.detail(plan.url || "")
     dialogWidth: 680
     function openWith(p, changing) {
-        exePicked = ({}); plan = p; change = !!changing; sel = p.chosen || 0; exeAs = exeAnswer(cur)
+        exePicked = ({})                // the answers to "This file is" are of one opening: a pick's plan keeps them
+        show(p, changing)
+        ownFirst = !!p.valuesOwn
+        open()
+        // as it opens: the Trust whose recommendations these are suggests a sandbox that isn't the strictest of
+        // the user's Trusts, and that wasn't answered yet (R4.9.2). Cancel there closes this dialog too
+        const ask = p.sandbox && p.sandbox.applicable && p.sandbox.ask ? p.sandbox.ask.stricter : null
+        if (ask && ask.atOpening) { asking = { plan: null, opening: true, stricter: ask }; question.ask(ask, false) }
+    }
+    function show(p, changing) {
+        plan = p; change = !!changing; sel = p.chosen || 0; exeAs = exeAnswer(cur); picked = false; picking = null
+        sandboxPut = null; sandboxAnswered = null; asking = null; pickFailed = ""
+        // a question still up is of the plan before: it goes with it, as no answer and no Cancel. Another app's plan
+        // arriving over an open question (a second Install click's) left the first app's question on screen over
+        // the second's dialog, its answers and Cancel doing nothing (#1107's review, P3-13)
+        question.leave()
         appMenu = p.portable ? p.portable.appMenu : true
         commandLink = p.portable ? p.portable.commandLink : true
         stableName = p.portable ? p.portable.stableName : true
         autoUpdate = !!p.autoUpdate
-        scope = p.windows ? p.windows.scope || "me" : "me"
+        autoUpdateTouched = false
+        scopeTouched = false
+        scope = scopeStart
         motw = p.windows ? !!p.windows.motw : false
         appKindChoice = p.kind ? p.kind.choice || "" : ""
         sandboxTouched = false
@@ -95,15 +141,124 @@ Dialog {
                      : (p.sandbox.level === "off" ? "off" : p.sandbox.template)
         if (cur.updatesItself && !p.autoUpdateBy) autoUpdate = true       // Squirrel apps update themselves (R15.7.1)
         updates = p.updates || (cur.updater ? "system" : "appkata")
-        open()
     }
+    // another Trust picked in "Settings recommended by": the plan with that Trust's recommendations, shown
+    // as a first opening shows one; Install then keeps the pick with the app's options. Every value follows the
+    // pick but the Sandbox card, which is asked about first (R4.9.2): "Replace the sandbox settings?", and after
+    // a Yes, where that Trust's sandbox isn't the strictest of the user's Trusts, which of the two to use. The
+    // pick is made when the series is answered; Cancel leaves the dialog as it was.
+    // The plan is made off the window's thread (it reads each .exe's first bytes from its host again, which
+    // on a slow host froze the window at every pick; #1107's review, P2-8) and comes back by backend.pickedPlan:
+    // its arrival is where the questions start. Until then the picker names the Trust picked and Install waits,
+    // since the values shown are still the Trust's before. A later pick, or the dialog opened again, leaves an
+    // earlier pick's plan unused.
+    property var picking: null          // the pick whose plan is being made: {request, trust}
+    // the last pick's plan couldn't be made: the backend's line of it, shown under the picker until the next pick.
+    // The picker went back to the Trust before and nothing said why (#1107's review, P3-14)
+    property string pickFailed: ""
+    function pick(trust) {
+        pickFailed = ""
+        const request = backend.planPicked(plan.url, plan.version || "", trust, plan.readAt || "")
+        picking = request ? { request: request, trust: String(trust) } : null
+    }
+    Connections {
+        target: backend
+        function onPickedPlan(res) {
+            if (!root.picking || res.request !== root.picking.request) return
+            root.picking = null
+            if (!root.opened) return
+            if (res.failed) root.pickFailed = res.failed
+            else if (res.plan && res.plan.url === root.plan.url) root.pickPlanned(res.plan)
+        }
+    }
+    function pickPlanned(p) {
+        if (!p || !p.url || p.error) return
+        const ask = p.sandbox && p.sandbox.applicable && p.sandbox.ask ? p.sandbox.ask : null
+        if (ask && ask.replace) { asking = { plan: p, opening: false, replace: ask.replace, stricter: ask.stricter }; question.ask(ask.replace, false) }
+        else picked_(p, null, null)
+    }
+    // the pick made: the plan shown, with the card as it was (`put` null) or as an answer put it
+    function picked_(p, put, answered) {
+        const card = { tpl: sandboxTpl, touched: sandboxTouched, saved: savedSbx, put: sandboxPut, answered: sandboxAnswered }
+        show(p, change)
+        picked = !p.valuesOwn           // ("You" again: no pick, and what the app's options kept before stays kept)
+        // the card as it was, where it holds a choice (a template picked on it, an answer's settings, what the Sandbox
+        // dialog saved). An untouched card is the plan's for the app's kind, which show() has just set: the pick set
+        // the kind back to the plan's, and the template put back over it left the select on "Command-line tool"
+        // while Install sent the window app's default (#1107's review, P3-12)
+        if (card.touched || card.put || card.saved) { sandboxTpl = card.tpl; sandboxTouched = card.touched; savedSbx = card.saved; sandboxPut = card.put }
+        sandboxAnswered = card.answered
+        if (put) putOnCard(put)
+        if (answered) sandboxAnswered = answered
+    }
+    function putOnCard(put) { sandboxPut = put; sandboxTpl = put.template; sandboxTouched = true; savedSbx = null }
+    property var asking: null           // the series being asked: {plan (of a pick), opening, replace, stricter, at}
+    function answeredQuestion(index) {
+        const a = asking
+        if (!a) return
+        if (a.opening) {                // "Use <Trust>", or the stricter settings, which a first install's card shows already
+            if (index === 0) putOnCard(a.stricter.theirs)
+            else if (!a.stricter.strictIsShown) putOnCard(a.stricter.strict)
+            sandboxAnswered = a.stricter.of; asking = null
+        } else if (!a.second) {         // "Replace the sandbox settings?"
+            if (index !== 0) { asking = null; picked_(a.plan, null, null) }
+            else if (a.stricter) { asking = Object.assign({}, a, { second: true }); question.ask(a.stricter, true) }
+            else { asking = null; picked_(a.plan, a.replace, null) }
+        } else {                        // after its Yes: that Trust's, or the stricter settings
+            asking = null
+            picked_(a.plan, index === 0 ? a.stricter.theirs : a.stricter.strict, a.stricter.of)
+        }
+    }
+    QuestionDialog {
+        id: question; objectName: "sandboxQuestion"
+        onAnswered: index => root.answeredQuestion(index)
+        onBack: { const a = root.asking; root.asking = Object.assign({}, a, { second: false }); question.ask(a.replace, false) }
+        onCancelled: { const opening = root.asking && root.asking.opening; root.asking = null; if (opening) root.close() }
+    }
+    property bool picked: false         // a Trust was picked here: the answer says which
+    property bool ownFirst: false       // the dialog opened on the app's own values ("You"), which a pick can come back to
+    // the Trust the app's options keep: the one picked here, else the one they kept before (none: the default order)
+    readonly property var keptPick: picked ? plan.reviewer : plan.reviewerKept
     function home(path) { return backend.locations.windows ? (path || "") : (path || "").replace(backend.locations.home, "~") }
 
+    // Whose recommendations the dialog's values are (R4.9.2): the Trusts with a review of this version, yours
+    // first. Picking another makes the plan again with that Trust's, and every value follows it, also one
+    // changed here already (the owner's choice, Dec 31). A Trust's name is its file's own word: shown as text.
+    Row {
+        objectName: "recommendedBy"; spacing: 8
+        readonly property var found: root.plan.reviewers || []
+        Text { visible: parent.found.length > 0; text: "Settings recommended by"; color: Theme.muted; font.pixelSize: 13
+               anchors.verticalCenter: parent.verticalCenter }
+        Select {
+            objectName: "reviewerSelect"; visible: parent.found.length > 0; anchors.verticalCenter: parent.verticalCenter
+            // "You" where the values are the app's own saved options (Install options…, before any pick): the Trusts
+            // stay in the list to switch to, and "You" to come back to
+            // ...and the pick while its plan is made and while its questions are asked: Cancel there puts the Trust
+            // before back (the owner's question Q3-7, B; it named the Trust before under the pick's own questions,
+            // then the pick: one pick read Alice, Bob, Alice)
+            readonly property var asked: root.asking && root.asking.plan ? root.asking.plan : null
+            label: root.picking ? (root.picking.trust === "" ? "You" : (parent.found.find(r => String(r.id) === root.picking.trust) || { label: "" }).label)
+                   : asked ? (asked.valuesOwn ? "You" : (parent.found.find(r => r.id === asked.reviewer) || { label: "" }).label)
+                   : root.plan.valuesOwn ? "You" : (parent.found.find(r => r.id === root.plan.reviewer) || { label: "" }).label
+            options: (root.plan.valuesOwn || root.ownFirst ? [["", "You"]] : []).concat(parent.found.map(r => [String(r.id), r.label]))
+            onPicked: k => root.pick(k)
+        }
+        Text { objectName: "noReviews"; visible: parent.found.length === 0; color: Theme.faint; font.pixelSize: 13
+               text: "No reviews found for this application or version" }
+    }
+    Text {
+        objectName: "pickFailed"; visible: text !== ""
+        // (broken inside a word too: a Trust's name or a folder's path may be one word longer than the dialog, P4-12)
+        width: parent.width; wrapMode: Text.WrapAtWordBoundaryOrAnywhere; color: Theme.err; font.pixelSize: 13
+        textFormat: Text.PlainText          // (it names a Trust, and a cause that may be a forge's words)
+        text: root.pickFailed
+    }
     Text {
         // why the dialog asks (R4.9.1). With nothing to ask, as Install options… of most apps has it,
         // it says nothing: it said "AppKata couldn't tell whether…" of every such app
         objectName: "why"; visible: text !== ""
         width: parent.width; wrapMode: Text.WordWrap; color: Theme.text; font.pixelSize: 14
+        textFormat: Text.PlainText          // (it names the app, whose name is a Trust file's or a forge's word)
         readonly property var words: ["", "", "two", "three", "four", "five", "six"]
         text: (root.plan.reasons || []).indexOf("channels") >= 0
               ? (root.plan.name || "It") + " can be installed " + (words[root.cands.length] || root.cands.length) + " ways on "
@@ -116,6 +271,16 @@ Dialog {
               : (root.plan.reasons || []).indexOf("exe") >= 0
               ? "Whether this download is a portable program or an installer couldn't be told."
               : ""
+    }
+    Text {
+        // A review's line moved who the chosen card's installer is installed for (R4.9.1): said before any prompt
+        // of Windows, on a line of its own, whatever else the dialog asks. As the last case of the line above it
+        // was never on screen beside a close call or another reason (#1107's review, P2-5). It names a Trust,
+        // whose name is its file's own word: shown as text.
+        objectName: "scopeWhy"; visible: text !== ""
+        width: parent.width; wrapMode: Text.WordWrap; color: Theme.text; font.pixelSize: 14
+        textFormat: Text.PlainText
+        text: root.cur.scopeWhy ? root.cur.scopeWhy + ". Check who it is installed for." : ""
     }
     Column {
         width: parent.width; spacing: 8
@@ -149,7 +314,7 @@ Dialog {
                     x: 50; anchors.verticalCenter: parent.verticalCenter; width: parent.width - 50 - 80; spacing: 4
                     Row {
                         spacing: 8; opacity: card.dim
-                        Text { text: card.c.label || ""; color: Theme.text; font.bold: true; font.pixelSize: 14 }
+                        Text { textFormat: Text.PlainText; text: card.c.label || ""; color: Theme.text; font.bold: true; font.pixelSize: 14 }
                         Pill { visible: !card.isCh
                                // a Flatpak bundle is a package for this user alone (R4.2.1, CR1.3-26)
                                objectName: card.on ? "categoryPillOfTheChosen" : "categoryPill"       // (the dialog contract test reads the chosen card's)
@@ -167,9 +332,10 @@ Dialog {
                         Pill { visible: card.c.channel === "package" && !!card.c.origin; text: card.c.origin || ""; color: Theme.track; fg: Theme.muted; u: 0.82; anchors.verticalCenter: parent.verticalCenter }
                         Pill { visible: !!card.c.recommended; text: "Recommended"; color: Theme.accentSoft; fg: Theme.accent; u: 0.82; anchors.verticalCenter: parent.verticalCenter }
                     }
-                    Text { visible: card.isCh; opacity: card.dim; width: parent.width; elide: Text.ElideRight; color: Theme.faint; font.pixelSize: 12; font.family: Theme.mono
+                    Text { textFormat: Text.PlainText; visible: card.isCh; opacity: card.dim; width: parent.width; elide: Text.ElideRight; color: Theme.faint; font.pixelSize: 12; font.family: Theme.mono
                            text: (card.c.value || "") + (card.c.version ? " · " + card.c.version : "") + (card.c.channel === "package" ? " · " + (card.c.managerName || "") : "") }
                     Text {
+                        textFormat: Text.PlainText
                         opacity: card.dim
                         width: parent.width; wrapMode: Text.WordWrap; color: Theme.muted; font.pixelSize: 12
                         text: card.c.channel === "flatpak"
@@ -183,21 +349,22 @@ Dialog {
                               : card.cat === "system" ? "Installed for all users with " + card.c.manager + (card.c.admin ? "; needs your admin password." : ".")
                               : "A Windows program: either portable or an installer."
                     }
-                    Text { visible: !card.isCh; text: card.c.name || ""; color: Theme.faint; font.pixelSize: 11; font.family: Theme.mono; width: parent.width; elide: Text.ElideMiddle }
+                    Text { textFormat: Text.PlainText; visible: !card.isCh; text: card.c.name || ""; color: Theme.faint; font.pixelSize: 11; font.family: Theme.mono; width: parent.width; elide: Text.ElideMiddle }
                     Text {      // how far behind the project (R16.7.2)
+                        textFormat: Text.PlainText
                         visible: card.c.channel === "package" && (card.c.behind || 0) > 0
                         text: card.c.behind + " release" + (card.c.behind > 1 ? "s" : "") + " behind the project"; color: Theme.faint; font.pixelSize: 12 }
                     Text {      // who recommends it, who updates it, the link check (R16.1.4, R16.3.2, R16.5.2)
                         visible: text !== ""; width: parent.width; wrapMode: Text.WordWrap; textFormat: Text.StyledText; font.pixelSize: 12; color: Theme.accent
-                        text: [card.c.recommendedBy ? "Recommended by " + card.c.recommendedBy : "",
-                               card.c.channel === "flatpak" && card.c.updater ? "<font color='" + Theme.warn + "'>" + card.c.updater + " updates Flatpaks automatically</font>" : "",
-                               card.c.state === "mismatch" ? "<font color='" + Theme.warn + "'>" + (card.c.via || "The link") + ": " + (card.c.detail || "doesn't match the project") + "</font>" : ""]
+                        text: [card.c.recommendedBy ? "Recommended by " + Theme.asText(card.c.recommendedBy) : "",
+                               card.c.channel === "flatpak" && card.c.updater ? "<font color='" + Theme.warn + "'>" + Theme.asText(card.c.updater) + " updates Flatpaks automatically</font>" : "",
+                               card.c.state === "mismatch" ? "<font color='" + Theme.warn + "'>" + (card.c.via ? Theme.asText(card.c.via) : card.c.source === "installed" ? "The installed copy's link" : "The link") + ": " + Theme.asText(card.c.detail || "doesn't match the project") + "</font>" : ""]
                               .filter(x => x).join("  ·  ")
                     }
                     Text { objectName: "unavailable"; visible: card.off !== ""; text: card.off; textFormat: Text.PlainText
                            width: parent.width; wrapMode: Text.WordWrap; color: Theme.warn; font.pixelSize: 12 }
                 }
-                Text { anchors.right: parent.right; anchors.rightMargin: 16; y: 14; opacity: card.dim
+                Text { textFormat: Text.PlainText; anchors.right: parent.right; anchors.rightMargin: 16; y: 14; opacity: card.dim
                        text: card.c.size ? Math.round(card.c.size / 1e6) + " MB" : (card.c.sizeText || ""); color: Theme.faint; font.pixelSize: 12 }
             }
         }
@@ -212,7 +379,7 @@ Dialog {
             Rectangle {
                 height: 30; width: el.implicitWidth + 24; radius: 15
                 color: root.exeAs === modelData[0] ? Theme.accentSoft : Theme.surface; border.color: root.exeAs === modelData[0] ? Theme.accent : Theme.border
-                Text { id: el; anchors.centerIn: parent; text: modelData[1]; font.bold: true; font.pixelSize: 12; color: root.exeAs === modelData[0] ? Theme.accent : Theme.text }
+                Text { textFormat: Text.PlainText; id: el; anchors.centerIn: parent; text: modelData[1]; font.bold: true; font.pixelSize: 12; color: root.exeAs === modelData[0] ? Theme.accent : Theme.text }
                 MouseArea { objectName: "exeAnswer-" + modelData[0]; anchors.fill: parent; cursorShape: Qt.PointingHandCursor
                             onClicked: root.pickExe(modelData[0]) }
             }
@@ -240,7 +407,7 @@ Dialog {
                     }
                     Text { anchors.verticalCenter: parent.verticalCenter; textFormat: Text.StyledText; font.pixelSize: 13; color: Theme.text
                            width: parent.width - updRadio.width - parent.spacing; wrapMode: Text.WordWrap      // R3-22
-                           text: "<b>" + modelData[1] + "</b> <font color='" + Theme.muted + "'>— " + modelData[2] + "</font>"
+                           text: "<b>" + Theme.asText(modelData[1]) + "</b> <font color='" + Theme.muted + "'>— " + Theme.asText(modelData[2]) + "</font>"
                            MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: root.updates = modelData[0] } }
                 }
             }
@@ -260,7 +427,7 @@ Dialog {
             // command, whose folder is the long part, comes last (review 3, R3-22)
             Row { spacing: 6; width: parent.width
                 Icon { id: installsIcon; name: "folder"; size: 14; color: Theme.muted; y: 1 }
-                Text { width: parent.width - installsIcon.width - parent.spacing; wrapMode: Text.WrapAtWordBoundaryOrAnywhere
+                Text { textFormat: Text.PlainText; width: parent.width - installsIcon.width - parent.spacing; wrapMode: Text.WrapAtWordBoundaryOrAnywhere
                        text: "Installs to " + (root.win ? (root.scope === "everyone" ? root.win.folderEveryone : root.win.folderMe) + "\\"
                                                          : root.home((root.plan.portable || {}).folder) + "/") + ((root.plan.portable || {}).command || "")
                        color: Theme.muted; font.pixelSize: 12; font.family: Theme.mono } }
@@ -287,7 +454,7 @@ Dialog {
                     readonly property string tip: refusal ? "No command will be added: " + refusal + "." : ""
                     width: Math.min(cbCmd.implicitWidth, parent.width); height: cbCmd.height
                     HoverHandler { id: cmdHover }
-                    ToolTip.visible: cmdItem.tip !== "" && cmdHover.hovered; ToolTip.text: cmdItem.tip; ToolTip.delay: 300
+                    Tip { text: cmdItem.tip; shown: cmdHover.hovered; delay: 300 }
                     CheckBox { id: cbCmd; objectName: "commandLinkBox"; enabled: cmdItem.refusal === ""; opacity: enabled ? 1 : 0.5
                         checked: root.commandLink && enabled; onToggled: root.commandLink = checked
                         width: parent.width
@@ -295,7 +462,7 @@ Dialog {
                             Icon { anchors.centerIn: parent; visible: cbCmd.checked; name: "check"; size: 13; lineWidth: 2.2; color: "#ffffff" } }
                         contentItem: Text { leftPadding: 26; textFormat: Text.StyledText; verticalAlignment: Text.AlignVCenter; font.pixelSize: 13; color: Theme.text
                                             wrapMode: Text.WrapAtWordBoundaryOrAnywhere
-                                            text: "<b>Command</b> <tt>" + ((root.plan.portable || {}).command || "") + "</tt> in " + root.home((root.plan.portable || {}).commandDir) } }
+                                            text: "<b>Command</b> <tt>" + Theme.asText((root.plan.portable || {}).command || "") + "</tt> in " + Theme.asText(root.home((root.plan.portable || {}).commandDir)) } }
                 }
             }
             Row { spacing: 10; visible: !!root.plan.kind     // the app's kind (R17.3.3)
@@ -308,12 +475,10 @@ Dialog {
                               ["gui", "An app with a window"], ["cli", "A command-line tool"]]
                     onPicked: k => { root.appKindChoice = k; if (k) root.appMenu = k === "gui" }
                 }
-                Text { anchors.verticalCenter: parent.verticalCenter; color: Theme.faint; font.pixelSize: 12
+                Text { textFormat: Text.PlainText; anchors.verticalCenter: parent.verticalCenter; color: Theme.faint; font.pixelSize: 12
                        text: !root.appKindChoice && root.plan.kind && root.plan.kind.detected ? "from the download"
                              : !root.appKindChoice ? "decided from the download" : "your choice" }
             }
-            Text { visible: !!(root.plan.portable || {}).recommendedBy; color: Theme.accent; font.pixelSize: 12
-                   text: "Options recommended by " + ((root.plan.portable || {}).recommendedBy || "") }
         }
     }
     Rectangle {     // the Sandbox card (R17.3, C11)
@@ -331,18 +496,16 @@ Dialog {
                     icon: root.sandboxTpl === "off" ? "ban" : "shieldCheck"
                     label: (function () { const t = root.sbxTplEntry; return t ? t.label : root.sandboxTpl === "off" ? "Off" : "Custom" })()
                     options: ((root.sbx ? root.sbx.templates : []) || []).map(t => [t.key, t.label]).concat([["off", "Off (no sandbox)"]])
-                    onPicked: k => { root.sandboxTpl = k; root.sandboxTouched = true }
+                    onPicked: k => { root.sandboxTpl = k; root.sandboxTouched = true; root.sandboxPut = null }
                 }
-                Text { visible: !!root.sbx && root.sbx.source === "reviews" && !!root.sbx.recommendedBy && !root.sandboxTouched
-                       text: "suggested by " + (root.sbx ? root.sbx.recommendedBy : ""); color: Theme.accent; font.pixelSize: 12
-                       anchors.verticalCenter: parent.verticalCenter }
             }
             Text {      // a review's Off is a suggestion, applied only by the user's click (R17.3.2, review 2 F8)
+                textFormat: Text.PlainText
                 visible: !!root.sbx && !!root.sbx.suggestsOff && root.sandboxTpl !== "off"
                 width: parent.width; wrapMode: Text.WordWrap; color: Theme.accent; font.pixelSize: 12; objectName: "useTheirsOff"
                 text: (root.sbx && root.sbx.recommendedBy ? root.sbx.recommendedBy : "A reviewer") + " suggests running it with no sandbox. Use theirs"
                 MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor
-                            onClicked: { root.sandboxTpl = "off"; root.sandboxTouched = true } }
+                            onClicked: { root.sandboxTpl = "off"; root.sandboxTouched = true; root.sandboxPut = null } }
             }
             Flow {
                 width: parent.width; spacing: 6
@@ -353,20 +516,23 @@ Dialog {
                            fg: modelData[2] === "ok" ? Theme.ok : modelData[2] === "warn" ? Theme.warn : Theme.muted }
                 }
             }
-            Text { visible: !!root.sbx && !!root.sbx.appImage && root.sandboxTpl !== "off" && (root.sbx.extractMb || 0) > 0
+            Text { textFormat: Text.PlainText; visible: !!root.sbx && !!root.sbx.appImage && root.sandboxTpl !== "off" && (root.sbx.extractMb || 0) > 0
                    color: Theme.faint; font.pixelSize: 12
                    text: "Unpacking the AppImage for the sandbox adds about " + (root.sbx ? root.sbx.extractMb : 0) + " MB on disk." }
             Text { // not where Install options says when the choice takes effect (below): saving there asks nothing
+                   textFormat: Text.PlainText
                    visible: !!root.sbx && root.sbx.support && root.sbx.support.status === "setup-needed" && root.sandboxTpl !== "off" && !notYetTxt.visible
                    width: parent.width; wrapMode: Text.WordWrap; color: Theme.warn; font.pixelSize: 12
                    text: root.sbx && root.sbx.support && root.sbx.support.declined
                          ? "This system needs a one-time setup before the sandbox can run; until then the app runs unsandboxed. Set it up in Settings → Sandbox."
                          : "This system needs a one-time setup before the sandbox can run; installing asks whether to set it up now." }
             Text {     // Install options on an installed app that runs unsandboxed (R17.13, review 2 F13)
+                textFormat: Text.PlainText
                 visible: !!root.sbx && !!root.sbx.freshWarning && root.change && root.sandboxTouched && root.sandboxTpl !== "off"
                 width: parent.width; wrapMode: Text.WordWrap; color: Theme.warn; font.pixelSize: 12
                 text: root.sbx ? root.sbx.freshWarning || "" : "" }
             Text {     // and where Save can't sandbox it yet, when the choice takes effect and why (R17.13; #689's review, P4-B7)
+                textFormat: Text.PlainText
                 id: notYetTxt; objectName: "notYet"
                 visible: !!root.sbx && !!root.sbx.notYet && root.change && root.sandboxTouched && root.sandboxTpl !== "off"
                 width: parent.width; wrapMode: Text.WordWrap; color: Theme.warn; font.pixelSize: 12
@@ -375,14 +541,14 @@ Dialog {
                 visible: !!root.sbxTplEntry && !!root.sbxTplEntry.folder && root.sandboxTpl !== "off"
                          && root.sbxChips.some(c => c[0] === "No folder yet")
                 width: parent.width; wrapMode: Text.WordWrap; color: Theme.text; font.pixelSize: 12
-                text: (root.sbxTplEntry ? root.sbxTplEntry.label : "") + " works on a folder you pick. <a href='#'>Pick its folder…</a>"
+                text: Theme.asText(root.sbxTplEntry ? root.sbxTplEntry.label : "") + " works on a folder you pick. <a href='#'>Pick its folder…</a>"
                 textFormat: Text.StyledText; linkColor: Theme.accent
-                onLinkActivated: root.openSandbox(root.plan.url, root.sandboxTouched ? root.sandboxTpl : "")
+                onLinkActivated: root.customize()
             }
             Row { spacing: 14
                 Text { text: "Customize…"; color: Theme.accent; font.bold: true; font.pixelSize: 12
                        MouseArea { anchors.fill: parent; anchors.margins: -4; cursorShape: Qt.PointingHandCursor
-                                   onClicked: root.openSandbox(root.plan.url, root.sandboxTouched ? root.sandboxTpl : "") } }
+                                   onClicked: root.customize() } }
             }
         }
     }
@@ -398,18 +564,38 @@ Dialog {
                 Repeater {
                     model: root.scopes.length > 1 ? [["me", "Just me"], ["everyone", "Everyone on this computer"]] : []
                     Rectangle {
-                        height: 30; width: sl.implicitWidth + 24; radius: 15
+                        // Both choices stay, and one believed not to work for this installer has a warning icon
+                        // whose tooltip says why: a review says so, or this computer saw the installer do
+                        // otherwise (R15.7.2). It can still be picked. The words name a Trust: shown as text.
+                        id: scopePill
+                        objectName: "scope-" + modelData[0]
+                        readonly property string note: (root.cur.scopeNotes || {})[modelData[0]] || ""
+                        readonly property bool tipShown: scopeTip.visible        // (for the tests: a tooltip is no item of the row)
+                        height: 30; width: scopeWords.implicitWidth + 24; radius: 15
                         color: root.scope === modelData[0] ? Theme.accentSoft : Theme.surface; border.color: root.scope === modelData[0] ? Theme.accent : Theme.border
-                        Text { id: sl; anchors.centerIn: parent; text: modelData[1]; font.bold: true; font.pixelSize: 12; color: root.scope === modelData[0] ? Theme.accent : Theme.text }
-                        MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: root.scope = modelData[0] }
+                        Row {
+                            id: scopeWords; anchors.centerIn: parent; spacing: 6
+                            Icon { objectName: "scopeWarning"; visible: scopePill.note !== ""; name: "warn"; size: 14; lineWidth: 1.8; color: Theme.warn
+                                   anchors.verticalCenter: parent.verticalCenter }
+                            Text { textFormat: Text.PlainText; text: modelData[1]; font.bold: true; font.pixelSize: 12; color: root.scope === modelData[0] ? Theme.accent : Theme.text
+                                   anchors.verticalCenter: parent.verticalCenter }
+                        }
+                        MouseArea { id: scopeArea; objectName: "scopeArea"; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
+                                    onClicked: { root.scopeTouched = true; root.scope = modelData[0] } }
+                        ToolTip {
+                            id: scopeTip; delay: 300
+                            visible: scopePill.note !== "" && (scopeArea.containsMouse || root.scopeTipFor === modelData[0])
+                            contentItem: Text { objectName: "scopeNote"; textFormat: Text.PlainText; text: scopePill.note
+                                                font: scopeTip.font; color: scopeTip.palette.toolTipText }
+                        }
                     }
                 }
-                Text { visible: root.scopes.length <= 1; anchors.verticalCenter: parent.verticalCenter; color: Theme.muted; font.pixelSize: 13
+                Text { textFormat: Text.PlainText; visible: root.scopes.length <= 1; anchors.verticalCenter: parent.verticalCenter; color: Theme.muted; font.pixelSize: 13
                        text: root.scopes.length === 1 ? (root.scopes[0] === "everyone" ? "Everyone: this installer installs for everyone"
                                                                                         : "Just me: this installer installs only for you")
                                                       : "This installer decides who it's for" }
             }
-            Text { width: parent.width; wrapMode: Text.WordWrap; color: Theme.muted; font.pixelSize: 12
+            Text { textFormat: Text.PlainText; width: parent.width; wrapMode: Text.WordWrap; color: Theme.muted; font.pixelSize: 12
                    text: (root.scopes.length === 1 ? root.scopes[0] === "everyone" : root.scope === "everyone" && root.scopes.length > 1)
                          ? "Every account on this computer can use it. Windows asks for administrator rights" + (root.portableChoice ? " once, for the Start-menu shortcut." : " when it installs.")
                          : "Only you can use it. No administrator rights are needed."
@@ -436,22 +622,26 @@ Dialog {
         Column {
             id: auCol
             x: 16; y: 12; width: parent.width - 32; spacing: 6
-            CheckBox { id: cbAuto; checked: root.autoUpdate; onToggled: root.autoUpdate = checked
+            CheckBox { id: cbAuto; objectName: "updatesItself"; checked: root.autoUpdate; onToggled: { root.autoUpdate = checked; root.autoUpdateTouched = true }
                 indicator: Rectangle { y: (parent.height - height) / 2; width: 18; height: 18; radius: 5; color: cbAuto.checked ? Theme.accent : "transparent"; border.width: cbAuto.checked ? 0 : 1.6; border.color: Theme.borderStrong
                     Icon { anchors.centerIn: parent; visible: cbAuto.checked; name: "check"; size: 13; lineWidth: 2.2; color: "#ffffff" } }
                 contentItem: Text { leftPadding: 26; text: "This app updates itself"; color: Theme.text; font.pixelSize: 13; font.bold: true; verticalAlignment: Text.AlignVCenter } }
-            Text { width: parent.width; wrapMode: Text.WordWrap; color: Theme.muted; font.pixelSize: 12
+            Text { textFormat: Text.PlainText; width: parent.width; wrapMode: Text.WordWrap; color: Theme.muted; font.pixelSize: 12
                    text: "It is installed and its new releases are shown, but updating is left to the app. An app's own updater can't be turned off."
                          + (root.sbx && root.sandboxTpl !== "off" ? " While it runs sandboxed it can't update itself, so its updates are installed for it." : "") }
-            Text { visible: !!root.plan.autoUpdateBy && root.plan.autoUpdateBy !== "you"; color: Theme.accent; font.pixelSize: 12
+            // who said so, where a Trust says the app updates itself. Where the Trust whose recommendations these are
+            // says it doesn't, the unticked box is its value and no line is drawn: it read "<Trust> says it updates
+            // itself" under a box that Trust's "no" had left unticked (the owner's question Q3-12, A; P3-22's first case)
+            Text { objectName: "updatesItselfBy"; textFormat: Text.PlainText; color: Theme.accent; font.pixelSize: 12
+                   visible: !!root.plan.autoUpdate && !!root.plan.autoUpdateBy && root.plan.autoUpdateBy !== "you"
                    text: (root.plan.autoUpdateBy || "") + " says it updates itself" }
         }
     }
-    footerLeft: Text { width: 280; wrapMode: Text.WordWrap; color: Theme.faint; font.pixelSize: 12
+    footerLeft: Text { textFormat: Text.PlainText; width: 280; wrapMode: Text.WordWrap; color: Theme.faint; font.pixelSize: 12
                        objectName: "footerSays"
                        text: root.change ? (root.win && root.plan.windows && root.scopeAsked !== root.plan.windows.scope && backend.detail(root.plan.url).installed
                                             ? "Saving reinstalls it for " + (root.scopeAsked === "everyone" ? "everyone." : "you only.")
-                                            : root.sandboxTouched ? "The sandbox applies the next time it starts; the rest from the next update."
+                                            : root.sandboxTouched || root.kindMovesSandbox ? "The sandbox applies the next time it starts; the rest from the next update."
                                             : "Applies from the next update.")
                                          : "You can change this later from the app's ⋯ menu." }
     footer: [
@@ -459,13 +649,14 @@ Dialog {
         FButton {
             objectName: "save"                                   // the dialog contract test presses it
             text: root.change ? "Save" : "Install"; icon: root.change ? "" : "download"; primary: true
-            enabledButton: root.curCategory !== "unknown" && !root.cur.unavailable
+            enabledButton: root.curCategory !== "unknown" && !root.cur.unavailable && !root.picking
             onClicked: {
                 const c = root.cur
                 if (root.chan) {      // a package channel (R16.3)
                     const dflt = c.updater ? "system" : "appkata"
                     backend.installWith(root.plan.url, { channel: c.channel, label: c.label, option: c,
                                                          updates: root.updates === dflt && !root.plan.updates ? "" : root.updates,
+                                                         optionsFrom: root.keptPick === null ? undefined : root.keptPick,
                                                          install: !root.change })
                     root.close()
                     return
@@ -481,11 +672,15 @@ Dialog {
                                                      // kept or changed in the same row)
                                                      asked: root.asksExe,
                                                      appMenu: root.appMenu, commandLink: root.commandLink, stableName: root.stableName,
-                                                     autoUpdate: root.autoUpdate,
+                                                     autoUpdate: root.autoUpdateTouched ? root.autoUpdate : undefined,
+                                                     picked: root.picked,
                                                      scope: root.win ? root.scopeAsked : undefined,
                                                      motw: root.win ? root.motw : undefined,
-                                                     sandbox: root.sandboxTouched ? (root.sandboxTpl === "off" ? { template: "off" } : { template: root.sandboxTpl, overrides: {} }) : undefined,
+                                                     sandbox: root.sandboxPut ? root.sandboxPut.config
+                                                              : root.sandboxTouched ? (root.sandboxTpl === "off" ? { template: "off" } : { template: root.sandboxTpl, overrides: {} }) : undefined,
+                                                     sandboxAnswered: root.sandboxAnswered ? root.sandboxAnswered : undefined,
                                                      cliKind: root.sbx ? root.appKindChoice : undefined,
+                                                     optionsFrom: root.keptPick === null ? undefined : root.keptPick,
                                                      install: !root.change })
                 root.close()
             }

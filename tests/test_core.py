@@ -195,8 +195,9 @@ def test_a_file_named_for_another_cpu_is_passed_over_whatever_separates_its_name
 
 
 def test_the_other_cpus_are_the_ones_r4_2_lists():
-    with open(os.path.join(ROOT, "docs", "requirements", "R4-installing-updating-and-uninstalling.md"), encoding="utf-8") as f:
-        said = re.search(r"A file named for another architecture is passed over.*?\(`foo_1\.0_i386\.deb`\)\.", f.read(), re.S).group(0)
+    import reqdocs
+    r4_files = reqdocs.section(4)
+    said = re.search(r"A file named for another architecture is passed over.*?\(`foo_1\.0_i386\.deb`\)\.", r4_files, re.S).group(0)
     listed = set(re.findall(r"`([^`]+)`", said)) - {"aarch64", "arm64", "arm-64", "armv8", "foo_1.0_i386.deb"}    # those four are arm64's own words
     assert listed == {"i386", "i686", "x86", "win32", "armhf", "armv5", "armv7", "armel", "ppc64", "ppc64le", "ppc64el", "s390x",
                       "riscv64", "loong64", "mips", "mips64el"}
@@ -284,8 +285,9 @@ def test_gos_words_inside_a_version_or_an_apps_own_name_pass_no_file_over(name, 
 
 
 def test_r4_2_gives_gos_names_and_when_they_name_no_cpu():
-    with open(os.path.join(ROOT, "docs", "requirements", "R4-installing-updating-and-uninstalling.md"), encoding="utf-8") as f:
-        r4 = " ".join(f.read().split())
+    import reqdocs
+    r4_files = reqdocs.section(4)
+    r4 = " ".join(r4_files.split())
     said = re.search(r"Go's names for two of them are words of the name too:.*?\(`arm-tool-1\.0\.AppImage`\)\.", r4).group(0)
     assert set(re.findall(r"`([^`]+)`", said)) == {"386", "arm", "Tool-1.386.0.AppImage", "tool_1.0_linux_arm.tar.gz", "arm-tool-1.0.AppImage"}
     assert assets.choose(A("Tool-1.386.0.AppImage"), "linux", "x86_64").asset and assets.choose(A("arm-tool-1.0.AppImage"), "linux", "x86_64").asset
@@ -429,8 +431,9 @@ def test_the_findings_own_apps_get_their_downloads_and_real_side_files_stay_pass
 
 
 def test_r4_2_says_which_files_are_side_files():
-    with open(os.path.join(ROOT, "docs", "requirements", "R4-installing-updating-and-uninstalling.md"), encoding="utf-8") as f:
-        said = re.search(r"A release's side files are never the download.*?is chosen like any other\.", f.read(), re.S).group(0)
+    import reqdocs
+    r4_files = reqdocs.section(4)
+    said = re.search(r"A release's side files are never the download.*?is chosen like any other\.", r4_files, re.S).group(0)
     ticked = re.findall(r"`([^`]+)`", said)
     assert [w for w in ticked if w in SIDE_WORDS] == SIDE_WORDS                 # the words, as the code has them
     for ext in (w for w in ticked if w.startswith(".") and w != "."):           # each extension it gives is one
@@ -1065,8 +1068,9 @@ def test_what_the_saved_answer_says_an_exe_is_goes_with_its_cards_file_alone():
 
 
 def test_r4_9_says_that_a_picked_card_installs_its_own_file_and_what_an_update_takes():
-    with open(os.path.join(ROOT, "docs", "requirements", "R4-installing-updating-and-uninstalling.md"), encoding="utf-8") as f:
-        r4 = " ".join(f.read().split())
+    import reqdocs
+    r4_files = reqdocs.section(4)
+    r4 = " ".join(r4_files.split())
     assert "**Install** takes the file of the card that is chosen" in r4
     assert "a portable `.exe` and an installer `.exe` are two kinds" in r4
     assert "the file's name" in r4.split("R4.9.3.")[1].split("R4.9.4.")[0]
@@ -1716,7 +1720,7 @@ def test_a_filter_may_use_64_kib_and_the_findings_lines_are_too_large_for_it():
     start = time.perf_counter()
     tf = trustfile.parse(text)
     taken = time.perf_counter() - start
-    assert len(tf.warnings) == 300 and tf.settings == {}
+    assert trustfile.warning_count(tf.warnings) == 300 and tf.settings == {}        # (of which the first 100 are kept, P1-13)
     assert taken < 1, taken          # about 60 ms, measured
 
 
@@ -3141,6 +3145,165 @@ def test_settings_per_platform():
     assert "signed" in trustfile.PREDEFINED_TAGS and "signedbinaries" not in trustfile.PREDEFINED_TAGS
 
 
+# The walk thru of Dec 31, items 43 (C) and 3, and the owner's model of two facts (approved 11:47 PM; #1107's review,
+# question Q2-4, #1114). What AppKata learns of an installer stayed on the computer that learned it, so a review's
+# Settings carry it. It was one line of two values, "Installs for: everyone | me", a conclusion ("only for") drawn
+# from one observation: it couldn't say that an installer does both, and a later version review could turn it to the
+# other value but never end it. How it slipped past: the line was made for the one installer that was met. The class
+# is a conclusion kept where the observations are the facts. So there are two lines, one fact each, yes or no, and a
+# line with no value ends a carried fact. Here the lines themselves: read, written back, merged by the review
+# dialog, cleared, and refused for any other value. tests/test_backend.py has who writes them and what an install
+# does with them.
+def test_a_reviews_settings_carry_two_facts_of_an_apps_windows_installer_and_a_line_with_no_value_clears_one():
+    import reqdocs
+    me, everyone = trustfile.INSTALL_FOR["me"], trustfile.INSTALL_FOR["everyone"]
+    sec = "Notes.\n\n## WinMerge::Settings\n\n- Trust: 4\n- App menu: yes\n- Install for me (windows): no\n- Install for everyone (windows): yes\n"
+    parsed, warns = trustfile.parse_section("WinMerge", sec)
+    opts = parsed["opts"]
+    assert opts == {"appMenu": True, "platforms": {"WIN": {me: False, everyone: True}}} and warns == [] and parsed["text"] == "Notes."
+    assert trustfile.resolve_settings(opts, "windows") == {"appMenu": True, me: False, everyone: True}
+    assert trustfile.resolve_settings(opts, "linux") == {"appMenu": True}
+    assert trustfile.format_settings("WinMerge", opts).splitlines()[2:] == ["- App menu: yes", "- Install for me (windows): no",
+                                                                            "- Install for everyone (windows): yes"]
+    for line, key, value in (("- install for me (Win): No", me, False), ("- Install For Me (WINDOWS): `yes`", me, True),
+                             ("* Install for everyone (windows):   NO  ", everyone, False), ("- Install for everyone (win): yes", everyone, True)):
+        assert trustfile.split_settings("WinMerge", f"## WinMerge::Settings\n\n{line}\n")[1] == {"platforms": {"WIN": {key: value}}}, line
+    # the one line it replaces is no option any more: ignored, as every unknown option is, and nothing is said
+    gone, warns = trustfile.parse_section("WinMerge", "## WinMerge::Settings\n\n- Installs for (windows): everyone\n- App menu: no\n")
+    assert gone["opts"] == {"appMenu": False} and warns == []
+    # any other value is neither: ignored, and said, and the lines around it are read
+    for value in ("just me", "everyone", "me", "both", "sometimes", "true", "1"):
+        parsed, warns = trustfile.parse_section("WinMerge", f"## WinMerge::Settings\n\n- Install for me (windows): {value}\n- App menu: no\n")
+        assert parsed["opts"] == {"appMenu": False}, value
+        assert warns == [f"WinMerge::Settings: the Install for me (windows) value “{value}” isn't “yes” or “no”, the ones it takes; it's ignored."]
+    parsed, warns = trustfile.parse_section("WinMerge", "## WinMerge::Settings\n\n- Install for everyone: " + "x" * 200 + "\n")
+    assert parsed["opts"] == {} and warns == ["WinMerge::Settings: the Install for everyone value “" + "x" * 80
+                                               + "…” isn't “yes” or “no”, the ones it takes; it's ignored."]
+    # a line for another platform is kept as written and means nothing on Windows; one without a platform holds on every platform
+    elsewhere = trustfile.split_settings("WinMerge", "## WinMerge::Settings\n\n- Install for me (linux): no\n- Install for me (amiga): no\n")[1]
+    assert elsewhere == {"platforms": {"LINUX": {me: False}}} and me not in trustfile.resolve_settings(elsewhere, "windows")
+    # (a platform AppKata doesn't know is ignored with its line, whatever its value, and nothing is said: R10.3.1's
+    # "unknown platforms are ignored"; a value that is neither is said, whatever its platform)
+    for value, said in (("yes", 0), ("no", 0), ("", 0), ("both", 1)):
+        parsed, warns = trustfile.parse_section("WinMerge", f"## WinMerge::Settings\n\n- Install for me (amiga): {value}\n")
+        assert parsed["opts"] == {} and len(warns) == said, (value, warns)
+    plain = trustfile.split_settings("WinMerge", "## WinMerge::Settings\n\n- Install for me: no\n")[1]
+    assert plain == {me: False} and trustfile.resolve_settings(plain, "windows")[me] is False
+    # a version review carries each on, as every option (R10.3.3)
+    table = "| App | Source | Tags | Trust | Rating |\n|---|---|---|---|---|\n| WinMerge | https://github.com/WinMerge/winmerge | foss | 5 | 4 |\n\n"
+    over = trustfile.parse(table + "# WinMerge\n\n## WinMerge[2.16.40]\n\n### WinMerge[2.16.40]::Settings\n\n- Install for me (windows): no\n\n"
+                           "## WinMerge[2.16.50]\n\n### WinMerge[2.16.50]::Settings\n\n- Trust: 5\n")
+    assert over.warnings == []
+    kept = over.settings["WinMerge"]
+    assert trustfile.resolve_settings(kept, "windows", "2.16.60")[me] is False
+    assert me not in trustfile.resolve_settings(kept, "windows", "2.16.30") and me not in trustfile.resolve_settings(kept, "linux")
+    # ...a later version review's line holds from its version on, over the earlier one's (R10.3.2), each fact by itself...
+    later = trustfile.parse(table + "# WinMerge\n\n## WinMerge[2.16.40]\n\n### WinMerge[2.16.40]::Settings\n\n- Install for me (windows): no\n"
+                            "- Install for everyone (windows): yes\n\n"
+                            "## WinMerge[2.16.50]\n\n### WinMerge[2.16.50]::Settings\n\n- Install for me (windows): yes\n").settings["WinMerge"]
+    at = ("2.16.30", "2.16.44", "2.16.50", "2.17.0")
+    assert [trustfile.resolve_settings(later, "windows", v).get(me) for v in at] == [None, False, True, True]
+    assert [trustfile.resolve_settings(later, "windows", v).get(everyone) for v in at] == [None, True, True, True]
+    # ...and a line with no value ends a carried fact from its version on: the fact is then not said at all (Q2-4,
+    # #1114: a 2.0 line could be turned to the other value and never ended, so its warning stayed on every later version)
+    text = (table + "# WinMerge\n\n## WinMerge::Settings\n\n- Install for everyone (windows): no\n\n"
+            "## WinMerge[2.16.40]\n\n### WinMerge[2.16.40]::Settings\n\n- Install for me (windows): no\n\n"
+            "## WinMerge[2.16.50]\n\n### WinMerge[2.16.50]::Settings\n\n- Install for me (windows):\n- Install for everyone (windows):   \n\n"
+            "## WinMerge[2.16.60]\n\n### WinMerge[2.16.60]::Settings\n\n- Install for everyone (windows): yes\n")
+    cleared = trustfile.parse(text)
+    assert cleared.warnings == []
+    at = ("2.16.30", "2.16.44", "2.16.50", "2.16.55", "2.16.60", None)
+    assert [trustfile.resolve_settings(cleared.settings["WinMerge"], "windows", v).get(me) for v in at] == [None, False, None, None, None, None]
+    assert [trustfile.resolve_settings(cleared.settings["WinMerge"], "windows", v).get(everyone) for v in at] == [False, False, None, None, True, True]
+    assert all(trustfile.CLEARED not in trustfile.resolve_settings(cleared.settings["WinMerge"], "windows", v).values() for v in at)
+    assert trustfile.resolve_settings({me: trustfile.CLEARED, "appMenu": True}, "windows") == {"appMenu": True}     # (in an app review too)
+    # the cleared line is written back as it was read, so rewriting the file keeps it
+    block = next(r for r in cleared.settings["WinMerge"]["_versions"] if r["v"] == "2.16.50")["opts"]
+    assert block == {"platforms": {"WIN": {me: trustfile.CLEARED, everyone: trustfile.CLEARED}}}
+    assert trustfile.format_settings("WinMerge", block, version="2.16.50").splitlines()[2:] == ["- Install for me (windows):",
+                                                                                                 "- Install for everyone (windows):"]
+    assert trustfile.split_settings("WinMerge", "## WinMerge::Settings\n\n- Install for me:\n")[1] == {me: trustfile.CLEARED}
+    # ...and only these two lines take no value: any other option's line with none is no line, as before
+    none, warns = trustfile.parse_section("WinMerge", "## WinMerge::Settings\n\n- App menu:\n- Trust:\n- Sandbox (linux):\n- Download filter:\n")
+    assert none["opts"] == {} and none["verdict"] == {} and warns == []
+    # the review dialog: written as Windows' lines, whatever the file had for other platforms, and written once
+    merged = trustfile.merge_settings({"appMenu": True, "platforms": {"LINUX": {"autoUpdate": True}}}, {me: False, everyone: True, "appMenu": True}, "windows")
+    assert merged == {"appMenu": True, "platforms": {"LINUX": {"autoUpdate": True}, "WIN": {me: False, everyone: True}}}
+    assert trustfile.merge_settings(merged, {me: False}, "windows") == merged
+    assert {me, everyone} <= trustfile.PLATFORM_SPECIFIC
+    text = trustfile.set_review("", "WinMerge", "https://github.com/WinMerge/winmerge", ["foss"], 4, 4, "Compares files.", merged)
+    assert "- App menu: yes\n- Auto update (linux): yes\n- Install for me (windows): no\n- Install for everyone (windows): yes" in text
+    again = trustfile.parse(text)
+    assert again.warnings == [] and trustfile.resolve_settings(again.settings["WinMerge"], "windows")[me] is False
+    # a version review writes a fact only where the review before it doesn't carry it already (R8.4.7), and writes
+    # one that a line cleared before it
+    full = again.settings["WinMerge"]
+    assert me not in str(trustfile.options_to_write({**full, "_versions": [{"v": "1.0", "opts": {}, "verdict": {}}]}, "2.0", {me: False}, "windows"))
+    ended = {**full, "_versions": [{"v": "1.0", "opts": {"platforms": {"WIN": {me: trustfile.CLEARED}}}, "verdict": {}}]}
+    assert trustfile.options_to_write(ended, "2.0", {me: False}, "windows") == {"platforms": {"WIN": {me: False}}}
+    rule = " ".join(reqdocs.item("R10.3.1").split())
+    assert "| Install for me | yes / no, or no value | Whether the app's Windows installer installs for one account when asked to (R15.7.2) |" in rule
+    assert "| Install for everyone | yes / no, or no value | Whether the app's Windows installer installs for everyone when asked to (R15.7.2) |" in rule
+    assert "Installs for" not in rule
+    assert ("**Install for me** and **Install for everyone** are about Windows' installers, written `- Install for me (windows): no` and "
+            "`- Install for everyone (windows): yes`: a line for another platform means nothing. They are no recommendations but two facts "
+            "of the installer: the install dialog's **Install for** row warns of a choice whose fact is `no` (R15.7.2). Each is carried to "
+            "later versions as every option is, and a later version review's line holds from its version on (R10.3.2); a line with no "
+            "value (`- Install for me (windows):`) ends a carried fact from its version on. Any other value is ignored, with a parse "
+            "warning.") in rule
+    assert ("On Windows it also writes `- Install for me (windows)` and `- Install for everyone (windows)`, each `yes` or `no`, for the "
+            "facts this computer recorded of the app's installer (R15.7.2), never from another review's line alone.") in rule
+
+
+# PR #1107's review, P1-13. A Trust file makes a parse warning for each bad line, every warning of an app's Settings
+# names the app, and all of them were kept with the Trust at every sync: a megabyte of `- Installs for: x` lines was
+# 55,555 warnings, and under an app name of 2,000 characters 52,631 warnings were 108 MB in every follower's
+# database. How it slipped past: each warning's test has one bad line under a short name, and nothing asked how many
+# a file can make or how long one can be. The class is what a file's author decides the size of, kept without a
+# bound; so a file's warnings are held to a number, with the rest counted as a toast counts ("(+N more)"), and each
+# name or word a warning repeats is held to a length.
+def test_a_files_parse_warnings_are_kept_to_a_number_and_each_names_the_app_in_a_few_characters():
+    import json
+    import reqdocs
+    name = "N" * 2000
+    text = (f"| App | Source | Tags | Trust | Rating |\n|---|---|---|---|---|\n| {name} | https://github.com/example/demo | foss | 4 | 4 |\n\n"
+            f"# {name}\n\n## {name}::Settings\n\n" + "- Install for me: x\n- Trust (linux): 3\n" * 5000)
+    read = trustfile.parse(text)
+    kept = read.warnings
+    assert len(kept) == trustfile.WARNINGS_KEPT + 1 == 101 and kept[-1] == "(+9900 more)" and trustfile.warning_count(kept) == 10000
+    assert kept[0] == "N" * 40 + "…::Settings: the Install for me value “x” isn't “yes” or “no”, the ones it takes; it's ignored."
+    assert kept[1] == "N" * 40 + "…::Settings: a platform on “Trust” is ignored."
+    assert max(len(w) for w in kept) < 200 and len(json.dumps(kept)) < 20000            # (it was 1.1 MB for these lines)
+    assert read.rows[0].app == name and name in read.sections                           # the name itself is the file's, whole
+    # what a place with room for three shows, and a file with fewer than the number keeps them all
+    assert trustfile.shown_warnings(kept, 3) == [*kept[:3], "(+9997 more)"]
+    few = trustfile.parse(text[:text.index("- Install for me")] + "- Install for me: x\n- Trust (linux): 3\n").warnings
+    assert len(few) == 2 and trustfile.warning_count(few) == 2 and trustfile.shown_warnings(few, 3) == few
+    assert trustfile.shown_warnings(kept[:4], 3) == [*kept[:3], "(+1 more)"] and trustfile.kept_warnings([]) == []
+    # the table's own warnings repeat a cell no longer either
+    rows = trustfile.parse(f"| App | Source | Tags | Trust | Rating |\n|---|---|---|---|---|\n| A | {'s' * 500} | foss | 4 | 4 |\n"
+                           f"| B | https://github.com/example/b | {'t' * 500}! | 4 | 4 |\n| C | https://github.com/example/c | foss | {'9' * 500} | 4 |\n").warnings
+    assert len(rows) == 3 and all(len(w) < 120 for w in rows), rows
+    # P2-29: the three warnings of a version review's heading repeated the app's name and the version whole (one
+    # of them the name twice), and kept a mark that turns the text's direction
+    long_v = "9." * 600 + "1"
+    heads = trustfile.parse(f"| App | Source | Tags | Trust | Rating |\n|---|---|---|---|---|\n| {name} | https://github.com/example/demo | foss | 4 | 4 |\n\n"
+                            f"# {name}\n\n## {name}[]\n\n## {name}[{long_v}]\n\nOne.\n\n## {name}[{long_v}]\n\nTwo.\n\n"
+                            + "".join(f"### {name}[8.{i}]::Details\n\n- Date: 2026-01-01\n\n" for i in range(200))
+                            + f"### {name}[{long_v}x]::Settings\n\n- App menu: yes\n").warnings
+    short, cut = "N" * 40 + "…", long_v[:40] + "…"
+    assert heads[0] == f"“## {short}[]” names no version; it's ignored."
+    assert heads[1] == f"“{short}” has two reviews of {cut}; the second is ignored."
+    assert heads[2] == f"“### {short}[8.0]::Details” names no review of it; it's ignored."
+    assert len(heads) == 101 and heads[-1] == "(+103 more)" and max(len(w) for w in heads) < 200 and len(json.dumps(heads)) < 20000
+    turned = trustfile.parse("| App | Source | Tags | Trust | Rating |\n|---|---|---|---|---|\n| Demo | https://github.com/example/demo | foss | 4 | 4 |\n\n"
+                             "# Demo\n\n## Demo[1\u202egpj.exe]\n\nOne.\n\n## Demo[1\u202egpj.exe]\n\nTwo.\n\n### Demo[2\u202ex]::Details\n\n- Date: x\n").warnings
+    assert turned == ["“Demo” has two reviews of 1\ufffdgpj.exe; the second is ignored.", "“### Demo[2\ufffdx]::Details” names no review of it; it's ignored."]
+    rule = " ".join(reqdocs.item("R10.2").split())
+    assert ("The first 100 of a file's warnings are kept, and the rest are counted in a last line, \"(+N more)\"; Add trust's preview "
+            "shows the first three and \"(+N more)\" for the others.") in rule
+
+
 def test_source_archives_are_not_downloads():
     names = ["transmission-4.1.3.tar.xz", "OBS-Studio-32.2.2-Sources.tar.gz", "HandBrake-1.11.2-source.tar.bz2",
              "syncthing-linux-amd64-v2.1.5.tar.gz"]
@@ -3171,10 +3334,16 @@ def test_recommended_source_settings_apply_unless_set():
     from appkata_core import catalog
     rows = [('{"forge": "gitlab", "assetFilter": "nomatch"}', {"name": "B", "score": 3}),
             ('{"forge": "gitea"}', {"name": "A", "score": 5})]
-    rec, by = catalog.pick_recommended(rows, "linux")
-    assert rec == {"forge": "gitea", "assetFilter": "nomatch"} and by["forge"] == "A"
+    # one Trust's, the highest Score's: what another says of an option it leaves out is not added (R4.3.1.6)
+    assert catalog.pick_recommended(rows, "linux") == ({"forge": "gitea"}, {"forge": "A"})
+    rows = [(rows[0][0], {**rows[0][1], "id": 7}), (rows[1][0], {**rows[1][1], "id": 8})]
+    assert catalog.pick_recommended(rows, "linux", picked=8)[1] == {"forge": "A"}
+    assert catalog.pick_recommended(rows, "linux", picked=99)[1] == {"forge": "A"}       # a pick that is none of them: the first
+    rec, by = catalog.pick_recommended(rows, "linux", picked=7)                           # the Trust picked for the app
+    assert rec == {"forge": "gitlab", "assetFilter": "nomatch"} and by == {"forge": "B", "assetFilter": "B"}
     eff = catalog.effective_source({"forge": "github", "track_only": True}, rec, by, "linux", "x86_64", False)
     assert eff["forge"] == "github" and eff["by"]["forge"] == "you" and eff["trackOnly"] is True and eff["prereleases"] is False
+    assert eff["assetFilter"] == "nomatch" and eff["by"]["assetFilter"] == "B"
     # a recommended filter that matches nothing here is ignored; your own isn't
     a = [Asset("Tool-1.0-x86_64.AppImage", "")]
     assert catalog.choose_with(eff, a, "linux", "x86_64", "").asset.name == "Tool-1.0-x86_64.AppImage"
@@ -3384,6 +3553,39 @@ def test_a_start_whose_log_cant_be_written_starts_all_the_same_and_says_why_once
         assert app.say_log_not_written(unwritable, tour, lambda kind, text: said.append((kind, text)), later) is False
     assert len(said) == 1 and len(timers) == 1
     assert '"App log not written: Permission denied (…\\AppKata\\Logs)"' in " ".join(reqdocs.item("R14.4").split())
+
+
+def test_a_reviews_download_filter_is_a_recommendation_whoever_the_review_is_by_and_only_source_settings_filter_is_held():
+    """P2-28, Q2-9: a recommended Download filter that matches no file here is ignored, and the filter set in
+    Source settings is not (R10.3.1). Which one a filter is was told by a name: "you" meant the user's own, so a
+    followed Trust named `you` (its file's title, where its address names no owner) had its filter held, and the
+    app had no download; and the user's own review's filter, a recommendation like any review's, was held too."""
+    import json
+    import reqdocs
+    from appkata_core import catalog
+    rel = [Asset("tool-1.0-x86_64.AppImage", "https://x/a", 1)]
+    kinds = {"a Trust named you": ({}, {"assetFilter": "nomatch"}, {"assetFilter": "you"}),
+             "the user's own review": ({}, {"assetFilter": "nomatch"}, {"assetFilter": "you"}),
+             "a Trust": ({}, {"assetFilter": "nomatch"}, {"assetFilter": "foss-picks"})}
+    for kind, (ss, rec, by) in kinds.items():
+        eff = catalog.effective_source(ss, rec, by, "linux", "x86_64", False)
+        assert eff["assetFilter"] == "nomatch" and eff["sourceFilter"] == "" and eff["by"]["assetFilter"] == by["assetFilter"], kind
+        assert "ownFilter" not in eff           # (one name for the Source's own filter: P4-27)
+        # a dictionary that marks a recommended filter as the Source's own by another name is read by the one name
+        assert catalog.choose_with({**eff, "ownFilter": True}, rel, "linux", "x86_64", "").asset.name == rel[0].name, kind
+        assert catalog.choose_with(eff, rel, "linux", "x86_64", "").asset.name == rel[0].name, kind
+        assert [c.asset.name for c in catalog.candidates_with(eff, rel, "linux", "x86_64", "")] == [rel[0].name], kind
+    for ss in ({"asset_filter": "nomatch"}, {"asset_filters": {"linux-x86_64": "nomatch"}}):
+        eff = catalog.effective_source(ss, {"assetFilter": "AppImage"}, {"assetFilter": "foss-picks"}, "linux", "x86_64", False)
+        assert eff["assetFilter"] == "nomatch" == eff["sourceFilter"] and "ownFilter" not in eff and eff["by"]["assetFilter"] == "you"
+        assert catalog.choose_with(eff, rel, "linux", "x86_64", "").asset is None and catalog.candidates_with(eff, rel, "linux", "x86_64", "") == []
+    # the rows as the database has them: a followed Trust named "you" is a Trust
+    rows = [(json.dumps({"assetFilter": "nomatch"}), {"id": 7, "name": "you", "own": 0, "enabled": 1, "score": 3})]
+    rec, by = catalog.pick_recommended(rows, "linux")
+    assert by == {"assetFilter": "you"} and catalog.reviewers(rows, "linux")[0]["own"] is False
+    assert catalog.choose_with(catalog.effective_source({}, rec, by, "linux", "x86_64", False), rel, "linux", "x86_64", "").asset.name == rel[0].name
+    assert "A recommended Download filter that matches no file here is ignored; your own Source settings' filter isn't." in " ".join(reqdocs.item("R10.3.1").split())
+
 
 
 # ---------------------------------------------------------------- the project's own manifest (R2.7)
@@ -3672,8 +3874,11 @@ def test_a_manifests_silent_arguments_reach_each_installer_as_it_reads_its_comma
 # were, `/LOG=<path>` and `/DIR=<path>` among them, which it then writes as an administrator, against
 # run_elevated's rule that its arguments name no file. How it slipped past: the manifest's arguments
 # were tested on the road that isn't elevated (run_held) alone. The class is a rule a function states
-# of its input and a new caller that doesn't keep it: this drives each elevated road (asked for
-# Everyone, and an installer learned to install for everyone) to run_elevated and reads what it got.
+# of its input and a new caller that doesn't keep it: this drives the elevated road (asked for
+# Everyone) to run_elevated and reads what it got. (It drove a second, an installer learned to install for
+# everyone, which was then started so when asked for Just me: #1107 took that road out, since an installer is
+# asked for the scope the user chose whatever is recorded of it, R15.7.2, so since #1107 was stacked on #1096
+# there is one.)
 ELEVATED_OWN = {"inno": "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /ALLUSERS", "electron": "/S /allusers"}
 
 
@@ -3685,8 +3890,7 @@ ELEVATED_OWN = {"inno": "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /ALLUSERS", "e
     (["/S", "/LOG:x.log"], False), (["/S", "/TASKS=a,b"], False), (["/S", "x y"], False), (["/S", "/LOG=x", "/SP-"], False),
     (["/S", "/"], False), (["/S", "\\\\host\\share\\x"], False), (["/S", "/L\"og"], False),
 ])
-@pytest.mark.parametrize("road", ["asked-for-everyone", "learned"])
-def test_an_installer_started_with_administrator_rights_is_given_no_argument_that_names_a_file(tmp_path, monkeypatch, exe_kind, declared, passed, road):
+def test_an_installer_started_with_administrator_rights_is_given_no_argument_that_names_a_file(tmp_path, monkeypatch, exe_kind, declared, passed):
     """R2.7.1, R15.7.5: the manifest's arguments reach an elevated installer only where each is a bare switch."""
     import types
     import reqdocs
@@ -3696,9 +3900,8 @@ def test_an_installer_started_with_administrator_rights_is_given_no_argument_tha
     monkeypatch.setattr(w, "uninstall_entries", lambda: {})
     monkeypatch.setattr(w, "run_elevated", lambda file, sha256, args, **how: ran.append(("elevated", args, how)) or 0)
     monkeypatch.setattr(w, "run_held", lambda file, sha256, prog, args="": ran.append(("held", args)) or 0)
-    app = {"name": "Widget", "repo": "acme/widget", **({"installerScope": "everyone"} if road == "learned" else {})}
-    scope = types.SimpleNamespace(scope="me" if road == "learned" else "everyone")
-    install._run_installer(app, str(tmp_path / "widget-setup.exe"), "0" * 64, "exe", exe_kind, scope, {}, str(tmp_path), declared)
+    scope = types.SimpleNamespace(scope="everyone")
+    install._run_installer({"name": "Widget", "repo": "acme/widget"},str(tmp_path / "widget-setup.exe"), "0" * 64, "exe", exe_kind, scope, {}, str(tmp_path), declared)
     own_scope = ELEVATED_OWN[exe_kind].rsplit(" ", 1)[-1]
     assert ran == [("elevated", " ".join(declared + [own_scope]) if passed else ELEVATED_OWN[exe_kind], {"msi": False, "log_file": ""})]
     # the same list, for the same installer run as the user: all of it, as before

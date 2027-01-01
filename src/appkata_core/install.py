@@ -66,6 +66,10 @@ NOT_RECORDED = "install-not-recorded"
 EARLIER_NOT_UNINSTALLED = "install-earlier-copy-not-uninstalled"
 EARLIER_NOT_DELETED = "install-earlier-copy-not-deleted"
 EARLIER_ALSO = "install-earlier-copy-not-deleted-also"       # (...and each further part of it that stayed, after the first)
+# ...and what an install of the run-time or an uninstall says where an error nothing expected ended it (the cause; the
+# log has where it came from)
+RUNTIME_NOT_INSTALLED = "install-runtime-not-installed"
+NOT_UNINSTALLED = "install-app-not-uninstalled"
 
 
 class MovedOut(InstallError):
@@ -1246,12 +1250,16 @@ def command_link_refusal(name: str, link: str) -> str:
 # Windows' own, beside the names above (R15.6): the Command Prompt's built-in commands, for which it never runs a
 # file, the shells and the tools AppKata starts by name there, the ones that give or take rights, and the
 # device names, which no file can have. Compared without regard to case, as Windows reads a command.
+# Windows' OpenSSH tools, the Linux subsystem's commands and the terminal are here by themselves, whatever the
+# list above holds for Linux: they are optional parts of Windows, so on a computer without one the name was free,
+# and a link of that name answered for a part of Windows that isn't installed (the walk thru of Dec 31, item 28).
 WINDOWS_RESERVED_COMMANDS = frozenset({
     "assoc", "break", "call", "cd", "chdir", "cls", "color", "copy", "date", "del", "dir", "echo", "endlocal", "erase", "exit",
     "for", "ftype", "goto", "if", "md", "mkdir", "mklink", "move", "path", "pause", "popd", "prompt", "pushd", "rd", "rem", "ren",
     "rename", "rmdir", "set", "setlocal", "shift", "start", "time", "title", "type", "ver", "verify", "vol",
     "cmd", "powershell", "pwsh", "explorer", "winget", "msiexec", "reg", "regedit", "schtasks", "where", "tar", "curl",
     "wscript", "cscript", "rundll32", "regsvr32", "runas", "icacls", "takeown", "net", "sc",
+    "ssh", "scp", "sftp", "ssh-keygen", "ssh-agent", "ssh-add", "ssh-keyscan", "wsl", "wslconfig", "wslg", "bash", "wt",
     "con", "prn", "aux", "nul", *(f"com{n}" for n in range(1, 10)), *(f"lpt{n}" for n in range(1, 10))})
 
 
@@ -1971,17 +1979,13 @@ def _run_installer(app: dict, file: str, sha256: str, kind: str, exe_kind: str, 
     open and read against it once more, until the installer exits (R15.7.5)."""
     from . import windows
     scope = portable.scope if portable.scope in windows.scopes(kind, exe_kind) else "me"
-    # An installer that was asked for Just me and installed for everyone decides for itself, whatever its kind
-    # offers: WinMerge's Inno Setup takes `/CURRENTUSER` and asks Windows for administrator rights all the same
-    # (its script allows no other scope). AppKata can't read that from the file, so it is learned from what the
-    # installer did and kept with the install: from then on the app is asked for everyone, which is started with
-    # administrator rights from AppKata's own copy (R15.7.5), and the dialog says so before it runs (CR1, #977).
-    # "From then on" (R15.7.2) outlives an uninstall, which deletes the install's record: what was learned is told
-    # here with the app too (`installerScope`, from the options AppKata keeps for the app; PR #1085's review, P1-8).
-    learned = prev.get("installerScope") == "everyone" or app.get("installerScope") == "everyone"
-    decides = learned and "everyone" in windows.scopes(kind, exe_kind)
-    if decides:
-        scope = "everyone"
+    # An installer of a kind that can be asked for either scope may still decide for itself: WinMerge's Inno Setup
+    # takes `/CURRENTUSER` and asks Windows for administrator rights all the same (its script allows no other
+    # scope), and another installs for one account whatever it is asked. AppKata can't read that from the file, so
+    # each run reports what the installer did with the scope it was asked for (`installerDid`, below), which is
+    # kept with the app's options as two facts of the installer (windows.install_facts) and shown in the dialog's
+    # Install for row before the next run (R15.7.2; CR1, #977, and the walk thru of Dec 31, item 3). The installer is asked for the scope the user chose, also one the
+    # row warns of: what is believed of it moves the row's starting choice, never the choice made.
     msi_log = os.path.join(tmpdir, "msi.log") if kind == "msi" else ""
     # the project's manifest may give its installer's silent arguments (R2.7), ahead of the ones AppKata knows
     prog, args, elevate = windows.installer_command(kind, exe_kind, file, scope, msi_log, declared)
@@ -2029,8 +2033,8 @@ def _run_installer(app: dict, file: str, sha256: str, kind: str, exe_kind: str, 
     entry = windows.changed_entry(before, after, [app["name"], app.get("repo", "").rsplit("/", 1)[-1]], prev.get("entry"))
     # Whether this run made or changed that entry (new, or with a new version): only then does the entry say what
     # this installer did. One that was there untouched is the app's by its name or its record alone, and an all-users
-    # one of those made AppKata say the installer "installs for no single account" and ask for administrator rights
-    # at every later install, of an installer that did as it was asked (PR #1085's review, P1-17).
+    # one of those made AppKata say the installer "installs for no single account" and warn of Just me at every later
+    # install, of an installer that did as it was asked (PR #1085's review, P1-17).
     at = next((k for k, e in after.items() if e is entry), "")
     wrote = bool(at) and (at not in before or before[at].get("DisplayVersion") != entry.get("DisplayVersion"))
     entry = entry or prev.get("entry")
@@ -2038,8 +2042,9 @@ def _run_installer(app: dict, file: str, sha256: str, kind: str, exe_kind: str, 
     if entry:
         rec["scope"] = "everyone" if entry["hive"] == "HKLM" else "me"
         rec["reported"] = str(entry.get("DisplayVersion") or "")
-        if decides or (wrote and scope == "me" and rec["scope"] == "everyone" and "everyone" in windows.scopes(kind, exe_kind)):
-            rec["installerScope"] = "everyone"
+        # ...and only of an installer that can be asked for either: {the scope asked for: the scope it installed for}
+        if wrote and {"me", "everyone"} <= set(windows.scopes(kind, exe_kind)):
+            rec["installerDid"] = {scope: rec["scope"]}
     else:
         log.warning("%s can't be uninstalled here: no Uninstall entry found (uninstall it from Windows Settings → Apps)", app["name"])
     return rec
@@ -2179,13 +2184,63 @@ def own_setup_arguments(args: str) -> str:
 SETUP_STOPPED = {
     "other-account": "Update not installed: open in another account. Quit it there, then Restart to try again",
     "failed": "Update not installed: setup failed. Restart to try again",
+    # the same cause, found once the setup had stopped at appkata.exe: where Windows couldn't list the running programs
+    # before anything was changed, the setup went on, and "setup failed" named no cause, for a restart that can't help
+    # until the other account quits (the walk thru of Dec 31, item 44). The user is told what "other-account" tells
+    # them, in the same words: the cause and what to do are the same, and only when the setup found it differs
+    "held-by-another-account": "Update not installed: open in another account. Quit it there, then Restart to try again",
 }
-# The reasons of a setup that stopped after it had closed AppKata (Restart Manager's pass comes before the first
-# file): the AppKata that waited for it is gone, so the start that brings such a reason is the one that opens
-# AppKata again, and says it, where every other reason's start opens nothing (app.one_at_a_time). The setup
-# started AppKata again only from [Run], which runs only when it installed: one that failed after the pass (a file
-# it can't replace, a full disk) left AppKata closed with nothing said (CR1, #869).
-SETUP_CLOSED_APPKATA = frozenset({"failed"})
+# The reasons of a setup that stopped after Restart Manager's pass, which comes before the first file and may have
+# closed AppKata. Where it did, the AppKata that waited for the setup is gone, so the start that brings such a
+# reason opens AppKata again where none is there, and says it; every other reason this version knows opens
+# nothing, and one it doesn't know is taken as of a setup that may have closed AppKata
+# (setup_may_have_closed_appkata; app.one_at_a_time). The setup started AppKata again only from [Run], which runs only when it installed: one that
+# failed after the pass (a file it can't replace, a full disk) left AppKata closed with nothing said (CR1, #869).
+# A reason here doesn't say AppKata was closed: with "held-by-another-account" Restart Manager closes nobody (a
+# program of another session uses the files), so this account's AppKata is most often still open and takes the
+# reason by hand-over, and only with none there does the start open one. "other-account" is no such reason,
+# which is why they are two: the one is found after the pass, the other before it.
+SETUP_CLOSED_APPKATA = frozenset({"failed", "held-by-another-account"})
+# What AppKata says of a reason it doesn't know. The setup that sends a reason is the new version's, and the
+# AppKata it starts is the installed, older one: a reason new in a release is one the AppKata that hears it first
+# has never heard of. Its option took only the reasons it knew, so that start ended at its own argument, with
+# "setup failed" half a minute later or AppKata left closed where the setup had closed it (#1107's review,
+# question 6). So the option takes any word, and a word this version doesn't know is said in these words, as a
+# reason of a setup that may have closed AppKata: its start opens AppKata again where none is there.
+SETUP_STOPPED_UNKNOWN = "Update not installed: setup ended without installing. Restart to try again"
+
+
+def setup_reason(word: str) -> str:
+    """The reason of `--setup-stopped=<why>` as its option reads it: any word of ASCII letters (A to Z, a to z),
+    digits (0 to 9), "-" and "_", 64 characters at most, known here or not. Anything else is no reason a setup sends
+    (ValueError): a letter outside ASCII too, which "letters" alone didn't say (#1107's review, P3-27)."""
+    if not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", word or ""):
+        raise ValueError("a setup's reason is one word of ASCII letters, digits, - and _")
+    return word
+
+
+def setup_reason_named(why) -> str:
+    """A setup's reason as a line of the App log may name it: the word itself where it has the form a setup
+    sends (setup_reason: one bounded word, known here or not), else "". Whatever else comes as a reason, over
+    AppKata's socket or as a start file's first line, is named by its kind alone, never as it came (CR1 #1016;
+    #1107's review, P2-17)."""
+    try:
+        return setup_reason(why) if isinstance(why, str) else ""
+    except ValueError:
+        return ""
+
+
+def setup_stopped_says(why: str) -> str:
+    """What the user is told of the setup's reason `why` (R2.11.5): its sentence, or the one for a reason this
+    version doesn't know."""
+    return SETUP_STOPPED.get(why, SETUP_STOPPED_UNKNOWN)
+
+
+def setup_may_have_closed_appkata(why: str) -> bool:
+    """Whether the start that brings the setup's reason `why` opens AppKata again where none is there: a reason of
+    a setup that stopped after it may have closed AppKata (SETUP_CLOSED_APPKATA), or one this version doesn't
+    know, of which nothing says the setup hadn't."""
+    return bool(why) and (why in SETUP_CLOSED_APPKATA or why not in SETUP_STOPPED)
 
 
 def _note_msvcrt(rec: dict) -> None:
@@ -3527,9 +3582,12 @@ def uninstall(db: DB, url: str, confirmed: bool = False, progress=None, cancel=N
     return left
 
 
-def install_msvcrt() -> str:
+def install_msvcrt(read: dict | None = None) -> str:
     """Download Microsoft's Visual C++ run-time, check it's signed by Microsoft, and install it for
-    everyone (R15.18.3). Returns "ok" or "restart"."""
+    everyone (R15.18.3). Returns "ok" or "restart". `read`, when given, is told the download's own version
+    ("download": the file's, "" where it has none to read), which says what the install could bring at most:
+    where the DLL Windows loads is still older than an app needs after it, that tells a download that is too
+    old from a DLL the install didn't replace (#1107's review, P2-12)."""
     from . import windows
     folder = downloads_dir()
     os.makedirs(folder, exist_ok=True)
@@ -3539,6 +3597,12 @@ def install_msvcrt() -> str:
         status, signer = windows.authenticode(file)
         if status != "Valid" or signer != "Microsoft Corporation":
             raise InstallError("the Visual C++ run-time download isn't signed by Microsoft; nothing was installed")
+        if read is not None:
+            try:
+                read["download"] = windows.file_version(file)
+            except OSError as e:
+                read["download"] = ""
+                log.warning("couldn't read the version of the Visual C++ run-time download: %s", e)
         try:        # with administrator rights: from a copy held to the file whose signature was just read (R15.7.5)
             code = windows.run_elevated(file, got, "/install /quiet /norestart")
         except (OSError, TimeoutError) as e:
@@ -3551,7 +3615,9 @@ def install_msvcrt() -> str:
             raise InstallError("another installation is running. Try again when it's finished")
         if meaning == "failed":
             raise InstallError(f"the Visual C++ run-time installer exited with code {code}")
-        log.info("installed the Visual C++ run-time (%s)", windows.msvcrt_installed() or "?")
+        # (with a restart pending the DLL is still the one from before: it is not "the version installed")
+        log.info("the Visual C++ run-time's installer ended (%s): the DLL Windows loads reads %s",
+                 "a restart of Windows finishes it" if meaning == "restart" else "done", windows.msvcrt_installed() or "none")
         return meaning
     finally:
         if os.path.exists(file):
@@ -3652,8 +3718,6 @@ def _scope_of_the_new_copy(app: dict, kind: str, portable: "Portable") -> str:
         return portable.scope
     from . import windows
     asked = windows.scopes(kind, exe_kind)
-    if app.get("installerScope") == "everyone" and "everyone" in asked:
-        return "everyone"
     if not asked:
         return ""
     return portable.scope if portable.scope in asked else "me"

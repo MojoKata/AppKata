@@ -31,7 +31,7 @@ Item {
     }
 
     Text { id: title; x: 32; y: 30; text: "Audit"; color: Theme.text; font.pixelSize: 28; font.bold: true }
-    Text { anchors.left: title.right; anchors.leftMargin: 14; anchors.baseline: title.baseline
+    Text { textFormat: Text.PlainText; anchors.left: title.right; anchors.leftMargin: 14; anchors.baseline: title.baseline
            text: backend.auditCount + " entries · newest first"; color: Theme.muted; font.pixelSize: 14 }
     Field {
         anchors.right: parent.right; anchors.rightMargin: 32; y: 20; width: 260
@@ -47,7 +47,7 @@ Item {
                 readonly property bool on: root.kind === modelData[0]
                 height: 28; width: kl.implicitWidth + 22; radius: 14
                 color: on ? Theme.accentSoft : Theme.surface; border.color: on ? Theme.accent : Theme.border
-                Text { id: kl; anchors.centerIn: parent; text: modelData[1]; color: parent.on ? Theme.accent : Theme.muted; font.bold: true; font.pixelSize: 12 }
+                Text { textFormat: Text.PlainText; id: kl; anchors.centerIn: parent; text: modelData[1]; color: parent.on ? Theme.accent : Theme.muted; font.bold: true; font.pixelSize: 12 }
                 MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: root.kind = modelData[0] }
             }
         }
@@ -67,6 +67,7 @@ Item {
             width: list.width
             readonly property bool firstOfDay: index === 0 || root.dayLabel(root.rows[index - 1].at) !== root.dayLabel(modelData.at)
             Text {
+                textFormat: Text.PlainText
                 visible: parent.firstOfDay
                 text: root.dayLabel(modelData.at).toUpperCase(); color: Theme.faint; font.bold: true; font.pixelSize: 11; font.letterSpacing: 1.2
                 topPadding: index === 0 ? 0 : 14; bottomPadding: 8
@@ -85,8 +86,8 @@ Item {
                     x: 58; y: 11; width: parent.width - 58 - 170; spacing: 5
                     Text {
                         width: parent.width; wrapMode: Text.WordWrap; textFormat: Text.StyledText; color: Theme.text; font.pixelSize: 14
-                        text: modelData.actor === "system" ? "<b>" + modelData.subject.replace(/&/g, "&amp;").replace(/</g, "&lt;") + "</b> " + modelData.action    // found changed by something else (R16.9)
-                              : (modelData.actor === "sync" ? "Sync " : "You ") + modelData.action + " <b>" + modelData.subject.replace(/&/g, "&amp;").replace(/</g, "&lt;") + "</b>"
+                        text: modelData.actor === "system" ? "<b>" + Theme.asText(modelData.subject) + "</b> " + Theme.asText(modelData.action)    // found changed by something else (R16.9)
+                              : (modelData.actor === "sync" ? "Sync " : "You ") + Theme.asText(modelData.action) + " <b>" + Theme.asText(modelData.subject) + "</b>"
                     }
                     Flow {
                         visible: modelData.details.length > 0 || !!modelData.url
@@ -95,10 +96,10 @@ Item {
                             model: modelData.details
                             Rectangle {
                                 height: 20; width: dt.implicitWidth + 16; radius: 6; color: Theme.input; border.color: Theme.border
-                                Text { id: dt; anchors.centerIn: parent; text: modelData[0] + " " + modelData[1]; color: Theme.muted; font.pixelSize: 11; font.family: Theme.mono }
+                                Text { textFormat: Text.PlainText; id: dt; anchors.centerIn: parent; text: modelData[0] + " " + modelData[1]; color: Theme.muted; font.pixelSize: 11; font.family: Theme.mono }
                             }
                         }
-                        Text { visible: !!modelData.url && modelData.kind !== "setting"; text: (modelData.url || "").replace("https://", "").replace("file://", "")
+                        Text { textFormat: Text.PlainText; visible: !!modelData.url && modelData.kind !== "setting"; text: (modelData.url || "").replace("https://", "").replace("file://", "")
                                color: Theme.faint; font.pixelSize: 11; font.family: Theme.mono; height: 20; verticalAlignment: Text.AlignVCenter }
                     }
                 }
@@ -109,6 +110,7 @@ Item {
                     fg: modelData.actor === "sync" ? Theme.muted : modelData.actor === "system" ? Theme.warn : Theme.accent
                 }
                 Text {
+                    textFormat: Text.PlainText
                     id: time
                     anchors.right: parent.right; anchors.rightMargin: 16; y: 18
                     text: new Date(modelData.at).toLocaleTimeString(Qt.locale("en_US"), "HH:mm:ss")
@@ -122,6 +124,6 @@ Item {
             Text { anchors.centerIn: parent; visible: root.more && root.rows.length > 0; text: "Loading more…"; color: Theme.faint; font.pixelSize: 12 }
         }
     }
-    Text { visible: root.rows.length === 0; anchors.centerIn: parent; text: root.filter || root.kind ? "No entries match" : "Nothing recorded yet"
+    Text { textFormat: Text.PlainText; visible: root.rows.length === 0; anchors.centerIn: parent; text: root.filter || root.kind ? "No entries match" : "Nothing recorded yet"
            color: Theme.muted; font.pixelSize: 15 }
 }

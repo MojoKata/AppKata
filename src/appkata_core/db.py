@@ -23,7 +23,7 @@ CREATE TABLE IF NOT EXISTS apps(
     icon TEXT, hero TEXT, forge TEXT, host TEXT, repo TEXT, releases TEXT DEFAULT '[]',
     archived INTEGER DEFAULT 0, fetched_at TEXT, error TEXT, error_code TEXT, error_extra TEXT DEFAULT '{}');
 CREATE TABLE IF NOT EXISTS trusts(
-    id INTEGER PRIMARY KEY, url TEXT UNIQUE, name TEXT, path TEXT, own INTEGER DEFAULT 0,
+    id INTEGER PRIMARY KEY AUTOINCREMENT, url TEXT UNIQUE, name TEXT, path TEXT, own INTEGER DEFAULT 0,
     enabled INTEGER DEFAULT 1, verified_commit TEXT, verified_at TEXT, synced_at TEXT,
     problem TEXT DEFAULT '', problem_detail TEXT DEFAULT '', warnings TEXT DEFAULT '[]', added_at TEXT,
     score INTEGER DEFAULT 3);

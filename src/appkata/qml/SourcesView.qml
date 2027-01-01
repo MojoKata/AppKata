@@ -24,7 +24,7 @@ Item {
     readonly property real rightEdge: width - panelW - 28
 
     Text { id: title; x: 32; y: 30; text: "Sources"; color: Theme.text; font.pixelSize: 28; font.bold: true }
-    Text { anchors.left: title.right; anchors.leftMargin: 14; anchors.baseline: title.baseline
+    Text { textFormat: Text.PlainText; anchors.left: title.right; anchors.leftMargin: 14; anchors.baseline: title.baseline
            text: backend.sourceItems.length + " source" + (backend.sourceItems.length === 1 ? "" : "s"); color: Theme.muted; font.pixelSize: 14 }
     FButton { id: addBtn; x: root.rightEdge - width; y: 22; text: "Add source"; icon: "plus"; primary: true; onClicked: root.addSource() }
     FButton { id: exploreBtn; x: addBtn.x - 10 - width; y: 22; text: "Explore"; icon: "compass"; onClicked: root.explore() }     // R7.7.1
@@ -111,18 +111,18 @@ Item {
                                 Rectangle { z: -1; anchors.fill: parent; anchors.topMargin: 4; radius: 15; color: "#000000"; opacity: Theme.dark ? 0.35 : 0.08 } }
         contentItem: Column {
             spacing: 2
-            Text { text: "Also listed by " + trustsPop.listing.length + " trust" + (trustsPop.listing.length === 1 ? "" : "s"); color: Theme.faint; font.bold: true; font.pixelSize: 12; leftPadding: 10; topPadding: 8; bottomPadding: 6 }
+            Text { textFormat: Text.PlainText; text: "Also listed by " + trustsPop.listing.length + " trust" + (trustsPop.listing.length === 1 ? "" : "s"); color: Theme.faint; font.bold: true; font.pixelSize: 12; leftPadding: 10; topPadding: 8; bottomPadding: 6 }
             Repeater {
                 model: trustsPop.listing
                 Rectangle {
                     width: 318; height: 48; radius: 10; color: lArea.containsMouse || (tourMode && index === 0) ? Theme.hover : "transparent"
                     Avatar { x: 12; anchors.verticalCenter: parent.verticalCenter; person: modelData.avatars[0] || ({}); size: 26; ring: parent.color }
                     Row { x: 50; y: 7; spacing: 6
-                        Text { text: modelData.name; color: Theme.text; font.bold: true; font.pixelSize: 13 }
+                        Text { textFormat: Text.PlainText; text: modelData.name; color: Theme.text; font.bold: true; font.pixelSize: 13 }
                         Stars { value: modelData.score; r: 4; color: Theme.accent; anchors.verticalCenter: parent.verticalCenter } }
                     Row { x: 50; y: 27; spacing: 5
                         Icon { name: "shield"; size: 12; color: modelData.trust === 0 ? Theme.err : Theme.ok; anchors.verticalCenter: parent.verticalCenter }
-                        Text { text: modelData.trust === null ? "–" : modelData.trust === 0 ? "Avoid" : modelData.trust; color: Theme.text; font.bold: true; font.pixelSize: 12 }
+                        Text { textFormat: Text.PlainText; text: modelData.trust === null ? "–" : modelData.trust === 0 ? "Avoid" : modelData.trust; color: Theme.text; font.bold: true; font.pixelSize: 12 }
                         Stars { value: modelData.rating || 0; r: 4.2; anchors.verticalCenter: parent.verticalCenter } }
                     Row { anchors.right: parent.right; anchors.rightMargin: 14; anchors.verticalCenter: parent.verticalCenter; spacing: 3
                         Text { text: "Open"; color: Theme.accent; font.bold: true; font.pixelSize: 12 }

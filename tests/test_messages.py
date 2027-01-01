@@ -16,7 +16,7 @@ import re
 import pytest
 
 import written
-from appkata_core import applog, desktop, gitsig, install, messages, review, sync, wording
+from appkata_core import applog, catalog, desktop, gitsig, install, messages, review, sandbox, sync, windows, wording
 
 # (every file here is read as written, tests/written.py: in a mutation run the copy's file of a module is mutmut's)
 HERE = os.path.normpath(written.root())
@@ -91,6 +91,66 @@ def test_every_code_has_its_words_in_the_one_table_and_the_table_holds_nothing_n
     # (a line of the App log, which is no fault of a value: its words alone, with the level it names, R14.6)
     lines = _constants(applog, "app-log-")
     assert lines == {"LEVEL_SAID": "app-log-level"} and wording.MESSAGES.names("app-log-level") == {"level"}
+    # (the warnings of the install dialog's Install for row, R15.7.2: no fault of a value either, each its own sentence,
+    # a Trust's with the Trust's name as its one value)
+    warns = _constants(windows, "installer-")
+    assert len(warns) == len(set(warns.values())) == 6
+    for code in warns.values():
+        assert wording.MESSAGES.names(code) == ({"trust"} if code.startswith("installer-trust-") else set()), code
+    assert wording.say(windows.TRUST_SAYS_NOT_ME, trust="<b>Desk</b> {x}") == "<b>Desk</b> {x} says this installer doesn't install only for you"
+    assert len({wording.say(code, trust="Desk") for code in warns.values()}) == 6
+    # (what is said where the run-time is still older than an app needs after its install, R15.18.3: the apps, and
+    # whether they are more than one)
+    runtime = _constants(windows, "msvcrt-")
+    assert len(runtime) == 2 and all(wording.MESSAGES.names(code) == {"apps", "many"} for code in runtime.values())
+    assert wording.say(windows.MSVCRT_NO_NEWER, apps="{Tool} <b>", many="no") == "Visual C++ run-time still older than {Tool} <b> needs: Microsoft's download has no newer one"
+    assert wording.say(windows.MSVCRT_NOT_REPLACED, apps="Tool and Other", many="yes") == (
+        "Visual C++ run-time still older than Tool and Other need: its install didn't replace the DLL Windows loads "
+        "(repair Microsoft Visual C++ Redistributable in Windows' installed apps)")
+    picks = _constants(catalog, "pick-")
+    assert picks == {"PICK_FAILED": "pick-failed"} and wording.MESSAGES.names("pick-failed") == {"trust", "cause"}
+    assert wording.say(catalog.PICK_FAILED, trust="<b>Desk</b>", cause="no download for Linux x86_64 in 1.0") == (
+        "Settings recommended by <b>Desk</b> not shown: no download for Linux x86_64 in 1.0 (pick it again)")
+    # (the install dialog's questions about the sandbox and their answers, R4.9.2: a question is `question.<subject>`,
+    # and its answers are codes of one small set; each names the Trusts it speaks of)
+    asked, answers = _constants(sandbox, "question."), _constants(sandbox, "answer.")
+    assert {code: wording.MESSAGES.names(code) for code in asked.values()} == {
+        "question.sandbox-replace": {"trust", "settings"}, "question.sandbox-less-strict-than-one": {"trust", "other"},
+        "question.sandbox-less-strict-than-several": {"trust", "others"},
+        # (Q3-8, B: the lines of a question's difference and the settings it names are from codes too)
+        "question.sandbox-line-level": {"level", "before"}, "question.sandbox-line-without": {"things"}, "question.sandbox-line-with": {"things"},
+        "question.sandbox-settings": {"template"}, "question.sandbox-settings-without": {"template", "removed"},
+        "question.sandbox-settings-with": {"template", "added"}, "question.sandbox-settings-without-with": {"template", "removed", "added"}}
+    wide = sandbox.apply_overrides(sandbox.resolve_template("standard"), {"folders": sandbox.parse_folders("+~/Notes")})
+    tight = sandbox.apply_overrides(sandbox.resolve_template("standard"), {"folders": sandbox.parse_folders("+~/Notes:ro"), "network": False})
+    assert sandbox.stricter_lines(sandbox.resolve_template("standard"), sandbox.resolve_template("strict"))[0] \
+        == wording.say(sandbox.LINE_LEVEL, level="Strict", before="Standard") == "Strict instead of Standard"
+    assert sandbox.stricter_lines(wide, tight) == [wording.say(sandbox.LINE_WITHOUT, things="the network"),
+                                                   wording.say(sandbox.LINE_WITH, things="~/Notes (read-only)")] == ["Without the network", "With ~/Notes (read-only)"]
+    assert wording.say(sandbox.LINE_WITH, things="~/{Notes} <b> (read-only)") == "With ~/{Notes} <b> (read-only)"
+    assert sandbox.describe("standard", sandbox.resolve_template("standard")) == wording.say(sandbox.SETTINGS, template="Standard") == "Standard"
+    assert sandbox.describe("standard", wide) == wording.say(sandbox.SETTINGS_WITH, template="Standard", added="~/Notes (read-write)")
+    gone = sandbox.apply_overrides(sandbox.resolve_template("standard"), {"network": False})
+    assert sandbox.describe("standard", gone) == wording.say(sandbox.SETTINGS_WITHOUT, template="Standard", removed="the network") == "Standard, without the network"
+    both = sandbox.apply_overrides(gone, {"folders": sandbox.parse_folders("+~/Notes")})
+    assert sandbox.describe("standard", both) == "Standard, without the network, with ~/Notes (read-write)" \
+        == wording.say(sandbox.SETTINGS_WITHOUT_WITH, template="Standard", removed="the network", added="~/Notes (read-write)")
+    assert sandbox.describe("off", sandbox.grants_from_config({"template": "off"})) == sandbox.TEMPLATE_LABELS["off"]
+    # (no word of a line or of the settings is written where they are made: the two functions name codes alone)
+    import inspect
+    for made in (sandbox.stricter_lines, sandbox.describe):
+        code = inspect.getsource(made).split('"""')[2]
+        assert not re.findall(r"""f?["'][^"']*[A-Za-z]{3,}[^"']*["']""", code.replace('"level"', "").replace('"off"', "")), made.__name__
+    assert {code: wording.MESSAGES.names(code) for code in answers.values()} == {
+        "answer.yes": set(), "answer.no": set(), "answer.use-trust": {"trust"}, "answer.use-stricter": set()}
+    assert wording.say(sandbox.ASK_REPLACE, trust="<b>Desk</b>", settings="Standard, without the network") == (
+        "Replace the sandbox settings? <b>Desk</b> suggests Standard, without the network")
+    assert wording.say(sandbox.ASK_LESS_STRICT_THAN_ONE, trust="Desk", other="Careful") == (
+        "Desk's sandbox settings are not as strict as Careful's. The difference:")
+    assert wording.say(sandbox.ASK_LESS_STRICT_THAN_SEVERAL, trust="Desk", others="Amy and Bob") == (
+        "Desk's sandbox settings are not as strict as those of Amy and Bob together. The difference:")
+    assert [wording.say(sandbox.YES), wording.say(sandbox.NO), wording.say(sandbox.USE_TRUST, trust="Desk"), wording.say(sandbox.USE_STRICTER)] == [
+        "Yes", "No", "Use Desk", "Use stricter settings"]
     # (why a Source didn't take its project's new URL, R2.10.1: an action's message, whole, with the address it names)
     # (and why Add trust added none, R7.6.2)
     moves = {**_constants(sync, "source-url-"), **_constants(sync, "trust-add-")}
@@ -109,9 +169,14 @@ def test_every_code_has_its_words_in_the_one_table_and_the_table_holds_nothing_n
     scope_moves = _constants(install, "install-")
     assert wording.say(install.EARLIER_ALSO, cause="its link couldn't be removed", folder="C:\\bin\\widget.cmd") == (
         "its link couldn't be removed (delete C:\\bin\\widget.cmd)")           # (pass 5 of #1096's review, question 1: B)
-    assert sorted(scope_moves.values()) == ["install-earlier-copy-not-deleted", "install-earlier-copy-not-deleted-also",
+    assert sorted(scope_moves.values()) == ["install-app-not-uninstalled", "install-earlier-copy-not-deleted", "install-earlier-copy-not-deleted-also",
                                             "install-earlier-copy-not-uninstalled", "install-moved-out",
-                                            "install-moved-out-still-open", "install-not-recorded"]
+                                            "install-moved-out-still-open", "install-not-recorded", "install-runtime-not-installed"]
+    # (an install of the run-time or an uninstall ended by an error nothing expected: #1107's review, question Q4-2, A)
+    assert wording.say(install.RUNTIME_NOT_INSTALLED, cause="Command 'powershell' timed out after 120 seconds") == (
+        "Visual C++ run-time not installed: Command 'powershell' timed out after 120 seconds (the log has the details)")
+    assert wording.say(install.NOT_UNINSTALLED, name="<b>Widget</b>", cause="[Errno 13] Permission denied: 'C:\\x'") == (
+        "<b>Widget</b> not uninstalled: [Errno 13] Permission denied: 'C:\\x' (the log has the details)")
     assert wording.say(install.MOVED_OUT_STILL_OPEN, name="Widget") == (
         "Widget uninstalled: its new installer was still open after an hour (if it installs the app, uninstall that copy from Windows "
         "Settings → Apps, then install it again)")            # (pass 5 of #1096's review, question 3: B)
@@ -163,8 +228,11 @@ def test_every_code_has_its_words_in_the_one_table_and_the_table_holds_nothing_n
     assert wording.say(review.NOT_SIGNED_NO_REPOSITORY, path="/home/jo/AppKata.md") == "Commit not signed: /home/jo/AppKata.md is in no git repository"
     scope_moves = {**scope_moves, **reviews, **saves}
     # each code a module names has its template, and the table has no other but the labels
-    assert sorted(table) == sorted([*said.values(), *labels, *lines.values(), *moves.values(), *taken.values(), *scope_moves.values()]) and wording.MESSAGES.codes() == sorted(table)
-    assert all(re.fullmatch(r"(address|link|label|app-log|app-taken|source-url|trust-add|install|review)(-[a-z]+)+", code) for code in table)
+    assert sorted(table) == sorted([*said.values(), *labels, *lines.values(), *warns.values(), *runtime.values(), *asked.values(),
+                                    *answers.values(), *picks.values(), *moves.values(), *taken.values(),
+                                    *scope_moves.values()]) and wording.MESSAGES.codes() == sorted(table)
+    assert all(re.fullmatch(r"(address|link|label|app-log|installer|msvcrt|pick|app-taken|source-url|trust-add|install|review)(-[a-z]+)+"
+                            r"|(question|answer)\.[a-z]+(-[a-z]+)*", code) for code in table)
     # a label is its words alone, and a fault's text is its label, given as a value, and then the fault's own words
     for code, words in labels.items():
         assert wording.MESSAGES.names(code) == set() and wording.say(code) == words == table[code]
@@ -175,7 +243,7 @@ def test_every_code_has_its_words_in_the_one_table_and_the_table_holds_nothing_n
     assert len({wording.say(code, label="X") for code in said.values() if code.startswith("link-")}) == 8
     # the order a value's faults are told in is the table's
     assert wording.codes("address-")[:2] == ("address-required", "address-no-form") and wording.codes("link-")[0] == "link-required"
-    assert wording.codes("address-") + wording.codes("link-") + wording.codes("label-") == tuple(c for c in table if c not in labels and c not in lines.values() and c not in moves.values() and c not in taken.values() and c not in scope_moves.values()) + tuple(labels)
+    assert wording.codes("address-") + wording.codes("link-") + wording.codes("installer-") + wording.codes("msvcrt-") + wording.codes("question.") + wording.codes("answer.") + wording.codes("pick-") + wording.codes("label-") == tuple(c for c in table if c not in labels and c not in lines.values() and c not in moves.values() and c not in taken.values() and c not in scope_moves.values()) + tuple(labels)
     # each fault a line, after its label by its code, and never only the first
     assert wording.faults(wording.TRUST_ADDRESS, ["address-required"]) == "Trust address is required"
     assert wording.faults(wording.ADDRESS, ["address-space", "address-query"]) == 'Address must have no space\nAddress must have no "?"'

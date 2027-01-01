@@ -165,6 +165,23 @@ SCOPE_ARGS = {      # exe kind → (just me, everyone); "" where the installer d
 ONLY_FOR_ME = {"squirrel", "msix"}
 BARE_SWITCH = re.compile(r"[-/]{1,2}[A-Za-z0-9][A-Za-z0-9_+-]*")      # an argument with no value: it can name no file (installer_command)
 NOT_NSIS = {"inno", "wix", "installshield", "squirrel"}     # the kinds whose command line has no NSIS `/D=` (installer_command)
+# The codes of the warnings the install dialog's Install for row shows for an installer that can be asked for either
+# scope (R15.7.2; their words are wording.TABLE's): a review says the installer doesn't install for that choice
+# (a Trust's, with its name, or the user's own), or this computer saw it install for the other when asked for it.
+TRUST_SAYS_NOT_ME, TRUST_SAYS_NOT_EVERYONE = "installer-trust-not-me", "installer-trust-not-everyone"
+OWN_SAYS_NOT_ME, OWN_SAYS_NOT_EVERYONE = "installer-own-not-me", "installer-own-not-everyone"
+DID_EVERYONE_FOR_ME, DID_ME_FOR_EVERYONE = "installer-did-everyone", "installer-did-me"
+
+
+def install_facts(asked: str, got: str) -> dict:
+    """What one run of an installer says of it, as the two facts AppKata keeps of an installer that can be asked
+    for either scope (R15.7.2): {"me": whether it installs for one account when asked to, "everyone": whether it
+    installs for everyone when asked to}, with only the facts this run showed. Asked for one scope and installed
+    for it: that one is so. Asked for one and installed for the other: the one asked is not so, and the other is,
+    since it did install for it. Nothing for a scope that is neither."""
+    if asked not in ("me", "everyone") or got not in ("me", "everyone"):
+        return {}
+    return {asked: True} if asked == got else {asked: False, got: True}
 
 
 def scopes(kind: str, exe_kind: str = "") -> list[str]:
@@ -2752,8 +2769,13 @@ def inventory() -> dict[str, tuple[str, str]]:
 
 # ---------------------------------------------------------------- the Visual C++ run-time (R15.18)
 MSVC_DLL = re.compile(r"^(vcruntime140(_\d+)?|msvcp140(_\w+)?|concrt140|vcomp140|vccorlib140)\.dll$", re.I)
-VC_REDIST_URL = "https://aka.ms/vs/17/release/vc_redist.x64.exe"
-VC_RUNTIME_KEY = r"SOFTWARE\Microsoft\VisualStudio\14.0\VC\Runtimes\x64"
+# Microsoft's v14 Redistributable, the newest of the line that began with Visual Studio 2015 (14.52 on Dec 31,
+# 2026): it serves every app built with a v14 toolset. The vs/17 link before it stopped at Visual Studio 2022's
+# 14.4x, which stays older than an app of a later toolset needs (the owner's decision of Dec 31, 6:51 PM). The
+# link is the one Microsoft's page of these downloads names as the "permalink for latest supported x64 version",
+# which follows the newest v14 whatever Visual Studio it comes with; the vs/18 link, which it leads to today, is
+# one Visual Studio's channel (#1107's review, question Q2-3, B).
+VC_REDIST_URL = "https://aka.ms/vc14/vc_redist.x64.exe"
 
 
 def pe_imports(path: str) -> list[str]:
@@ -2819,7 +2841,7 @@ def pe_linker(path: str) -> tuple[int, int] | None:
     """The version of the linker that made a Windows program or library, as its header has it
     (MajorLinkerVersion, MinorLinkerVersion), or None for anything that isn't a readable PE file.
     Microsoft's linker writes its toolset's version there: 14.0 for Visual Studio 2015, 14.1x for
-    2017, 14.2x for 2019, 14.3x and 14.4x for 2022."""
+    2017, 14.2x for 2019, 14.3x and 14.4x for 2022, 14.5x for 2026."""
     import struct
     try:
         with open(path, "rb") as f:
@@ -2875,21 +2897,245 @@ def msvcrt_needed(folder: str) -> str:
     return "%d.%d" % floor if floor else ""
 
 
+def fixed_file_version(block: bytes) -> str | None:
+    """The file version in the fixed part of a version resource (VS_FIXEDFILEINFO, as Windows hands it), as
+    "14.44.35211.0": its four 16-bit numbers, the high word of each pair first. None for a block that isn't one
+    (too short for the version, or without the structure's signature: a damaged resource's), and "" for one that
+    names no version, all zeros, which is read as none (the owner's decision 13, #1107): nothing says such a file is older than
+    anything. The decision of `file_version`, apart from its calls into Windows, so every system's tests hold it
+    (it ran only through ctypes on Windows, and no test held the signature or the zeros; #1107's review, P1-6)."""
+    import struct
+    if len(block) < 16:
+        return None
+    signature, _, high, low = struct.unpack("<IIII", block[:16])
+    if signature != 0xFEEF04BD:
+        return None
+    if not (high or low):
+        return ""
+    return "%d.%d.%d.%d" % (high >> 16, high & 0xFFFF, low >> 16, low & 0xFFFF)
+
+
+# Windows' errors for a program or library that has no version resource: ERROR_RESOURCE_DATA_NOT_FOUND,
+# ERROR_RESOURCE_TYPE_NOT_FOUND and ERROR_RESOURCE_NAME_NOT_FOUND. Every other error of a version read is a file
+# Windows couldn't read (held, gone), which says nothing of a version. They are also what Windows answers of a
+# file that is no program, or is one cut short (1812 of "MZ" and zeros, of an empty file and of text; 1813 of a
+# library cut to its headers, to half its length or before its resources; recorded on Windows 10 22H2, Jan 1
+# 2027): so whether the file is a whole program is told by the file itself (pe_damage), before Windows is asked.
+NO_VERSION_RESOURCE = frozenset({1812, 1813, 1814})
+
+
+def no_version_resource(error: int) -> bool:
+    """Whether Windows' error for a version read says the file has no version resource, and is otherwise whole."""
+    return error in NO_VERSION_RESOURCE
+
+
+def pe_damage(data: bytes, size: int) -> str:
+    """What is missing of a Windows program or library for it to be a whole file, "" where nothing is: `data`
+    is the file's first bytes, with its headers and section table where the file has them (pe_head), and
+    `size` the file's length. Whole is: the two headers of a program (MZ, PE), the section table, and every
+    section's bytes within the file's length. A file cut short by a failed copy ends before one of its
+    sections does; what follows the last section (a signature) is not asked for. Pure, so every system's
+    tests hold it (#1107's review, P2-13)."""
+    import struct
+    try:                                # (the first header says where the second is, in its last four bytes)
+        pe = struct.unpack_from("<I", data, 0x3C)[0] if data[:2] == b"MZ" else None
+    except struct.error:
+        pe = None
+    if pe is None:
+        return "it has no program's header (MZ)"
+    if pe + 24 > len(data) or data[pe:pe + 4] != b"PE\0\0":
+        return "it has no program's header (PE)"
+    count, optional = struct.unpack_from("<H", data, pe + 6)[0], struct.unpack_from("<H", data, pe + 20)[0]
+    table = pe + 24 + optional
+    if table + 40 * count > len(data):
+        return "its headers end past the file's end"
+    for i in range(count):
+        at = table + 40 * i
+        name = data[at:at + 8].rstrip(b"\0").decode("ascii", "replace") or "section %d" % (i + 1)
+        raw, pointer = struct.unpack_from("<II", data, at + 16)
+        if raw and pointer + raw > size:
+            return f"its {name} section ends at byte {pointer + raw}, past the file's end at {size}"
+    return ""
+
+
+PE_HEADER_WITHIN = 1 << 20      # bytes from a file's start its PE header begins within: far past any real program's
+
+
+def pe_head(path: str) -> tuple[bytes, int]:
+    """(A file's first bytes, its length), for pe_damage: the bytes up to the end of its section table, where
+    it is a program and has that many; its first 4096 otherwise. OSError for a file that can't be read.
+
+    The most it reads is PE_HEADER_WITHIN and a section table (65,535 sections at most, 2.6 MB), whatever the
+    file says: a first header that puts the PE header further in is no program's, and pe_damage says so of the
+    first 4096 bytes ("it has no program's header (PE)"). The read was bounded by the file's length alone, so a
+    file with its PE header placed just before its end was read nearly whole, twice over, at every reload: 392 MB
+    of memory for a 200 MB file (#1107's review, P3-26)."""
+    import struct
+    size = os.path.getsize(path)
+    with open(path, "rb") as f:
+        data = f.read(4096)
+        try:
+            pe = struct.unpack_from("<I", data, 0x3C)[0] if data[:2] == b"MZ" else None
+        except struct.error:            # (shorter than a program's first header)
+            pe = None
+        if pe is not None and pe <= PE_HEADER_WITHIN:
+            if len(data) < pe + 24 <= size:
+                data = b""              # (let go of before the next is read)
+                f.seek(0)
+                data = f.read(pe + 24)
+            if pe + 24 <= len(data):
+                end = pe + 24 + struct.unpack_from("<H", data, pe + 20)[0] + 40 * struct.unpack_from("<H", data, pe + 6)[0]
+                if len(data) < end <= size:
+                    data = b""
+                    f.seek(0)
+                    data = f.read(end)
+    return data, size
+
+
+def file_version(path: str) -> str:
+    """A Windows program's or library's own version, as "14.44.35211.0" (windows_file_version: Windows' reading
+    of its version resource); "" for a whole file with no version resource, or with one that names no version.
+    A file that is no whole program raises OSError (193, Windows' number for a file that is no valid program,
+    with what is missing of it: pe_damage), and so does one Windows can't read the resources of for another
+    reason, with Windows' error. Windows alone doesn't tell: of a file cut short it answers what it answers
+    of a whole one with no version resource, so a `vcruntime140.dll` cut short by a failed copy was still a
+    run-time that serves every app (#1107's review, P2-13, and P1-7 before it)."""
+    cut = pe_damage(*pe_head(path))
+    if cut:
+        raise OSError(193, "not a whole program: " + cut, path)
+    return windows_file_version(path)
+
+
+def windows_file_version(path: str) -> str:
+    """Windows' own reading of a program's or library's version, as "14.44.35211.0": the file version of its
+    version resource's fixed part (VS_FIXEDFILEINFO), read by Windows (GetFileVersionInfoW, VerQueryValueW) and
+    made into words by `fixed_file_version`. "" where Windows says the file has no version resource (which it
+    also says of a file that is no whole program: file_version asks the file first), or has one that names no
+    version (all zeros). A file Windows can't read the resources of for any other reason raises OSError
+    with Windows' error: "" for those too made a damaged `vcruntime140.dll` a run-time that serves every app
+    (#1107's review, P1-7)."""
+    import ctypes
+    from ctypes import wintypes
+    api = ctypes.WinDLL("version", use_last_error=True)
+    api.GetFileVersionInfoSizeW.argtypes = [wintypes.LPCWSTR, ctypes.POINTER(wintypes.DWORD)]
+    api.GetFileVersionInfoSizeW.restype = wintypes.DWORD
+    api.GetFileVersionInfoW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, ctypes.c_void_p]
+    api.GetFileVersionInfoW.restype = wintypes.BOOL
+    api.VerQueryValueW.argtypes = [ctypes.c_void_p, wintypes.LPCWSTR, ctypes.POINTER(ctypes.c_void_p), ctypes.POINTER(wintypes.UINT)]
+    api.VerQueryValueW.restype = wintypes.BOOL
+    def unread() -> str:
+        error = ctypes.get_last_error()
+        if no_version_resource(error):
+            return ""
+        # (error 0 has words of its own, "The operation completed successfully.", which are no reason)
+        raise OSError(error, (ctypes.FormatError(error).strip() if error else "") or "Windows couldn't read the file's version", path)
+    size = api.GetFileVersionInfoSizeW(path, ctypes.byref(wintypes.DWORD()))
+    if not size:
+        return unread()
+    held = ctypes.create_string_buffer(size)
+    if not api.GetFileVersionInfoW(path, 0, size, held):
+        return unread()
+    fixed, length = ctypes.c_void_p(), wintypes.UINT()
+    # A version resource Windows can't give the fixed part of, or whose fixed part isn't one, is a damaged file's,
+    # not a file with no version: it raises, as every other read that fails does. Both gave "", which is read as a
+    # run-time that serves every app, with nothing logged (#1107's review, P2-16). VerQueryValueW sets no error.
+    if not api.VerQueryValueW(held, "\\", ctypes.byref(fixed), ctypes.byref(length)):
+        raise OSError(0, "Windows couldn't read the version resource's fixed part", path)
+    if not fixed.value or not length.value:
+        return ""                       # (a version resource with no fixed part: no version to read)
+    version = fixed_file_version(ctypes.string_at(fixed.value, length.value))
+    if version is None:
+        raise OSError(0, "the version resource's fixed part isn't one", path)
+    return version
+
+
 def msvcrt_installed() -> str:
-    """The installed Visual C++ 2015–2022 run-time's version (x64), or "" when it's missing. From the
-    registry (as "v14.40.33810.00"), or, where the registry has none, "present" for a `vcruntime140.dll`
-    in System32: a copy another product put there, of a version nothing says."""
+    """The Visual C++ v14 run-time on this computer (x64): its version, as "14.44.35211.0", "present"
+    for one of a version nothing says, or "" when there is none. The one source is the DLL Windows loads for
+    an app, `vcruntime140.dll` in Windows' system folder, and its own version resource (file_version): no
+    DLL is no run-time, and a DLL with no version resource still serves any app (msvcrt_state). A DLL that
+    isn't a whole program (a file cut short by a failed copy, which Windows can't load either), or that Windows
+    can't read the version of for another reason, is none: the install is offered, which puts a whole file
+    there, and the log says why.
+
+    The registry's run-time key (`VC\\Runtimes\\x64`) was read first, and the DLL only looked for without it: the key
+    is the redistributable's own record of its last install, which a copy another product put in System32,
+    or a DLL replaced or removed since, doesn't change. So the version compared was not always that of the
+    file an app is given (the owner's decision in the walk thru of Dec 31, item 26)."""
     if not IS_WINDOWS:
         return ""
-    import winreg
+    import ntpath
     try:
-        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, VC_RUNTIME_KEY, 0, winreg.KEY_READ | winreg.KEY_WOW64_64KEY) as k:
-            if winreg.QueryValueEx(k, "Installed")[0] == 1:
-                return str(winreg.QueryValueEx(k, "Version")[0])
+        dll = ntpath.join(system_folder(), "vcruntime140.dll")
     except OSError:
-        pass
-    sysdir = os.path.join(os.environ.get("SystemRoot", "C:\\Windows"), "System32")
-    return "present" if os.path.isfile(os.path.join(sysdir, "vcruntime140.dll")) else ""
+        return ""
+    if not os.path.isfile(dll):
+        return ""
+    return version_or_present(dll, file_version)
+
+
+def boot_time() -> int:
+    """When Windows started, in seconds of the clock: now, less how long Windows has been up (GetTickCount64).
+    It is the same for every reading between two starts of Windows but for what the clock was set by since,
+    so two readings are compared with room (started_since). A shutdown with fast startup keeps counting, as a
+    sleep does: only a restart starts the count again, which is also what replaces a DLL in use. 0 where
+    there is no Windows.
+
+    The rule's limits, which are kept and stated (the owner's question Q3-3, A; R15.18.3 says them): the reading
+    moves with the clock, so a change of the clock by more than BOOT_SLACK between two readings counts as a
+    restart. The restart state then ends early, and the read it owes says the install "didn't replace the DLL
+    Windows loads" with the offer kept, before the restart still owed (#1107's review, P3-25: the case this rule
+    doesn't cover; the clock's drift over a long uptime is the same case). And a restart less than BOOT_SLACK
+    after the start before it isn't seen. Each ends in an install offered again, never in one withheld for good."""
+    if not IS_WINDOWS:
+        return 0
+    import ctypes
+    ticks = ctypes.windll.kernel32.GetTickCount64
+    ticks.restype = ctypes.c_ulonglong
+    return int(time.time() - ticks() / 1000)
+
+
+# The codes of what is said where the run-time is still older than an app needs after its offered install
+# (R15.18.3; their words are wording.TABLE's): Microsoft's download is older than the app needs too, or the
+# install didn't replace the DLL Windows loads.
+MSVCRT_NO_NEWER, MSVCRT_NOT_REPLACED = "msvcrt-no-newer", "msvcrt-not-replaced"
+BOOT_SLACK = 120        # seconds two readings of one start of Windows may differ by (the clock set in between)
+
+
+def started_since(then, now) -> bool:
+    """Whether Windows has started again between two readings of boot_time. A reading that isn't one (a mark
+    kept without it) says nothing: not since."""
+    return isinstance(then, int) and isinstance(now, int) and not isinstance(then, bool) and abs(now - then) > BOOT_SLACK
+
+
+def reading_said(code: int, out: str, err: str) -> str:
+    """A file's version as Windows' own tools read it, from what a PowerShell asked for it ended with (its
+    VersionInfo's four numbers, printed): the numbers, or OSError with PowerShell's own words. What AppKata's own
+    reading of the same file is held to, by tests/test_windows.py and scripts/windows_e2e.py, each of which runs
+    the PowerShell. Its empty answer read as "no version", so a check named the wrong cause where the file has a
+    version, and passed where it has none (#1107's review, P2-15)."""
+    answer = out.strip()
+    if code != 0 or not re.fullmatch(r"\d+\.\d+\.\d+\.\d+", answer):
+        raise OSError(f"PowerShell couldn't read the file's version (exit {code}): {(err.strip() or answer or 'it said nothing')[:300]}")
+    return answer
+
+
+def reading_expected(said: str) -> str:
+    """What msvcrt_installed answers for a run-time DLL that Windows' own tools read as `said` (reading_said):
+    the version where it is one, and "present" for `0.0.0.0`, which is how those tools print a file with no
+    version resource or an all-zero one (R15.18.2). The one place that maps the two: the Windows test held the
+    run-time's reading to PowerShell's as it came, so a correct "present" failed against "0.0.0.0" (P2-14)."""
+    return "present" if said == "0.0.0.0" else said
+
+
+def version_or_present(dll: str, read) -> str:
+    """msvcrt_installed's answer for a run-time DLL that is there, by what `read` (file_version) says of it: its
+    version, "present" where it has none, and "" where it couldn't be read, which is logged."""
+    try:
+        return read(dll) or "present"
+    except OSError as e:
+        log.warning("the Visual C++ run-time counts as missing: Windows couldn't read the version of %s (%s)", dll, e)
+        return ""
 
 
 def msvcrt_state(installed: str, needed: str) -> str:
@@ -2898,7 +3144,7 @@ def msvcrt_state(installed: str, needed: str) -> str:
     none, and "older" when it is older than the app needs, which counts as missing (R15.18.2, the owner's
     decision of 2026-11-23): the chip warns and the install is offered, since such an app fails at its start
     with a missing entry point. Only the first two numbers are compared, which is all a program's header
-    says. A run-time of no known version (System32's copy alone) serves any app: nothing says it is older."""
+    says. A run-time of no known version (a DLL with no version resource) serves any app: nothing says it is older."""
     if not installed:
         return "missing"
     have, want = re.search(r"(\d+)\.(\d+)", installed), re.fullmatch(r"(\d+)\.(\d+)", needed or "")

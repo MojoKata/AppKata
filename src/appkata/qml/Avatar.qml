@@ -21,6 +21,7 @@ Rectangle {
         }
         Text {
             anchors.centerIn: parent
+            textFormat: Text.PlainText      // (initials of a name its owner chose)
             text: root.size < 22 ? (root.person.init || "?").charAt(0) : (root.person.init || "?")
             color: "#ffffff"; font.bold: true; font.pixelSize: Math.max(7, root.size * 0.42)
         }

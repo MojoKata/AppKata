@@ -76,6 +76,40 @@ function GetCurrentProcessId: DWORD;
 function ProcessIdToSessionId(dwProcessId: DWORD; var pSessionId: DWORD): BOOL;
   external 'ProcessIdToSessionId@kernel32.dll stdcall';
 
+{ The running programs without WMI (ListedElsewhere): their ids, and of each one this Setup may open, its file. }
+type
+  TProcessIds = array[0..8191] of DWORD;
+function EnumProcesses(var lpidProcess: TProcessIds; cb: DWORD; var lpcbNeeded: DWORD): BOOL;
+  external 'EnumProcesses@psapi.dll stdcall delayload';
+function OpenProcess(dwDesiredAccess: DWORD; bInheritHandle: BOOL; dwProcessId: DWORD): THandle;
+  external 'OpenProcess@kernel32.dll stdcall delayload';
+function QueryFullProcessImageName(hProcess: THandle; dwFlags: DWORD; lpExeName: String; var lpdwSize: DWORD): BOOL;
+  external 'QueryFullProcessImageNameW@kernel32.dll stdcall delayload';
+function CloseHandle(hObject: THandle): BOOL;
+  external 'CloseHandle@kernel32.dll stdcall delayload';
+
+{ ...and the right to open another account's program for that, which a Setup with administrator rights
+  holds and has to turn on (SeDebugPrivilege): without it Windows may refuse an administrator a
+  program of another account. }
+type
+  TLuid = record
+    LowPart: DWORD;
+    HighPart: Longint;
+  end;
+  TTokenPrivileges = record
+    PrivilegeCount: DWORD;
+    Luid: TLuid;
+    Attributes: DWORD;
+  end;
+function GetCurrentProcess: THandle;
+  external 'GetCurrentProcess@kernel32.dll stdcall delayload';
+function OpenProcessToken(ProcessHandle: THandle; DesiredAccess: DWORD; var TokenHandle: THandle): BOOL;
+  external 'OpenProcessToken@advapi32.dll stdcall delayload';
+function LookupPrivilegeValue(lpSystemName, lpName: String; var lpLuid: TLuid): BOOL;
+  external 'LookupPrivilegeValueW@advapi32.dll stdcall delayload';
+function AdjustTokenPrivileges(TokenHandle: THandle; DisableAllPrivileges: BOOL; var NewState: TTokenPrivileges; BufferLength, PreviousState, ReturnLength: DWORD): BOOL;
+  external 'AdjustTokenPrivileges@advapi32.dll stdcall delayload';
+
 var
   { How far this Setup got: Installing from the step that closes the programs using AppKata's files
     (Restart Manager's pass) and then replaces them, Installed once every file is in place. }
@@ -188,6 +222,90 @@ begin
   Result := Open(True);
 end;
 
+{ Turn on, for this Setup alone, the right to open the programs of other accounts and read which file
+  each runs. Only a Setup with administrator rights holds it (an Everyone install); for any other
+  nothing changes, and the other accounts' programs stay closed to it. Whatever fails here is left
+  at that: the listing then counts fewer programs. }
+procedure MayOpenOtherAccounts;
+var
+  Token: THandle;
+  Rights: TTokenPrivileges;
+begin
+  try
+    if OpenProcessToken(GetCurrentProcess, $28, Token) then
+    begin
+      try
+        Rights.PrivilegeCount := 1;
+        Rights.Attributes := 2;
+        if LookupPrivilegeValue('', 'SeDebugPrivilege', Rights.Luid) then
+          AdjustTokenPrivileges(Token, False, Rights, 0, 0, 0);
+      finally
+        CloseHandle(Token);
+      end;
+    end;
+  except
+    Log('Could not ask for the right to open other accounts'' programs: ' + GetExceptionMessage);
+  end;
+end;
+
+{ Open(True)'s question, asked of Windows' list of running programs itself and not of WMI: whether an
+  appkata.exe of the folder Setup installs to runs in a session that isn't Setup's. Each program
+  is opened to read its file's path, which Windows allows for this account's own programs, and
+  for every account's when Setup has administrator rights (an Everyone install;
+  MayOpenOtherAccounts). One it may not open is not counted, as Open counts none that Windows
+  doesn't name. A list that can't be read is "no", which here only leaves the reason at "failed". It is asked once Setup has stopped
+  (DeinitializeSetup), where a "yes" is the cause: an AppKata of this folder that runs is what
+  Windows refuses to replace appkata.exe under, and Restart Manager closes none of another session. }
+function ListedElsewhere: Boolean;
+var
+  Ids: TProcessIds;
+  Needed, Mine, Session, Size: DWORD;
+  Process: THandle;
+  Exe, Path: String;
+  I, Count: Integer;
+begin
+  Result := False;
+  Exe := ExpandConstant('{app}\appkata.exe');
+  MayOpenOtherAccounts;
+  try
+    if not ProcessIdToSessionId(GetCurrentProcessId, Mine) then
+      Log('Could not read the running programs: Windows names no session for Setup.')
+    else if not EnumProcesses(Ids, 32768, Needed) then
+      Log('Could not read the running programs: Windows gave no list of them.')
+    else
+    begin
+      Count := Needed div 4;
+      { EnumProcesses says a longer list only by filling the array: the programs past it are not looked at, which is
+        said, as every other read that fell short is (#1107's review, P1-10) }
+      if Needed = 32768 then
+        Log('Could not read all the running programs: Windows'' list filled all 8192 places, so there may be more, and only these were looked at.');
+      for I := 0 to Count - 1 do
+      begin
+        Process := OpenProcess($1000, False, Ids[I]);
+        if Process <> 0 then
+        begin
+          try
+            Size := 1024;
+            Path := StringOfChar(#0, 1024);
+            if QueryFullProcessImageName(Process, 0, Path, Size) then
+              if CompareText(Copy(Path, 1, Pos(#0, Path) - 1), Exe) = 0 then
+                if ProcessIdToSessionId(Ids[I], Session) then
+                  if Session <> Mine then
+                  begin
+                    Log('AppKata is open in another session: ' + Exe + ' runs in session ' + IntToStr(Session) + ' (Setup''s is ' + IntToStr(Mine) + ')');
+                    Result := True;
+                  end;
+          finally
+            CloseHandle(Process);
+          end;
+        end;
+      end;
+    end;
+  except
+    Log('Could not read the running programs: ' + GetExceptionMessage);
+  end;
+end;
+
 { appkata.exe's AfterInstall: the files of an older version that this one doesn't have go, now
   that appkata.exe is replaced and so no AppKata of this folder runs. Asked all the same: Setup
   run by hand lets the user skip a file it can't replace (Ignore), and comes here with that
@@ -245,14 +363,27 @@ end;
   AppKata is started as the user who pressed the button, told why (--setup-stopped=failed, R2.11.5):
   with no AppKata open, that start opens it and its window says so; one that Restart Manager left open
   takes the reason as it takes PrepareToInstall's. A Setup stopped before the pass never comes here
-  with Installing set: AppKata is open then, and says the exit code itself. }
+  with Installing set: AppKata is open then, and says the exit code itself.
+
+  Where it stopped because an AppKata of this folder is open in another account, the reason says that
+  (--setup-stopped=held-by-another-account), and AppKata names the cause as it does for
+  PrepareToInstall's refusal. PrepareToInstall stops such a Setup itself, before the pass, except where
+  Windows couldn't list the running programs (CouldNotList) or that AppKata was opened since: Setup
+  then went on, appkata.exe stopped it, and "setup failed. Restart to try again" named no cause, for
+  a restart that can't help until the other account quits (the walk thru of Dec 31, item 44). It is a
+  reason of its own and not PrepareToInstall's: this Setup may have closed AppKata, so its start
+  opens AppKata again where none is open, as a failure's does. }
 procedure DeinitializeSetup;
 var
   Code: Integer;
 begin
   if WantRelaunch and Installing and not Installed then
-    ExecAsOriginalUser(ExpandConstant('{app}\appkata.exe'), '--setup-stopped=failed' + DataDirArgument(''), '',
-                       SW_SHOWNORMAL, ewNoWait, Code);
+    if Open(True) or ListedElsewhere then
+      ExecAsOriginalUser(ExpandConstant('{app}\appkata.exe'), '--setup-stopped=held-by-another-account' + DataDirArgument(''), '',
+                         SW_SHOWNORMAL, ewNoWait, Code)
+    else
+      ExecAsOriginalUser(ExpandConstant('{app}\appkata.exe'), '--setup-stopped=failed' + DataDirArgument(''), '',
+                         SW_SHOWNORMAL, ewNoWait, Code);
 end;
 
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);

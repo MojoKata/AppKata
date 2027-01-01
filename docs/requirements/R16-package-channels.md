@@ -32,10 +32,14 @@ R16.1.3. **Linking a channel to an app.** The first that applies:
 
 1. The user's own link, set in Source settings (R2.6.7: **Flatpak** and **Package** fields) or
    when adding a Source from Explore (R16.2.4).
-2. A Trust's `Flatpak`, `Debian package` or `Fedora package` line (R10.3.1), with your own
-   `AppKata.md` first, then the highest Score, then name. `Debian package` is used on Debian,
+2. The channel the app is installed through, as its install recorded it: an app installed from a Flatpak or a
+   package stays linked to it, whoever's line linked it then.
+3. A Trust's `Flatpak`, `Debian package` or `Fedora package` line (R10.3.1): that of the one Trust whose
+   recommendations apply to the app, as every recommended value is (R4.3.1.6: the Trust picked in the install
+   dialog, else your own `AppKata.md`, else the highest Score, then name), as its review has the line for the
+   version being installed, else for the installed version, else for its newest (R4.3.1.6). What another Trust says of a line this one leaves out is not added. `Debian package` is used on Debian,
    Ubuntu and Mint; `Fedora package` on Fedora, RHEL, AlmaLinux and Rocky Linux.
-3. **AppStream** (R16.2.2): a component whose `vcs-browser`, `homepage` or `bugtracker` URL is a
+4. **AppStream** (R16.2.2): a component whose `vcs-browser`, `homepage` or `bugtracker` URL is a
    forge project URL that normalizes (R2.3) to the app's, or whose ID equals the `<id>` in the
    project's own metainfo (R3.2).
 
@@ -51,8 +55,9 @@ R16.1.4. **Checking a link.** AppKata checks every link it uses against what it 
 
 The result shows on the channel (R16.3.1, R16.6.1): **Matches the project**, **Unchecked** (nothing
 to check against), or, in the warning color, "<Trust> links org.example.App, but its build comes
-from github.com/someone/fork". A channel that fails its check is never **Recommended**; it can
-still be installed.
+from github.com/someone/fork"; for the link an installed copy was installed through (R16.1.3), which
+names no Trust, "The installed copy's link: its build comes from github.com/someone/fork". A channel
+that fails its check is never **Recommended**; it can still be installed.
 
 Only another project on a forge fails a check: the sources of the app's own module, or the
 packaging's addresses, name a project on a forge (a public one such as github.com, gitlab.com or
@@ -209,8 +214,11 @@ the release files (R4.2.1), then each linked channel. A channel card shows:
 - For either: who will update it (R16.5): "Ubuntu updates it automatically" or "Not updated
   automatically", and the result of the link check (R16.1.4).
 
-R16.3.2. **Which card is Recommended.** A Trust's `Channel` line (R10.3.1; your own first, then
-Score, then name), "Recommended by <Trust>". Otherwise, in this order: a verified Flatpak, the
+R16.3.2. **Which card is Recommended.** The `Channel` line (R10.3.1) of the Trust whose
+recommendations apply to the app (R16.1.3: the Trust picked, else your own, else the highest
+Score, then name), "Recommended by <Trust>". The line names a way to install the app (R10.3.1), not a
+link: the card of that way is the one, whichever link the app has for it (R16.1.3), an installed copy's
+own too. Otherwise, in this order: a verified Flatpak, the
 release files in the order of R4.2, a community Flatpak or one on a remote other than Flathub, the
 distribution's package. A channel that failed its link check (R16.1.4) comes last and is never
 Recommended, whoever recommends it: a `Channel` line that names it recommends nothing, and the

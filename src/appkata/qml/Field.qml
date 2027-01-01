@@ -27,8 +27,14 @@ Rectangle {
         anchors.verticalCenter: parent.verticalCenter
         background: null
         color: Theme.text
-        placeholderText: root.placeholder
-        placeholderTextColor: Theme.faint
+        // The placeholder is an item of this file's, drawn as text: Qt's own (`placeholderText`) reads its words for
+        // markup, and a placeholder can be a word from elsewhere (Source settings shows a Trust's recommended filter).
+        Text {
+            objectName: "placeholder"; textFormat: Text.PlainText; text: root.placeholder
+            visible: input.length === 0 && input.preeditText === ""
+            x: input.leftPadding; width: input.width - input.leftPadding - input.rightPadding; anchors.verticalCenter: parent.verticalCenter
+            color: Theme.faint; font: input.font; elide: Text.ElideRight
+        }
         selectByMouse: true
         selectionColor: Theme.accentSoft
         selectedTextColor: Theme.text

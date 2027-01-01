@@ -215,7 +215,9 @@ of the Trust panel. Its **X** button closes it. It shows:
 - A **Remove trust** button.
 
 R7.6.6. A **new signer** (R10.8) appears in the Authority list as a pending Authority, marked
-"New signer · not trusted", with **Trust signer** and **Ignore** buttons.
+"New signer · not trusted", with **Trust signer** and **Ignore** buttons. The key's kind and
+short fingerprint, which the signer doesn't choose, are on a line of their own, first and never
+cut; the signer's own name or address is on the line under it, cut at the card's width.
 
 R7.6.7. **Order.** Wherever Trusts are listed (the Trust panel, the "In N trusts" popup on a
 Source row, an app's reviews in the App Detail panel), they are sorted by Score,

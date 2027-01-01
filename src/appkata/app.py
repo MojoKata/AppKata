@@ -18,8 +18,22 @@ from appkata_core import __version__
 QML_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "qml")
 
 
+SETUP_REASON_FORM = "Setup reason must be one word of ASCII letters, digits, - and _, 1 to 64 characters"
+
+
+def setup_reason_option(word: str) -> str:
+    """`--setup-stopped`'s value as the option takes it: a setup's reason (install.setup_reason), and for a
+    value of another form the words that say what a reason is. argparse shows a ValueError of a `type=`
+    function only as "invalid setup_reason value: 'a.b'", which names a function of the code and not what a
+    correct value looks like, so the sentence setup_reason raises was shown to nobody (#1107's review, P4-25)."""
+    from appkata_core.install import setup_reason
+    try:
+        return setup_reason(word)
+    except ValueError:
+        raise argparse.ArgumentTypeError(SETUP_REASON_FORM) from None
+
+
 def parser() -> argparse.ArgumentParser:
-    from appkata_core.install import SETUP_STOPPED
     ap = argparse.ArgumentParser(prog="appkata", description="AppKata: a FOSS app store built on git.")
     ap.add_argument("--data-dir", help="use this folder for the database and caches (tests and demos)")
     ap.add_argument("--theme", choices=["system", "dark", "light"], help="override the saved theme for this run")
@@ -28,7 +42,7 @@ def parser() -> argparse.ArgumentParser:
     ap.add_argument("--tour-only", default="", metavar="NAMES", help="with --tour: only these screens (comma-separated)")
     ap.add_argument("--install-self", action="store_true",
                     help="install this AppImage into the install folder and the app menu, then exit (R2.11.3.1)")
-    ap.add_argument("--setup-stopped", choices=sorted(SETUP_STOPPED), metavar="WHY",
+    ap.add_argument("--setup-stopped", type=setup_reason_option, metavar="WHY",     # (any word: a later setup's reason too, R2.11.5)
                     help="say why AppKata's own setup installed nothing: the setup starts AppKata with it (R2.11.5)")
     ap.add_argument("--after-update", action="store_true",
                     help="open no window if Quit was confirmed while AppKata's own setup ran: the setup starts AppKata with it (R2.11.5)")
@@ -90,14 +104,25 @@ def brought(msg: dict) -> str:
     """What a start handed over, for the App log's line of it (from_other): what kind of thing,
     never the thing itself. A link names a Source the user may not want in a log, and what the
     message holds is whatever the other end wrote. The setup's reason is said by its name only
-    where it is one this version knows."""
-    from appkata_core.install import SETUP_STOPPED
-    why = msg.get("setupStopped")
-    if why:
-        return f"the setup's reason ({why})" if isinstance(why, str) and why in SETUP_STOPPED else "a setup's reason this version doesn't know"
+    where it has the form a setup's reason has (install.setup_reason_named): one this version knows,
+    or a word it doesn't, which an update that didn't install is then diagnosed by. A value of another
+    form is no reason (R2.11.5), and is said to be that."""
+    from appkata_core.install import SETUP_STOPPED, setup_reason_named
+    if setup_handed_over(msg):
+        named = setup_reason_named(msg["setupStopped"])
+        return f"the setup's reason ({named})" if named in SETUP_STOPPED else \
+            f"a setup's reason this version doesn't know ({named})" if named else "a value that is no setup's reason"
     if msg.get("link"):
         return "a link"
     return "a start in the tray" if msg.get("tray") else "a start"
+
+
+def setup_handed_over(msg: dict) -> bool:
+    """Whether a hand-over is one of AppKata's own setup: it has a value for `setupStopped` that isn't none. A
+    start of the user's has "" there (one_at_a_time), or no such key. It was asked by the value's truth, so `0`,
+    `False`, `[]` and `{}` were a plain start, with the window shown, while `7` and `["x"]` were a value that is
+    no setup's reason: one rule's two sides for values of one kind (#1107's review, P4-24)."""
+    return msg.get("setupStopped") not in ("", None)
 
 
 def from_other(msg: dict, backend, show_window, open_link) -> None:
@@ -132,11 +157,23 @@ def from_other(msg: dict, backend, show_window, open_link) -> None:
     Each hand-over that is acted on is a line in the App log, saying what it brought (brought).
     There was none: of 20 hand-overs taken on the VM none was logged, so a log read after the
     fact couldn't say that a start was handed over, or with what (CR1, #1002). A start that asks
-    again is acted on once (single.Server), and is one line."""
+    again is acted on once (single.Server), and is one line.
+
+    A setup's reason is held to its form here as the option and a start file's first line hold it
+    (install.setup_reason_named; R2.11.5): a value of another form (`a.b`, a list, a number) is no
+    reason. It is in the log by its kind, and nothing is told and no wait for the setup's exit code
+    ends by it. It was taken as a reason this version doesn't know, told as one, and the two log
+    lines named a number differently, one "(7)" and one not (#1107's review, P3-28; the owner's
+    question Q3-1, A). Such a hand-over brings no reason of its own, so what an earlier start left to
+    say is still said in a window that is open: the words are that start's, not this value's (the
+    owner's question Q4-5, A). They waited for the window's next opening behind any `setupStopped`."""
+    from appkata_core.install import setup_reason_named
     logging.getLogger("appkata").info("a start was handed over: %s", brought(msg))
     starts_that_never_ended(backend.db)
-    if msg.get("setupStopped"):
-        backend.setupStopped(str(msg["setupStopped"]))
+    why = setup_reason_named(msg.get("setupStopped")) if setup_handed_over(msg) else ""
+    if setup_handed_over(msg):
+        if why:
+            backend.setupStopped(why)
     elif backend.says_quitting():
         show_window()
     elif msg.get("link"):
@@ -144,7 +181,7 @@ def from_other(msg: dict, backend, show_window, open_link) -> None:
         open_link(msg["link"])
     elif not msg.get("tray"):
         show_window()
-    if not msg.get("setupStopped"):         # its own reason is the later one, and is said by itself
+    if not why:         # a reason of its own is the later one, and is said by itself
         backend.say_kept()
 
 
@@ -162,11 +199,11 @@ def setup_stopped_unheard(why: str, running: bool = False) -> int:
     opening of its window says it once more from the record: twice rather than never."""
     import logging
     from appkata_core.db import DB
-    from appkata_core.install import SETUP_STOPPED
+    from appkata_core.install import setup_stopped_says
     from appkata_core.platform import data_dir
     from .backend import keep_setup_note
     os.makedirs(data_dir(), exist_ok=True)
-    kept = keep_setup_note(DB(os.path.join(data_dir(), "appkata.db")), SETUP_STOPPED[why])
+    kept = keep_setup_note(DB(os.path.join(data_dir(), "appkata.db")), setup_stopped_says(why))
     logging.getLogger("appkata").warning("AppKata's setup installed nothing: %s. %s: %s", why,
                                          "The AppKata that is open didn't answer" if running else "No AppKata is open",
                                          "it is said at the next start" if kept else "AppKata has no record to keep it in")
@@ -348,7 +385,7 @@ def starts_that_never_ended(db=None) -> None:
     took, before it keeps its own reason. A start that is taken leaves them to the AppKata that
     took it."""
     import logging
-    from appkata_core.install import SETUP_STOPPED
+    from appkata_core.install import setup_reason_named, setup_stopped_says
     log = logging.getLogger("appkata")
     try:
         left = ended_starts()
@@ -358,11 +395,18 @@ def starts_that_never_ended(db=None) -> None:
     for why, how, path in left:
         try:
             log.warning("a start of AppKata didn't end by itself: %s", how or "it was ended from outside, at its hand-over")
-            if why in SETUP_STOPPED:
+            # The file's first line is a setup's reason only where it has a reason's form (the option's own rule,
+            # install.setup_reason): one this version doesn't know too. Any other first line is none: a start whose
+            # reason never reached the file begins with what came after it (faulthandler's "Timeout (0:00:30)!"),
+            # and the file is whatever is in the data folder. It was kept as a reason and said by the next window,
+            # and written into the log as it came, of any length (#1107's review, P2-17)
+            if why and not setup_reason_named(why):
+                log.warning("that start's file begins with a line that is no setup's reason: nothing is kept of it")
+            elif why:
                 from appkata_core.db import DB
                 from appkata_core.platform import data_dir
                 from .backend import keep_setup_note
-                kept = keep_setup_note(db or DB(os.path.join(data_dir(), "appkata.db")), SETUP_STOPPED[why])
+                kept = keep_setup_note(db or DB(os.path.join(data_dir(), "appkata.db")), setup_stopped_says(why))
                 log.warning("AppKata's setup installed nothing: %s. The start that came to say so didn't end by itself: %s", why,
                             "it is said when the window next opens" if kept else "AppKata has no record to keep it in")
             os.remove(path)
@@ -381,12 +425,13 @@ def one_at_a_time(a, link: str):
     holds it an AppKata is there, whatever its socket says: a start asks again until it is
     answered or the lock is its own."""
     import logging
-    from appkata_core.install import SETUP_CLOSED_APPKATA
+    from appkata_core.install import setup_may_have_closed_appkata
     from .single import ASK_AGAIN_S, TAKEN, ask_again, be_first, hand_over, let_go, start_id
     msg = {"link": link, "tray": bool(a.tray), "setupStopped": a.setup_stopped or "", "start": start_id()}
-    # The setup's own start after it had closed AppKata and then failed (CR1, #869): as a start of the user's
-    # below, it opens AppKata when none is there, with its reason kept for the window to say.
-    reopens = a.setup_stopped in SETUP_CLOSED_APPKATA
+    # The setup's own start with a reason of a setup that may have closed AppKata, a known one or one this version
+    # doesn't know (install.setup_may_have_closed_appkata; CR1, #869): as a start of the user's below, it opens
+    # AppKata when none is there, with its reason kept for the window to say.
+    reopens = setup_may_have_closed_appkata(a.setup_stopped or "")
     with last_resort(a.setup_stopped or ""):
         first = be_first()
         if first is None:
@@ -428,8 +473,8 @@ def one_at_a_time(a, link: str):
 
 
 def setup_closed_appkata(why: str) -> bool:
-    """`appkata --setup-stopped=<why>` for a setup that stopped after it had closed AppKata
-    (install.SETUP_CLOSED_APPKATA), with no AppKata running: whether this start opens AppKata. It
+    """`appkata --setup-stopped=<why>` for a setup that may have closed AppKata before it stopped
+    (install.setup_may_have_closed_appkata), with no AppKata running: whether this start opens AppKata. It
     does, as the AppKata the user had open before pressing Restart AppKata, and its window says the
     reason once, which is kept in AppKata's record for it as every reason with no window to be said
     in is (R2.11.5; CR1, #869). It doesn't when a Quit the user confirmed waited for that setup,
@@ -437,17 +482,17 @@ def setup_closed_appkata(why: str) -> bool:
     next start, and the note of the Quit is dropped, as every start drops it."""
     import logging
     from appkata_core.db import DB
-    from appkata_core.install import SETUP_STOPPED
+    from appkata_core.install import setup_stopped_says
     from appkata_core.platform import data_dir
     from .backend import keep_setup_note, take_quit_waited
     os.makedirs(data_dir(), exist_ok=True)
     db = DB(os.path.join(data_dir(), "appkata.db"))
-    kept = keep_setup_note(db, SETUP_STOPPED[why])
+    kept = keep_setup_note(db, setup_stopped_says(why))
     quit_waited = take_quit_waited(db)
     logging.getLogger("appkata").warning(
-        "AppKata's setup installed nothing: %s. It had closed AppKata: %s%s", why,
-        "a Quit waited for it, so this start opens nothing and it is said at the next start" if quit_waited
-        else "this start opens it again, and its window says so",
+        "AppKata's setup installed nothing: %s. No AppKata is open: %s%s", why,
+        "a Quit waited for the setup, so this start opens none and it is said at the next start" if quit_waited
+        else "this start opens one, and its window says so",
         "" if kept else " (AppKata has no record to keep it in)")
     return not quit_waited
 
@@ -467,6 +512,21 @@ def quit_kept_over_update() -> bool:
         return False
     logging.getLogger("appkata").info("AppKata's setup installed this version after a Quit that waited for it: not opening")
     return True
+
+
+def notice_body(text: str, os_name: str | None = None) -> str:
+    """A desktop notification's body as the system is given it, so that its words are drawn as text. On Linux
+    the body goes to the desktop's notification server unchanged, and a server that reads body markup (GNOME
+    Shell, KDE, dunst) takes `<b>`, `<i>`, `<u>` and `<a href>` in it as markup: the body carries apps' names and
+    a review's first line, a Trust file's words, so a note of `<a href="…">Update now</a>` drew as a link in a
+    notice that says a trusted reviewer warns (#1107's review, P3-30). `&`, `<` and `>` are written as that
+    markup writes the characters themselves. Windows and macOS draw the body as text: it goes as it is. The
+    title is plain text by the notifications' own rule, and goes as it is everywhere. A server with no body
+    markup draws the three characters' written forms: rare in an app's name, and text either way."""
+    from appkata_core.platform import OS
+    if (OS if os_name is None else os_name) != "linux":
+        return text
+    return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
 
 
 def make_tray(app, backend, icon, show_window, request_quit):
@@ -493,7 +553,7 @@ def make_tray(app, backend, icon, show_window, request_quit):
     tray.setContextMenu(menu)
     tray.menu = menu            # the icon doesn't own its menu: it lives as long as the icon does
     tray.activated.connect(lambda reason: show_window() if reason == QSystemTrayIcon.ActivationReason.Trigger else None)
-    backend.notify.connect(lambda title, text: tray.showMessage(title, text, icon))
+    backend.notify.connect(lambda title, text: tray.showMessage(title, notice_body(text), icon))
     tray.messageClicked.connect(lambda: show_window("apps"))
     tray.show()
     # a Quit that waits for an install closes the window and the tray icon with it: the icon stayed, with
@@ -740,7 +800,6 @@ def main(argv: list[str] | None = None) -> int:
 
     from PySide6.QtCore import QMetaObject, Q_ARG, QTimer, QUrl
     from PySide6.QtGui import QIcon
-    from PySide6.QtQml import QQmlApplicationEngine
     from PySide6.QtWidgets import QApplication, QSystemTrayIcon
     from PySide6 import QtQuick  # noqa: F401  (registers QQuickWindow for rootObjects())
     draw_in_software(bool(a.tour))          # in Qt, never in the environment: that is every started app's too
@@ -816,13 +875,7 @@ def main(argv: list[str] | None = None) -> int:
             return 1
 
     backend = Backend(heal=not a.tour)
-    engine = QQmlApplicationEngine()
-    ctx = engine.rootContext()
-    ctx.setContextProperty("backend", backend)
-    ctx.setContextProperty("appVersion", __version__)
-    ctx.setContextProperty("themeOverride", a.theme or "")
-    ctx.setContextProperty("tourMode", bool(a.tour))
-    ctx.setContextProperty("platformOs", sys.platform)
+    engine = window_engine(backend, a.theme or "", bool(a.tour))
     engine.load(QUrl.fromLocalFile(os.path.join(QML_DIR, "Main.qml")))
     if not engine.rootObjects():
         return 1
@@ -872,6 +925,24 @@ def main(argv: list[str] | None = None) -> int:
     if server is not None:
         server.received.connect(lambda msg: from_other(msg, backend, show_window, open_link))     # a second start (R1.9)
     return app.exec()
+
+
+def window_engine(backend, theme: str = "", tour: bool = False):
+    """The QML engine the window is loaded into: behind the window's wall before anything is loaded (wall.put_up:
+    every network request of the window's drawing is refused, R5.2.3), with the names the window's QML reads.
+    main() loads Main.qml into it; it is a function of its own so that a test loads the window's items into the
+    same engine and holds the wall there."""
+    from PySide6.QtQml import QQmlApplicationEngine
+    from . import wall
+    engine = QQmlApplicationEngine()
+    wall.put_up(engine)
+    ctx = engine.rootContext()
+    ctx.setContextProperty("backend", backend)
+    ctx.setContextProperty("appVersion", __version__)
+    ctx.setContextProperty("themeOverride", theme)
+    ctx.setContextProperty("tourMode", tour)
+    ctx.setContextProperty("platformOs", sys.platform)
+    return engine
 
 
 def say_log_not_written(why: str, tour, say, later) -> bool:

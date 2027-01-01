@@ -11,6 +11,9 @@ Rectangle {
     property bool danger: false
     property bool enabledButton: true
     property string tip: ""             // a tooltip on hover
+    // the most it may be wide, 0 for as wide as its words: past that they are cut with "…", and shown whole as its tip
+    property real maxWidth: 0
+    readonly property bool cut: label.width < label.implicitWidth
     signal clicked()
     implicitHeight: 34
     height: implicitHeight
@@ -26,8 +29,12 @@ Rectangle {
         id: row
         anchors.centerIn: parent
         spacing: 7
-        Icon { visible: root.icon !== ""; name: root.icon; color: root.fg; anchors.verticalCenter: parent.verticalCenter }
+        Icon { id: iconItem; visible: root.icon !== ""; name: root.icon; color: root.fg; anchors.verticalCenter: parent.verticalCenter }
         Text {
+            id: label
+            elide: Text.ElideRight
+            width: root.maxWidth > 0 ? Math.min(implicitWidth, Math.max(24, root.maxWidth - 28 - (root.icon !== "" ? iconItem.width + row.spacing : 0))) : implicitWidth
+            textFormat: Text.PlainText
             text: root.text; color: root.fg; font.pixelSize: 13; font.bold: true
             anchors.verticalCenter: parent.verticalCenter
         }
@@ -39,6 +46,5 @@ Rectangle {
         cursorShape: root.enabledButton ? Qt.PointingHandCursor : Qt.ArrowCursor
         onClicked: if (root.enabledButton) root.clicked()
     }
-    ToolTip.visible: tip !== "" && area.containsMouse
-    ToolTip.text: tip
+    Tip { text: root.tip || (root.cut ? root.text : ""); shown: area.containsMouse }
 }

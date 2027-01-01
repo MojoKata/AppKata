@@ -36,19 +36,25 @@ TAG_MEANINGS = {
 # app rather than the user (forge and download filter, R2.6), and its package channels (R16.1.3); Track only
 # and pre-releases are personal, so not here. Each line is "- <Option>: <value>" or
 # "- <Option> (<platform>): <value>"; a platform line overrides the line without one there.
+# "Install for me" and "Install for everyone" are no recommendations but two facts of the app's Windows installer
+# (R15.7.2): whether it installs for one account when asked to, and whether it installs for everyone when asked
+# to, each "yes" or "no". A line of either with no value clears the fact a review before it carried (INSTALL_FOR,
+# CLEARED; the walk thru of Dec 31, approved 11:47 PM, which replaced the one line "Installs for").
 SETTINGS_KEYS = {"app menu": "appMenu", "command link": "commandLink", "stable name link": "stableName",
                  "forge": "forge", "download filter": "assetFilter", "auto update": "autoUpdate", "auto updates": "autoUpdate",
+                 "install for me": "installForMe", "install for everyone": "installForEveryone",
                  "flatpak": "flatpak", "debian package": "debianPackage", "fedora package": "fedoraPackage", "channel": "channel",
                  "sandbox": "sandbox", "sandbox folders": "sandboxFolders", "sandbox network": "sandboxNetwork",
                  "sandbox sound": "sandboxSound", "sandbox devices": "sandboxDevices", "sandbox services": "sandboxServices",
                  "sandbox mpris name": "sandboxMprisName", "sandbox app folder": "sandboxAppFolder"}
 SETTINGS_LABELS = {"appMenu": "App menu", "commandLink": "Command link", "stableName": "Stable name link",
                    "forge": "Forge", "assetFilter": "Download filter", "autoUpdate": "Auto update",
+                   "installForMe": "Install for me", "installForEveryone": "Install for everyone",
                    "flatpak": "Flatpak", "debianPackage": "Debian package", "fedoraPackage": "Fedora package", "channel": "Channel",
                    "sandbox": "Sandbox", "sandboxFolders": "Sandbox folders", "sandboxNetwork": "Sandbox network",
                    "sandboxSound": "Sandbox sound", "sandboxDevices": "Sandbox devices", "sandboxServices": "Sandbox services",
                    "sandboxMprisName": "Sandbox MPRIS name", "sandboxAppFolder": "Sandbox app folder"}
-SETTINGS_ORDER = ("appMenu", "commandLink", "stableName", "forge", "assetFilter", "autoUpdate",
+SETTINGS_ORDER = ("appMenu", "commandLink", "stableName", "forge", "assetFilter", "autoUpdate", "installForMe", "installForEveryone",
                   "flatpak", "debianPackage", "fedoraPackage", "channel",
                   "sandbox", "sandboxFolders", "sandboxNetwork", "sandboxSound", "sandboxDevices", "sandboxServices",
                   "sandboxMprisName", "sandboxAppFolder")
@@ -63,12 +69,64 @@ SANDBOX_SETS = {"sandboxSound": {"play", "record"}, "sandboxDevices": {"camera",
 # one with a `.*` suffix; equal to sandbox.mpris_name's (a test checks), as above
 _MPRIS_NAME = re.compile(r"org\.mpris\.MediaPlayer2(\.[A-Za-z_-][A-Za-z0-9_-]*)+(\.\*)?")
 VERDICT = ("trust", "rating", "tags")          # a review's own values, never platform-specific (R10.3.1)
+# The two facts of an app's Windows installer, by the choice of the install dialog's Install for row each is about
+# (R15.7.2): True ("yes"), False ("no"), or CLEARED, a line with no value, which ends a fact carried from an earlier
+# review from its version on (R10.3.2) and is no fact to any reader (resolve_settings leaves it out).
+INSTALL_FOR = {"me": "installForMe", "everyone": "installForEveryone"}
+CLEARED = ""
 CHANNELS = ("release", "flatpak", "package")
 FORGE_NAMES = {"github": "github", "github enterprise": "ghe", "ghe": "ghe", "gitlab": "gitlab", "forgejo": "forgejo",
                "codeberg": "forgejo", "gitea": "gitea"}
 FORGE_WRITE = {"github": "github", "ghe": "github enterprise", "gitlab": "gitlab", "forgejo": "forgejo", "gitea": "gitea"}
 _FLATPAK = re.compile(r"^(?:[A-Za-z0-9_.-]+\s+)?[A-Za-z][\w-]*(?:\.[\w-]+){2,}$")
 _PACKAGE = re.compile(r"^[a-z0-9][a-z0-9+._-]*$")
+
+
+# Characters a quoted value is shown without: the control characters, the line and paragraph separators, and
+# the marks that turn the direction of the text around them (a warning's own words could be made to read
+# in another order). Each is shown as U+FFFD.
+_UNSHOWN = re.compile("[\x00-\x1f\x7f-\x9f\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069]")
+
+
+def _quoted(value: str) -> str:
+    """A file's own value as a parse warning quotes it: its first 80 characters, none of them one that
+    changes how the line around it is drawn (_UNSHOWN). It is text wherever it is shown (PR #1107's review,
+    P1-2: Add trust's preview named no format for it, and read it for markup)."""
+    return _UNSHOWN.sub("\ufffd", value if len(value) <= 80 else value[:80] + "…")
+
+
+def _named(value: str) -> str:
+    """A name or a word of the file as a parse warning repeats it: an app's name, a table cell, a tag. Its
+    first 40 characters, shown as a quoted value is (`_quoted`). Every warning of an app's Settings names
+    the app, so a name of any length made every such warning that long (#1107's review, P1-13: 52,631
+    warnings under a 2,000-character name were 108 MB, kept in the database at every sync)."""
+    return _UNSHOWN.sub("\ufffd", value if len(value) <= 40 else value[:40] + "…")
+
+
+# How many parse warnings of one file are kept; the rest are counted in one last line, "(+N more)", as a
+# toast counts the messages it doesn't say (R5.5.1). One line of a file can make a warning, so a file of a
+# megabyte made tens of thousands, all stored with its Trust.
+WARNINGS_KEPT = 100
+_MORE = re.compile(r"^\(\+(\d+) more\)$")
+
+
+def kept_warnings(warnings: list[str]) -> list[str]:
+    """A file's parse warnings as they are kept: the first WARNINGS_KEPT, then "(+N more)" for the rest."""
+    more = len(warnings) - WARNINGS_KEPT
+    return list(warnings) if more <= 0 else [*warnings[:WARNINGS_KEPT], f"(+{more} more)"]
+
+
+def warning_count(kept: list[str]) -> int:
+    """How many parse warnings a file had, from what is kept of them (`kept_warnings`)."""
+    m = _MORE.match(kept[-1]) if kept else None
+    return len(kept) - 1 + int(m.group(1)) if m else len(kept)
+
+
+def shown_warnings(kept: list[str], at_most: int) -> list[str]:
+    """What a place with room for `at_most` warnings shows of a file's: the first of them, then "(+N more)"
+    for every other the file had, those not kept too."""
+    count = warning_count(kept)
+    return list(kept[:count]) if count <= at_most else [*kept[:at_most], f"(+{count - at_most} more)"]
 
 
 def _filter_text(raw: str) -> str:
@@ -134,6 +192,8 @@ def _setting_value(key: str, raw: str):
     if key == "channel":
         v = raw.strip("`").strip().lower()
         return v if v in CHANNELS else None
+    if key in INSTALL_FOR.values():      # a fact of the installer: yes or no, and nothing else (R15.7.2)
+        return {"yes": True, "no": False}.get(raw.strip("`").strip().lower())
     if key == "sandbox":                 # a template name or "off" (R17.3)
         v = raw.strip("`").strip().lower()
         return v if v in SANDBOX_TEMPLATES or v == "off" else None
@@ -154,6 +214,8 @@ PLATFORM_NAMES = {"linux": "LINUX", "win": "WIN", "windows": "WIN", "mac": "MAC"
 PLATFORM_WRITE = {"LINUX": "linux", "WIN": "windows", "MAC": "macos"}
 PLATFORM_OF_OS = {"linux": "LINUX", "windows": "WIN", "macos": "MAC"}
 _SETTING_LINE = re.compile(r"^\s*[-*]\s*([^:(]+?)\s*(?:\(\s*([A-Za-z]+)\s*\))?\s*:\s*(.+?)\s*$")
+# ...and a line with no value, which only the installer's two facts read: it clears a carried one (CLEARED)
+_EMPTY_LINE = re.compile(r"^\s*[-*]\s*([^:(]+?)\s*(?:\(\s*([A-Za-z]+)\s*\))?\s*:\s*$")
 
 
 def settings_heading(app: str, version: str = "") -> str:
@@ -171,31 +233,39 @@ def _parse_block(lines: list[str], where: str = "", room: _FilterRoom | None = N
     for l in lines:
         m = _SETTING_LINE.match(l)
         if not m:
+            m = _EMPTY_LINE.match(l)
+            key = SETTINGS_KEYS.get(m.group(1).strip().lower()) if m else None
+            if key in INSTALL_FOR.values():
+                plat = PLATFORM_NAMES.get(m.group(2).lower()) if m.group(2) else None
+                if plat:
+                    out.setdefault("platforms", {}).setdefault(plat, {})[key] = CLEARED
+                elif not m.group(2):
+                    out[key] = CLEARED
             continue
         name = m.group(1).strip().lower()
         if name in VERDICT:
             if m.group(2):
-                warns.append(f"{where}: a platform on “{m.group(1).strip()}” is ignored.")
+                warns.append(f"{where}: a platform on “{_named(m.group(1).strip())}” is ignored.")
                 continue
             if name == "tags":
                 tags = [t.strip().lower() for t in m.group(3).split(",") if t.strip()]
                 bad = [t for t in tags if not TAG_RE.match(t)]
                 if bad:
-                    warns.append(f"{where}: invalid tag{'s' if len(bad) > 1 else ''} {', '.join(bad)}.")
+                    warns.append(f"{where}: invalid tag{'s' if len(bad) > 1 else ''} {_named(', '.join(bad))}.")
                     continue
                 verdict["tags"] = list(dict.fromkeys(tags))
             else:
                 try:
                     verdict[name] = parse_value(m.group(3))
                 except ValueError as e:
-                    warns.append(f"{where}: “{e}” isn't a value from 0 to 5.")
+                    warns.append(f"{where}: “{_named(str(e))}” isn't a value from 0 to 5.")
             continue
         key = SETTINGS_KEYS.get(name)
         if not key:
             continue
         if key == "assetFilter":
             rx = _filter_text(m.group(3))
-            shown = rx if len(rx) <= 80 else rx[:80] + "…"
+            shown = _quoted(rx)
             on = f" ({m.group(2)})" if m.group(2) else ""
             had_room = not room.full
             why = room.fault(rx)
@@ -214,8 +284,13 @@ def _parse_block(lines: list[str], where: str = "", room: _FilterRoom | None = N
                 continue
             value = rx
         else:
-            value = _setting_value(key, m.group(3))
+            # (a value of spaces alone is no value: the line clears, as the one that ends at its colon does)
+            value = CLEARED if key in INSTALL_FOR.values() and not m.group(3).strip() else _setting_value(key, m.group(3))
             if value is None:
+                if key in INSTALL_FOR.values():  # said: "sometimes" or "everyone" reads as a value, and is none
+                    shown = _quoted(m.group(3))
+                    on = f" ({m.group(2)})" if m.group(2) else ""
+                    warns.append(f"{where}: the {SETTINGS_LABELS[key]}{on} value “{shown}” isn't “yes” or “no”, the ones it takes; it's ignored.")
                 continue
         if m.group(2):
             plat = PLATFORM_NAMES.get(m.group(2).lower())
@@ -374,7 +449,7 @@ def parse_section(app: str, section: str, room: _FilterRoom | None = None) -> tu
             elif v in vers:
                 vers[v]["text"] += lines[s:e]
         elif kind == "appsettings":
-            opts, verdict, w = _parse_block(lines[s + 1:e], f"{app}::Settings", room)
+            opts, verdict, w = _parse_block(lines[s + 1:e], f"{_named(app)}::Settings", room)
             out["opts"] = merge_settings(out["opts"], {k: x for k, x in opts.items() if k != "platforms"}, "")
             for p, d in (opts.get("platforms") or {}).items():
                 out["opts"].setdefault("platforms", {}).setdefault(p, {}).update(d)
@@ -382,9 +457,9 @@ def parse_section(app: str, section: str, room: _FilterRoom | None = None) -> tu
             warns += w
         elif kind == "version":
             if not v:
-                warns.append(f"“## {app}[]” names no version; it's ignored.")
+                warns.append(f"“## {_named(app)}[]” names no version; it's ignored.")
             elif v in vers:
-                warns.append(f"“{app}” has two reviews of {v}; the second is ignored.")
+                warns.append(f"“{_named(app)}” has two reviews of {_named(v)}; the second is ignored.")
             else:
                 vers[v] = {"v": v, "text": lines[s + 1:e], "details": [], "opts": {}, "verdict": {}}
                 out["versions"].append(vers[v])
@@ -393,11 +468,11 @@ def parse_section(app: str, section: str, room: _FilterRoom | None = None) -> tu
     for kind, v, s, e in subs:
         label = "Details" if kind == "details" else "Settings"
         if v not in vers:
-            warns.append(f"“### {app}[{v}]::{label}” names no review of {app}; it's ignored.")
+            warns.append(f"“### {_named(app)}[{_named(v)}]::{label}” names no review of it; it's ignored.")
         elif kind == "details":
             vers[v]["details"] += _details_lines(lines[s + 1:e])
         else:
-            opts, verdict, w = _parse_block(lines[s + 1:e], f"{app}[{v}]::Settings", room)
+            opts, verdict, w = _parse_block(lines[s + 1:e], f"{_named(app)}[{_named(v)}]::Settings", room)
             vers[v]["opts"], vers[v]["verdict"] = opts, verdict
             warns += w
     out["text"] = "\n".join(out["text"]).strip("\n")
@@ -423,8 +498,11 @@ def resolve_settings(settings: dict, os_name: str, version: str | None = None, d
     line wins over the line without one. With version reviews, the options carried to `version`
     (the newest review when None; R10.3.3, R10.3.5)."""
     if (settings or {}).get("_versions"):
-        return review_for(settings, None, version, os_name, dates)["opts"]
-    return _resolve_block(settings, os_name)
+        found = review_for(settings, None, version, os_name, dates)["opts"]
+    else:
+        found = _resolve_block(settings, os_name)
+    # a fact of the installer that a line cleared is none here: the line's work was to end what was carried
+    return {k: v for k, v in found.items() if not (k in INSTALL_FOR.values() and v == CLEARED)}
 
 
 def _cmp(a: str, b: str, dates: dict | None) -> int | None:
@@ -508,7 +586,7 @@ def verdict_lines(trust: int | None, rating: int | None, tags: list[str]) -> lis
 # The Sandbox* lines are Linux-only (R10.3.1), so they're written as this platform's lines too.
 SANDBOX_KEYS = ("sandbox", "sandboxFolders", "sandboxNetwork", "sandboxSound", "sandboxDevices", "sandboxServices",
                 "sandboxMprisName", "sandboxAppFolder")
-PLATFORM_SPECIFIC = {"autoUpdate", "assetFilter", *SANDBOX_KEYS}
+PLATFORM_SPECIFIC = {"autoUpdate", "assetFilter", *INSTALL_FOR.values(), *SANDBOX_KEYS}
 
 
 def merge_settings(old: dict, new: dict, os_name: str) -> dict:
@@ -554,20 +632,23 @@ def _format_value(key: str, v) -> str:
         return f"`{v}`"
     if key == "forge":
         return FORGE_WRITE.get(v, v)
-    if key in ("flatpak", "debianPackage", "fedoraPackage", "channel", "sandbox", "sandboxFolders", "sandboxMprisName", *SANDBOX_SETS):
+    if key in ("flatpak", "debianPackage", "fedoraPackage", "channel", "sandbox", "sandboxFolders", "sandboxMprisName",
+               *SANDBOX_SETS):
         return str(v)
+    if key in INSTALL_FOR.values() and v == CLEARED:      # the line with no value, written back as it was read
+        return ""
     return "yes" if v else "no"
 
 
 def settings_rows(settings: dict) -> list[tuple[str, str, str]]:
     """(option, platform or "", line) in the order AppKata writes them: the lines without a
     platform, then each option's platform lines (LINUX, WIN, MAC)."""
-    rows = [(k, "", f"- {SETTINGS_LABELS[k]}: {_format_value(k, settings[k])}") for k in SETTINGS_ORDER if k in settings]
+    rows = [(k, "", f"- {SETTINGS_LABELS[k]}: {_format_value(k, settings[k])}".rstrip()) for k in SETTINGS_ORDER if k in settings]
     plats = settings.get("platforms") or {}
     for k in SETTINGS_ORDER:
         for p in ("LINUX", "WIN", "MAC"):
             if k in plats.get(p, {}):
-                rows.append((k, p, f"- {SETTINGS_LABELS[k]} ({PLATFORM_WRITE[p]}): {_format_value(k, plats[p][k])}"))
+                rows.append((k, p, f"- {SETTINGS_LABELS[k]} ({PLATFORM_WRITE[p]}): {_format_value(k, plats[p][k])}".rstrip()))
     return rows
 
 
@@ -833,11 +914,11 @@ def parse(text: str) -> TrustFile:
             tf.warnings.append(f"Line {n + 1}: the App column is empty.")
             continue
         if app.lower() in seen:
-            tf.warnings.append(f"Line {n + 1}: “{app}” is listed twice; the second row is skipped.")
+            tf.warnings.append(f"Line {n + 1}: “{_named(app)}” is listed twice; the second row is skipped.")
             continue
         url = try_normalize(_unlink(source))
         if not url:
-            tf.warnings.append(f"Line {n + 1}: “{source}” isn't a repository URL.")
+            tf.warnings.append(f"Line {n + 1}: “{_named(source)}” isn't a repository URL.")
             continue
         tags, bad = [], []
         for t in (x.strip().lower() for x in tags_s.split(",")):
@@ -845,13 +926,13 @@ def parse(text: str) -> TrustFile:
                 continue
             (tags if TAG_RE.match(t) else bad).append(t)
         if bad:
-            tf.warnings.append(f"Line {n + 1}: invalid tag{'s' if len(bad) > 1 else ''} {', '.join(bad)}.")
+            tf.warnings.append(f"Line {n + 1}: invalid tag{'s' if len(bad) > 1 else ''} {_named(', '.join(bad))}.")
             continue
         try:
             trust = parse_value(trust_s)
             rating = parse_value(rating_s)
         except ValueError as e:
-            tf.warnings.append(f"Line {n + 1}: “{e}” isn't a value from 0 to 5.")
+            tf.warnings.append(f"Line {n + 1}: “{_named(str(e))}” isn't a value from 0 to 5.")
             continue
         seen.add(app.lower())
         tf.rows.append(Row(app, source, url, list(dict.fromkeys(tags)), trust, rating, n + 1))
@@ -877,10 +958,10 @@ def parse(text: str) -> TrustFile:
                 row = rows[cur]
                 differ = [k for k in VERDICT if k in newest and newest[k] != getattr(row, k)]
                 if differ:
-                    tf.warnings.append(f"“{cur}”: the newest review's {', '.join(differ)} differ{'s' if len(differ) == 1 else ''}"
+                    tf.warnings.append(f"“{_named(cur)}”: the newest review's {', '.join(differ)} differ{'s' if len(differ) == 1 else ''}"
                                        " from the table row; the table row is used.")
             else:
-                tf.warnings.append(f"Section “# {cur}” has no row in the table; it's ignored.")
+                tf.warnings.append(f"Section “# {_named(cur)}” has no row in the table; it's ignored.")
     code = _fenced(lines)
     for n, line in enumerate(lines):
         if n < span[1]:          # a title above the table isn't a review section
@@ -892,6 +973,7 @@ def parse(text: str) -> TrustFile:
         elif cur is not None:
             buf.append(line)
     flush()
+    tf.warnings = kept_warnings(tf.warnings)
     return tf
 
 

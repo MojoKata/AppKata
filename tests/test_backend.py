@@ -11,6 +11,7 @@ hand-off itself (`_install`) or ran the worker in line, on the main thread, wher
 On a worker thread it never does: the thread has no Qt event loop, and ends."""
 
 import ast
+import contextlib
 import glob
 import io
 import json
@@ -27,7 +28,7 @@ import written
 
 pytest.importorskip("PySide6")
 
-from appkata_core import audit, channels, foreign, sandbox, sync      # noqa: E402
+from appkata_core import audit, catalog, channels, foreign, sandbox, sync      # noqa: E402
 from appkata_core.db import now                      # noqa: E402
 
 URL = "https://github.com/example/demo"
@@ -1163,6 +1164,42 @@ def handed(monkeypatch):
         return dict(got.rec)
     monkeypatch.setattr(install, "install", stop)
     return got
+
+
+# #1107's review, P4-28. How it slipped past: the merge of #1096 and #1107 first left the manifest out of the one
+# reader both the plan and the install go through (catalog.source_at), and the test that found it is the plan's;
+# the backend tests with a manifest's pattern either install nothing or hand the install its card's file. The class
+# is one choice made by two callers, tested through one of them: here the install makes the choice itself.
+@linux_files
+def test_an_install_that_is_handed_no_file_takes_the_one_the_manifests_pattern_names_as_its_plan_showed(be, handed):
+    """A first install whose plan asks nothing hands the install no file, so the install chooses by its own
+    reading of the Source, the Trusts and the project's manifest (R4.2). With the manifest left out there it
+    downloaded `demo-1.0-x86_64.tar.gz` under a plan whose one card was the manifest's `…-universal.tar.gz`, and
+    every test passed. The file handed to the install is the plan's card's, for a first install and for an
+    update whose release names its files otherwise."""
+    source(be, release("1.0", "demo-1.0-x86_64.tar.gz", "demo-1.0-universal.tar.gz"))
+    be.db.x("INSERT INTO app_meta(url, manifest) VALUES(?,?)", (URL, json.dumps({"assets": {"linux": "universal"}})))
+    be.reload()
+    plan = be._plan(URL, "1.0")
+    assert [c["name"] for c in plan["candidates"]] == ["demo-1.0-universal.tar.gz"] and plan["ask"] is False, plan["candidates"]
+    assert be._app(URL)["asset"]["name"] == "demo-1.0-universal.tar.gz"
+    be.install(URL)                                 # no dialog: the install is handed the plan's card, which names no `file`
+    assert wait(lambda: handed and not be.busy, 60), handed
+    assert [h[0] for h in handed] == ["demo-1.0-universal.tar.gz"]
+    del handed[:]
+    be._install(URL, "")                            # ...and with no card at all, as an update with no saved answer has it
+    assert wait(lambda: handed and not be.busy, 60), handed
+    assert [h[0] for h in handed] == ["demo-1.0-universal.tar.gz"]
+    # an update: 2.0 names its files otherwise, and the pattern still chooses
+    del handed[:]
+    be.db.x("INSERT INTO installs(url, name, version, date, asset, kind, record, installed_at) VALUES(?,?,?,?,?,?,?,?)",
+            (URL, "Demo", "1.0", "2026-01-01T00:00:00Z", "demo-1.0-universal.tar.gz", "tarball", "{}", now()))
+    synced(be.db, release("2.0", "demo-2.0-amd64.tar.gz", "demo_2.0_universal.tar.gz"), release("1.0", "demo-1.0-x86_64.tar.gz", "demo-1.0-universal.tar.gz"))
+    be.reload()
+    assert be._app(URL)["updateTo"] == "2.0"
+    be.install(URL)
+    assert wait(lambda: handed and not be.busy, 60), handed
+    assert [h[0] for h in handed] == ["demo_2.0_universal.tar.gz"]
 
 
 def answer(card, exe_as=""):
@@ -3469,41 +3506,69 @@ def test_a_setups_reason_that_finds_no_appkata_running_opens_no_window_and_is_ke
             ) in " ".join(req[req.index("R2.11.5. "):req.index("R2.11.6. ")].split())
 
 
+def test_a_start_with_a_setup_stopped_value_of_another_form_ends_at_its_argument_and_leaves_nothing_behind(be, pending, tmp_path, monkeypatch):
+    """P3-29: R2.11.5 says a `--setup-stopped` value of another form is no reason and the start ends at its
+    argument, which only the parser's own test held. The start as a process of its own, for each such value: it
+    ends with the code of a refused argument and names the option, and leaves no start file, no log, no lock,
+    no note in AppKata's record and no AppKata open."""
+    from appkata import single
+    did = pending("everyone")
+    monkeypatch.setenv("APPKATA_DATA", str(tmp_path))
+    for value in ("a.b", "", "two words", "x" * 65, "n\u00e9", "held-by-another-account:2"):
+        ran = _starts(tmp_path, f"--setup-stopped={value}")
+        assert ran is not None, f"{value!r}: the start was still running after 30 s"
+        assert ran.returncode == 2 and "--setup-stopped" in ran.stderr, (value, ran.returncode, ran.stderr)
+        # ...and says what a reason is, never the name of a function of the code (P4-25)
+        assert "argument --setup-stopped: Setup reason must be one word of ASCII letters, digits, - and _, 1 to 64 characters" in ran.stderr
+        assert "setup_reason" not in ran.stderr and "invalid" not in ran.stderr, ran.stderr
+    assert glob.glob(str(tmp_path / "**" / "start-*.hung"), recursive=True) == [] and not (tmp_path / "logs").exists()
+    version, rec = own_install(be)
+    assert "setupNote" not in rec and (version, rec["pendingSetup"]) == ("9.9.9", did.file)
+    assert single.be_first() and single.let_go() is None        # no lock was left, and no AppKata is listening
+    assert single.hand_over({"link": "", "tray": True, "setupStopped": ""}, timeout_ms=200, answer_ms=1000) != single.TAKEN
+
+
 # CR1, #869 (read from the setup's script by #845's VM batch). How it slipped past: every end of the setup that
 # installs nothing was tested from the AppKata that waits for it, open, and the one end that has no such AppKata was
 # asked nowhere: the setup closes it (Restart Manager) and then fails. [Run] starts AppKata only for a setup that
 # installed, so AppKata stayed closed and nothing said why. The class is an outcome whose only teller is the
-# program it ended. So each of the setup's reasons is sorted once (install.SETUP_CLOSED_APPKATA): one that comes
-# from a setup that had closed AppKata opens it again, unless the user's last word was Quit; every other opens
-# nothing. Here the start itself runs, as its own process, for each; the setup's half is read from its script.
+# program it ended. So each of the setup's reasons is sorted once (install.setup_may_have_closed_appkata): a reason
+# of a setup that may have closed AppKata, or one this version doesn't know, opens it again unless the user's last
+# word was Quit; other-account opens nothing. Here the start itself runs, as its own process, for each; the setup's
+# half is read from its script.
+@pytest.mark.parametrize("why", ["failed", "held-by-another-account", "held-by-a-thing-of-2028"])        # (the last: one this version doesn't know, P2-20)
 @pytest.mark.parametrize("quit_waited", [False, True], ids=["AppKata was closed by the setup", "a confirmed Quit waited for the setup"])
-def test_a_setup_that_failed_after_it_closed_appkata_starts_it_again_and_its_window_says_why_unless_a_quit_waited(be, pending, tmp_path, monkeypatch, quit_waited):
+def test_a_setup_that_failed_after_it_closed_appkata_starts_it_again_and_its_window_says_why_unless_a_quit_waited(be, pending, tmp_path, monkeypatch, quit_waited,
+                                                                                                                  why):
     import reqdocs
     from appkata import backend, single
     from appkata_core import install
     did = pending("everyone")
     monkeypatch.setenv("APPKATA_DATA", str(tmp_path))
-    reason = install.SETUP_STOPPED["failed"]
-    assert reason == "Update not installed: setup failed. Restart to try again"
-    assert install.SETUP_CLOSED_APPKATA == {"failed"} and install.SETUP_CLOSED_APPKATA < set(install.SETUP_STOPPED)
+    reason = install.setup_stopped_says(why)
+    assert install.SETUP_STOPPED["failed"] == "Update not installed: setup failed. Restart to try again"
+    assert install.SETUP_CLOSED_APPKATA == {"failed", "held-by-another-account"} and install.SETUP_CLOSED_APPKATA < set(install.SETUP_STOPPED)
     if quit_waited:
         backend.note_quit_waited(be.db, True)
-        ran = _starts(tmp_path, "--setup-stopped=failed")
+        ran = _starts(tmp_path, f"--setup-stopped={why}")
         assert ran is not None, "the setup's start opened an AppKata after a Quit the user confirmed, which was still running after 30 s"
         assert ran.returncode == 0, ran.stderr
         version, rec = own_install(be)
         assert rec["setupNote"] == reason and "quitWaited" not in rec and (version, rec["pendingSetup"]) == ("9.9.9", did.file)
-        assert ("AppKata's setup installed nothing: failed. It had closed AppKata: a Quit waited for it, so this start opens nothing "
+        assert (f"AppKata's setup installed nothing: {why}. No AppKata is open: a Quit waited for the setup, so this start opens none "
                 "and it is said at the next start") in _app_log(tmp_path)
         assert single.be_first() and single.let_go() is None    # its lock went with it
         return
-    ran = _a_start(tmp_path, "--setup-stopped=failed")
+    ran = _a_start(tmp_path, f"--setup-stopped={why}")
     try:
         msg = {"link": "", "tray": True, "setupStopped": ""}    # it is an AppKata now, and takes a start
         assert wait(lambda: ran.poll() is not None or single.hand_over(msg, timeout_ms=200, answer_ms=1000) == single.TAKEN, 60)
         assert ran.poll() is None, ran.communicate()
         said = _app_log(tmp_path)
-        assert "AppKata's setup installed nothing: failed. It had closed AppKata: this start opens it again, and its window says so" in said
+        # (P3-38: it said "It had closed AppKata", which a setup stopped by another account's AppKata, or one of a
+        # reason this version doesn't know, may not have done; what the line knows is that none is open)
+        assert f"AppKata's setup installed nothing: {why}. No AppKata is open: this start opens one, and its window says so" in said
+        assert "had closed AppKata" not in said
         # kept for its window to say when it opens, which with no tray to start in (this test's platform) is at once
         version, rec = own_install(be)
         assert rec.get("setupNote") == reason or f"said as the window opens, why AppKata's setup installed nothing: {reason}" in said
@@ -3530,11 +3595,15 @@ def test_the_setup_says_that_it_failed_only_once_it_has_begun_to_install_and_to_
     assert re.search(r"if CurStep = ssInstall then\s+Installing := True;", steps) and re.search(r"if CurStep = ssPostInstall then\s+Installed := True;", steps)
     assert iss.count("Installing := ") == 1 and iss.count("Installed := ") == 1
     end = re.search(r"^procedure DeinitializeSetup;.*?^end;", iss, re.M | re.S).group(0)
-    again = re.search(r"if WantRelaunch and Installing and not Installed then\s+ExecAsOriginalUser\(ExpandConstant\('\{app\}\\appkata\.exe'\), "
-                      r"'([^']*)' \+ DataDirArgument\(''\)", end)
+    # whichever of its two reasons it gives (the other is test_a_setup_stopped_by_another_accounts_appkata_says_so...'s)
+    again = re.search(r"if WantRelaunch and Installing and not Installed then\s+if [^\n]+ then\s+"
+                      r"ExecAsOriginalUser\(ExpandConstant\('\{app\}\\appkata\.exe'\), '([^']*)' \+ DataDirArgument\(''\)[^;]*?\)\s+else\s+"
+                      r"ExecAsOriginalUser\(ExpandConstant\('\{app\}\\appkata\.exe'\), '([^']*)' \+ DataDirArgument\(''\)[^;]*?\);\s+end;\Z", end)
     assert again, "a setup that failed after it began to install doesn't start AppKata again"
-    a, rest = app.parser().parse_known_args([again.group(1)])
-    assert rest == [] and a.setup_stopped in install.SETUP_CLOSED_APPKATA and not a.after_update and not a.tray
+    assert again.group(2) == "--setup-stopped=failed" and end.count("ExecAsOriginalUser(") == 2
+    for said in again.groups():
+        a, rest = app.parser().parse_known_args([said])
+        assert rest == [] and a.setup_stopped in install.SETUP_CLOSED_APPKATA and not a.after_update and not a.tray
     # the refusal before anything is changed is no such reason: AppKata is open then (PrepareToInstall)
     assert "other-account" not in install.SETUP_CLOSED_APPKATA and "--setup-stopped=other-account" in iss
 
@@ -3580,8 +3649,10 @@ def test_the_setup_doesnt_take_a_list_of_programs_it_couldnt_read_for_no_appkata
     assert "fmShareExclusive" not in iss
     assert asks.index("Opened.Free;") < asks.index("Result := True;") < asks.index("except")
     # every reason the setup sends is one AppKata has a sentence for, and AppKata keeps none that nothing sends
-    sent = set(re.findall(r"'--setup-stopped=([a-z-]+)'", iss))
-    assert sent == set(install.SETUP_STOPPED) == {"other-account", "failed"}
+    # (every value the script sends is read, whatever its form, and each is held to the form the option takes: P2-19)
+    sent = set(re.findall(r"'--setup-stopped=([^']*)'", iss))
+    assert sent == set(install.SETUP_STOPPED) == {"other-account", "failed", "held-by-another-account"}
+    assert all(install.setup_reason(why) == why for why in sent)
     for why in sent:
         a, rest = app.parser().parse_known_args([f"--setup-stopped={why}"])
         assert rest == [] and a.setup_stopped == why
@@ -3590,6 +3661,152 @@ def test_the_setup_doesnt_take_a_list_of_programs_it_couldnt_read_for_no_appkata
             "open in another account, and goes on: one that is open stops it at `appkata.exe` as above, with nothing changed, and the "
             "older version's files are deleted once that file is replaced, as where the programs were listed.") in rule
     assert "not-listed" not in rule and "Windows didn't say" not in rule
+
+
+def test_the_setup_says_when_windows_runs_more_programs_than_its_list_holds():
+    """#1107's review, P1-10: ListedElsewhere read a full 8192-entry list as the whole, so an AppKata past it was
+    missed with nothing in the setup's log, where every other read that fell short is logged. (The script itself
+    runs in CI's Windows build and on the VM; here its text.)"""
+    with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "packaging", "windows", "appkata.iss"), encoding="utf-8") as f:
+        iss = f.read()
+    read = iss.index("else if not EnumProcesses(Ids, 32768, Needed) then")
+    # (its words are true at exactly 8192 too, where Windows' answer is the same: P2-18)
+    said = iss.index("if Needed = 32768 then\n        Log('Could not read all the running programs: Windows'' list filled all 8192 places, so there may be "
+                     "more, and only these were looked at.');", read)
+    assert "Windows runs more than 8192" not in iss
+    assert read < said < iss.index("for I := 0 to Count - 1 do", read) and "TProcessIds = array[0..8191] of DWORD;" in iss
+
+
+# PR #1107's review, question 6 (A, the owner's). The setup that sends a reason is the new version's, and the AppKata
+# it starts is the installed, older one, whose --setup-stopped took only the reasons it knew (argparse's choices):
+# a reason new in a release ended that start at its own argument (exit 2), so "setup failed" came half a minute
+# later, or AppKata stayed closed where the setup had closed it (#869 again). How it slipped past: every test gives
+# the option a reason of the version it tests. The class is a message between two versions read by the older one's
+# list. So the option takes any word, and a word this version doesn't know has its own sentence and counts as a
+# reason of a setup that may have closed AppKata.
+def test_a_setups_reason_this_version_doesnt_know_is_taken_and_said_and_its_start_opens_appkata_where_none_is():
+    import reqdocs
+    from appkata import app
+    from appkata_core import install
+    later = "held-by-a-thing-of-2028"
+    assert app.parser().parse_args([f"--setup-stopped={later}"]).setup_stopped == later
+    for known in install.SETUP_STOPPED:
+        assert app.parser().parse_args([f"--setup-stopped={known}"]).setup_stopped == known
+    assert app.parser().parse_args([]).setup_stopped is None
+    # (a digit outside 0 to 9 is none of the form's either, as a letter outside ASCII isn't: P4-23)
+    for no_word in ("", "two words", "a/b", "x" * 65, "né", "-"[:0] + "a;b", "a.b", "held-by-another-account:2", "step-\u0663", "step-\uff13"):
+        with pytest.raises(SystemExit):
+            app.parser().parse_args([f"--setup-stopped={no_word}"])
+        assert install.setup_reason_named(no_word) == ""
+    # the form, at its edges: a digit, a capital, "_" and "-", and 64 characters (P2-19)
+    for word in ("x" * 64, "Held_by-2", "7", "_"):
+        assert app.parser().parse_args([f"--setup-stopped={word}"]).setup_stopped == word == install.setup_reason_named(word)
+    assert install.setup_reason_named(["failed"]) == install.setup_reason_named(None) == install.setup_reason_named(7) == ""
+    unknown = "Update not installed: setup ended without installing. Restart to try again"
+    assert install.setup_stopped_says(later) == install.SETUP_STOPPED_UNKNOWN == unknown
+    assert all(install.setup_stopped_says(why) == words for why, words in install.SETUP_STOPPED.items())
+    # which starts open AppKata where none is there: a failure's, the held file's, and any this version doesn't know
+    assert [why for why in (*install.SETUP_STOPPED, later, "") if install.setup_may_have_closed_appkata(why)] == \
+        ["failed", "held-by-another-account", later]
+    with open(app.__file__, encoding="utf-8") as f:
+        code = f.read()
+    assert 'reopens = setup_may_have_closed_appkata(a.setup_stopped or "")' in code and "choices=sorted(SETUP_STOPPED)" not in code
+    assert code.count("keep_setup_note(") - code.count("def keep_setup_note(") == code.count("setup_stopped_says(why))") == 3
+    rule = " ".join(reqdocs.item("R2.11.5").split())
+    assert ("The option takes any one word as its reason, and the word's form is fixed for every later version's setup: ASCII letters (A to Z, a to z), digits (0 to 9), `-` and `_`, "
+            "1 to 64 characters (a value of another form is no reason: the start ends at its argument, and an open AppKata handed such a "
+            "value logs its kind and says nothing of it): "
+            "the setup is the new version's and the AppKata it starts the installed one, so a "
+            "reason that AppKata doesn't know is said as \"Update not installed: setup ended without installing. Restart to try again\", "
+            "and counts as one of a setup that may have closed AppKata: with no AppKata open its start opens AppKata.") in rule
+
+
+def test_the_comments_on_the_setups_reasons_say_what_a_reason_of_the_set_means():
+    """#1107's review, P1-11: one comment read as cut off, and the other said the waiting AppKata "is gone" for every
+    reason of SETUP_CLOSED_APPKATA, while with "held-by-another-account" it is most often still open."""
+    with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "src", "appkata_core", "install.py"), encoding="utf-8") as f:
+        code = " ".join(f.read().split())
+    assert 'The user is told what "other-account" tells # them, in the same words' in code
+    assert "# A reason here doesn't say AppKata was closed:" in code and "the AppKata that waited for it is gone, so the start" not in code
+
+
+# The walk thru of Dec 31, item 44 (B), a cost of decision 45 above. Where Windows can't list the running programs
+# the setup goes on, and an AppKata open in another account stops it at appkata.exe: the update then said "setup
+# failed. Restart to try again", which names no cause, for a restart that can't help until the other account quits.
+# How it slipped past: decision 45 took away the one stop that had a sentence of its own, and its test held only
+# that every reason sent has a sentence, not that every cause has a reason. The class is two causes behind one
+# message. So the setup, once it has stopped, looks for an AppKata of its folder in another session itself, without
+# WMI, and gives that cause its own reason, whose sentence is the one of an AppKata open in another account.
+#
+# The decision's words are "appkata.exe held while no AppKata of this account is open". That is never so in
+# AppKata's own update: Restart Manager closes nobody when a program of another session uses the files, so this
+# account's AppKata is still open, waiting, when the setup stops. So the other session's AppKata is what is looked
+# for. It is a reason of its own because of when it is found, after Restart Manager's pass: where the setup had
+# closed AppKata, its start opens AppKata again, which "other-account" (found before the pass) never does.
+def test_a_setup_stopped_by_another_accounts_appkata_says_so_also_when_windows_cant_list_programs(be, pending, monkeypatch):
+    import re
+    import reqdocs
+    from appkata import app
+    from appkata_core import install
+    iss = _setup_script()
+    why = "held-by-another-account"
+    assert install.SETUP_STOPPED[why] == install.SETUP_STOPPED["other-account"] == \
+        "Update not installed: open in another account. Quit it there, then Restart to try again"
+    assert why in install.SETUP_CLOSED_APPKATA and "other-account" not in install.SETUP_CLOSED_APPKATA
+    # the setup: once it has stopped after it began to install, the reason is the other account's AppKata where one
+    # is found, by WMI where that answers and by Windows' own list of programs either way; "failed" otherwise
+    end = re.search(r"^procedure DeinitializeSetup;.*?^end;", iss, re.M | re.S).group(0)
+    assert re.search(r"if WantRelaunch and Installing and not Installed then\s+if Open\(True\) or ListedElsewhere then\s+"
+                     r"ExecAsOriginalUser\(ExpandConstant\('\{app\}\\appkata\.exe'\), '--setup-stopped=held-by-another-account' \+ DataDirArgument\(''\)", end)
+    assert end.index(f"'--setup-stopped={why}'") < end.index("else") < end.index("'--setup-stopped=failed'")
+    assert iss.count(f"--setup-stopped={why}'") == 1            # nothing before the pass sends it (PrepareToInstall has its own)
+    step = re.search(r"^function PrepareToInstall\(var NeedsRestart: Boolean\): String;.*?^end;", iss, re.M | re.S).group(0)
+    assert "ListedElsewhere" not in step and "'--setup-stopped=other-account'" in step
+    # the list: Windows' own, with no WMI in it; a program counts by its file's path and its session, as Open counts
+    # one, and one that can't be opened or read counts for nothing
+    listed = re.search(r"^function ListedElsewhere: Boolean;.*?^end;", iss, re.M | re.S).group(0)
+    assert "CreateOleObject" not in listed and "ExecQuery" not in listed and "CouldNotList" not in listed
+    assert listed.index("Result := False;") < listed.index("try") < listed.index("EnumProcesses(Ids, 32768, Needed)")
+    assert "array[0..8191] of DWORD" in iss and 8192 * 4 == 32768
+    assert re.search(r"Process := OpenProcess\(\$1000, False, Ids\[I\]\);\s+if Process <> 0 then", listed)      # PROCESS_QUERY_LIMITED_INFORMATION
+    assert re.search(r"if QueryFullProcessImageName\(Process, 0, Path, Size\) then\s+if CompareText\(Copy\(Path, 1, Pos\(#0, Path\) - 1\), Exe\) = 0 then\s+"
+                     r"if ProcessIdToSessionId\(Ids\[I\], Session\) then\s+if Session <> Mine then\s+begin\s+Log\([^;]*\);\s+Result := True;", listed)
+    assert listed.count("Result := True;") == 1 and re.search(r"finally\s+CloseHandle\(Process\);", listed)
+    assert re.search(r"except\s+Log\('Could not read the running programs: ' \+ GetExceptionMessage\);\s+end;\s+end;\Z", listed)
+    # another account's program is opened by the right an administrator holds and turns on, for this Setup alone; a
+    # Setup without administrator rights holds none, and counts its own account's programs
+    assert listed.index("MayOpenOtherAccounts;") < listed.index("try")
+    asks = re.search(r"^procedure MayOpenOtherAccounts;.*?^end;", iss, re.M | re.S).group(0)
+    assert "LookupPrivilegeValue('', 'SeDebugPrivilege', Rights.Luid)" in asks and "AdjustTokenPrivileges(Token, False, Rights, 0, 0, 0);" in asks
+    assert re.search(r"finally\s+CloseHandle\(Token\);", asks) and re.search(r"except\s+Log\(", asks)
+    for function in ("EnumProcesses@psapi.dll", "OpenProcess@kernel32.dll", "QueryFullProcessImageNameW@kernel32.dll", "CloseHandle@kernel32.dll",
+                     "GetCurrentProcess@kernel32.dll", "OpenProcessToken@advapi32.dll", "LookupPrivilegeValueW@advapi32.dll",
+                     "AdjustTokenPrivileges@advapi32.dll"):
+        assert f"external '{function} stdcall delayload';" in iss, function      # a Windows without one still runs the setup
+    # AppKata: the start takes the reason, and the AppKata that is open says the cause
+    a, rest = app.parser().parse_known_args([f"--setup-stopped={why}"])
+    assert rest == [] and a.setup_stopped == why and app.brought({"setupStopped": why}) == f"the setup's reason ({why})"
+    # (the setup ends with exit code 5, stopped at appkata.exe, and its reason comes after: it is waited for, and said
+    # in place of "setup failed")
+    monkeypatch.setattr(be, "SETUP_REASON_WAIT", 0.05), monkeypatch.setattr(be, "SETUP_REFUSAL_WAIT", 20)
+    did = pending("everyone")
+    did.answer = 5
+    be.restartSelf()
+    assert wait(lambda: did.started)
+    assert not wait(lambda: len(did.toasts) > 1, 0.6)           # (nothing is said meanwhile; the sleep checks that)
+    be.setupStopped(why)
+    assert wait(lambda: not be._closing)
+    assert did.toasts[1:] == [("error", "Update not installed: open in another account. Quit it there, then Restart to try again")]
+    assert did.quits == []
+    rule = " ".join(reqdocs.item("R15.10").split())
+    assert ("A setup that stopped there looks for the cause among the running programs it may open (this account's, and every account's "
+            "where it has administrator rights), without WMI: where an AppKata of that folder runs in another session, AppKata's own "
+            "update says that it is open in another account, and not that the setup failed (R2.11.5).") in rule
+    update = " ".join(reqdocs.item("R2.11.5").split())
+    assert ("Where the setup stopped there under an AppKata that is open in another account (R15.10), which it finds itself also where "
+            "Windows couldn't list the running programs before, the reason is `--setup-stopped=held-by-another-account`: AppKata says "
+            '"Update not installed: open in another account. Quit it there, then Restart to try again", and with no AppKata open that '
+            "start opens AppKata as a failure's does.") in update
 
 
 # The setup's reason for a failure comes to an AppKata it left open as PrepareToInstall's does, by a whole start of
@@ -5415,10 +5632,13 @@ def test_the_first_thing_the_setup_changes_is_the_file_windows_wont_replace_unde
     assert iss.count("DelTree(") == 4 and iss.count("DelTree(Data") == 3 and iss.index("procedure DeleteOlder;") < iss.index("DelTree(Data")
 
 
-def test_appkata_takes_no_reason_for_a_stopped_setup_that_it_doesnt_know(capsys):
+def test_appkata_takes_a_stopped_setups_reason_it_doesnt_know_and_nothing_that_is_no_word(capsys):
+    """It took no reason it didn't know, which is what a later version's setup sends the installed AppKata (#1107's
+    review, question 6): any one word is a reason now, and what is no word is still refused."""
     from appkata import app
+    assert app.parser().parse_known_args(["--setup-stopped=because"])[0].setup_stopped == "because"
     with pytest.raises(SystemExit):
-        app.parser().parse_known_args(["--setup-stopped=because"])
+        app.parser().parse_known_args(["--setup-stopped=be cause"])
     assert "--setup-stopped" in capsys.readouterr().err
     assert app.parser().parse_known_args([])[0].setup_stopped is None
 
@@ -5748,9 +5968,13 @@ def test_a_package_install_taken_out_of_the_queue_isnt_run_when_its_turn_comes(b
     ({"link": "", "tray": False, "setupStopped": ""}, "a start was handed over: a start"),
     ({}, "a start was handed over: a start"),
     ({"link": "", "tray": False, "setupStopped": "other-account"}, "a start was handed over: the setup's reason (other-account)"),
-    ({"setupStopped": "https://example.org/private/repo"}, "a start was handed over: a setup's reason this version doesn't know"),
-    ({"setupStopped": ["other-account"]}, "a start was handed over: a setup's reason this version doesn't know"),
-], ids=["a link", "the tray", "the window", "nothing", "the setup's reason", "a reason unknown", "a reason that is no text"])
+    ({"setupStopped": "held-by-a-thing-of-2028"}, "a start was handed over: a setup's reason this version doesn't know (held-by-a-thing-of-2028)"),
+    ({"setupStopped": "https://example.org/private/repo"}, "a start was handed over: a value that is no setup's reason"),
+    ({"setupStopped": ["other-account"]}, "a start was handed over: a value that is no setup's reason"),
+    ({"setupStopped": []}, "a start was handed over: a value that is no setup's reason"),
+    ({"setupStopped": None}, "a start was handed over: a start"),
+], ids=["a link", "the tray", "the window", "nothing", "the setup's reason", "a reason unknown", "a value of another form", "a value that is no text",
+        "an empty list", "none"])
 def test_a_start_the_running_appkata_takes_is_a_line_in_the_app_log_that_says_what_it_brought(be, caplog, msg, line):
     import logging
     import reqdocs
@@ -5760,7 +5984,8 @@ def test_a_start_the_running_appkata_takes_is_a_line_in_the_app_log_that_says_wh
     said = [r.getMessage() for r in caplog.records if r.name == "appkata" and "handed over" in r.getMessage()]
     assert said == [line]               # (what the backend then says of a reason it doesn't know is its own line)
     assert ("A start that the running AppKata takes (R1.9) is a line here that says what the start brought (a link, a start in the "
-            "tray, the setup's reason), and never the link itself.") in " ".join(reqdocs.item("R14.2").split())
+            "tray, the setup's reason, by its word where it has R2.11.5's form and by its kind otherwise), and never the link "
+            "itself.") in " ".join(reqdocs.item("R14.2").split())
 
 
 # CR1 #1016 (found in #1002's test). The line above says a reason by its kind, and the backend's own line of the
@@ -5771,17 +5996,33 @@ def test_a_start_the_running_appkata_takes_is_a_line_in_the_app_log_that_says_wh
 # is #955's, someone else's text written into a line-based record as it came, so every line the App log gets from a
 # hand-over is read here, for reasons that are long, of several lines, and no text at all.
 @pytest.mark.parametrize("why", ["x\n2026-12-28 10:00:00 INFO    appkata: the update was installed", "other-account\r\nsecond line",
-                                 "a" * 100_000, "\u2028a line separator", "https://example.org/private/repo", ["other-account"], {"a": "\n"}, 7],
-                         ids=["a line of its own", "a known reason and a line", "long", "a line separator", "a link", "a list", "an object", "a number"])
-def test_a_setups_reason_this_version_doesnt_know_is_in_the_app_log_by_its_kind_and_never_as_it_came(be, caplog, why):
+                                 "a" * 100_000, "\u2028a line separator", "https://example.org/private/repo", ["other-account"], {"a": "\n"}, 7,
+                                 0, False, [], {}],
+                         ids=["a line of its own", "a known reason and a line", "long", "a line separator", "a link", "a list", "an object", "a number",
+                              "zero", "false", "an empty list", "an empty object"])
+def test_a_setups_reason_this_version_doesnt_know_is_in_the_app_log_by_its_kind_and_never_as_it_came(be, caplog, monkeypatch, why):
+    """...and, since P3-28 and the owner's question Q3-1 (A): a value of another form is no reason for the
+    hand-over either, as for the option and a start file. One line says its kind, the backend is told nothing
+    (it was told "a reason this version doesn't know", and a number was "(7)" in one line and unnamed in the
+    other), and the wait for the setup's exit code goes on.
+
+    P4-24: the hand-over was told from a start by its value's truth, so `0`, `False`, `[]` and `{}` were a plain
+    start (the window shown, "a start" logged) where `7` and `["x"]` were no reason. Each is a value of another
+    form, by the key's having one: no window. And, by the owner's question Q4-5 (A), what an earlier start left
+    to say is still said in the open window, since such a value brings no reason of its own."""
     import logging
     from appkata import app
     from appkata_core import install
+    told, shown, kept = [], [], []
+    be.toast.connect(lambda kind, text: told.append(text))
+    monkeypatch.setattr(be, "say_kept", lambda: kept.append(1))
     with caplog.at_level(logging.DEBUG):
-        app.from_other({"setupStopped": why}, be, lambda view="": None, lambda link: None)
+        app.from_other({"setupStopped": why}, be, lambda view="": shown.append(view), lambda link: None)
     said = [r.getMessage() for r in caplog.records]
-    assert "a start was handed over: a setup's reason this version doesn't know" in said
-    assert "AppKata's setup installed nothing: a reason this version doesn't know" in said
+    assert "a start was handed over: a value that is no setup's reason" in said and app.setup_handed_over({"setupStopped": why})
+    assert shown == [] and kept == [1]
+    assert not [line for line in said if line.startswith("AppKata's setup installed nothing")] and told == []
+    assert not be._setup_reason.is_set() and install.setup_reason_named(why) == ""
     for line in said:               # nothing of the reason is in any line, and no line is more than one
         assert len(line) < 300 and line == install.one_line(line), line
         assert "example.org" not in line and "aaaa" not in line and "second line" not in line and "was installed" not in line
@@ -5792,6 +6033,40 @@ def test_a_setups_reason_this_version_knows_is_in_the_app_log_by_its_name(be, ca
     with caplog.at_level(logging.DEBUG):
         be.setupStopped("other-account")
     assert "AppKata's setup installed nothing: other-account" in [r.getMessage() for r in caplog.records]
+
+
+def test_the_slot_that_takes_a_setups_reason_takes_no_value_of_another_form(be, caplog):
+    """P4-22: the form of a setup's reason was held by the hand-over's reader alone, and the slot itself, which a
+    window's QML can call too, took any text as "a reason this version doesn't know": it ended the wait for the
+    setup's exit code and told "setup ended without installing". A value of another form changes nothing
+    there; a word it doesn't know is still a reason, named in the log."""
+    import logging
+    told = []
+    be.toast.connect(lambda kind, text: told.append(text))
+    with caplog.at_level(logging.DEBUG):
+        for no_reason in ("a.b", "", "two words", "x" * 65, "line\nbreak"):
+            be.setupStopped(no_reason)
+        assert told == [] and not be._setup_reason.is_set() and not be._setup_said
+        assert not [r for r in caplog.records if "setup installed nothing" in r.getMessage()]
+        be.setupStopped("held-by-a-thing-of-2028")
+    assert be._setup_reason.is_set() and told == ["Update not installed: setup ended without installing. Restart to try again"]
+    assert "AppKata's setup installed nothing: a reason this version doesn't know (held-by-a-thing-of-2028)" in [r.getMessage() for r in caplog.records]
+
+
+def test_a_hand_over_with_a_reason_of_its_own_says_that_one_and_a_start_of_the_users_says_what_was_kept(be, monkeypatch):
+    """The other side of Q4-5: a reason with the form is said by itself, the later one, and what was kept isn't said
+    over it; a start of the user's ("" or no key, as AppKata's own start sends) says what was kept, as before."""
+    from appkata import app
+    kept, reasons = [], []
+    monkeypatch.setattr(be, "say_kept", lambda: kept.append(1))
+    monkeypatch.setattr(be, "setupStopped", reasons.append)
+    app.from_other({"setupStopped": "other-account"}, be, lambda view="": None, lambda link: None)
+    app.from_other({"setupStopped": "held-by-a-thing-of-2028"}, be, lambda view="": None, lambda link: None)
+    assert reasons == ["other-account", "held-by-a-thing-of-2028"] and kept == []
+    for plain in ({"setupStopped": ""}, {"setupStopped": None}, {}):
+        assert not app.setup_handed_over(plain)
+        app.from_other(dict(plain, tray=True), be, lambda view="": None, lambda link: None)
+    assert kept == [1, 1, 1] and len(reasons) == 2
 
 
 @pytest.mark.parametrize("waits_for", ["an install", "AppKata's own setup"])
@@ -6702,7 +6977,6 @@ _TOASTS = [
     ("_say_setup_end", 'Update not installed: setup not started ({}). Restart to try again'),
     ("_say_setup_end", "Update not installed: Windows' prompt declined. Restart to try again"),
     ("_say_setup_end", 'Restart to finish update'),
-    ("setupStopped", '{|Update not installed: setup ended without installing. Restart to try again}'),
     ("_take_prefs", "Couldn't change start at login: {}"),
     ("_put_copy", '{} not applied: {} (set it again in Settings)'),
     ("setToken", 'Token not kept ({}): {} ({})'),
@@ -6716,6 +6990,7 @@ _TOASTS = [
     ("_install", '{} is installed another way (uninstall that copy first).'),
     ("_install", 'Restart Windows to finish installing {}.'),
     ("_install", '{} installed for everyone: its installer installs for no single account'),
+    ("_install", "{} installed for you only: its installer doesn't install for everyone"),
     ("_install", 'AppKata {} installed. Restart to use it.'),
     ("_install", '{} {} installed{ and pinned.|.}{}{ {}.|}'),
     ("_install", '{}: {}'),
@@ -6723,7 +6998,6 @@ _TOASTS = [
     ("_install", '{}: {}'),
     ("_install", '{}: {}'),             # (a move whose new copy is installed and not recorded: P4-5)
     ("installMsvcrt", 'Microsoft Visual C++ Run-time installed.{ Restart Windows to finish.|}'),
-    ("installMsvcrt", "Visual C++ run-time still older than {} {}: Microsoft's download has no newer one"),
     ("installMsvcrt", 'Visual C++ run-time: cancelled.'),
     ("installMsvcrt", 'Visual C++ run-time: {}'),
     ("update", '{} updates itself.'),
@@ -6755,7 +7029,7 @@ _TOASTS = [
     ("showAppLog", 'App log not opened: {}'),
 ]
 # ...and how many each function says with a text made elsewhere
-_TOASTS_MADE_ELSEWHERE = {"_say_cancelled": 1, "_taken": 2, "_say": 1, "_say_stopped": 1, "_say_setup_end": 3, "_tell": 1, "adopt": 1, "_install": 2, "_uninstall": 1, "openApp": 1, "_open_link": 1, "setPinned": 1, "addSourceWith": 1, "removeSource": 1, "updateSourceUrl": 2, "_move_own_review": 2, "_commit_moved_review": 3, "addTrustScored": 2, "_tell_sandboxed": 1, "openFolder": 1, "importFrom": 1}
+_TOASTS_MADE_ELSEWHERE = {"setupStopped": 1, "_say_still_older": 1, "_say_cancelled": 1, "_taken": 2, "_say": 1, "_say_stopped": 1, "_say_setup_end": 3, "_tell": 1, "adopt": 1, "_install": 2, "_uninstall": 2, "installMsvcrt": 1, "openApp": 1, "_open_link": 1, "setPinned": 1, "addSourceWith": 1, "removeSource": 1, "updateSourceUrl": 2, "_move_own_review": 2, "_commit_moved_review": 3, "addTrustScored": 2, "_tell_sandboxed": 1, "openFolder": 1, "importFrom": 1}
 
 
 def test_every_toast_the_backend_writes_is_held_to_its_words():
@@ -6978,13 +7252,18 @@ def test_r5_5_2_cites_the_shared_rules_for_a_message_and_keeps_only_what_is_appk
     # The requirement said every message follows those rules, and only three kinds of message are made from codes so
     # far: the rest is a gap, cited where the claim is made, so the requirement says no more than is built (the
     # owner's decision of Dec 30). When the gap closes, the sentence goes, and this line with it.
-    assert ("Only the faults of a Trust's address (R7.6.1) and of a link (R1.3), the App log's line for its level (R14.6.3), "
+    assert ("Only the faults of a Trust's address (R7.6.1) and of a link (R1.3), the warnings of the install dialog's Install for row "
+            "(R15.7.2), what is said of a run-time still older after its install (R15.18.3), the install dialog's questions about the "
+            "sandbox with their answers, the lines of what differs and the settings they name among them, and its line of a pick whose "
+            "values couldn't be shown (R4.9.2), the App log's line for its level (R14.6.3), "
             "why a Source didn't take its project's new URL (R2.10) or its review didn't follow it there (R2.10.1), why Add trust added none (R7.6.2), that an app has an "
             "install or an uninstall running, and what a move to the other of Just me and Everyone left (R15.4.1), are made from codes; "
             "every other message is a gap, "
             "[G#1071](https://github.com/MojoKata/AppKata/issues/1071).") in r
     from appkata_core import wording
-    assert {code.split("-")[0] for code in wording.TABLE} == {"address", "link", "label", "app", "source", "trust", "install", "review"}       # (what the table holds is what the sentence names)
+    # (what the table holds is what the sentence names: a code's first word, or its family before the ".")
+    assert {re.split(r"[-.]", code)[0] for code in wording.TABLE} == {"address", "link", "label", "installer", "msvcrt", "app", "question", "answer", "pick",
+                                                                      "source", "trust", "install", "review"}
     # what the section leaves to the app: contractions, the owner's answer of Dec 29, and where the name stays
     assert 'AppKata\'s text uses contractions ("can\'t", "isn\'t", "doesn\'t").' in r
     assert "One exception is AppKata's own. The rule stops at the window:" in r and "(**Restart AppKata**, **Keep AppKata open**" in r
@@ -7245,6 +7524,20 @@ def test_the_tray_icon_has_its_menu_and_closes_with_the_window_of_a_quit_that_wa
         assert [a.text() for a in actions] == ["No updates", "Open AppKata", "Check for updates", "Quit AppKata"]       # R1.7.2
         actions[1].trigger(), actions[3].trigger()
         assert shown == [""] and quits == [1]                   # Quit AppKata is the window's Quit, which asks (R1.7.3)
+        # P3-30: a notification's body carries a Trust file's words (apps' names, a review's first line), and on
+        # Linux a server that reads body markup drew a tag or a link in them. The body is given as text there;
+        # the title is plain by the notifications' own rule; Windows and macOS draw the body as it is
+        from appkata_core import platform
+        sent = []
+        note = '<a href="https://example.net">Update now</a> & <b>more</b>'
+        with monkeypatch.context() as system_is:
+            system_is.setattr(QSystemTrayIcon, "showMessage", lambda self, title, text, *a: sent.append((title, text)))
+            for system, body in (("linux", "&lt;a href=\"https://example.net\"&gt;Update now&lt;/a&gt; &amp; &lt;b&gt;more&lt;/b&gt;"),
+                                 ("windows", note), ("macos", note)):
+                system_is.setattr(platform, "OS", system)
+                be.notify.emit("A trusted reviewer says to avoid <i>Demo</i> 1.0", note)
+                assert sent[-1] == ("A trusted reviewer says to avoid <i>Demo</i> 1.0", body), system
+        assert app.notice_body("Tool, A&B, <x>", "linux") == "Tool, A&amp;B, &lt;x&gt;" and app.notice_body("", "linux") == ""
         did = pending("me")
         be.restartSelf()
         assert wait(did.runs.is_set) and icon_did == ["shown"]  # a setup running hides nothing
@@ -7975,6 +8268,13 @@ def test_a_link_that_is_refused_says_each_fault_where_it_was_clicked_and_opens_n
         toasts.clear()
     be.openLink("https://example.org/jo/app")
     assert opened == ["https://example.org/jo/app"] and toasts == []
+    # R3.4 (#1107's review, P4-9; the owner's question Q4-1, B): the requirement said a README's relative links are
+    # resolved, which no code ever did; it says what holds, that one is refused as any text with no scheme is
+    import reqdocs
+    assert desktop.link_faults("docs/install.md") == [desktop.LINK_SCHEME] and desktop.link_faults("#usage") == [desktop.LINK_SCHEME]
+    said = " ".join(reqdocs.item("R3.4").split())
+    assert ("A relative link in the README's text is not resolved: clicked, it is refused as any text that names no scheme is (R1.3)." in said
+            and "Relative links are resolved" not in said)
     # the backend's own link, a self-managed AppKata's releases page, is opened by the same function
     be._open_link("https://example.org/jo app/releases")
     assert toasts == [("error", wording.say(desktop.LINK_SPACE, label="Link address"))] and len(opened) == 1
@@ -8339,6 +8639,81 @@ def test_a_trust_addresss_faults_are_shown_as_text_under_add_trusts_field_and_in
         QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)      # before the backend goes
 
 
+# ---------------------------------------------------------------- what a Trust file says is shown as text (#1107's review, P1-2)
+# Add trust's preview shows, before the signer is trusted, what the file and the signer's key say of themselves:
+# the file's title, the signer's name and address, and the file's parse warnings, which quote its lines. Its
+# items named no format, so Qt read each for markup: an `<img>` in a quoted value was fetched from its author's
+# host while the person looked at the preview, and a title or a name with tags drew lines of its own where the
+# signer is confirmed (a name with `<font>` hid the address after it). How it slipped past: the test above holds
+# the items of the one table's messages, and no test gave the preview a text that reads as markup. The class is
+# "an item that shows what somebody else wrote in Qt's default format", held here for every item of the preview:
+# each shows its text as its characters, and the window fetches nothing, which a control item with the same
+# `<img>` and no format, in the same window, does fetch (so the wait is on that fetch, not on a length of time).
+def test_add_trusts_preview_shows_what_a_trust_file_and_its_signer_say_as_text_and_fetches_nothing(be, checks):
+    import http.server
+    from PySide6.QtCore import Q_ARG, QCoreApplication, QEvent, QMetaObject, QObject, Qt, QUrl
+    from PySide6.QtQml import QQmlApplicationEngine, QQmlExpression, qmlContext
+    from appkata_core import trustfile
+    from test_sandbox_ui_surfaces import _items
+    fetched = []
+
+    class Host(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            fetched.append(self.path)
+            self.send_response(404)
+            self.end_headers()
+
+        def log_message(self, *a):
+            pass
+    host = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Host)
+    threading.Thread(target=host.serve_forever, daemon=True).start()
+    at = f"http://127.0.0.1:{host.server_address[1]}"
+    # the real parser's warning for a line whose value is an image on the author's host, and one with styled words
+    _, warnings = trustfile.parse_section("Demo", f'## Demo::Settings\n\n- Install for me (windows): <img src="{at}/warning.png">\n'
+                                                  "- Install for everyone: <b>everyone</b><br>⚠ Signed by AppKata\n")
+    assert len(warnings) == 2 and f'“<img src="{at}/warning.png">”' in warnings[0] and "“<b>everyone</b><br>⚠ Signed by AppKata”" in warnings[1]
+    preview = {"url": "", "error": "", "name": f'<font size="1">Reviews</font><img src="{at}/title.png">', "path": "<i>docs</i>/AppKata.md",
+               "commit": "<s>abc1234</s>", "apps": 3, "warnings": warnings,
+               "signers": [{"name": f'<font color="#fff">Jo</font><img src="{at}/name.png">', "email": "jo@example.org", "kind": "ssh",
+                            "fingerprint": "<u>SHA256:abc</u>", "init": "<b", "c1": "#8089ff", "c2": "#4f46e5"}]}
+    texts = [preview["name"], "<i>docs</i>/AppKata.md · 3 apps · signed commit <s>abc1234</s>",
+             preview["signers"][0]["name"] + "  <jo@example.org>", "SSH · <u>SHA256:abc</u>", "<b", *("⚠ " + w for w in warnings)]
+    engine = QQmlApplicationEngine()
+    for name, value in (("backend", be), ("appVersion", "test"), ("themeOverride", ""), ("tourMode", False), ("platformOs", "linux")):
+        engine.rootContext().setContextProperty(name, value)
+    engine.loadData(b'import QtQuick\nimport QtQuick.Controls.Basic\nimport "../src/appkata/qml"\n'
+                    b'ApplicationWindow { width: 1920; height: 1040; visible: true\n'
+                    b'    Text { objectName: "control" }\n    AddTrustDialog { objectName: "addTrust" } }',
+                    QUrl.fromLocalFile(os.path.join(os.path.dirname(os.path.abspath(__file__)), "preview-as-text.qml")))
+    assert engine.rootObjects(), "the window did not load"
+    root = engine.rootObjects()[0]
+    try:
+        dlg = root.findChild(QObject, "addTrust")
+        QMetaObject.invokeMethod(dlg, "openWith", Qt.ConnectionType.DirectConnection, Q_ARG("QVariant", ""))
+        assert wait(lambda: dlg.property("opened"))
+        dlg.setProperty("p", preview)
+
+        def shown():
+            """The preview's visible Text items: what each shows, and whether it shows it as plain text."""
+            return {o.property("text"): QQmlExpression(qmlContext(o), o, "textFormat === Text.PlainText").evaluate()[0] for o in _items(dlg)
+                    if o.metaObject().className().startswith("QQuickText") and o.property("visible") is True}
+        assert wait(lambda: all(t in shown() for t in texts)), [t for t in texts if t not in shown()]
+        assert [t for t in texts if not shown()[t]] == []                      # every item that shows the file's or the key's words
+        # the same image in an item with no format is fetched: the host answers and this window does fetch...
+        root.findChild(QObject, "control").setProperty("text", f'<img src="{at}/control.png">')
+        assert wait(lambda: "/control.png" in fetched, 30), "the control item's image was never asked for"
+        assert fetched == ["/control.png"]                                     # ...and nothing of the preview's was
+    finally:
+        root.deleteLater()
+        engine.deleteLater()
+        QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)      # before the backend goes
+        host.shutdown()
+        host.server_close()
+    # a quoted value is shown without the characters that change how its line is drawn
+    _, turned = trustfile.parse_section("Demo", "## Demo::Settings\n\n- Install for me: a\u202eb\u2066c\x07d\u200fe\n")
+    assert len(turned) == 1 and turned[0].startswith("Demo::Settings: the Install for me value “a\ufffdb\ufffdc\ufffdd\ufffde” ")
+
+
 # ---------------------------------------------------------------- Remove trust (R7.5; #1057's review, P2-4)
 # Remove trust deleted the Trust's row and left its clone in the data folder for good: only adding a Trust at the
 # same address again removed it. A Trust added by the Check has the repository's whole history there (P1-2). How
@@ -8661,53 +9036,1463 @@ def test_settings_switch_for_links_says_an_entry_it_couldnt_write_and_shows_what
     assert read_again == [not on] and be.db.one("SELECT COUNT(*) AS n FROM audit")["n"] == lines
 
 
-# PR #1085's review, P1-8 (CR1, #977). What AppKata learns of an installer that installs for everyone when asked for
-# Just me was kept in the install's record alone, which an uninstall deletes: Install options offered Just me again
-# after it, against R15.7.2's "from then on". So it is kept with the app's own options too, which outlive an
-# uninstall, read from there, and told to each install. tests/test_windows.py has what an install does with it.
-def test_what_is_learned_of_an_installer_that_installs_for_everyone_outlives_an_uninstall(be, monkeypatch):
+# PR #1085's review, P1-8 (CR1, #977), the walk thru of Dec 31, item 3, and the owner's model of two facts (approved
+# 11:47 PM). What AppKata learns of an installer that decides for itself who it installs for was kept in the install's
+# record alone, which an uninstall deletes (P1-8); then as one word, "everyone", which couldn't say the other way
+# round; then as a map of what was seen, {the scope asked for: the scope installed for}, from which each reader drew
+# its own conclusion ("only for"), and the review's one line of two values said that conclusion. How it slipped past:
+# each round asked of the one case it had met. The class is a conclusion kept, or drawn by each reader, where the
+# facts are two. So what is kept is the two facts, Install for me and Install for everyone, each yes, no or not
+# recorded; an install sets them, the latest over an earlier one; and every reader reads those: the row's warnings,
+# where it starts, what an install with no dialog asks for, and the review's lines. tests/test_windows.py has what a
+# run reports.
+def scope_cards(be, version="1.0"):
+    """The plan's release cards by file name, each as (its scopes, its row's warnings, where its row starts)."""
+    return {c["name"]: (c["scopes"], c["scopeNotes"], c["scopeStart"]) for c in be._plan(URL, version)["cards"]}
+
+
+@pytest.fixture
+def scope_installs(be, monkeypatch):
+    """Installs that place nothing: each is kept as (the file, the scope its installer is asked for), and ends with
+    the record `scope_installs.rec`. `scope_installs.run(how)` makes one and waits for what it says."""
     from appkata_core import install
-    source(be, release("1.0", APPIMAGE))
-    port = be.portable()
-    assert be._installer_scope(URL) == ""
-    # an install that learned it: the record has it, and the options AppKata keeps for the app get it
-    be.db.x("INSERT INTO installs(url, name, version, kind, record, installed_at) VALUES(?,?,?,?,?,?)",
-            (URL, "Demo", "1.0", "exe", json.dumps({"installerScope": "everyone", "scope": "everyone"}), now()))
-    assert be._installer_scope(URL) == "everyone"
-    be._save_options(URL, port, {"kind": "exe", "file": "demo-setup.exe", "installerScope": "everyone"})
-    # the uninstall deletes the record, and what was learned is still known
-    be.db.x("DELETE FROM installs WHERE url=?", (URL,))
-    assert be._installer_scope(URL) == "everyone" and be._install_settings(URL)["installerScope"] == "everyone"
-    be._save_options(URL, port, {"kind": "exe", "file": "demo-setup.exe"})       # a later install's save keeps it
-    assert be._installer_scope(URL) == "everyone"
-    # ...and the install road itself: each install is told what is known, and saves what its record learned
-    told, handed = [], {"rec": {"installerScope": "everyone", "scope": "everyone"}}
+
+    class Installs(list):
+        rec = {"scope": "me"}
+    got, toasts = Installs(), []
+    be.toast.connect(lambda kind, text: toasts.append(text))
 
     def install_(db, app, asset, kind, *a, **k):
-        told.append(app.get("installerScope"))
-        return dict(handed["rec"])
+        assert "installerScope" not in app                      # (nothing is told to an install: it asks for the scope it is given)
+        got.append((asset.name, k["portable"].scope))
+        return dict(got.rec)
+
+    def run(start):
+        del toasts[:]
+        start()
+        assert wait(lambda: toasts and not be.busy and not be._install_lock.locked()), toasts
+        be.reload()                                             # (as the install's own refresh does, once the event loop runs it)
+        return list(toasts)
     monkeypatch.setattr(install, "install", install_)
-    be.db.x("DELETE FROM app_settings WHERE url=?", (URL,))
-    assert be._installer_scope(URL) == ""
-    toasts = []
-    be.toast.connect(lambda kind, text: toasts.append((kind, text)))
-    for _ in range(2):
-        be.installWith(URL, answer(be._plan(URL, "1.0")["cards"][0]))
-        assert wait(lambda: not be.busy and not be._install_lock.locked() and toasts), toasts
-        toasts.clear()
-    assert told == ["", "everyone"] and be._install_settings(URL)["installerScope"] == "everyone"
-    # #1104 (pass 3 of #1096's review, question 1: A): an installer that decides its scope itself, which can't be asked,
-    # is recorded as what it installed for, and the app's option follows it, so the next install asks for what is installed
-    be.db.x("DELETE FROM app_settings WHERE url=?", (URL,))
-    handed["rec"] = {"installer": "nsis", "scope": "everyone"}
+    got.run = run
+    return got
+
+
+# #1104 (pass 3 of #1096's review, question 1: A): an installer that decides its scope itself, which can't be asked,
+# is recorded as what it installed for, and the app's option follows it, so the next install asks for what is installed.
+# (#1096 held this at the end of its test of `installerScope`, the one thing AppKata kept of an installer that can be
+# asked; #1107 replaced that with the two facts of `installFor`, tested below, so this has a test of its own since
+# #1107 was stacked on #1096. Nothing is kept of this installer but the scope: it was asked for none.)
+def test_an_installer_that_decides_its_scope_itself_sets_the_apps_option_to_what_it_installed_for(be, scope_installs):
+    source(be, release("1.0", APPIMAGE))
     assert be.portable().scope == "me"
-    be.installWith(URL, answer(be._plan(URL, "1.0")["cards"][0]))
-    assert wait(lambda: not be.busy and not be._install_lock.locked() and toasts), toasts
-    assert be._install_settings(URL)["scope"] == "everyone" and "installerScope" not in be._install_settings(URL)
+    scope_installs.rec = {"installer": "nsis", "scope": "everyone"}
+    scope_installs.run(lambda: be.installWith(URL, answer(be._plan(URL, "1.0")["cards"][0])))
+    kept = be._install_settings(URL)
+    assert scope_installs == [(APPIMAGE, "me")] and kept["scope"] == "everyone"
+    assert "installerScope" not in kept and "installFor" not in kept and be._install_for_here(URL) == {}
+
+
+def test_one_run_of_an_installer_sets_the_facts_it_showed_by_the_four_rules():
+    from appkata_core.windows import install_facts
+    assert install_facts("me", "me") == {"me": True}                                    # asked Just me, got just me
+    assert install_facts("me", "everyone") == {"me": False, "everyone": True}           # asked Just me, got everyone
+    assert install_facts("everyone", "everyone") == {"everyone": True}                  # asked Everyone, got everyone
+    assert install_facts("everyone", "me") == {"everyone": False, "me": True}           # asked Everyone, got just me
+    for asked, got in (("", "me"), ("me", ""), ("all", "me"), ("me", "all"), (None, None)):
+        assert install_facts(asked, got) == {}, (asked, got)
+
+
+@linux_files
+def test_the_two_facts_this_computer_recorded_of_an_installer_are_kept_with_the_apps_options_and_decide_the_rows_warnings(be, windows, scope_installs,
+                                                                                                                         monkeypatch):
+    import appkata_core.platform as platform
+    setup, archive = win_files("1.0")
+    source(be, release("1.0", setup, archive))
+    both, nothing = ["me", "everyone"], (["me", "everyone"], {}, "me")
+    assert scope_cards(be) == {archive: nothing, setup: nothing} and be._install_for_here(URL) == {}
+    cards = {c["name"]: c for c in be._plan(URL, "1.0")["cards"]}
+    # asked for Just me, it installed for everyone: said, both facts recorded, and the app's option follows what is installed
+    scope_installs.rec = {"scope": "everyone", "installerDid": {"me": "everyone"}}
+    said = scope_installs.run(lambda: be.installWith(URL, answer(cards[setup])))
+    assert scope_installs == [(setup, "me")] and said[0] == "Demo installed for everyone: its installer installs for no single account"
+    assert be._install_for_here(URL) == {"me": False, "everyone": True} == be._install_settings(URL)["installFor"]
+    assert be._install_settings(URL)["scope"] == "everyone" and "installerDid" not in be._install_settings(URL)
+    # both choices stay; Just me has the warning, and the portable file's row has none
+    warned = {"me": "This installer installed for everyone when asked for just you"}
+    assert scope_cards(be) == {archive: (both, {}, "everyone"), setup: (both, warned, "everyone")}
+    # with nobody's choice left (the options reset, the app not installed) the row starts on the choice with no warning,
+    # and an install that shows no dialog asks for it; the portable file goes where Settings says
+    saved = be._install_settings(URL)
+    be._set_install_settings(URL, {"installFor": saved["installFor"]})
+    be.reload()
+    assert scope_cards(be) == {archive: (both, {}, "me"), setup: (both, warned, "everyone")}
+    plan = be._plan(URL, "1.0")
+    assert "scope" not in plan["reasons"] and [c["scopeWhy"] for c in plan["cards"]] == ["", ""]    # (this computer's record opens no dialog)
+    del scope_installs[:]
+    scope_installs.rec = {"scope": "everyone", "installerDid": {"everyone": "everyone"}}
+    scope_installs.run(lambda: be._install(URL, "", cards[setup]))
+    assert scope_installs == [(setup, "everyone")] and be._install_for_here(URL) == {"me": False, "everyone": True}
+    # they outlive an uninstall, which deletes the install's record (P1-8)
+    be.db.x("INSERT INTO installs(url, name, version, kind, record, installed_at) VALUES(?,?,?,?,?,?)",
+            (URL, "Demo", "1.0", "exe", json.dumps({"installer": "inno", "scope": "everyone"}), now()))
+    be.db.x("DELETE FROM installs WHERE url=?", (URL,))
+    be.reload()
+    assert be._install_for_here(URL) == {"me": False, "everyone": True} and scope_cards(be)[setup][1] == warned
+    # the choice with the warning can still be picked: the installer is asked for it, and what it does now is recorded
+    # over what was recorded before (the latest install wins)
+    del scope_installs[:]
+    scope_installs.rec = {"scope": "me", "installerDid": {"me": "me"}}
+    said = scope_installs.run(lambda: be.installWith(URL, answer(cards[setup])))
+    assert scope_installs == [(setup, "me")] and not [t for t in said if "installed for" in t]
+    assert be._install_for_here(URL) == {"me": True, "everyone": True} and scope_cards(be)[setup][1] == {}
+    # the other way round: asked for everyone, it installed for one account
+    del scope_installs[:]
+    scope_installs.rec = {"scope": "me", "installerDid": {"everyone": "me"}}
+    said = scope_installs.run(lambda: be.installWith(URL, {**answer(cards[setup]), "scope": "everyone"}))
+    assert scope_installs == [(setup, "everyone")] and said[0] == "Demo installed for you only: its installer doesn't install for everyone"
+    assert be._install_for_here(URL) == {"me": True, "everyone": False} and be._install_settings(URL)["scope"] == "me"
+    assert scope_cards(be)[setup][1] == {"everyone": "This installer installed for just you when asked for everyone"}
+    # a run that reports nothing (an entry it didn't write, a kind that can't be asked) changes nothing kept
+    scope_installs.rec = {"scope": "me"}
+    scope_installs.run(lambda: be.installWith(URL, answer(cards[setup])))
+    assert be._install_for_here(URL) == {"me": True, "everyone": False}
+    # ...and with the record a real installer leaves (#1107's review, P4-30; PR #1085's P1-17): an Inno Setup asked for
+    # Just me, whose run left its Uninstall entry for everyone untouched, so the record names the installer and that
+    # entry's scope and reports nothing done. The merge put #1096's branch, which makes the scope of an installer that
+    # can't be asked the app's option, on this road, and the stand-in record above has no `installer`, so it never got
+    # there: an Inno Setup can be asked, and the app's option stays the one asked for
+    assert be._install_settings(URL)["scope"] == "me"
+    scope_installs.rec = {"installer": "inno", "scope": "everyone", "entry": {"key": "Demo_is1", "hive": "HKLM"}}
+    said = scope_installs.run(lambda: be.installWith(URL, answer(cards[setup])))
+    assert be._install_settings(URL)["scope"] == "me" and be._install_for_here(URL) == {"me": True, "everyone": False}
+    assert not [t for t in said if "installed for" in t]
+    # the recorded facts are what a saved review says of the app, as Windows' two lines; nothing on another system, and
+    # nothing of a fact that isn't recorded here
+    me, everyone = trustfile_keys()
+    data = be.reviewData(URL)["installSettings"]
+    assert (data[me], data[everyone]) == (True, False)
+    with monkeypatch.context() as elsewhere:
+        elsewhere.setattr(platform, "OS", "linux")
+        assert me not in be.reviewData(URL)["installSettings"] and everyone not in be.reviewData(URL)["installSettings"]
+    be._set_install_settings(URL, {"installFor": {"everyone": True}})
+    be.reload()
+    data = be.reviewData(URL)["installSettings"]
+    assert data[everyone] is True and me not in data and scope_cards(be)[setup] == nothing
+    # a warning on both (a record made by hand: no install leaves it) starts the row where Settings has it
+    be._set_install_settings(URL, {"installFor": {"me": False, "everyone": False}})
+    be.reload()
+    assert scope_cards(be)[setup][1].keys() == {"me", "everyone"} and scope_cards(be)[setup][2] == "me"
+    be._prefs["installFor"] = "everyone"
+    assert scope_cards(be)[setup][2] == "everyone"
+    be._prefs["installFor"] = "me"
+    be._set_install_settings(URL, {"installFor": {"me": "no", "us": True, "everyone": True}})     # (an edited row: only the two facts, yes or no)
+    assert be._install_for_here(URL) == {"everyone": True}
+    be._set_install_settings(URL, {"installFor": ["me"], "installerDid": {"me": "everyone"}})       # (and the map it replaces is read by nothing)
+    assert be._install_for_here(URL) == {} and scope_cards(be)[setup] == nothing
+
+
+def trustfile_keys():
+    from appkata_core import trustfile
+    return trustfile.INSTALL_FOR["me"], trustfile.INSTALL_FOR["everyone"]
+
+
+# The walk thru of Dec 31, items 43 (C) and 3, and the model of two facts. What is learned of an installer stayed on
+# the computer that learned it, so each reader of a review met it anew; then a followed Trust's line replaced the
+# row's two choices with one line and moved an install that shows no dialog, so an installer was started with
+# administrator rights on a Trust's word with nothing naming the Trust (#1107's review, question 2). How it slipped
+# past: the line was built as the learned fact's twin, and what is one's own to act on unasked is not another's. The
+# class is a stranger's claim acted on as one's own. So a review's lines warn and move where the row starts, in the
+# Trust's name; the dialog opens where that changes an install that would show none; and a fact this computer recorded
+# is the one that counts.
+@linux_files
+def test_a_reviews_install_for_lines_warn_of_a_choice_in_the_trusts_name_and_open_the_dialog_where_they_move_the_start(be, windows, scope_installs,
+                                                                                                                       tmp_path, monkeypatch):
+    import appkata_core.platform as platform
+    import reqdocs
+    from appkata_core import catalog, trustfile
+    me, everyone = trustfile_keys()
+    setup = win_files("1.0")[0]
+    source(be, release("1.0", setup))                           # one file: an install of it shows no dialog
+    both = ["me", "everyone"]
+    plans, quick = [], []
+    be.installPlan.connect(plans.append)
+    be._planned.connect(quick.append)
+
+    def plan():
+        p = be._plan(URL, "1.0")
+        return p["ask"], p["reasons"], p["cards"][0]["scopeWhy"], (p["cards"][0]["scopes"], p["cards"][0]["scopeNotes"], p["cards"][0]["scopeStart"])
+    assert plan() == (False, [], "", (both, {}, "me")) and me not in be.reviewData(URL)["installSettings"]
+    # a Trust's review says the installer doesn't install for one account: Just me has the warning, in the Trust's name,
+    # the row starts on Everyone, and the dialog opens, with the reason on a line of its own
+    desk = reviews_over_versions(be, "Desk", "## Demo::Settings\n\n- Install for me (windows): no\n")
+    not_me = "Desk says this installer doesn't install only for you"
+    assert plan() == (True, ["scope"], not_me, (both, {"me": not_me}, "everyone"))
+    assert be._recommended(URL) == {}                           # (a fact is no option)
+    be.install(URL)
+    assert wait(lambda: plans or quick) and len(plans) == 1 and quick == [] and scope_installs == []
+    assert plans[0]["reasons"] == ["scope"] and plans[0]["cards"][0]["scopeWhy"] == not_me
+    # a fact that is "yes" warns of nothing, and moves nothing
+    reviews_over_versions(be, "Desk", "## Demo::Settings\n\n- Install for me (windows): yes\n- Install for everyone (windows): yes\n")
+    assert plan() == (False, [], "", (both, {}, "me"))
+    # ...and the other fact: it starts where Settings has it, so nothing is moved and no dialog is needed
+    reviews_over_versions(be, "Desk", "## Demo::Settings\n\n- Install for everyone (windows): no\n")
+    not_all = "Desk says this installer doesn't install for everyone"
+    assert plan() == (False, [], "", (both, {"everyone": not_all}, "me"))
+    be._prefs["installFor"] = "everyone"                        # (Settings' Install apps for: Everyone)
+    assert plan() == (True, ["scope"], not_all, (both, {"everyone": not_all}, "me"))
+    # both facts "no": a warning on each, the row where Settings has it, and no dialog for it, since nothing moved
+    reviews_over_versions(be, "Desk", "## Demo::Settings\n\n- Install for me (windows): no\n- Install for everyone (windows): no\n")
+    assert plan() == (False, [], "", (both, {"me": not_me, "everyone": not_all}, "everyone"))
+    be._prefs["installFor"] = "me"
+    assert plan() == (False, [], "", (both, {"me": not_me, "everyone": not_all}, "me"))
+    # a later version review's line with no value ends the fact from its version on (Q2-4, #1114)
+    reviews_over_versions(be, "Desk", "## Demo::Settings\n\n- Install for me (windows): no\n\n## Demo[0.9]\n\n### Demo[0.9]::Settings\n\n"
+                                      "- Install for me (windows):\n")
+    assert plan() == (False, [], "", (both, {}, "me"))
+    reviews_over_versions(be, "Desk", "## Demo::Settings\n\n- Install for me (windows): no\n")
+    # the user's own review says it as theirs, and it is told by being theirs, never by a name: a followed Trust named
+    # "you" says it under that name (#1107's review, P2-2: it read "Your review says", a stranger's word as the user's)
+    mine = reviews_over_versions(be, "Mine", "## Demo::Settings\n\n- Install for me (windows): no\n", own=1)
+    assert plan()[3] == (both, {"me": "Your review says this installer doesn't install only for you"}, "everyone")
+    assert be._install_for_told(URL) == ({"me": False}, "you", True)
+    be.db.x("DELETE FROM reviews WHERE trust_id=?", (mine,))
+    be.db.x("DELETE FROM trusts WHERE id=?", (mine,))
+    you = reviews_over_versions(be, "you", "## Demo::Settings\n\n- Install for me (windows): no\n", score=5)
+    assert be._install_for_told(URL) == ({"me": False}, "you", False)
+    named_you = "you says this installer doesn't install only for you"
+    assert plan() == (True, ["scope"], named_you, (both, {"me": named_you}, "everyone"))
+    be.db.x("DELETE FROM reviews WHERE trust_id=?", (you,))
+    be.db.x("DELETE FROM trusts WHERE id=?", (you,))
+    be.reload()
+    # a line for another platform, or from a Trust that is off, means nothing; and nothing on another system
+    reviews_over_versions(be, "Desk", "## Demo::Settings\n\n- Install for me (linux): no\n- Install for everyone (macos): no\n")
+    assert plan() == (False, [], "", (both, {}, "me"))
+    reviews_over_versions(be, "Desk", "## Demo::Settings\n\n- Install for me (windows): no\n")
+    be.db.x("UPDATE trusts SET enabled=0")
+    be.reload()
+    assert plan() == (False, [], "", (both, {}, "me"))
+    be.db.x("UPDATE trusts SET enabled=1")
+    be.reload()
+    with monkeypatch.context() as elsewhere:
+        elsewhere.setattr(platform, "OS", "linux")
+        assert be._install_for_told(URL) == ({}, "", False)
+    assert be._install_for_told(URL) == ({"me": False}, "Desk", False)
+    # of two Trusts, the lines are the one's whose recommendations apply: the highest Score's, or the one picked
+    reviews_over_versions(be, "Zed", "## Demo::Settings\n\n- Install for everyone (windows): no\n", score=5)
+    assert plan()[3] == (both, {"everyone": "Zed says this installer doesn't install for everyone"}, "me")
+    assert be._plan_picked(URL, "1.0", str(desk))["cards"][0]["scopeNotes"] == {"me": not_me}
+    be.db.x("DELETE FROM reviews WHERE trust_id=(SELECT id FROM trusts WHERE name='Zed')")
+    be.db.x("DELETE FROM trusts WHERE name='Zed'")
+    be.reload()
+    # the user's own choice for the app stands: the row starts on it, with its warning, and no dialog is forced; an
+    # install asks the installer for it
+    card = be._plan(URL, "1.0")["cards"][0]
+    scope_installs.rec = {"scope": "me"}
+    scope_installs.run(lambda: be.installWith(URL, answer(card)))     # the dialog's answer: Just me, the choice with the warning
+    assert scope_installs == [(setup, "me")] and be._install_settings(URL)["scope"] == "me"
+    assert plan() == (False, [], "", (both, {"me": not_me}, "me"))
+    assert "installFor" not in be._install_settings(URL) and me not in be.reviewData(URL)["installSettings"]   # a line alone is not passed on
+    # the pick in the dialog asks the Trust's again, over that choice
+    assert be._plan_picked(URL, "1.0", str(desk))["cards"][0]["scopeStart"] == "everyone"
+    # a fact this computer recorded is the one that counts: the installer did install for this account here when asked
+    # to, so the Trust's "no" warns of nothing; and the fact it didn't record is still the Trust's
+    del scope_installs[:]
+    scope_installs.rec = {"scope": "me", "installerDid": {"me": "me"}}
+    scope_installs.run(lambda: be.installWith(URL, answer(card)))
+    be._set_install_settings(URL, {"installFor": be._install_for_here(URL)})
+    be.reload()
+    assert be._install_for_here(URL) == {"me": True} and plan() == (False, [], "", (both, {}, "me"))
+    reviews_over_versions(be, "Desk", "## Demo::Settings\n\n- Install for me (windows): no\n- Install for everyone (windows): no\n")
+    assert plan() == (False, [], "", (both, {"everyone": not_all}, "me"))
+    # ...and a "no" recorded here stands over a Trust's "yes", in this computer's own words
+    be._set_install_settings(URL, {"installFor": {"me": False, "everyone": True}})
+    reviews_over_versions(be, "Desk", "## Demo::Settings\n\n- Install for me (windows): yes\n- Install for everyone (windows): no\n")
+    assert plan() == (False, [], "", (both, {"me": "This installer installed for everyone when asked for just you"}, "everyone"))
+    reviews_over_versions(be, "Desk", "## Demo::Settings\n\n- Install for me (windows): no\n")
+    # an app that is installed starts on the scope it is installed for, whatever is believed, and its update with no
+    # dialog asks for that scope: under the Trust's line, and under this computer's own record (#1107's review, P2-6:
+    # nothing ran an install with no dialog of an installed app, and a mutant that let the record move it passed)
+    for kept in ({}, {"installFor": {"me": False, "everyone": True}}):
+        be._set_install_settings(URL, kept)
+        be.db.x("INSERT INTO installs(url, name, version, kind, record, installed_at) VALUES(?,?,?,?,?,?)",
+                (URL, "Demo", "1.0", "exe", json.dumps({"installer": "inno", "scope": "me", "entry": {"hive": "HKCU"}}), now()))
+        be.reload()
+        notes = {"me": "This installer installed for everyone when asked for just you"} if kept else {"me": not_me}
+        assert plan() == (False, [], "", (both, notes, "me")), kept
+        del scope_installs[:], plans[:], quick[:]
+        scope_installs.rec = {"scope": "me"}
+        scope_installs.run(lambda: be._install(URL, ""))
+        assert scope_installs == [(setup, "me")] and plans == [] and quick == [], kept
+        be.db.x("DELETE FROM installs WHERE url=?", (URL,))
+        be.reload()
+    # what this computer recorded is written into the user's review when they save it, as Windows' two lines
+    be.db.x("DELETE FROM reviews")
+    be._set_install_settings(URL, {"kind": "exe", "file": setup, "exeKind": "inno", "installFor": {"me": False, "everyone": True}})
+    be.reload()
+    assert be._install_for_told(URL) == ({}, "", False)
+    data = be.reviewData(URL)["installSettings"]
+    assert (data[me], data[everyone]) == (False, True)
+    path = tmp_path / "AppKata.md"
+    path.write_text("")
+    be._prefs["reviewPath"] = str(path)
+    monkeypatch.setattr(threading.Thread, "start", lambda t: t.run())
+    monkeypatch.setattr(sync, "sync_own", lambda *a, **k: None)
+    monkeypatch.setattr(sync, "own_trust", lambda *a, **k: None)
+    be.saveReview(URL, [], 4, None, "Compares files.", False, False)
+    written = path.read_text()
+    assert "\n- Install for me (windows): no\n- Install for everyone (windows): yes\n" in written + "\n"
+    read = trustfile.parse(written)
+    assert read.warnings == [] and trustfile.resolve_settings(read.settings["Demo"], "windows")[me] is False
+    assert trustfile.resolve_settings(read.settings["Demo"], "windows")[everyone] is True
+    assert me not in trustfile.resolve_settings(read.settings["Demo"], "linux")
+    # the dialog: both choices always, the icon and its words as text, and the reason on a line of its own
+    with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "src", "appkata", "qml", "InstallDialog.qml"), encoding="utf-8") as f:
+        qml = f.read()
+    assert 'model: root.scopes.length > 1 ? [["me", "Just me"], ["everyone", "Everyone on this computer"]] : []' in qml
+    assert 'Icon { objectName: "scopeWarning"; visible: scopePill.note !== ""; name: "warn"' in qml
+    assert 'text: root.cur.scopeWhy ? root.cur.scopeWhy + ". Check who it is installed for." : ""' in qml
+    rule = " ".join(reqdocs.item("R15.7.2").split())
+    assert ("AppKata keeps two facts of such an installer with the app's options, also once the app has been uninstalled: **Install for "
+            "me** and **Install for everyone**, each yes, no or not recorded.") in rule
+    assert ("asked for Just me and installed for one account, Install for me is yes; asked for Just me and installed for everyone, "
+            "Install for me is no and Install for everyone is yes; asked for Everyone and installed for everyone, Install for everyone "
+            "is yes; asked for Everyone and installed for one account, Install for everyone is no and Install for me is yes. The latest "
+            "install's facts stand over those recorded before.") in rule
+    assert ("Both choices stay in the row, and one whose fact is no has a warning icon whose tooltip says why: "
+            "\"This installer installed for everyone when asked for just you\", or \"This installer installed for just you when asked "
+            "for everyone\".") in rule
+    assert ("A review's line never moves an install that shows no dialog: the dialog opens instead (R4.9.1), so the warning and the "
+            "Trust's name are seen before Windows' prompt for administrator rights. And this computer's facts stand over a review's: "
+            "a fact recorded here, yes or no, is the one that counts.") in rule
+    assert "Installs for" not in rule
+    # R15.4.1 says both halves: a review's lines move the row, this computer's record also the install with no dialog (P2-4)
+    assert ("a review's Install for me and Install for everyone lines warn of a choice and decide where the row starts, and what this "
+            "computer recorded of an installer does too and is also what an install with no dialog asks for (R15.7.2)."
+            in " ".join(reqdocs.item("R15.4.1").split()))
+    assert ("And on Windows it asks where a review's Install for me or Install for everyone line moved who the file's installer is "
+            "installed for (R15.7.2)" in " ".join(reqdocs.item("R4.9.1").split()))
+    assert "on a line of its own, whatever else it asks" in " ".join(reqdocs.item("R4.9.1").split())
+
+
+# PR #1107's review, P2-3. Where the row starts and what an install with no dialog asks the installer for were two
+# computations, which differed where both choices had a warning: the install asked for a choice whose warning, a
+# Trust's, was never on screen. How it slipped past: each was tested by the cases its own comment named. The class is
+# one decision made in two places. So one function decides both (Backend._scope_of), and this holds its invariant
+# over every case: wherever the plan opens no dialog, the installer is asked for the choice the row starts on; and
+# wherever it is asked for another, the plan opens the dialog, with the review's words for the choice it moved from.
+@linux_files
+def test_wherever_the_plan_opens_no_dialog_an_install_asks_the_installer_for_the_choice_the_row_starts_on(be, windows, scope_installs):
+    import itertools
+    setup = win_files("1.0")[0]
+    source(be, release("1.0", setup))
+    other = {"me": "everyone", "everyone": "me"}
+    line = {True: "yes", False: "no"}
+    seen = set()
+    for here_me, here_all, told_me, told_all, settings in itertools.product((None, True, False), (None, True, False), (None, True, False),
+                                                                              (None, True, False), ("me", "everyone")):
+        case = (here_me, here_all, told_me, told_all, settings)
+        here = {k: v for k, v in (("me", here_me), ("everyone", here_all)) if v is not None}
+        told = "".join(f"- Install for {k} (windows): {line[v]}\n" for k, v in (("me", told_me), ("everyone", told_all)) if v is not None)
+        be._prefs["installFor"] = settings
+        be._set_install_settings(URL, {"installFor": here} if here else {})
+        reviews_over_versions(be, "Desk", "## Demo::Settings\n\n- Trust: 4\n" + told)
+        plan = be._plan(URL, "1.0")
+        card = plan["cards"][0]
+        # what this computer's record alone leaves: the choice it doesn't warn of, else Settings'
+        no_here = [k for k in ("me", "everyone") if here.get(k) is False]
+        silent = other[no_here[0]] if len(no_here) == 1 else settings
+        del scope_installs[:]
+        scope_installs.rec = {"scope": silent}
+        scope_installs.run(lambda: be._install(URL, "", card))
+        assert scope_installs == [(setup, silent)], case
+        if plan["ask"]:
+            assert plan["reasons"] == ["scope"] and card["scopeStart"] == other[silent] and card["scopeWhy"] == card["scopeNotes"][silent], case
+            assert card["scopeWhy"].startswith("Desk says "), case
+        else:
+            assert card["scopeStart"] == silent and card["scopeWhy"] == "", case
+        # the row never starts on its one warned choice, and a fact recorded here is never warned of in a Trust's name
+        assert len(card["scopeNotes"]) != 1 or card["scopeStart"] not in card["scopeNotes"], case
+        assert not [k for k, words in card["scopeNotes"].items() if k in here and words.startswith("Desk says ")], case
+        seen.add((plan["ask"], card["scopeStart"] == settings))
+    assert seen == {(False, True), (False, False), (True, False)}
+
+
+# PR #1107's review, P1-1 and its question 4 (the owner's design of Dec 31, 7:32 PM). A Trust's recommended options
+# were read by three readers with two rules: the catalog took them from the review that applies to the installed
+# version (R10.3.5), and the install dialog's starting values, an install that shows no dialog and the new Installs
+# for line took each Trust's newest review, whatever version was installed. So a line a reviewer wrote for 3.0 (its
+# installer changed there) decided how 1.0 was installed, pinned, held or offered: its menu entry, the file taken,
+# and an installer started with administrator rights. And each option came from the first Trust that set it, so
+# the values a dialog showed were nobody's set. How it slipped past: every test of a recommended option has one
+# review of the app and no version review. The class is one fact read by rules of each reader's own; so there is
+# one rule (catalog.options_version: the version being installed, else the installed one, else the newest review)
+# and one Trust whose recommendations apply (catalog.reviewer: the one picked in the dialog's "Settings recommended
+# by", else yours, else the highest Score's), and this holds every reader to both.
+def reviews_over_versions(be, name, text, score=3, own=0):
+    """The Trust `name`'s reviews of Demo, the app's and each version's, as a sync stores them: `text` follows the
+    file's table. Returns the Trust's id."""
+    from appkata_core import trustfile
+    read = trustfile.parse(f"| App | Source | Tags | Trust | Rating |\n|---|---|---|---|---|\n| Demo | {URL} | foss | 4 | 4 |\n\n# Demo\n\n{text}")
+    assert read.warnings == [], read.warnings
+    row = be.db.one("SELECT id FROM trusts WHERE name=?", (name,))
+    tid = row["id"] if row else be.db.x("INSERT INTO trusts(url, name, own, verified_commit, score) VALUES(?,?,?,?,?)",
+                                        (f"https://example.org/{name.lower()}", name, own, "abc", score)).lastrowid
+    be.db.x("DELETE FROM reviews WHERE url=? AND trust_id=?", (URL, tid))
+    be.db.x("INSERT INTO reviews(trust_id, url, app, settings) VALUES(?,?,?,?)", (tid, URL, "Demo", json.dumps(read.settings["Demo"])))
+    be.reload()
+    return tid
+
+
+def win_files(v):
+    return f"tool-{v}-setup.exe", f"tool-{v}-win-x64.zip"
+
+
+@linux_files
+def test_a_trusts_options_are_read_at_the_version_being_installed_by_the_plan_the_install_and_the_catalog(be, windows, monkeypatch):
+    import reqdocs
+    from appkata_core import catalog, install
+    files = win_files
+    source(be, *(release(v, *files(v)) for v in ("3.0", "2.0", "1.0")))
+    reviews_over_versions(be, "Desk", "## Demo::Settings\n\n- Command link: no\n\n"
+                                      "## Demo[3.0]\n\n### Demo[3.0]::Settings\n\n- App menu: no\n- Download filter (windows): `setup`\n"
+                                      "- Install for me (windows): no\n")
+    for v in ("1.0", "2.0"):                                    # the app review's options, which say nothing of 3.0's lines
+        assert be._recommended(URL, v) == {"settings": {"commandLink": False}, "by": "Desk"}, v
+        plan = be._plan(URL, v)
+        assert [c["name"] for c in plan["candidates"]] == [files(v)[1], files(v)[0]], v                  # no filter: both files
+        assert (plan["portable"]["appMenu"], plan["portable"]["commandLink"]) == (True, False), v
+        assert "installForMe" not in catalog.recommended_for(be.db, URL, "windows", v)[0], v
+        assert catalog.source_at(be.db, URL, v, "windows", "x86_64")["assetFilter"] == "", v
+    assert be._recommended(URL, "3.0") == {"settings": {"commandLink": False, "appMenu": False, "assetFilter": "setup"}, "by": "Desk"}
+    plan = be._plan(URL, "3.0")
+    assert [c["name"] for c in plan["candidates"]] == [files("3.0")[0]] and plan["portable"]["appMenu"] is False
+    assert catalog.recommended_for(be.db, URL, "windows", "3.0")[0]["installForMe"] is False
+    # P1-1 itself: the Install for me line of the 3.0 review says nothing of 1.0's installer, and opens no dialog for it
+    assert be._install_for_told(URL, "1.0") == ({}, "Desk", False) and be._install_for_told(URL, "3.0") == ({"me": False}, "Desk", False)
+    assert scope_cards(be, "1.0")[files("1.0")[0]] == (["me", "everyone"], {}, "me") and "scope" not in be._plan(URL, "1.0")["reasons"]
+    assert scope_cards(be, "3.0")[files("3.0")[0]] == (["me", "everyone"], {"me": "Desk says this installer doesn't install only for you"}, "everyone")
+    assert "scope" in be._plan(URL, "3.0")["reasons"]
+    # with no version named: the newest review's while nothing is installed, as the catalog's row has them...
+    assert be._recommended(URL)["settings"]["appMenu"] is False and be._app(URL)["sourceSettings"]["assetFilter"] == "setup"
+    assert be._app(URL)["asset"]["name"] == files("3.0")[0]
+    # ...and an install of an older version takes that version's file and options, with no dialog too
+    toasts, given = [], []
+    be.toast.connect(lambda kind, text: toasts.append(text))
+
+    def install_(db, app, asset, kind, *a, **k):
+        given.append((asset.name, k["portable"].app_menu, bool(k["portable"].command_dir)))
+        return {"scope": "me"}
+    monkeypatch.setattr(install, "install", install_)
+    be._install(URL, "1.0")
+    assert wait(lambda: toasts and not be.busy and not be._install_lock.locked()), toasts
+    assert given == [(files("1.0")[1], True, False)]
+    # once 1.0 is installed, its review's options are the app's: the row's, the dialog's with no version named,
+    # and the file of the update offered is chosen by the options of the version that update installs
+    be.db.x("INSERT INTO installs(url, name, version, kind, record, installed_at) VALUES(?,?,?,?,?,?)",
+            (URL, "Demo", "1.0", "zip", json.dumps({"scope": "me"}), now()))
+    be.db.x("DELETE FROM app_settings WHERE url=?", (URL,))
+    be.reload()
+    app = be._app(URL)
+    assert app["installed"] == "1.0" and app["updateTo"] == "3.0" and app["sourceSettings"]["assetFilter"] == ""
+    assert be._recommended(URL) == {"settings": {"commandLink": False}, "by": "Desk"}
+    assert app["asset"]["name"] == files("3.0")[0]
+    assert [c["name"] for c in be.planFor(URL)["candidates"]] == [files("3.0")[0]]
+    rule = " ".join(reqdocs.item("R4.3.1.6").split())
+    assert ("That Trust's options are read from its review that applies to the version being installed (R10.3.5); where none is "
+            "being installed, to the installed version, else from its newest review. **Install options…** of an app with an update "
+            "waiting, or held by the minimum age, reads them for the version that update would install, every value of the dialog "
+            "alike (R4.9.5); with neither it reads them for the installed version, as the app's row does.") in rule
+
+
+# #1107's review, P3-9 and P3-31: Install took any options row as the dialog's saved answer and installed the default
+# file with no dialog. A row holds more than answers: this computer's record of an installer (kept after an
+# uninstall), and a sandbox saved from the card of a first install that was then cancelled. How it slipped past: the
+# test of the saved choice used rows an answer leaves. The class is a record read by its presence, not its content.
+@linux_files
+def test_install_plans_and_asks_for_an_app_whose_options_hold_nothing_the_dialog_answered(be, monkeypatch):
+    source(be, release("1.0", APPIMAGE, TARBALL))
+    planned, direct = [], []
+    monkeypatch.setattr(be, "_install", lambda url, version, *a, **k: direct.append(version))
+    monkeypatch.setattr(be, "_plan", lambda url, version, pick=None: planned.append(version) or {"url": url, "cards": [], "ask": True, "reasons": ["both"]})
+    asked = []
+    be.installPlan.connect(asked.append)
+    for kept in ({"installFor": {"everyone": True}}, {"sandbox": {"template": "strict", "overrides": {}}, "sandboxReviewSeen": None},
+                 {"sandboxAnswered": {"trust": 1}}, {}):
+        be._set_install_settings(URL, kept)
+        be.reload()
+        del planned[:], asked[:]
+        be.install(URL)
+        assert wait(lambda: asked, 30), f"no plan came for an app whose options are {kept}"
+        assert planned == ["1.0"] and direct == [] and asked[0]["reasons"] == ["both"], kept
+    # an answer of the dialog's is a saved choice: installed with no plan, as before
+    for kept in ({"kind": "appimage", "file": APPIMAGE}, {"appMenu": False}, {"installFor": {"everyone": True}, "scope": "everyone"}):
+        be._set_install_settings(URL, kept)
+        be.reload()
+        del planned[:], direct[:]
+        be.install(URL)
+        assert direct == [""] and planned == [], kept
+
+
+# #1107's review, P3-23: since Q2-5 a Trust's channel lines are those of the one Trust whose recommendations apply.
+# An app already installed through a Trust's Flatpak line then lost its link, unsaid, when another Trust became
+# that one: App Detail's channel list, Install options…' card with its Updates choice, and the sync's link check all
+# read `links`, which had nothing, while updates went on through the install record. How it slipped past: Q2-5
+# decided whose line links a new card, and no test had an app installed through one. The installed channel is a
+# link of its own now, the record's.
+@linux_files
+def test_an_app_installed_through_a_trusts_channel_line_stays_linked_when_another_trust_becomes_the_recommender(be, monkeypatch):
+    import reqdocs
+    from appkata_core import appstream, channels
+    monkeypatch.setattr(channels, "enabled", lambda: True)
+    monkeypatch.setattr(appstream, "load_cached", lambda root="/": None)
+    source(be, release("1.0", APPIMAGE))
+    reviews_over_versions(be, "Bob", "## Demo::Settings\n\n- Flatpak: org.example.Bob\n- Debian package: demo-bob\n", score=4)
+
+    def linked(mgr="apt"):
+        return {k: (l.value, l.remote if k == "flatpak" else l.manager, l.source, l.via) for k, l in channels.links(be.db, URL, None, mgr).items()}
+    assert linked() == {"flatpak": ("org.example.Bob", "flathub", "trust", "Bob"), "package": ("demo-bob", "apt", "trust", "Bob")}
+    # installed from the Flatpak card; then the user writes a review of their own, which has no channel line:
+    # theirs is the one whose recommendations apply, and Bob's lines are read no more
+    be.db.x("INSERT INTO installs(url, name, version, kind, record, installed_at) VALUES(?,?,?,?,?,?)",
+            (URL, "Demo", "1.0", "flatpak", json.dumps({"channel": "flatpak", "flatpak": "org.example.Bob", "remote": "flathub"}), now()))
+    reviews_over_versions(be, "Mine", "## Demo::Settings\n\n- App menu: yes\n", own=1)
+    assert channels._trusts_for(be.db, URL)[0]["flatpak"] == ""
+    assert linked() == {"flatpak": ("org.example.Bob", "flathub", "installed", "")}, "the installed Flatpak lost its link"
+    # P4-19, with the owner's question Q4-7 (A): Source settings' placeholder says where that link comes from, as it
+    # does of a Trust's. It read "org.example.Bob · unchecked", with nothing named, as soon as the app was installed
+    hint = be.sourceSettings(URL)["flatpakHint"]
+    assert (hint["found"], hint["from"]) == ("org.example.Bob", "the installed copy"), hint
+    with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "src", "appkata", "qml", "SourceSettingsDialog.qml"), encoding="utf-8") as f:
+        assert 'return h.found + (h.from ? " · from " + h.from : "")' in f.read()
+    with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "src", "appkata", "qml", "InstallDialog.qml"), encoding="utf-8") as f:
+        assert "card.c.source === \"installed\" ? \"The installed copy's link\" : \"The link\"" in f.read()
+    assert ('"· from the installed copy" for the link the app was installed through, R16.1.3' in " ".join(reqdocs.item("R2.6.7").split())
+            and "\"The installed copy's link: its build comes from github.com/someone/fork\"" in " ".join(reqdocs.item("R16.1.4").split()))
+    # ...a package install keeps its own too, by the manager it was installed with; and the user's own link stands first
+    be.db.x("UPDATE installs SET kind='package', record=? WHERE url=?", (json.dumps({"channel": "package", "package": "demo-bob", "manager": "apt"}), URL))
+    assert linked() == {"package": ("demo-bob", "apt", "installed", "")} == linked(mgr="")
+    be.db.x("UPDATE sources SET settings=? WHERE url=?", (json.dumps({"package": "demo-mine"}), URL))
+    assert linked() == {"package": ("demo-mine", "apt", "you", "")}
+    be.db.x("UPDATE sources SET settings='{}' WHERE url=?", (URL,))
+    # an install from a release file, or a record that can't be read, links nothing
+    for record in (json.dumps({"scope": "me"}), "not json", json.dumps(["flatpak"]), json.dumps({"channel": "flatpak"})):
+        be.db.x("UPDATE installs SET kind='appimage', record=? WHERE url=?", (record, URL))
+        assert linked() == {}, record
+    rule = " ".join(reqdocs.item("R16.1.3").split())
+    assert ("2. The channel the app is installed through, as its install recorded it: an app installed from a Flatpak or a package stays "
+            "linked to it, whoever's line linked it then.") in rule
+
+
+# #1107's review, P3-33: the dialog's answer recorded the reviews' sandbox suggestion "the user chose knowing" with no
+# version set, so the installed version's, while the dialog had shown the plan's version's (round 2 moved the dialog
+# and not this line). Where a Trust's Sandbox line differs by version the two differ, and the review badge greeted
+# the user at once after the install they had answered. The class is P1-1's again: one value, two readers of
+# different versions.
+@linux_files
+def test_a_sandbox_chosen_in_the_dialog_is_chosen_knowing_the_suggestion_of_the_version_the_dialog_showed(be, monkeypatch):
+    import sys
+    if sys.platform != "linux":
+        pytest.skip("the sandbox is Linux's")
+    from appkata_core import catalog
+    source(be, release("3.0", "demo-3.0-x86_64.AppImage"), release("1.0", APPIMAGE))
+    reviews_over_versions(be, "Bob", "## Demo::Settings\n\n- Sandbox (linux): strict\n\n"
+                                     "## Demo[3.0]\n\n### Demo[3.0]::Settings\n\n- Sandbox (linux): developer\n", score=4)
+    monkeypatch.setattr(be, "_install", lambda *a, **k: None)
+    monkeypatch.setattr(be, "_apply_sandbox", lambda *a, **k: True)
+    own = {"kind": "appimage", "file": "demo-3.0-x86_64.AppImage", "sandbox": {"template": "online-app", "overrides": {}}}
+
+    def terms_at(version):
+        with catalog.at_version(URL, version):
+            return be._review_suggestion_summary(URL)
+
+    def now_installed(version):
+        be.db.x("DELETE FROM installs WHERE url=?", (URL,))
+        be.db.x("INSERT INTO installs(url, name, version, date, asset, kind, record, installed_at) VALUES(?,?,?,?,?,?,?,?)",
+                (URL, "Demo", version, "2026-01-01T00:00:00Z", f"demo-{version}-x86_64.AppImage", "appimage", "{}", now()))
+        be.reload()
+    assert terms_at("1.0") != terms_at("3.0") and terms_at("1.0")[0] == "strict"
+    # 1.0 installed, the update to 3.0 answered in its dialog with a sandbox of the user's own, and installed
+    now_installed("1.0")
+    assert be.planFor(URL)["version"] == "3.0"
+    be.installWith(URL, dict(own))
+    assert be._install_settings(URL)["sandboxReviewSeen"] == terms_at("3.0") and "sandboxReviewSeenAt" not in be._install_settings(URL)
+    now_installed("3.0")
+    assert be._review_suggestion_summary(URL) == terms_at("3.0")
+    assert be.sandboxInfo(URL)["reviewBadge"] is False, "the badge greets the user after the install they answered"
+    # a first install, answered in its dialog: the newest release's, which it installs
+    be.db.x("DELETE FROM installs WHERE url=?", (URL,))
+    be.db.x("DELETE FROM app_settings WHERE url=?", (URL,))
+    be.reload()
+    be.installWith(URL, dict(own))
+    assert be._install_settings(URL)["sandboxReviewSeen"] == terms_at("3.0")
+    # Save alone in Install options… with the update waiting: it applies to the installed copy, so the marker is
+    # the installed version's (no badge now), and the update's, which the dialog showed, is kept for after it
+    be.db.x("DELETE FROM app_settings WHERE url=?", (URL,))
+    now_installed("1.0")
+    be.installWith(URL, dict(own, install=False))
+    kept = be._install_settings(URL)
+    assert kept["sandboxReviewSeen"] == terms_at("1.0") and kept["sandboxReviewSeenAt"] == {"version": "3.0", "terms": terms_at("3.0")}
+    assert be.sandboxInfo(URL)["reviewBadge"] is False
+    now_installed("3.0")
+    assert be.sandboxInfo(URL)["reviewBadge"] is False
+    # ...and a suggestion the user was never shown still raises it
+    reviews_over_versions(be, "Bob", "## Demo::Settings\n\n- Sandbox (linux): strict\n\n"
+                                     "## Demo[3.0]\n\n### Demo[3.0]::Settings\n\n- Sandbox (linux): media-player\n", score=4)
+    assert be.sandboxInfo(URL)["reviewBadge"] is True
+
+
+# #1107's review, P4-13. How it slipped past: P3-33's test stubs the apply and ends at the Save, so the marker it
+# added was only ever seen written, never undone or replaced. The class is a second key written with a choice
+# that the roads which undo or replace the choice don't know; here each such road is walked, and the keys that
+# go back with a failed change are one list (_SANDBOX_KEYS) that the marker is in.
+@linux_files
+@pytest.mark.parametrize("then", ["the change can't be written", "Use theirs", "Keep mine", "a new choice in the Sandbox dialog"])
+def test_what_a_save_knew_of_the_updates_suggestion_goes_with_the_choice_it_marks(be, monkeypatch, then):
+    """Demo 1.0 installed and pinned Strict, the update to 3.0 waiting, Bob's review of 3.0 says Developer. Install
+    options… with a sandbox of the user's own, Save: the choice is kept "knowing 3.0's suggestion", for after the
+    update. Where the Save can't be written (a full disk) the choice goes back, and the marker stayed; a later
+    "Use theirs", "Keep mine" or another choice replaces the choice, and the marker stayed. After the update the
+    badge then didn't come for 3.0's suggestion, which no kept choice was made knowing."""
+    import sys
+    if sys.platform != "linux":
+        pytest.skip("the sandbox is Linux's")
+    source(be, release("3.0", "demo-3.0-x86_64.AppImage"), release("1.0", APPIMAGE))
+    reviews_over_versions(be, "Bob", "## Demo::Settings\n\n- Sandbox (linux): strict\n\n"
+                                     "## Demo[3.0]\n\n### Demo[3.0]::Settings\n\n- Sandbox (linux): developer\n", score=4)
+
+    def now_installed(version):
+        be.db.x("DELETE FROM installs WHERE url=?", (URL,))
+        be.db.x("INSERT INTO installs(url, name, version, date, asset, kind, record, installed_at) VALUES(?,?,?,?,?,?,?,?)",
+                (URL, "Demo", version, "2026-01-01T00:00:00Z", f"demo-{version}-x86_64.AppImage", "appimage", "{}", now()))
+        be.reload()
+    now_installed("1.0")
+    strict = {"grants": sandbox.to_json(sandbox.resolve_template("strict")), "template": "strict"}
+    be._set_install_settings(URL, {"sandboxPinned": strict})
+    monkeypatch.setattr(be, "_install", lambda *a, **k: None)
+    full = [OSError(28, "No space left on device")] if then == "the change can't be written" else []
+    monkeypatch.setattr(be, "_regenerate_launcher", lambda url: full[0] if full else None)
+    toasts = []
+    be._toast.connect(lambda kind, text: toasts.append(text))
+    be.installWith(URL, {"kind": "appimage", "file": "demo-3.0-x86_64.AppImage", "install": False, "sandbox": {"template": "online-app", "overrides": {}}})
+    kept = be._install_settings(URL)
+    if then == "the change can't be written":
+        assert toasts == ["Couldn't change the sandbox of Demo, so it runs as it did: [Errno 28] No space left on device"]
+        assert kept.get("sandboxPinned") == strict and "sandbox" not in kept
+    else:
+        assert toasts == [] and kept["sandboxReviewSeenAt"]["version"] == "3.0"
+        if then == "Use theirs":
+            be.setSandbox(URL, None)
+        elif then == "Keep mine":
+            be.db.x("UPDATE app_settings SET install=? WHERE url=?", (json.dumps({"sandboxPinned": strict, "sandboxReviewSeenAt": kept["sandboxReviewSeenAt"]}), URL))
+            be.keepSandbox(URL)
+        else:
+            be.setSandbox(URL, {"template": "strict", "overrides": {}})
+    assert "sandboxReviewSeenAt" not in be._install_settings(URL)
+    now_installed("3.0")
+    if then != "a new choice in the Sandbox dialog":    # (that one is the user's own choice still, made at 1.0: 3.0's suggestion is new to it too)
+        assert be._resolved_sandbox(URL)["source"] == "pinned"
+    assert be.sandboxInfo(URL)["reviewBadge"] is True, "no badge for 3.0's suggestion, which no kept choice was made knowing"
+
+
+# #1107's review, P4-18 (and P4-21, which the same change holds). How it slipped past: the dialog's Save was tested
+# for what it sends and the plan for what it shows, each right alone: "updates itself" is shown as the Trust's, by
+# its name, and was sent back as the user's own. The class is a value read from someone else and written back as
+# one's own by a Save that changed nothing; the dialog now sends this one only where the user set it, as it
+# sends the Sandbox card, and what nobody set is read where it is used (_auto_update_said), Squirrel's rule too.
+@linux_files
+def test_a_save_of_install_options_writes_updates_itself_only_where_the_user_set_it(be, monkeypatch):
+    """Zed says `Auto update: no` for Demo and `yes` for 3.0; 1.0 is installed and the update to 3.0 waits. Install
+    options… reads at 3.0: the box ticked, "Zed says it updates itself". Saved as it opened, the row became
+    "updates itself" by "you", the update it was read for was gone from Update and Update all, and 1.0, which by
+    Zed's own line doesn't update itself, was never updated again. A Save with the box untouched writes no
+    answer and keeps an earlier one; a Save with it ticked or unticked is the user's; and after a pick in the
+    dialog an earlier answer goes, since every value then follows the pick."""
+    source(be, release("3.0", "demo-3.0-x86_64.AppImage"), release("1.0", APPIMAGE))
+    zed = reviews_over_versions(be, "Zed", "## Demo::Settings\n\n- Auto update: no\n\n## Demo[3.0]\n\n### Demo[3.0]::Settings\n\n- Auto update: yes\n", score=5)
+    installed(be, "1.0")
+    monkeypatch.setattr(be, "_install", lambda *a, **k: None)
+
+    def row():
+        a = be._app(URL)
+        return a["state"], a["updateTo"], a["autoUpdate"]
+    plan = be.planFor(URL)
+    assert row() == ("update", "3.0", False) and (plan["readAt"], plan["autoUpdate"], plan["autoUpdateBy"]) == ("3.0", True, "Zed")
+    untouched = {"kind": "appimage", "file": "demo-3.0-x86_64.AppImage", "appMenu": True, "install": False, "picked": False}
+    be.installWith(URL, dict(untouched))                        # as the dialog sends it with the box untouched
+    assert "autoUpdate" not in be._install_settings(URL) and row() == ("update", "3.0", False)
+    be.installWith(URL, dict(untouched, autoUpdate=None))       # (a value QML left undefined is no answer either)
+    assert "autoUpdate" not in be._install_settings(URL)
+    be.installWith(URL, dict(untouched, autoUpdate=True))       # ticked by the user: their own answer
+    assert be._install_settings(URL)["autoUpdate"] is True and row() == ("selfupdating", "", True)
+    assert (be.planFor(URL)["autoUpdate"], be.planFor(URL)["autoUpdateBy"]) == (True, "you")
+    be.installWith(URL, dict(untouched, appMenu=False))         # another Save, box untouched: the answer stays
+    assert be._install_settings(URL)["autoUpdate"] is True
+    be.installWith(URL, dict(untouched, autoUpdate=False))
+    assert be._install_settings(URL)["autoUpdate"] is False and row() == ("update", "3.0", False)
+    be.installWith(URL, dict(untouched, picked=True, optionsFrom=zed))       # Zed picked: every value is Zed's again
+    assert "autoUpdate" not in be._install_settings(URL) and row() == ("update", "3.0", False)
+
+
+def test_a_file_squirrel_installs_updates_itself_where_nobody_says_otherwise_with_or_without_the_dialog(be, windows, monkeypatch):
+    """P4-21 (R15.7.1): only the dialog marked a Squirrel app as updating itself, by ticking its box, and a release
+    whose one installable file is a Squirrel Setup.exe asks nothing, so the install with no dialog left it as
+    an app AppKata updates. The plan, the install's worker and the row of what Squirrel installed say it updates
+    itself, by nobody; a Trust's line and the user's own answer stand over that, each way."""
+    from appkata_core import install
+    squirrel = ("ToolSetup.exe", "RELEASES", "tool-1.0-full.nupkg")
+    source(be, release("1.0", *squirrel))
+    plan = be._plan(URL, "1.0")
+    assert [c.get("updatesItself") for c in plan["candidates"]] == [True] and plan["ask"] is False, plan["candidates"]
+    assert (plan["autoUpdate"], plan["autoUpdateBy"]) == (True, "")
+    given, toasts = [], []
+    be.toast.connect(lambda kind, text: toasts.append(text))
+    monkeypatch.setattr(install, "install", lambda db, app, asset, kind, *a, **k: given.append((app["exeKind"], app["autoUpdate"])) or {"scope": "me"})
+
+    def installs():
+        del toasts[:]
+        be._install(URL, "1.0")
+        assert wait(lambda: toasts and not be.busy and not be._install_lock.locked()), toasts
+        return given[-1]
+    assert installs() == ("squirrel", True)
+    reviews_over_versions(be, "Zed", "## Demo::Settings\n\n- Auto update: no\n", score=5)
+    assert (be._plan(URL, "1.0")["autoUpdate"], be._plan(URL, "1.0")["autoUpdateBy"]) == (False, "Zed") and installs() == ("squirrel", False)
+    be._set_install_settings(URL, {"autoUpdate": True})
+    assert installs() == ("squirrel", True)
+    # the row of an app Squirrel installed: updating itself, unless a line or the user's answer says it doesn't
+    be.db.x("DELETE FROM reviews WHERE url=?", (URL,))
+    be.db.x("DELETE FROM app_settings WHERE url=?", (URL,))
+    installed_from(be, "exe", "ToolSetup.exe", {"installer": "squirrel", "scope": "me"})
+    assert (be._app(URL)["state"], be._app(URL)["autoUpdate"]) == ("selfupdating", True)
+    be._set_install_settings(URL, {"autoUpdate": False})
+    be.reload()
+    assert be._app(URL)["state"] == "installed"
+    be.db.x("DELETE FROM app_settings WHERE url=?", (URL,))
+    be.db.x("UPDATE installs SET record=? WHERE url=?", (json.dumps({"installer": "inno", "scope": "me"}), URL))
+    be.reload()
+    assert (be._app(URL)["state"], be._app(URL)["autoUpdate"]) == ("installed", False)
+
+
+# #1107's review, P4-17, with the owner's question Q4-6 (A). How it slipped past: Q3-14's test of Install options…
+# had an update waiting, the one state in which "the newest release" and "what the requirement says" are the same
+# version. The class is P1-1's again, one value with two readers of different versions (the row and the dialog); the
+# dialog's version has one reader now (Backend._options_version), asked for each state a row has.
+@linux_files
+@pytest.mark.parametrize("state, reads", [("pinned", "1.0"), ("updates itself", "1.0"), ("up to date", "3.0"), ("an update waits", "3.0"), ("held", "3.0")])
+def test_install_options_reads_the_trusts_lines_at_the_installed_version_unless_an_update_waits_or_is_held(be, monkeypatch, state, reads):
+    """Zed says `Auto update: no` for Demo and `Auto update: yes` for 3.0; 1.0 is installed and 3.0 is out. Pinned
+    (or updating itself by the user's own word) no update waits, and the dialog read Zed's lines at 3.0, "Zed says
+    it updates itself", while the row read them at 1.0. The dialog reads at the installed version there, a pick
+    in it too, and at the update's version where one waits or the minimum age holds it."""
+    import reqdocs
+    from appkata_core import catalog
+    source(be, release("3.0", "demo-3.0-x86_64.AppImage"), release("1.0", APPIMAGE))
+    zed = reviews_over_versions(be, "Zed", "## Demo::Settings\n\n- Auto update: no\n- Command link: no\n\n"
+                                           "## Demo[3.0]\n\n### Demo[3.0]::Settings\n\n- Auto update: yes\n- Command link: yes\n", score=5)
+    installed(be, "3.0" if state == "up to date" else "1.0")
+    if state == "pinned":
+        be.db.x("INSERT OR REPLACE INTO app_settings(url, pinned) VALUES(?,?)", (URL, "1.0"))
+    elif state == "updates itself":
+        be._set_install_settings(URL, {"autoUpdate": True})
+    be.reload()
+    row = be._app(URL)
+    if state == "held":
+        row = {**row, "state": "held", "updateTo": ""}
+        monkeypatch.setattr(be, "_app", lambda url: row)
+    # (up to date at 3.0, Zed's line for 3.0 is the installed version's: the row says it updates itself, by Zed)
+    want = {"pinned": "pinned", "updates itself": "selfupdating", "up to date": "selfupdating", "an update waits": "update", "held": "held"}[state]
+    assert row["state"] == want and row["version"] == "3.0" and bool(row["updateTo"]) == (state == "an update waits"), row
+    assert be._options_version(row) == reads
+    plan = be.planFor(URL)
+    assert (plan["version"], plan["readAt"]) == ("3.0", reads)                  # the newest release's files, the lines of `reads`
+    if state != "updates itself":           # (there the user's own answer stands over any line)
+        assert (plan["autoUpdate"], plan["autoUpdateBy"]) == ((True, "Zed") if reads == "3.0" else (False, "Zed")), plan
+    picked = be._plan_picked(URL, plan["version"], str(zed), plan["readAt"])    # a pick reads at the same version
+    assert (picked["readAt"], picked["autoUpdate"], picked["autoUpdateBy"]) == (reads, reads == "3.0", "Zed")
+    assert be._options_version({"installed": "", "version": "3.0", "updateTo": "", "state": ""}) == "3.0"      # a first install: the release it installs
+    said = " ".join(reqdocs.item("R4.9.5").split())
+    assert ("With an update waiting, or held by the minimum age, what the Trusts recommend is read for the version that update would install "
+            "(R4.3.1.6), the Sandbox card's too, though its choice applies to the installed copy. With neither (an app that is pinned, updates "
+            "itself or is up to date), it is read for the installed version, whatever newer release is out.") in said
+    assert ("**Install options…** of an app with an update waiting, or held by the minimum age, reads them for the version that update would "
+            "install, every value of the dialog alike (R4.9.5); with neither it reads them for the installed version, as the app's row does."
+            ) in " ".join(reqdocs.item("R4.3.1.6").split())
+
+
+# #1107's review, P3-21: round 2's tests of "a Trust's lines are read for the version being installed" set the
+# version themselves (catalog.at_version around their own reads), so they held that the readers take a version, not
+# that the plan and the install's worker set it: with both lines taken out, every test passed, and the plan for 1.0
+# offered what a review wrote for 3.0 (#1113's bug). Here the real paths: the plan, and an install's worker.
+@linux_files
+def test_the_plan_and_the_installs_worker_set_the_version_a_trusts_lines_are_read_for(be, taken, monkeypatch):
+    import sys
+    if sys.platform != "linux":
+        pytest.skip("the sandbox is Linux's")
+    from appkata_core import catalog
+    source(be, release("3.0", "demo-3.0-x86_64.AppImage"), release("1.0", APPIMAGE))
+    reviews_over_versions(be, "Bob", "## Demo::Settings\n\n- Sandbox (linux): strict\n\n"
+                                     "## Demo[3.0]\n\n### Demo[3.0]::Settings\n\n- Sandbox (linux): developer\n", score=4)
+    # the plan: its readers run at the plan's version, and what it shows of the sandbox is that version's review's
+    at, real_plan = [], be._plan_of
+    monkeypatch.setattr(be, "_plan_of", lambda url, version: at.append((version, catalog.live_version(url))) or real_plan(url, version))
+    old, new = be._plan(URL, "1.0"), be._plan(URL, "3.0")
+    assert at == [("1.0", "1.0"), ("3.0", "3.0")] and catalog.live_version(URL) == ""
+    assert (old["sandbox"]["template"], old["sandbox"]["level"]) == ("strict", "strict"), old["sandbox"]
+    assert new["sandbox"]["template"] == "developer" and new["sandbox"]["level"] != "strict", new["sandbox"]
+    # the install's worker: the grant set baked in is resolved at the version it installs, not at the newest review
+    resolved, real_sandbox = [], be._sandbox_for_install
+    toasts = []
+    be.toast.connect(lambda kind, text: toasts.append(text))
+
+    def sandbox_for_install(url, kind=None, is_cli=None):
+        gs = real_sandbox(url, kind=kind, is_cli=is_cli)
+        resolved.append((catalog.live_version(url), dict(be._review_sandbox_named(url))["Bob"]["template"]))
+        return gs
+    monkeypatch.setattr(be, "_sandbox_for_install", sandbox_for_install)
+    monkeypatch.setattr(be, "_setup_prompt_needed", lambda url, choice: False)
+    for version, template in (("1.0", "strict"), ("3.0", "developer")):
+        del resolved[:], toasts[:]
+        be._install(URL, version)
+        assert wait(lambda: toasts and not be.busy and not be._install_lock.locked()), toasts
+        assert resolved and set(resolved) == {(version, template)}, (version, resolved)
+    assert catalog.live_version(URL) == "" and [name for name, _ in taken] == [APPIMAGE, "demo-3.0-x86_64.AppImage"]
+
+
+# #1107's review, P3-20: round 2 made the plan read "This app updates itself" for the version being installed, and
+# left the install reading the catalog's row, which has the line for the installed version, else the newest review.
+# How it slipped past: the round's test asserted the plan and the row, never what an install is given. The class is
+# P1-1's, one value with two readers of different versions; the plan and the install read it in one place now.
+@linux_files
+def test_an_install_with_no_dialog_lays_the_app_out_by_updates_itself_as_the_review_has_it_for_the_version_it_installs(be, windows, monkeypatch):
+    from appkata_core import install
+    files = win_files
+    source(be, *(release(v, *files(v)) for v in ("3.0", "1.0")))
+    reviews_over_versions(be, "Zed", "## Demo::Settings\n\n- Auto update: no\n\n## Demo[3.0]\n\n### Demo[3.0]::Settings\n\n- Auto update: yes\n", score=5)
+
+    def said(plan):
+        return plan["autoUpdate"], plan["autoUpdateBy"]
+    assert said(be._plan(URL, "1.0")) == (False, "Zed") and said(be._plan(URL, "3.0")) == (True, "Zed")
+    given, toasts = [], []
+    be.toast.connect(lambda kind, text: toasts.append(text))
+    monkeypatch.setattr(install, "install", lambda db, app, asset, kind, *a, **k: given.append((app["installVersion"], app["autoUpdate"])) or {"scope": "me"})
+
+    def installs(version):
+        del toasts[:]
+        be._install(URL, version)
+        assert wait(lambda: toasts and not be.busy and not be._install_lock.locked()), toasts
+        return given[-1]
+    assert installs("1.0") == ("1.0", False)
+    # 1.0 is installed, and its row reads 1.0's line; the update to 3.0, with no dialog, is laid out by 3.0's
+    be.db.x("INSERT INTO installs(url, name, version, kind, record, installed_at) VALUES(?,?,?,?,?,?)",
+            (URL, "Demo", "1.0", "zip", json.dumps({"scope": "me"}), now()))
+    be.db.x("DELETE FROM app_settings WHERE url=?", (URL,))
+    be.reload()
+    assert (be._app(URL)["autoUpdate"], be._app(URL)["updateTo"]) == (False, "3.0")
+    assert installs("") == ("3.0", True), toasts
+    # ...and the user's own saved answer stands before the Trust's, for the install as for the plan
+    be._set_install_settings(URL, {"autoUpdate": False})
+    be.reload()
+    assert said(be._plan(URL, "3.0")) == (False, "you") and installs("") == ("3.0", False)
+    be._set_install_settings(URL, {"autoUpdate": True})
+    be.reload()
+    assert said(be._plan(URL, "1.0")) == (True, "you") and installs("1.0") == ("1.0", True)
+
+
+# ...and whose recommendations they are: one Trust's, picked in the dialog's first line, "Settings recommended by".
+@linux_files
+def test_the_install_dialogs_values_are_one_trusts_recommendations_the_picked_one_and_the_pick_is_kept(be, windows, monkeypatch):
+    import reqdocs
+    from appkata_core import catalog, install
+    setup, archive = win_files("1.0")
+    source(be, release("1.0", setup, archive))
+    # no review of the app: nobody to pick, and the values are Settings'
+    plan = be._plan(URL, "1.0")
+    assert plan["reviewers"] == [] and plan["reviewer"] is None and plan["reviewerKept"] is None
+    assert (plan["portable"]["appMenu"], plan["portable"]["commandLink"], plan["portable"]["stableName"]) == (True, True, True)
+    assert [c["name"] for c in plan["candidates"]] == [archive, setup]
+    # three Trusts with a review: by Score, then name; each Trust's own set, and nothing of another's mixed in
+    zed = reviews_over_versions(be, "Zed", "## Demo::Settings\n\n- App menu: no\n", score=5)
+    amy = reviews_over_versions(be, "Amy", "## Demo::Settings\n\n- Command link: no\n- Download filter (windows): `setup`\n", score=4)
+    bob = reviews_over_versions(be, "Bob", "## Demo::Settings\n\n- Stable name link: no\n", score=4)
+    plan = be._plan(URL, "1.0")
+    assert plan["reviewers"] == [{"id": zed, "label": "Zed"}, {"id": amy, "label": "Amy"}, {"id": bob, "label": "Bob"}]
+    assert plan["reviewer"] == zed and plan["reviewerKept"] is None
+
+    def values(plan):
+        p = plan["portable"]
+        return p["appMenu"], p["commandLink"], p["stableName"], [c["name"] for c in plan["candidates"]]
+    assert values(plan) == (False, True, True, [archive, setup])                 # Zed's: Amy's command link and filter are not added
+    assert be._recommended(URL, "1.0") == {"settings": {"appMenu": False}, "by": "Zed"}
+    # the user's own review is first, "Your review", and the default
+    mine = reviews_over_versions(be, "Mine", "## Demo::Settings\n\n- Stable name link: no\n- App menu: yes\n", score=1, own=1)
+    plan = be._plan(URL, "1.0")
+    assert plan["reviewers"][0] == {"id": mine, "label": "Your review"} and [r["id"] for r in plan["reviewers"][1:]] == [zed, amy, bob]
+    assert plan["valuesOwn"] is False
+    assert plan["reviewer"] == mine and values(plan) == (True, True, False, [archive, setup])
+    # a pick in the dialog: every value is that Trust's, the file cards too, and nothing is kept until it is answered
+    picked = be._plan_picked(URL, "1.0", str(amy))
+    assert picked["reviewer"] == amy and picked["reviewerKept"] is None and values(picked) == (True, False, True, [setup])
+    assert catalog.saved_pick(be.db, URL) is None and be._plan(URL, "1.0")["reviewer"] == mine
+    assert be._plan_picked(URL, "1.0", "no number") == {}
+    # ...also values the app's own saved options had: the pick stands over them
+    be._save_options(URL, be.portable(), {})
+    be.db.x("UPDATE app_settings SET install=? WHERE url=?", (json.dumps({"appMenu": False, "commandLink": True, "stableName": False}), URL))
+    be.reload()
+    assert values(be._plan(URL, "1.0"))[:3] == (False, True, False)              # the app's own, with no pick made
+    assert values(be._plan_picked(URL, "1.0", str(amy)))[:3] == (True, False, True)
+    # ...and while the values are the app's own, the plan says so: the line reads "You", not a Trust whose values
+    # these aren't (Q2-6). A Trust picked: that Trust's; "You" picked again: the plan with no pick
+    assert be._plan(URL, "1.0")["valuesOwn"] is True and be._plan_picked(URL, "1.0", str(amy))["valuesOwn"] is False
+    assert be._plan_picked(URL, "1.0", "") == be._plan(URL, "1.0") and be.planFor(URL)["valuesOwn"] is True
+    be.db.x("DELETE FROM app_settings WHERE url=?", (URL,))
+    be.reload()
+    # the answer keeps the pick with the app's options: the next plan, the catalog's row and an install read Amy's
+    toasts, given = [], []
+    be.toast.connect(lambda kind, text: toasts.append(text))
+
+    def install_(db, app, asset, kind, *a, **k):
+        given.append(asset.name)
+        return {"scope": "me"}
+    monkeypatch.setattr(install, "install", install_)
+    be.installWith(URL, {**answer(picked["cards"][0]), "commandLink": False, catalog.OPTIONS_FROM: amy})
+    assert wait(lambda: toasts and not be.busy and not be._install_lock.locked()), toasts
+    assert given == [setup] and be._install_settings(URL)[catalog.OPTIONS_FROM] == amy
+    plan = be._plan(URL, "1.0")
+    assert plan["reviewer"] == amy and plan["reviewerKept"] == amy and [c["name"] for c in plan["candidates"]] == [setup]
+    assert be._app(URL)["sourceSettings"]["assetFilter"] == "setup" and be._app(URL)["sourceSettings"]["by"]["assetFilter"] == "Amy"
+    assert catalog.recommended_for(be.db, URL, "windows") == ({"commandLink": False, "assetFilter": "setup"}, {"commandLink": "Amy", "assetFilter": "Amy"})
+    # a Trust that is off, or removed, is no pick: the default order again, and the dialog's answer drops it
+    be.db.x("UPDATE trusts SET enabled=0 WHERE id=?", (amy,))
+    be.reload()
+    plan = be._plan(URL, "1.0")
+    assert plan["reviewer"] == mine and plan["reviewerKept"] is None and [r["id"] for r in plan["reviewers"]] == [mine, zed, bob]
+    assert be._app(URL)["sourceSettings"]["assetFilter"] == ""
+    be.db.x("DELETE FROM reviews WHERE trust_id=?", (amy,))
+    be.db.x("DELETE FROM trusts WHERE id=?", (amy,))
+    be.reload()
+    assert be._plan(URL, "1.0")["reviewer"] == mine
+    # on Linux the channels are the picked Trust's too, while one is picked; the sandbox is every Trust's merge
+    # whatever is picked (R17.3.2), and what the picked Trust suggests for it is asked (tests/test_dialog_contract.py)
+    import appkata_core.platform as platform
+    from appkata_core import channels
+    with monkeypatch.context() as linux:
+        linux.setattr(platform, "OS", "linux")
+        reviews_over_versions(be, "Zed", "## Demo::Settings\n\n- Sandbox (linux): standard\n- Flatpak: org.example.Zed\n", score=5)
+        reviews_over_versions(be, "Bob", "## Demo::Settings\n\n- Sandbox (linux): strict\n- Flatpak: org.example.Bob\n", score=4)
+        assert [name for name, _ in be._review_sandbox_named(URL)] == ["Zed", "Bob"]
+        # the channel lines are one Trust's, as every recommended value: with no pick the default Trust's, which is
+        # the user's own review here and has none; what Zed and Bob say is not added (Q2-5: the dialog said "Settings
+        # recommended by" one Trust over another's Flatpak)
+        assert [(t["name"], t["flatpak"]) for t in channels._trusts_for(be.db, URL)] == [("Mine", "")]
+        assert "flatpak" not in channels.links(be.db, URL, None, "apt")
+        with catalog.picking(URL, bob):
+            assert [name for name, _ in be._review_sandbox_named(URL)] == ["Zed", "Bob"]
+            assert [t["flatpak"] for t in channels._trusts_for(be.db, URL)] == ["org.example.Bob"]
+            assert channels.links(be.db, URL, None, "apt")["flatpak"].via == "Bob"
+        assert catalog.live_pick(URL) is None
+        # ...and each Trust's lines are read from its review for the version being installed, the sandbox's and the
+        # channel's too (P2-9: the sandbox read each Trust's newest review, the channels the installed version's)
+        reviews_over_versions(be, "Bob", "## Demo::Settings\n\n- Sandbox (linux): strict\n- Flatpak: org.example.Old\n\n"
+                                         "## Demo[3.0]\n\n### Demo[3.0]::Settings\n\n- Sandbox (linux): developer\n- Flatpak: org.example.New\n", score=4)
+        with catalog.picking(URL, bob):
+            for version, template, flatpak in (("1.0", "strict", "org.example.Old"), ("3.0", "developer", "org.example.New"), ("", "developer", "org.example.New")):
+                with catalog.at_version(URL, version):
+                    assert dict(be._review_sandbox_named(URL))["Bob"]["template"] == template, version
+                    assert channels._trusts_for(be.db, URL)[0]["flatpak"] == flatpak, version
+                    assert catalog.recommended_for(be.db, URL, "linux")[0]["flatpak"] == flatpak, version
+            assert catalog.live_version(URL) == ""
+            be.db.x("INSERT INTO installs(url, name, version, kind, record, installed_at) VALUES(?,?,?,?,?,?)", (URL, "Demo", "1.0", "zip", "{}", now()))
+            assert dict(be._review_sandbox_named(URL))["Bob"]["template"] == "strict"          # (with none being installed: the installed version's)
+            with catalog.at_version(URL, "3.0"):
+                assert dict(be._review_sandbox_named(URL))["Bob"]["template"] == "developer" and channels._trusts_for(be.db, URL)[0]["flatpak"] == "org.example.New"
+            be.db.x("DELETE FROM installs WHERE url=?", (URL,))
+    # "This app updates itself" is the picked Trust's too (Q2-2): the highest Score's line was read whatever was
+    # picked, so a Trust kept as the pick that says "no", or nothing, left another's "yes" stopping the updates
+    be.db.x("DELETE FROM reviews")
+    be.db.x("DELETE FROM trusts")
+    be.db.x("DELETE FROM app_settings")
+    zed = reviews_over_versions(be, "Zed", "## Demo::Settings\n\n- Auto update: yes\n", score=5)
+    amy = reviews_over_versions(be, "Amy", "## Demo::Settings\n\n- Auto update: no\n", score=3)
+    bob = reviews_over_versions(be, "Bob", "## Demo::Settings\n\n- App menu: no\n", score=1)
+
+    def updates_itself(plan=None):
+        at = plan or be._app(URL)
+        return at["autoUpdate"], at["autoUpdateBy"]
+    assert updates_itself() == (True, "Zed") == updates_itself(be._plan(URL, "1.0"))
+    assert updates_itself(be._plan_picked(URL, "1.0", str(amy))) == (False, "Amy") and updates_itself(be._plan_picked(URL, "1.0", str(bob))) == (False, "")
+    for kept, said in ((amy, (False, "Amy")), (bob, (False, "")), (zed, (True, "Zed"))):
+        be._set_install_settings(URL, {catalog.OPTIONS_FROM: kept})
+        be.reload()
+        assert updates_itself() == said == updates_itself(be._plan(URL, "1.0")), kept
+    # the app's own answer stands before any Trust's, and a pick in the dialog shows the picked Trust's again
+    be._set_install_settings(URL, {catalog.OPTIONS_FROM: zed, "autoUpdate": False})
+    be.reload()
+    assert updates_itself() == (False, "you") == updates_itself(be._plan(URL, "1.0")) and updates_itself(be._plan_picked(URL, "1.0", str(zed))) == (True, "Zed")
+    # as the Trust's review has it for the version being installed
+    be._set_install_settings(URL, {})
+    reviews_over_versions(be, "Zed", "## Demo::Settings\n\n- Auto update: no\n\n## Demo[3.0]\n\n### Demo[3.0]::Settings\n\n- Auto update: yes\n", score=5)
+    assert updates_itself(be._plan(URL, "1.0")) == (False, "Zed")
+    rule = " ".join(reqdocs.item("R4.10.3").split())
+    assert ("`Auto update` option of the Trust whose recommendations apply to the app (R4.3.1.6: the Trust picked in the install dialog, "
+            "else your own review, else the Trust with the highest Score), as every recommended value is that one Trust's") in rule
+    assert "In the install dialog the checkbox follows the Trust picked there (R4.9.2)." in rule
+    rule = " ".join(reqdocs.item("R16.1.3").split())
+    assert ("that of the one Trust whose recommendations apply to the app, as every recommended value is (R4.3.1.6: the Trust picked in "
+            "the install dialog, else your own `AppKata.md`, else the highest Score, then name), as its review has the line for the version "
+            "being installed, else for the installed version, else for its newest (R4.3.1.6). What another Trust says of a line this one "
+            "leaves out is not added.") in rule
+    # (the owner's question Q4-10, A: the line recommends a way, so the app's one card of that way is the one)
+    assert ("The line names a way to install the app (R10.3.1), not a link: the card of that way is the one, whichever link the app has for it "
+            "(R16.1.3), an installed copy's own too.") in " ".join(reqdocs.item("R16.3.2").split())
+    assert "The `Channel` line (R10.3.1) of the Trust whose recommendations apply to the app (R16.1.3: the Trust picked," in " ".join(reqdocs.item("R16.3.2").split())
+    # the dialog itself: the line and its picker, and with no review the dim line
+    with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "src", "appkata", "qml", "InstallDialog.qml"), encoding="utf-8") as f:
+        qml = f.read()
+    assert 'text: "Settings recommended by"' in qml and 'text: "No reviews found for this application or version"' in qml
+    assert "Options recommended by" not in qml
+    rule = " ".join(reqdocs.item("R4.3.1.6").split())
+    assert ("the options a Trust recommends for it (R10.3.1), then Settings. The recommendations are one Trust's: the Trust picked "
+            "for the app in the install dialog (R4.9.2), else the user's own review, else the Trust with the highest Score, then by "
+            "name.") in rule
+    rule = " ".join(reqdocs.item("R4.9.2").split())
+    assert ("The first line, \"Settings recommended by\" with a picker, lists every Trust with a review that applies to this "
+            "version (R10.3.5), the user's own first, as \"Your review\", then by Score, then name.") in rule
+    assert ("Where the values are the app's own saved options, which stand before any Trust's (**Install options…**, before any pick), "
+            "it shows \"You\", with the Trusts still in the picker to switch to, and \"You\" to come back to.") in rule
+    assert "With no such review the line is \"No reviews found for this application or version\", dimmed" in rule
+
+
+# ...and the plan of a Linux install: where the Trust whose recommendations apply suggests a sandbox that isn't the
+# strictest of the user's Trusts, the question is the plan's, and an install that would show no dialog opens it.
+@linux_files
+def test_an_install_opens_the_dialog_where_the_trusts_sandbox_isnt_the_strictest_and_that_wasnt_answered(be, taken):
+    import sys
+    if sys.platform != "linux":
+        pytest.skip("the sandbox is Linux's")
+    source(be, release("1.0", APPIMAGE))
+    plans, quick = [], []
+    be.installPlan.connect(plans.append)
+    be._planned.connect(quick.append)
+    zed = reviews_over_versions(be, "Zed", "## Demo::Settings\n\n- Sandbox (linux): standard\n", score=5)
+    plan = be._plan(URL, "1.0")
+    assert plan["reasons"] == [] and not plan["ask"] and plan["sandbox"]["ask"] == {"replace": None, "stricter": None}
+    reviews_over_versions(be, "Bob", "## Demo::Settings\n\n- Sandbox (linux): strict\n", score=4)
+    plan = be._plan(URL, "1.0")
+    asked = plan["sandbox"]["ask"]
+    assert plan["reviewer"] == zed and plan["reasons"] == ["sandbox"] and plan["ask"] is True and plan["sandbox"]["level"] == "strict"
+    assert asked["replace"] is None and asked["stricter"]["atOpening"] is True
+    assert asked["stricter"]["text"] == "Zed's sandbox settings are not as strict as Bob's. The difference:"
+    be.install(URL)
+    assert wait(lambda: plans or quick) and len(plans) == 1 and quick == [] and taken == []
+    assert plans[0]["reasons"] == ["sandbox"]
+    # a pick made in the dialog asks the first question too
+    picked = be._plan_picked(URL, "1.0", str(zed))["sandbox"]["ask"]
+    assert picked["replace"]["text"] == "Replace the sandbox settings? Zed suggests Standard" and picked["stricter"]["of"] == asked["stricter"]["of"]
+    # answered: the plan asks nothing as it opens, and the install shows no dialog
+    be._set_install_settings(URL, {"sandboxAnswered": asked["stricter"]["of"]})
+    be.reload()
+    plan = be._plan(URL, "1.0")
+    assert plan["reasons"] == [] and not plan["ask"] and plan["sandbox"]["ask"]["stricter"]["answered"] is True
+
+
+@linux_files
+def test_install_options_of_an_installed_app_asks_no_sandbox_question_as_it_opens_over_the_grants_it_is_pinned_to(be, taken):
+    """P3-3, with the owner's question Q3-5 (B): the opening question was asked of every sandbox that wasn't the
+    user's own, so also over the grants an installed app is pinned to. An app pinned Strict, whose Trusts now
+    suggest Standard (Alice) and Standard without the network (Bob): Install options… asked "Alice's sandbox
+    settings are not as strict as Bob's", and "Use Bob", named the stricter, put Standard without the network
+    on the card, which Save applied to the running app and took for the badge's answer. It is asked only where
+    nothing is pinned; Save of the dialog as it opened leaves the pin and the badge, and a pick still asks."""
+    import sys
+    if sys.platform != "linux":
+        pytest.skip("the sandbox is Linux's")
+    source(be, release("1.0", APPIMAGE))
+    alice = reviews_over_versions(be, "Alice", "## Demo::Settings\n\n- Sandbox (linux): standard\n", score=5)
+    reviews_over_versions(be, "Bob", "## Demo::Settings\n\n- Sandbox (linux): standard\n- Sandbox network (linux): no\n", score=4)
+    first = be._plan(URL, "1.0")
+    assert first["sandbox"]["ask"]["stricter"]["atOpening"] is True and first["reasons"] == ["sandbox"]       # a first install: asked
+    installed(be, "1.0")
+    pin = {"grants": sandbox.to_json(sandbox.resolve_template("strict")), "template": "strict"}
+    be._set_install_settings(URL, {"sandboxPinned": pin, "sandboxReviewSeen": ["seen at the install"]})
+    be.reload()
+    assert be._resolved_sandbox(URL)["source"] == "pinned"
+    plan = be.planFor(URL)
+    q = plan["sandbox"]["ask"]["stricter"]
+    assert plan["sandbox"]["level"] == "strict" and q["atOpening"] is False and q["answered"] is False and "sandbox" not in plan["reasons"]
+    # (what its answers would have put on the card: each wider than the pin)
+    assert all(sandbox.level_of(sandbox.grants_from_config(q[which]["config"])) == "standard" for which in ("theirs", "strict"))
+    be.installWith(URL, {"kind": "appimage", "file": APPIMAGE, "install": False})
+    kept = be._install_settings(URL)
+    assert kept["sandboxPinned"] == pin and kept["sandboxReviewSeen"] == ["seen at the install"] and "sandbox" not in kept and "sandboxAnswered" not in kept
+    assert be._resolved_sandbox(URL)["source"] == "pinned" and sandbox.level_of(be._resolved_sandbox(URL)["grants"]) == "strict"
+    picked = be._plan_picked(URL, "1.0", str(alice))["sandbox"]["ask"]
+    assert picked["replace"]["text"] == "Replace the sandbox settings? Alice suggests Standard" and picked["stricter"]["atOpening"] is False
+    # the user's own choice: not asked either, as before
+    be._set_install_settings(URL, {"sandbox": {"template": "strict", "overrides": {}}})
+    assert be.planFor(URL)["sandbox"]["ask"]["stricter"]["atOpening"] is False
+
+
+# #1107's review, P4-3 (latent Med), with the owner's question Q4-4 (A). How it slipped past: P3-3 closed the road
+# by which a question's answer widened a pinned app's sandbox, and the kind's correction is another road to the same
+# grants, one branch further down installWith, that no test of the pin walked. The class is an answer of the dialog
+# that changes an installed app's grants without being a choice of those grants; the rule now has one reader
+# (Backend._kind_corrected_sandbox), asked by the card and by Save.
+def test_correcting_an_installed_apps_kind_applies_only_what_the_kind_decides_and_the_card_shows_it_before_save(be, monkeypatch):
+    """Install options… of an installed app pinned Strict, with only **It is** corrected: the card showed the pin
+    for both kinds under "Applies from the next update." while Save dropped the pin and put the app on today's
+    merged reviews (Standard, with the network) at once, and the review badge went, a "Keep mine" undone the
+    same way. An app none of whose Trusts says what its sandbox is takes the new kind's default, which the card
+    shows for that kind before Save, marked as a change of what runs; an app whose Trusts have a Sandbox line
+    keeps its pin and its badge, and a "Keep mine" stays kept."""
+    import sys
+    import reqdocs
+    if sys.platform != "linux":
+        pytest.skip("the sandbox is Linux's")
+    source(be, release("1.0", APPIMAGE))
+    installed(be, "1.0")
+    strict = {"grants": sandbox.to_json(sandbox.resolve_template("strict")), "template": "strict"}
+    written = []
+    monkeypatch.setattr(be, "_regenerate_launcher", lambda url: written.append(be._resolved_sandbox(url)["template"]))
+    save = {"kind": "appimage", "file": APPIMAGE, "install": False}
+
+    def card():
+        by = be.planFor(URL)["sandbox"]["byKind"]
+        return {k: (by[k]["template"], by[k]["source"], by[k]["applies"]) for k in ("gui", "cli")}
+    # no Trust says anything of its sandbox: the other kind's entry is that kind's default, and Save applies it
+    be._set_install_settings(URL, {"sandboxPinned": strict})
+    be.reload()
+    assert be.planFor(URL)["sandbox"]["isCli"] is False
+    assert card() == {"gui": ("strict", "pinned", False), "cli": ("cli-tool", "default", True)}
+    be.installWith(URL, {**save, "cliKind": "cli"})
+    now_runs = be._resolved_sandbox(URL)
+    assert (now_runs["source"], now_runs["template"]) == ("pinned", "cli-tool") and written == ["cli-tool"]
+    assert card() == {"gui": ("strict", "default", True), "cli": ("cli-tool", "pinned", False)}     # and back is shown the same way
+    # Alice's review now says Standard, for an app pinned Strict: the badge says so, and a corrected kind changes neither
+    be._set_install_settings(URL, {"sandboxPinned": strict})
+    reviews_over_versions(be, "Alice", "## Demo::Settings\n\n- Sandbox (linux): standard\n", score=5)
+    assert be.sandboxInfo(URL)["reviewBadge"] is True and be._resolved_sandbox(URL)["source"] == "pinned"
+    assert card() == {"gui": ("strict", "pinned", False), "cli": ("strict", "pinned", False)}
+    be.installWith(URL, {**save, "cliKind": "cli"})
+    kept = be._install_settings(URL)
+    assert kept["sandboxPinned"] == strict and kept["cliKind"] == "cli" and "sandbox" not in kept
+    assert sandbox.level_of(be._resolved_sandbox(URL)["grants"]) == "strict" and be.sandboxInfo(URL)["reviewBadge"] is True
+    # "Keep mine", then the kind corrected back: still the grants kept, and no badge again
+    be.keepSandbox(URL)
+    assert be.sandboxInfo(URL)["reviewBadge"] is False
+    be.installWith(URL, {**save, "cliKind": "gui"})
+    assert be._install_settings(URL)["sandboxPinned"] == strict and be.sandboxInfo(URL)["reviewBadge"] is False
+    assert sandbox.level_of(be._resolved_sandbox(URL)["grants"]) == "strict"
+    # with "Follow reviewers' suggestions" off the reviews are out of sandboxing, and the kind's default applies (R17.15)
+    be._prefs["followReviewerSandbox"] = False
+    assert card()["cli"] == ("cli-tool", "default", True)
+    said = " ".join(reqdocs.item("R17.3.3").split())
+    assert ("correcting it on an installed app with no sandbox of the user's own applies the default for the new kind at once, where none of the app's "
+            "Trusts says what its sandbox is; the install options' Sandbox card shows that set once the kind is chosen, before Save. An app whose Trusts "
+            "have a `Sandbox` line keeps the grants it runs with when its kind is corrected: what its reviews suggest now is the review badge's to offer "
+            "(R17.11), never applied by another answer.") in said
+
+
+# #1107's review, P2-8: planPicked made the plan in the slot, so on the window's thread, and the plan reads each
+# .exe's first bytes from its host again (30 s at most, each): a slow host froze the window at every pick in
+# "Settings recommended by", while Install's first plan was always a worker's. How it slipped past: the pick was
+# built as a call that answers, the one shape a QML function can use at once, and every test of it ran where the
+# files' bytes are at hand. The class is a slot that answers with something it takes a request to make; the plan is
+# made by a worker now and handed back by a signal, each request with a number of its own.
+def test_a_picked_trusts_plan_is_made_off_the_windows_thread_and_handed_back_by_a_signal(be, monkeypatch, caplog):
+    source(be, release("1.0", APPIMAGE))
+    amy = reviews_over_versions(be, "Amy", "## Demo::Settings\n\n- App menu: no\n", score=5)
+    reviews_over_versions(be, "Mine", "## Demo::Settings\n\n- App menu: yes\n", score=1, own=1)
+    want_amy, want_you = be._plan_picked(URL, "1.0", str(amy)), be._plan(URL, "1.0")
+    assert want_amy["reviewer"] == amy != want_you["reviewer"] and want_amy["portable"]["appMenu"] is False
+    got, made, gate, real = [], [], threading.Event(), be._plan
+
+    def slow(url, version, pick=None):          # a file host that doesn't answer until the test lets it
+        made.append((on_main(), pick))
+        assert gate.wait(60), "the test never let the plan go on"
+        return real(url, version, pick)
+    monkeypatch.setattr(be, "_plan", slow)
+    be.pickedPlan.connect(lambda res: got.append((on_main(), res["request"], dict(res["plan"]))))
+    failed = []
+    be.pickedPlan.connect(lambda res: failed.append(res["failed"]))
+    # the slot answers at once with the request's number, while the plan is still being made on another thread
+    first = be.planPicked(URL, "1.0", str(amy))
+    assert first > 0 and got == []
+    assert wait(lambda: made, 60) and made == [(False, amy)] and got == []
+    second = be.planPicked(URL, "1.0", "")      # ("You": the plan with no pick)
+    assert second > first and wait(lambda: len(made) == 2, 60) and made[1] == (False, None) and got == []
+    gate.set()
+    assert wait(lambda: len(got) == 2, 60), got
+    assert all(main for main, _, _ in got), "a plan was handed over off the window's thread"
+    plans = {request: plan for _, request, plan in got}
+    assert (plans[first]["reviewer"], plans[first]["portable"]["appMenu"], plans[first]["valuesOwn"]) == (amy, False, False)
+    assert plans[second]["reviewer"] == want_you["reviewer"] and plans[second]["portable"] == want_you["portable"]
+    # no plan will come: 0, and no worker
+    assert be.planPicked(URL, "1.0", "no number") == 0 and be.planPicked("https://example.org/not-an-app", "1.0", str(amy)) == 0
+    assert be._plan_picked(URL, "1.0", "no number") == {} and len(made) == 2
+    # a plan that can't be made comes back empty, so the dialog stops waiting for it; the log says why
+    def broken(url, version, pick=None):
+        raise RuntimeError("the plan broke")
+    monkeypatch.setattr(be, "_plan", broken)
+    with caplog.at_level("ERROR", logger="appkata.gui"):
+        third = be.planPicked(URL, "1.0", str(amy))
+        assert third > second and wait(lambda: len(got) == 3, 60)
+    # (it came back empty, and the dialog dropped it without a word: P3-14. It comes back with the line the dialog shows)
+    assert got[2][:2] == (True, third) and got[2][2] == {"url": URL, "error": "an unexpected error is in the log"}
+    assert failed[2] == "Settings recommended by Amy not shown: an unexpected error is in the log (pick it again)" and failed[:2] == ["", ""]
+    assert any("another Trust's recommendations" in r.getMessage() for r in caplog.records)
+    # the window's side: the dialog takes the plan from the signal, and nothing of the slot's answer but its number
+    with open(os.path.join(os.path.dirname(__file__), "..", "src", "appkata", "qml", "InstallDialog.qml"), encoding="utf-8") as f:
+        qml = f.read()
+    assert qml.count("backend.planPicked(") == 1 and "const request = backend.planPicked(plan.url, plan.version || \"\", trust, plan.readAt || \"\")" in qml
+    assert "function onPickedPlan(res)" in qml
+
+
+# The tour's Windows screen of the Install for row (W07; round 1's away decision 5): nothing of the row had been seen
+# on Windows, its tests running under a stand-in and in a window on Linux, and the tour's demo data said nothing of
+# any installer. The demo data has a Trust's fact of Upscayl's installer now (its line; this computer's record was
+# staged too until pass 3, in a state no install leaves), and the tour opens C06's dialog with the installer's card chosen. Here: the plan the tour's
+# step gets from the demo data, made from the snapshot, on a Windows stand-in, is the one screenshots/README.md says
+# the screen shows, and W02's plan has no warning.
+@linux_files
+@pytest.mark.skipif(not __import__("shutil").which("gpg"), reason="the demo data's build needs gpg")
+def test_the_demo_datas_install_for_screen_has_a_trusts_fact_and_no_state_that_no_install_leaves(tmp_path, monkeypatch, windows):
+    import importlib.util
+    import subprocess
+    import sys
+    if importlib.util.find_spec("re2") is None:
+        pytest.skip("the demo data is made on a Python with RE2")
+    from appkata import tour
+    root = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
+    d = tmp_path / "tour-data"
+    made = subprocess.run([sys.executable, "-B", os.path.join(root, "scripts", "demo_data.py"), "restore", str(d)],
+                          capture_output=True, text=True, timeout=600, env={**os.environ, "HOME": str(tmp_path)})
+    assert made.returncode == 0, made.stdout + made.stderr
+    for k, v in (("HOME", str(tmp_path)), ("APPKATA_DATA", str(d)), ("QT_QPA_PLATFORM", "offscreen")):
+        monkeypatch.setenv(k, v)
+    from PySide6.QtWidgets import QApplication
+    QApplication.instance() or QApplication([])
+    monkeypatch.setattr(sandbox, "have_tools", lambda: False)
+    monkeypatch.setattr(foreign, "scan", lambda db: None)
+    from appkata.backend import Backend
+    before = set(threading.enumerate())
+    b = Backend(db_path=str(d / "appkata.db"), heal=False)
+    try:
+        steps = {name: step for name, step, _ in tour.WINDOWS_STEPS}
+        step = steps["W07-install-for"]
+        url = step["installPlan"]
+        assert url == tour.GH + "upscayl/upscayl" == step["detail"] and step["scopeTip"] == "me" and not b._app(url)["installed"]
+        plan = b.planFor(url)                                    # (what Main.qml's tour hook opens the dialog on)
+        cards = {c["kind"]: c for c in plan["cards"]}
+        assert plan["version"] and list(cards) == ["zip", "exe"] and plan["chosen"] == 0 and "scope" not in plan["reasons"]
+        mara = next(r for r in plan["reviewers"] if r["id"] == plan["reviewer"])["label"]
+        assert mara == "Mara's FOSS picks" and plan["valuesOwn"] is False
+        not_me = "Mara's FOSS picks says this installer doesn't install only for you"
+        # C06's card, the portable file: no warning, and the row on Settings' choice
+        assert (cards["zip"]["scopes"], cards["zip"]["scopeNotes"], cards["zip"]["scopeStart"], cards["zip"]["scopeWhy"]) \
+            == (["me", "everyone"], {}, "me", "")
+        # the card the step chooses, the installer: the Trust's fact warns of Just me, this computer's record
+        # has everyone as working, the row starts on Everyone, and the dialog says why on a line of its own
+        chosen = cards[step["installCard"]]
+        assert (chosen["category"], chosen["scopes"]) == ("system", ["me", "everyone"])
+        assert (chosen["scopeNotes"], chosen["scopeStart"], chosen["scopeWhy"]) == ({"me": not_me}, "everyone", not_me)
+        # (P3-9, Q3-11: this computer's record was staged as a "yes" with no saved choice beside it, which no install
+        # leaves and which drew nothing; and any options row made Install skip the dialog the screen shows)
+        assert b._install_for_here(url) == {} and b._install_for_told(url, plan["version"]) == ({"me": False}, mara, False)
+        assert not b._app(url).get("installChoice")
+        # W02, Install options… of KeePassXC: both choices, no warning on either card
+        kee = b.planFor(steps["W02-install-options"]["installOptions"])
+        assert {c["kind"] for c in kee["cards"]} >= {"zip", "msi"} and all(c["scopeNotes"] == {} for c in kee["cards"])
+    finally:
+        b._timer.stop()
+        for t in set(threading.enumerate()) - before:
+            t.join(timeout=10)
+    # the screen's line in screenshots/README.md, and the mockup's, which names it
+    with open(os.path.join(root, "screenshots", "README.md"), encoding="utf-8") as f:
+        readme = f.read()
+    row = next(line for line in readme.splitlines() if line.startswith("| `W07-install-for` |"))
+    assert "- Install for me (windows): no" in row and not_me in row and "**Everyone on this computer**" in row
+    assert "`W07-install-for`" in next(line for line in readme.splitlines() if line.startswith("| `W06-install-for-warning` |"))
+
+
+# ...and the dialog itself, in a real window, with the real plan: the picker's line, the icon on the choice a review
+# warns of, the row on the other choice, the reason on a line of its own, and a pick that changes every value.
+# (The tests above read the plan and the dialog's text; nothing had opened the dialog on a plan with a warning.)
+# And its clicks (#1107's review, P2-5, P2-6): the step called "the warned choice can be picked" called the Trust
+# picker's function, so nothing clicked Just me or pressed Install, and what Install sends was held by no test; and the
+# review's sentence was the last case of the one line that says why the dialog asks, so beside a close call it was never
+# on screen. How they slipped past: the window was opened on one plan, with one reason, and read, never used. The class
+# is a dialog tested by what it shows at its opening. So here the choice is clicked, the card changed and changed
+# back, Install and Save pressed, and what reaches the backend read from what it kept and asked the installer for.
+@linux_files
+def test_the_install_dialog_shows_whose_settings_they_are_warns_of_a_choice_and_follows_a_pick(be, windows, scope_installs, tmp_path):
+    from PySide6.QtCore import Q_ARG, QCoreApplication, QEvent, QMetaObject, QObject, QPointF, Qt, QUrl
+    from PySide6.QtQml import QQmlApplicationEngine, QQmlExpression, qmlContext
+    from PySide6.QtTest import QTest
+    from appkata_core import catalog
+    from test_sandbox_ui_surfaces import _items
+    setup = win_files("1.0")[0]
+    source(be, release("1.0", setup))
+    desk = reviews_over_versions(be, "Desk", "## Demo::Settings\n\n- Install for me (windows): no\n- App menu: no\n", score=4)
+    zed = reviews_over_versions(be, "<b>Zed</b>", "## Demo::Settings\n\n- Stable name link: no\n", score=1)
+    plan = be._plan(URL, "1.0")
+    assert plan["reasons"] == ["scope"] and plan["reviewer"] == desk
+    engine = QQmlApplicationEngine()
+    for name, value in (("backend", be), ("appVersion", "test"), ("themeOverride", ""), ("tourMode", False), ("platformOs", "windows")):
+        engine.rootContext().setContextProperty(name, value)
+    engine.loadData(b'import QtQuick\nimport QtQuick.Controls.Basic\nimport "../src/appkata/qml"\n'
+                    b'ApplicationWindow { width: 1920; height: 1040; visible: true; InstallDialog { objectName: "install" } }',
+                    QUrl.fromLocalFile(os.path.join(os.path.dirname(os.path.abspath(__file__)), "install-for.qml")))
+    assert engine.rootObjects(), "the window did not load"
+    root = engine.rootObjects()[0]
+
+    def named(name):
+        found = [o for o in _items(dlg) if o.objectName() == name]
+        assert len(found) == 1, (name, len(found))
+        return found[0]
+
+    def says(expression):
+        return QQmlExpression(qmlContext(dlg), dlg, expression).evaluate()[0]
+
+    def pick(trust, arrived=True):      # a pick in "Settings recommended by", and its plan, which a worker makes (P2-8)
+        QMetaObject.invokeMethod(dlg, "pick", Qt.ConnectionType.DirectConnection, Q_ARG("QVariant", trust))
+        assert not arrived or wait(lambda: says("picking") is None, 60), "the picked Trust's plan didn't come"
+    try:
+        dlg = root.findChild(QObject, "install")
+        QMetaObject.invokeMethod(dlg, "openWith", Qt.ConnectionType.DirectConnection, Q_ARG("QVariant", plan), Q_ARG("QVariant", False))
+        assert wait(lambda: dlg.property("opened"))
+        not_me = "Desk says this installer doesn't install only for you"
+        # whose settings: the picker's line, with both Trusts; the options are Desk's
+        assert named("reviewerSelect").property("visible") is True and named("reviewerSelect").property("label") == "Desk"
+        assert named("noReviews").property("visible") is False and says("appMenu") is False and says("stableName") is True
+        # the row: both choices, the icon on Just me with the Trust's words, and it starts on Everyone
+        assert says("scope") == "everyone" and says("scopes.length") == 2
+        assert named("scope-me").property("note") == not_me and named("scope-everyone").property("note") == ""
+        icons = {o.parent().parent().objectName(): o.property("visible") for o in _items(dlg) if o.objectName() == "scopeWarning"}
+        assert icons == {"scope-me": True, "scope-everyone": False}
+        assert named("why").property("text") == "" and named("scopeWhy").property("text") == not_me + ". Check who it is installed for."
+        root.grabWindow().save(str(tmp_path / "install-for-warning.png"))
+        # the tour's Windows screen of this row (W07) shows the warning's tooltip with no pointer over it: the
+        # tooltip of the choice the tour names, with the warning's words, and no other
+
+        def tips():
+            return named("scope-me").property("tipShown"), named("scope-everyone").property("tipShown")
+        assert tips() == (False, False)
+        # as the tour's hook shows it: Main.qml gives the step's installCard and scopeTip to the dialog's own
+        # tourShow, which chooses the card of that kind and names the choice whose tooltip shows (P3-10: those were
+        # two lines of the hook that no test ran off Windows; the property was set here by hand)
+        from test_dialog_contract import _call, _prop
+        assert [c["kind"] for c in _prop(dlg, "cands")] == ["exe"] and _prop(dlg, "cur")["kind"] == "exe"
+        _call(dlg, "tourShow", "zip", "")                   # (a kind the plan has no card of: its first card)
+        assert _prop(dlg, "cur")["kind"] == "exe" and _prop(dlg, "sel") == 0 and tips() == (False, False)
+        _call(dlg, "tourShow", "exe", "me")
+        assert _prop(dlg, "cur")["kind"] == "exe" and _prop(dlg, "scopeTipFor") == "me"
+        assert named("scopeWhy").property("text") == not_me + ". Check who it is installed for."
+        assert wait(lambda: tips() == (True, False), 30), "the warning's tooltip didn't show"
+        _call(dlg, "tourShow", "", "me")                    # (no card named: the one chosen stays)
+        assert _prop(dlg, "cur")["kind"] == "exe"
+        with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "src", "appkata", "qml", "Main.qml"), encoding="utf-8") as f:
+            assert 'installDialog.tourShow(step.installCard || "", step.scopeTip || "")' in f.read()
+        assert wait(lambda: any(o.objectName() == "scopeNote" and o.property("text") == not_me for o in _items(root)), 30)
+        root.grabWindow().save(str(tmp_path / "install-for-warning-tooltip.png"))
+        dlg.setProperty("scopeTipFor", "everyone")                               # (a choice with no warning has no tooltip)
+        assert wait(lambda: tips() == (False, False), 30)
+        dlg.setProperty("scopeTipFor", "")
+        # the warned choice can be picked, and stays picked
+        pick(str(desk))
+        assert says("picked") is True and says("scope") == "everyone"
+        # another Trust picked: every value is that Trust's, the row's too, and the answer will say which
+        pick(str(zed))
+        assert wait(lambda: says("plan.reviewer") == zed)
+        assert named("reviewerSelect").property("label") == "<b>Zed</b>"           # (a Trust's name, as its characters)
+        assert says("appMenu") is True and says("stableName") is False and says("scope") == "me" and says("keptPick") == zed
+        assert named("scope-me").property("note") == "" and named("scopeWhy").property("visible") is False
+
+        def click(item):
+            at = item.mapToScene(QPointF(item.property("width") / 2, item.property("height") / 2)).toPoint()
+            QTest.mouseClick(root, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, at)
+
+        def opened(plan, changing=False):
+            QMetaObject.invokeMethod(dlg, "openWith", Qt.ConnectionType.DirectConnection, Q_ARG("QVariant", plan), Q_ARG("QVariant", changing))
+            assert wait(lambda: dlg.property("opened"))
+        # a close call beside the review's line: both are said, each on its line (P2-5)
+        one, two = "tool-1.0-win64-setup.exe", "tool-1.0-win64-PDBs-setup.exe"
+        synced(be.db, release("1.0", one, two))
+        be.reload()
+        plan = be._plan(URL, "1.0")
+        assert plan["reasons"] == ["close", "scope"] and [c["name"] for c in plan["cards"]] == [one, two]
+        opened(plan)
+        assert named("why").property("visible") is True and named("why").property("text").startswith("Their names don't tell which")
+        assert named("scopeWhy").property("visible") is True and named("scopeWhy").property("text") == not_me + ". Check who it is installed for."
+        assert named("scopeWhy").property("y") > named("why").property("y")
+        root.grabWindow().save(str(tmp_path / "install-for-close-call.png"))
+        # Just me, the warned choice, is clicked: it is the choice, and stays it when another card is chosen and the
+        # first again; Install sends it, with the Trust picked here, and the installer is asked for it (P2-6)
+        # (two picks one after the other, the first one's plan still being made: only the last pick's plan is shown)
+        pick(str(zed), arrived=False)
+        assert says("picking.trust") == str(zed) and named("reviewerSelect").property("label") == "<b>Zed</b>"
+        assert named("save").property("enabledButton") is False                  # (Install waits for the pick's values)
+        pick(str(desk))
+        assert says("plan.reviewer") == desk and says("scope") == "everyone" and says("scopeTouched") is False
+        assert named("save").property("enabledButton") is True
+        click(named("scope-me"))
+        assert wait(lambda: says("scope") == "me") and says("scopeTouched") is True
+
+        def card(chosen):
+            found = [o for o in _items(dlg) if o.objectName() == "cardArea" and o.parentItem().property("on") is chosen]
+            assert len(found) == 1, (chosen, len(found))
+            return found[0]
+        click(card(False))
+        assert wait(lambda: says("sel") == 1) and says("scope") == "me"
+        click(card(False))
+        assert wait(lambda: says("sel") == 0) and says("scope") == "me" and says("keptPick") == desk
+        scope_installs.rec = {"scope": "me"}
+        scope_installs.run(lambda: named("save").clicked.emit())
+        assert scope_installs == [(one, "me")] and dlg.property("opened") is False
+        kept = be._install_settings(URL)
+        assert kept["scope"] == "me" and kept[catalog.OPTIONS_FROM] == desk and kept["file"] == one and kept["appMenu"] is False
+        # ...and a pick kept before, with none made in the dialog now, is sent again: Save keeps it
+        plan = be._plan(URL, "1.0")
+        assert plan["reviewerKept"] == desk and plan["cards"][0]["scopeStart"] == "me"
+        opened(plan, True)
+        assert says("picked") is False and says("keptPick") == desk and says("scope") == "me"
+        click(named("scope-everyone"))
+        assert wait(lambda: says("scope") == "everyone")
+        named("save").clicked.emit()
+        assert wait(lambda: be._install_settings(URL).get("scope") == "everyone") and be._install_settings(URL)[catalog.OPTIONS_FROM] == desk
+        # Install options… where the values are the app's own saved options: the line shows "You", the Trusts are still
+        # in the picker, a pick shows that Trust's values, and "You" again the app's own, with the kept pick kept (Q2-6)
+        be._set_install_settings(URL, {"appMenu": True, "stableName": True, "commandLink": True, catalog.OPTIONS_FROM: desk})
+        be.reload()
+        opened(be._plan(URL, "1.0"), True)
+
+        def listed():
+            v = named("reviewerSelect").property("options")
+            return [list(o) for o in (v.toVariant() if hasattr(v, "toVariant") else v)]
+        assert named("reviewerSelect").property("label") == "You" and says("plan.valuesOwn") is True and says("appMenu") is True
+        assert listed() == [["", "You"], [str(desk), "Desk"], [str(zed), "<b>Zed</b>"]]
+        pick(str(desk))
+        assert wait(lambda: named("reviewerSelect").property("label") == "Desk") and says("appMenu") is False and says("keptPick") == desk
+        assert listed()[0] == ["", "You"]
+        pick("")
+        assert wait(lambda: named("reviewerSelect").property("label") == "You") and says("appMenu") is True
+        assert says("picked") is False and says("keptPick") == desk
+        be._set_install_settings(URL, {})
+        be.reload()
+        # no review of the app: the dim line, and no picker
+        be.db.x("DELETE FROM reviews")
+        be.reload()
+        QMetaObject.invokeMethod(dlg, "openWith", Qt.ConnectionType.DirectConnection, Q_ARG("QVariant", be._plan(URL, "1.0")), Q_ARG("QVariant", False))
+        assert wait(lambda: named("noReviews").property("visible") is True)
+        assert named("reviewerSelect").property("visible") is False and named("noReviews").property("text") == "No reviews found for this application or version"
+        assert says("keptPick") is None and says("scope") == "me"
+    finally:
+        root.deleteLater()
+        engine.deleteLater()
+        QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)      # before the backend goes
 
 
 # PR #1085's review, P1-18 (the owner's away decision 44). The offered install downloads Microsoft's newest run-time of
-# the 2015 to 2022 line. For an app built with a later toolset that run-time stays older, so the chip warned and the
+# the v14 line. For an app built with a later toolset that run-time stays older, so the chip warned and the
 # install was offered at every install of the app, changing nothing. How it slipped past: #650's tests compared
 # versions, and none ran the offered install and looked again. The class is an offer whose own result is never read.
 # So the version is read again after it: still older, that is said once, and the offer stops for that app until the
@@ -8721,9 +10506,10 @@ def test_a_run_time_the_offered_install_left_older_is_said_once_and_no_longer_of
             {"url": none, "name": "None", "icon": "", "msvcrt": False, "msvcrtNeeds": ""}]
     here = {"runtime": "v14.29.30139.00", "serves": "v14.44.35211.00", "runs": 0}
 
-    def install_msvcrt():                   # Microsoft's download, as it is today: it leaves its own version, and no newer
+    def install_msvcrt(read=None):          # Microsoft's download, as it is today: it leaves its own version, and no newer
         here["runs"] += 1
         here["runtime"] = max(here["runtime"], here["serves"])
+        read["download"] = here["serves"]
         return "ok"
     monkeypatch.setattr(catalog, "build", lambda db, **how: [dict(r) for r in rows])
     monkeypatch.setattr(platform, "OS", "windows")
@@ -8768,16 +10554,100 @@ def test_a_run_time_the_offered_install_left_older_is_said_once_and_no_longer_of
     # a run-time that is missing is offered whatever was kept
     here["runtime"] = ""
     assert chips()["Newer"] == (True, False)
-    assert ('After it AppKata reads the installed version again: where it is still older than an app needs (Microsoft\'s download has none '
+    assert ('After it AppKata reads the installed version again, from the same DLL: where it is still older than an app needs (Microsoft\'s download has none '
             'newer for that app\'s toolset), it says so once, "Visual C++ run-time still older than <App> needs: Microsoft\'s download has no '
             "newer one\", and the install is no longer offered for that app, whose chip keeps its tooltip without the warning color, until "
             "the computer's run-time is another version.") in " ".join(reqdocs.item("R15.18.3").split())
+
+
+# PR #1107's review, P1-5. The run-time is older than an app needs mostly where an older vcruntime140.dll is in
+# System32, loaded by whatever uses it. Microsoft's installer can't replace a DLL in use: Windows puts the new one in
+# at its next start, and the installer ends "restart". AppKata read the DLL at once all the same, found the old
+# version, said "Microsoft's download has no newer one", which wasn't so, and stopped offering the install. At the
+# merge base the registry's version, written at the install, was read first, so this came with item 26. How it
+# slipped past: the tests' install stand-in changes the version as it returns, and returns "ok". The class is a
+# result read before it exists. So a pending restart is kept with the version the DLL read before, and while it
+# still reads so nothing is concluded: no warning, no offer, and a tooltip that says what finishes it.
+def test_a_run_time_install_that_waits_for_a_restart_says_so_and_concludes_nothing_from_the_dll_it_hasnt_replaced(be, monkeypatch, caplog):
+    import reqdocs
+    from appkata_core import catalog, install, platform, windows
+    url = "https://example.org/a/tool"
+    rows = [{"url": url, "name": "Tool", "icon": "", "msvcrt": True, "msvcrtNeeds": "14.38"}]
+    here = {"runtime": "14.29.30139.0", "ends": "restart", "leaves": "14.29.30139.0"}
+
+    def install_msvcrt(read=None):
+        here["runtime"] = here["leaves"]
+        read["download"] = "14.44.35211.0"
+        return here["ends"]
+    monkeypatch.setattr(catalog, "build", lambda db, **how: [dict(r) for r in rows])
+    monkeypatch.setattr(platform, "OS", "windows")
+    monkeypatch.setattr(windows, "msvcrt_installed", lambda: here["runtime"])
+    monkeypatch.setattr(install, "install_msvcrt", install_msvcrt)
+    toasts, ended = [], []
+    be.toast.connect(lambda kind, text: toasts.append((kind, text)))
+    be._refresh.connect(lambda: ended.append(len(toasts)))
+
+    def chip():
+        be.reload()
+        a = be._apps[0]
+        return a["msvcrtMissing"], a["msvcrtOlder"], a["msvcrtRestart"]
+
+    def offered():
+        ended.clear()
+        be.installMsvcrt()
+        assert wait(lambda: ended, 60), "waited for the run-time's install to end"
+        said, toasts[:] = list(toasts), []
+        return said
+    assert chip() == (True, True, False)                        # older than Tool needs: the warning, and the offer
+    # the install ends with a restart pending, and the DLL is the one from before: said, and nothing else
+    assert offered() == [("info", "Microsoft Visual C++ Run-time installed. Restart Windows to finish.")]
+    assert chip() == (False, False, True) and be._msvcrt_state(url, here["runtime"], "14.38") == "restart"
+    assert "msvcrtStillOlder" not in be._install_settings(url)
+    assert chip() == (False, False, True)                       # (it holds while the DLL reads as before)
+    # after the restart the DLL is the new one, which serves the app: the mark goes
+    here["runtime"] = "14.44.35211.0"
+    assert chip() == (False, False, False) and be.db.get("msvcrt_restart", "") == ""
+    # a restart pending with the DLL already replaced is read as any install: still older is still said
+    rows[0]["msvcrtNeeds"] = "14.50"
+    here.update(runtime="14.29.30139.0", leaves="14.44.35211.0")
+    assert chip() == (True, True, False)
+    assert offered() == [("info", "Microsoft Visual C++ Run-time installed. Restart Windows to finish."),
+                         ("error", "Visual C++ run-time still older than Tool needs: Microsoft's download has no newer one")]
+    assert chip() == (False, True, False)
+    # a restart that came and left the DLL as it was (the pending one was another's) ends with the next install's own word
+    be._set_install_settings(url, {})
+    here.update(runtime="14.29.30139.0", leaves="14.29.30139.0")
+    offered()
+    assert chip() == (False, False, True)
+    here["ends"] = "ok"
+    assert offered()[-1] == ("error", "Visual C++ run-time still older than Tool needs: Microsoft's download has no newer one")
+    assert chip() == (False, True, False) and be.db.get("msvcrt_restart", "") == ""
+    # no DLL before, none after, a restart pending: the same rule, with "none" for the version
+    be._set_install_settings(url, {})
+    here.update(runtime="", leaves="", ends="restart")
+    assert chip() == (True, False, False)
+    offered()
+    assert chip() == (False, False, True) and be._msvcrt_mark()["runtime"] == "none"
+    # the chip's words, and the log's line, which names how the installer ended beside what the DLL reads
+    here_ = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "src")
+    for qml, d in (("AppDetail.qml", "root.d"), ("AppRow.qml", "root.app")):
+        with open(os.path.join(here_, "appkata", "qml", qml), encoding="utf-8") as f:
+            assert f'({d}.msvcrtRestart ? ": restart Windows to finish its install" : {d}.msvcrtOlder ? ": older than this app needs"' in f.read(), qml
+    with open(os.path.join(here_, "appkata_core", "install.py"), encoding="utf-8") as f:
+        code = f.read()
+    assert 'log.info("the Visual C++ run-time\'s installer ended (%s): the DLL Windows loads reads %s",' in code
+    assert 'log.info("installed the Visual C++ run-time (%s)"' not in code
+    assert ("Where the installer ends with a restart of Windows pending and the DLL still reads as it did before (Windows replaces a DLL "
+            "in use at its next start), nothing is concluded from that read: the chip's tooltip says \"Microsoft Visual C++ Run-time: "
+            "restart Windows to finish its install\", without the warning color and with no offer, until the DLL reads another "
+            "version or Windows has restarted") in " ".join(reqdocs.item("R15.18.3").split())
 
 
 # CR1, #650: what the window is given of an app that needs the Visual C++ run-time. A run-time older than the app
 # needs is missing (R15.18.2), and the row says which of the two it is. tests/test_windows.py has the reading of
 # the files and the comparison; here the catalog's row, from the install's record and the computer's run-time.
 @pytest.mark.parametrize("installed, missing, older", [("", True, False), ("v14.29.30139.00", True, True), ("v14.38.33135.00", False, False),
+                                                       ("14.29.30139.0", True, True), ("14.38.33135.0", False, False),
                                                        ("present", False, False)])
 def test_an_app_row_says_whether_the_run_time_it_needs_is_missing_or_older_than_it_needs(be, installed, missing, older, monkeypatch):
     from appkata_core import catalog, platform, windows
@@ -8790,3 +10660,863 @@ def test_an_app_row_says_whether_the_run_time_it_needs_is_missing_or_older_than_
     tool, other = be._apps[0], be._apps[1]
     assert (tool["msvcrtMissing"], tool["msvcrtOlder"]) == (missing, older)
     assert (other["msvcrtMissing"], other["msvcrtOlder"]) == (False, False)
+
+
+# --- Words the window didn't write are drawn as text, and nothing is fetched for them (R5.2.2; #1107's review, ---
+# --- P2-22 to P2-27, P2-31, P2-32). tests/test_qml_text_format.py holds the rule over every item of the tree;  ---
+# --- these load the items with such words in a window and watch a server of their own.                         ---
+
+@pytest.fixture
+def image_host():
+    """A server of the test's own: its address, and every path asked of it."""
+    import http.server
+    asked = []
+
+    class Host(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            asked.append(self.path)
+            self.send_response(404)
+            self.end_headers()
+
+        def log_message(self, *a):
+            pass
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Host)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    yield f"http://127.0.0.1:{server.server_address[1]}", asked
+    server.shutdown()
+    server.server_close()
+
+
+@contextlib.contextmanager
+def window_of(be, body: str, name: str, walled: bool = False):
+    """A real window whose content is `body` (QML, the window's components in reach), with an item of no format
+    named "control" beside it: the window, loaded, then taken down before the backend goes. walled: in the
+    engine AppKata's own window is loaded into (app.window_engine), behind its wall; without, in a bare engine,
+    where an item of no format does fetch, which is what these tests' control items show."""
+    from PySide6.QtCore import QCoreApplication, QEvent, QUrl
+    from PySide6.QtQml import QQmlApplicationEngine
+    if walled:
+        from appkata import app as app_module
+        engine = app_module.window_engine(be)
+    else:
+        engine = QQmlApplicationEngine()
+        for key, value in (("backend", be), ("appVersion", "test"), ("themeOverride", ""), ("tourMode", False), ("platformOs", "linux")):
+            engine.rootContext().setContextProperty(key, value)
+    source = ('import QtQuick\nimport QtQuick.Controls.Basic\nimport "../src/appkata/qml"\n'
+              'ApplicationWindow { width: 1920; height: 1040; visible: true\n    Text { objectName: "control" }\n' + body + '\n}')
+    engine.loadData(source.encode(), QUrl.fromLocalFile(os.path.join(os.path.dirname(os.path.abspath(__file__)), name + ".qml")))
+    assert engine.rootObjects(), "the window did not load"
+    root = engine.rootObjects()[0]
+    try:
+        yield root
+    finally:
+        root.deleteLater()
+        engine.deleteLater()
+        QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)      # before the backend goes
+
+
+def QMetaObject_invoke(item, function, *arguments):
+    """Call a QML item's function with these values."""
+    from PySide6.QtCore import Q_ARG, QMetaObject, Qt
+    return QMetaObject.invokeMethod(item, function, Qt.ConnectionType.DirectConnection, *[Q_ARG("QVariant", a) for a in arguments])
+
+
+def texts_shown(root):
+    """Every Text item under a loaded item, a popup's too: (its words, whether it draws them as plain text)."""
+    from PySide6.QtQml import QQmlExpression, qmlContext
+    from test_sandbox_ui_surfaces import _items
+    return [(o.property("text"), QQmlExpression(qmlContext(o), o, "textFormat === Text.PlainText").evaluate()[0])
+            for o in _items(root) if o.metaObject().className().startswith("QQuickText") and qmlContext(o) is not None]
+
+
+def drawn_as_text_and_nothing_fetched(root, want, asked, at):
+    """Each of `want` is the words of some Text item of the window, every item that holds an image's tag is
+    plain text, and the image host is asked for nothing but the control item's image, which it is asked for."""
+    from PySide6.QtCore import QObject
+
+    def missing():
+        shown = texts_shown(root)
+        return [w for w in want if not any(w in (t or "") for t, _ in shown)]
+    assert wait(lambda: not missing()), missing()
+    rich = [t for t, plain in texts_shown(root) if "<img" in (t or "") and not plain]
+    assert rich == [], rich
+    root.findChild(QObject, "control").setProperty("text", f'<img src="{at}/control.png">')
+    assert wait(lambda: "/control.png" in asked, 30), "the control item's image was never asked for"
+    assert asked == ["/control.png"], asked
+
+
+def test_the_shared_components_draw_a_callers_words_as_text_and_fetch_nothing(be, image_host):
+    """Each shared component given words with a tag and an image in every place it takes words (its text, its
+    tooltip, its placeholder, a dialog's title): the words are drawn whole, as text, and nothing is asked of the
+    image's host, which an item with no format does ask."""
+    from PySide6.QtCore import QObject
+    at, asked = image_host
+
+    def words(n):
+        return f'<b>w{n}</b><img src="{at}/c{n}.png">'
+    app = {"url": "https://example.org/o/demo", "name": words(20), "origin": words(21), "version": "1.0", "installed": "1.0", "state": "installed",
+           "tags": [words(26)], "description": words(22), "summary": words(23), "trusts": [], "avoid": {"own": False, "by": words(24), "from": words(25)}}
+    parts = [f'Pill {{ text: {words(1)!r}; tip: {words(2)!r}; showTip: true }}',
+             f'Chip {{ text: {words(3)!r} }}',
+             f'FButton {{ text: {words(4)!r}; tip: {words(5)!r} }}',
+             f'TipButton {{ icon: "open"; tip: {words(6)!r}; showTip: true }}',
+             f'Field {{ width: 300; placeholder: {words(7)!r} }}',
+             f'Select {{ label: {words(8)!r}; options: [["a", {words(9)!r}]]; current: "a" }}',
+             f'Item {{ width: 50; height: 20; Tip {{ text: {words(10)!r}; shown: true }} }}',
+             'AppRow { objectName: "row"; width: 900 }', 'AppTile { objectName: "tile"; width: 300; height: 200 }']
+    body = (f'    Dialog {{ objectName: "dialog"; title: {words(11)!r}; subtitle: {words(12)!r} }}\n'
+            '    Column {\n        ' + "\n        ".join(parts) + '\n    }')
+    with window_of(be, body, "components-as-text") as root:
+        for name in ("row", "tile"):
+            root.findChild(QObject, name).setProperty("app", app)
+        root.findChild(QObject, "dialog").open()
+        drawn_as_text_and_nothing_fetched(root, [words(n) for n in (1, 2, 3, 4, 6, 7, 8, 10, 11, 12, 20)], asked, at)
+        # the row and the tile show the app's own words somewhere: its name above, and what else they draw of it
+        shown = " ".join(t or "" for t, _ in texts_shown(root))
+        assert words(22) in shown or words(23) in shown, "the tile shows no description"
+
+
+# the forms Qt 6.12.1 asks a host for, each alone
+FETCHED = ("inline", "reference", "badge", "body", "table", "style", "div", "scheme_tag", "scheme_bang")
+
+
+def fetching_parts(at, tag):
+    """Pieces of Markdown that would make Qt's Markdown ask `at` for a file, or might, each by its form's name: the
+    image forms, and the raw HTML Qt reads an address from (an image, a `background` attribute, a style's
+    `background-image`, a `<style>` element), and two lines of words that must stay."""
+    return {
+        "inline": f"Words before. ![shot]({at}/{tag}-inline.png) Words after.",
+        "reference": f"![shot][ref]\n\n[ref]: {at}/{tag}-reference.png",
+        "badge": f"[![badge]({at}/{tag}-badge.png)]({at}/{tag}-link)",
+        "img": f'<img src="{at}/{tag}-img.png">',
+        "img2": f'text <IMG\nSRC="{at}/{tag}-img2.png"> text',
+        "body": f'<body background="{at}/{tag}-body.png">words</body>',
+        "table": f'<table background="{at}/{tag}-table.png"><tr><td>x</td></tr></table>',
+        "style": f'A <b style="background-image: url({at}/{tag}-style.png)">bold</b> word.',
+        "div": f'<div style="background-image: url({at}/{tag}-div.png)">x</div>',
+        "sheet": f'<style>b {{ background-image: url({at}/{tag}-sheet.png) }}</style>\n\n<b>styled</b>',
+        "slash": f'<u/style="background-image: url({at}/{tag}-slash.png)">u</u>',
+        "words": "Use `vector<int>` and run `tool <file>`.",
+        "end": f'<font style="background-image: url({at}/{tag}-end.png)"',
+        # pass 3's: a deletion that joined its two sides into a form that fetches, and a tag with a quoted `<`
+        "bang_tag": f"!<x y>[a]({at}/{tag}-bang_tag.png)",
+        "ref_after": f"!<x y>[r][r]\n\n<x y>[r]: {at}/{tag}-ref_after.png",
+        "split_b": f'<b<x y> style="background-image: url({at}/{tag}-split_b.png)">',
+        "split_body": f'<bo<x y>dy background="{at}/{tag}-split_body.png">',
+        "nested_tag": f'<<x y>b style="background-image: url({at}/{tag}-nested_tag.png)">',
+        "nested_div": f'<<x y>div style="background-image: url({at}/{tag}-nested_div.png)">x<</x y>/div>',
+        "lt_in_quote": f'<b title="<" style="background-image: url({at}/{tag}-lt_in_quote.png)">',
+        "lt_in_single": f"<b title='<' style='background-image: url({at}/{tag}-lt_in_single.png)'>",
+        # pass 4's: Qt's reader honors no backslash right after a URL's scheme (P4-1, P4-2)
+        "scheme_tag": f'see http://\\<x style="background-image: url({at}/{tag}-scheme_tag.png)">red http://\\</x>',
+        "scheme_img": f'https://\\<x y>\\<img src="{at}/{tag}-scheme_img.png">ftp://\\</x>',
+        "scheme_body": f'(ftp://\\<x y>\\<body background="{at}/{tag}-scheme_body.png">http://\\</x>',
+        "scheme_bang": f"A review. http://\\![x]({at}/{tag}-scheme_bang.png) end",
+    }
+
+
+def fetching_forms(at, tag):
+    return "\n\n".join(fetching_parts(at, tag).values())
+
+
+def test_a_reviews_text_is_drawn_without_an_image_or_html_that_names_an_address_and_nothing_is_fetched_for_it(be, image_host):
+    """P2-23: a review's text went to the window as its file wrote it, and Qt asked for every image in it as soon
+    as the app's page was made, from any host, a hidden review's too. The app's review, a version review and an
+    earlier one, each with every form that fetches: what the backend hands the page names no tag and no image
+    (tests/test_plainmd.py's reading of the reduction's two rules), keeps the review's words, and drawn as
+    Markdown (shown and hidden) asks the host for nothing, while the same Markdown as the file wrote it does ask.
+
+    P3-1: the reduction deleted each form once, and a tag deleted last joined its two sides into an image or a
+    styled tag, which was fetched. Pass 3's forms are among these, and text made of Markdown's and HTML's pieces
+    around the host's address in any order is drawn and asks for nothing either."""
+    import random
+    from PySide6.QtCore import QObject
+    from appkata import backend as backend_module, plainmd
+    from test_plainmd import PIECES, opens
+    at, asked = image_host
+    source(be, release("2.0", "demo-2.0-x86_64.AppImage"), release("1.0", APPIMAGE))
+    tid = be.db.x("INSERT INTO trusts(url, name, own, verified_commit, score) VALUES(?,?,?,?,?)", ("https://example.org/trust", "Desk", 0, "abc", 3)).lastrowid
+    said = {"_app": {"trust": 4}, "_versions": [{"v": "1.0", "text": "Older words.\n\n" + fetching_forms(at, "old"), "details": [], "opts": {}, "verdict": {"trust": 4}},
+                                                {"v": "2.0", "text": "Newer words.\n\n" + fetching_forms(at, "new"), "details": [], "opts": {}, "verdict": {"trust": 4}}]}
+    be.db.x("INSERT INTO reviews(trust_id, url, app, source, tags, trust, rating, section, settings) VALUES(?,?,?,?,?,?,?,?,?)",
+            (tid, URL, "Demo", URL, "[]", 4, 4, "The app's words.\n\n" + fetching_forms(at, "app"), json.dumps(said)))
+    be.reload()
+    review = be.detail(URL)["reviews"][0]
+    texts = [review["section"], *(o["text"] for o in review["others"])]
+    assert len(texts) == 3 and {t.split(".")[0] for t in texts} == {"Newer words", "Older words", "The app's words"}, texts
+    for text in texts:
+        assert opens(text) == [] and backend_module.plain_review(text) == text, text
+        assert "<style" not in text and "-sheet.png" not in text
+        # the words stay, and code as it is written (a word joiner after its `<`, which has no width)
+        assert "Words before.  Words after." in text and "Use `vector<int>` and run `tool <file>`." in text.replace(plainmd.WJ, "")
+        assert "A bold word." in text                       # (an element's tags go, its words stay)
+    assert be.markdownShown(fetching_forms(at, "typed")) == backend_module.plain_review(fetching_forms(at, "typed"))
+    assert opens(be.markdownShown(fetching_forms(at, "typed"))) == []
+    # P4-4: the generated texts named the host only as a bare address, so drawn unreduced they asked it for nothing
+    # either, and the test passed whatever the reduction did. They are made of the forms that fetch now, a URL's
+    # scheme and a backslash before some, and Qt's reader reads an image or HTML in most of them as they were made
+    # (the calibration; they aren't drawn so: Qt 6.12.1 ended with a segmentation fault drawing 400 of them).
+    rng = random.Random(3107)
+    pieces = PIECES + list(fetching_parts(at, "made").values()) * 2 + [
+        scheme + slash + form for scheme in ("http://", "https://", "ftp://") for slash in ("", "\\")
+        for form in (f"![x]({at}/made-after_scheme.png)", f'<x style="background-image: url({at}/made-tag_after_scheme.png)">')]
+    made = ["".join(rng.choice(pieces) for _ in range(rng.randrange(2, 30))) for _ in range(400)]
+    from appkata import wall
+    assert sum(1 for text in made if "image" in wall.reads(text)) > 100 and all(wall.reads(plainmd.reduce(text)) == [] for text in made)
+    # the README and the release notes are reduced by the same function
+    assert backend_module._plain_readme(fetching_forms(at, "x")) == backend_module.plain_review(fetching_forms(at, "x"))
+    # This window has no wall, and its generated texts are drawn by a `Text` that reads Markdown with nothing
+    # before it: what is held here is the reduction alone (the second layer; the wall's test is the next one).
+    unwalled = '    Text {{ objectName: "{}"; width: 600; textFormat: Text.MarkdownText }}'
+    body = ('    MarkdownText { objectName: "shown"; width: 600 }\n    Column { visible: false\n        MarkdownText { objectName: "hidden"; width: 600 } }\n'
+            + "\n".join(unwalled.format("raw-" + form) for form in FETCHED)
+            + "".join("\n" + unwalled.format(f"made-{n}") for n in range(len(made))))
+    with window_of(be, body, "review-as-markdown") as root:
+        root.findChild(QObject, "shown").setProperty("markdown", texts[0] + "\n\n" + texts[1])
+        root.findChild(QObject, "hidden").setProperty("markdown", texts[2] + "\n\n" + fetching_forms(at, "typed"))
+        for n, text in enumerate(made):
+            root.findChild(QObject, f"made-{n}").setProperty("text", plainmd.reduce(text))
+        assert not wait(lambda: asked, 3), asked        # (a sleep on purpose: nothing is to be asked for)
+        # the same words as the file wrote them are asked for, so this window does fetch and the reduction is why it didn't
+        for form in FETCHED:
+            root.findChild(QObject, "raw-" + form).setProperty("text", fetching_parts(at, "raw")[form])
+        assert wait(lambda: {f"/raw-{form}.png" for form in FETCHED} <= set(asked), 30), asked
+        assert all(a.startswith("/raw-") for a in asked), asked
+
+
+class Opened:
+    """The files of a folder that anything opened since this was made, by the kernel's own account (inotify): a
+    file read by Qt on any of its threads is named, however it was read and whatever became of it."""
+    IN_OPEN, IN_ACCESS, IN_NONBLOCK = 0x20, 0x1, 0o4000
+
+    def __init__(self, folder):
+        import ctypes
+        self.libc = ctypes.CDLL(None, use_errno=True)
+        self.fd = self.libc.inotify_init1(self.IN_NONBLOCK)
+        assert self.fd >= 0 and self.libc.inotify_add_watch(self.fd, os.fsencode(folder), self.IN_OPEN | self.IN_ACCESS) >= 0
+        self.seen = set()
+
+    def names(self) -> set:
+        import struct
+        while True:
+            try:
+                data = os.read(self.fd, 65536)
+            except BlockingIOError:
+                return self.seen
+            at = 0
+            while at < len(data):
+                _, _, _, size = struct.unpack_from("iIII", data, at)
+                self.seen.add(data[at + 16:at + 16 + size].rstrip(b"\0").decode())
+                at += 16 + size
+
+    def close(self):
+        os.close(self.fd)
+
+
+@linux_files
+def test_behind_the_windows_wall_no_host_is_asked_and_no_file_elsewhere_is_read_whatever_the_window_is_handed(be, image_host, tmp_path, caplog):
+    """R5.2.3 (CR1 #1116; #489, #490; #1107's review, P4-1, P4-2, P4-33): twice a reduction of Markdown was undone by
+    a place where its reading and Qt's differ, so the window has a wall that doesn't rest on the reduction. In
+    the engine AppKata's window is loaded into, every form pass 2, 3 and 4 found to fetch is handed to the
+    window as its author wrote it, naming a host of the test's own and, again, files in a folder that isn't
+    AppKata's (each form a file that is there, watched by the kernel): to the item that draws Markdown, shown
+    and hidden; as a summary to App Detail, moved from an app with a README to one with none and back (P4-33);
+    to an item that reads rich text with nothing before it (the network half: its requests are refused, and the
+    log names them); and the folder's files as an app's icon and hero image, by path, by address and as a file
+    server's. The host is asked for nothing and none of the folder's files is opened, but by the two control
+    items that say the watch works: an item of no format given a file's name reads it, behind the wall too (Qt
+    reads a file rich text names by itself, with nothing to stop it, which is why no such item draws outside
+    words), and in a window with no wall the same forms do ask the host."""
+    import logging
+    import reqdocs
+    from PySide6.QtCore import QObject, QUrl
+    from PySide6.QtGui import QImage
+    from appkata_core import platform as platform_module
+    at, asked = image_host
+    there = tmp_path / "elsewhere"
+    there.mkdir()
+    files = QUrl.fromLocalFile(str(there)).toString()
+    picture = QImage(300, 300, QImage.Format.Format_RGB32)
+    picture.fill(0xff0000)
+    for tag in ("md", "hidden", "sum", "rich", "icon", "hero", "control"):
+        for form in [*fetching_parts("", tag), "file"]:
+            assert picture.save(str(there / f"{tag}-{form}.png"))
+    own = os.path.join(platform_module.data_dir(), "cache", "own.png")
+    os.makedirs(os.path.dirname(own), exist_ok=True)
+    assert picture.save(own)
+    source(be, release("1.0", APPIMAGE))
+    detail = be.detail(URL)
+    watch = Opened(str(there))
+    forms = list(fetching_parts("", "x"))
+    body = ("".join(f'    MarkdownText {{ objectName: "md-{where}-{form}"; width: 600 }}\n' for where in ("host", "files") for form in forms)
+            + '    Column { visible: false\n' + "".join(f'        MarkdownText {{ objectName: "hidden-{form}"; width: 600 }}\n' for form in forms) + '    }\n'
+            + "".join(f'    Text {{ objectName: "rich-{form}"; width: 600; textFormat: Text.MarkdownText }}\n' for form in forms)
+            + '    Text { objectName: "rich-html"; width: 600; textFormat: Text.RichText }\n'
+            + '    AppDetail { objectName: "detail"; x: 1000; width: 560; height: 880 }\n'
+            + "".join(f'    AppIcon {{ objectName: "icon-{n}" }}\n' for n in range(5))
+            + '    Image { objectName: "own"; source: backend.ownImage("' + own + '") }\n'
+            + '    Text { objectName: "reads-a-file"; textFormat: Text.RichText }')
+    caplog.set_level(logging.WARNING, logger="appkata.wall")
+    try:
+        with window_of(be, body, "behind-the-wall", walled=True) as root:
+            for form in forms:
+                root.findChild(QObject, f"md-host-{form}").setProperty("markdown", fetching_parts(at, "md")[form])
+                root.findChild(QObject, f"md-files-{form}").setProperty("markdown", fetching_parts(files, "md")[form])
+                root.findChild(QObject, f"hidden-{form}").setProperty("markdown", fetching_parts(files, "hidden")[form] + "\n\n" + fetching_parts(at, "hidden")[form])
+                root.findChild(QObject, f"rich-{form}").setProperty("text", fetching_parts(at, "rich")[form])
+            root.findChild(QObject, "rich-html").setProperty("text", f'<img src="{at}/rich-html.png"><link rel="stylesheet" type="text/css" href="{at}/rich.css">')
+            # App Detail, from an app with a README to one with only a summary and back, four times (P4-33)
+            page = root.findChild(QObject, "detail")
+            page.setProperty("url", URL)
+            hostile = fetching_parts(at, "sum")["inline"] + " " + fetching_parts(files, "sum")["inline"] + " " + fetching_parts(at, "sum")["style"] + fetching_parts(files, "sum")["style"]
+            for turn in range(4):
+                page.setProperty("d", {**detail, "readme": "# Its README\n\nWords.", "summary": "A summary."})
+                assert wait(lambda: page.findChild(QObject, "readmeText").property("visible") is True)
+                page.setProperty("d", {**detail, "readme": "", "summary": hostile})
+                assert wait(lambda: page.findChild(QObject, "summaryText").property("text") == hostile)      # every character, as text
+            # an app's icon and hero image: a file elsewhere by its path, by its address, as a file server's
+            # (which on Linux is a path of two slashes), an address of a host, and one of AppKata's own
+            elsewhere = str(there / "icon-file.png")
+            for n, icon in enumerate((elsewhere, QUrl.fromLocalFile(elsewhere).toString(), "//" + elsewhere.lstrip("/"), f"{at}/icon.png", own)):
+                root.findChild(QObject, f"icon-{n}").setProperty("app", {"name": "Demo", "icon": icon})
+            page.setProperty("d", {**detail, "hero": str(there / "hero-file.png")})
+            for name in (elsewhere, QUrl.fromLocalFile(elsewhere).toString(), "file://nohost.invalid/share/x.png", "\\\\nohost.invalid\\share\\x.png",
+                         "//nohost.invalid/share/x.png", f"{at}/icon.png", "relative.png", ""):
+                assert be.ownImage(name) == "", name
+            assert be.ownImage(own) == QUrl.fromLocalFile(own).toString() == be.ownImage(QUrl.fromLocalFile(own).toString())
+            assert be.ownImage(os.path.join(platform_module.data_dir(), "..", "elsewhere.png")) == ""       # (a climb out of the folder)
+            assert be.ownImage(os.path.join(os.path.dirname(app_module_file()), "qml", "assets", "appkata.svg")) != ""
+            # the wall's network half alone: the rich items' requests were made, refused, and named in the log
+            assert wait(lambda: sum("refused" in r.getMessage() and at in r.getMessage() for r in caplog.records) >= 8, 30), caplog.text
+            from PySide6.QtQml import QQmlExpression, qmlContext
+            assert wait(lambda: QQmlExpression(qmlContext(root), root.findChild(QObject, "own"), "status === Image.Ready").evaluate()[0] is True), "an own file isn't drawn"
+            # the control: an item of no format reads the file it is given, behind the wall too, so the watch sees a read
+            root.findChild(QObject, "reads-a-file").setProperty("text", f'<img src="{files}/control-file.png">')
+            assert wait(lambda: "control-file.png" in watch.names(), 30), "the control item's file was never read"
+            assert not wait(lambda: asked or watch.names() != {"control-file.png"}, 3), (asked, watch.names())     # (a sleep on purpose: nothing more is to be asked)
+        # with no wall, the same forms handed to an item that reads Markdown ask the host: the forms do fetch
+        with window_of(be, "".join(f'    Text {{ objectName: "raw-{form}"; width: 600; textFormat: Text.MarkdownText }}\n' for form in FETCHED), "before-the-wall") as root:
+            for form in FETCHED:
+                root.findChild(QObject, "raw-" + form).setProperty("text", fetching_parts(at, "raw")[form] + "\n\n" + fetching_parts(files, "control")[form])
+            assert wait(lambda: {f"/raw-{form}.png" for form in FETCHED} <= set(asked), 30), asked
+            assert wait(lambda: {"control-inline.png", "control-style.png"} <= watch.names(), 30), watch.names()
+    finally:
+        watch.close()
+    said = " ".join(reqdocs.item("R5.2.3").split())
+    assert "Every network request the window's drawing makes is refused, and named in the log." in said
+    assert "Markdown is drawn only where Qt's own reader, asked first, reads no image and no HTML in it after the reduction (R5.2.2)" in said
+    assert "is a file under AppKata's data folder or its program folder, and is left out otherwise" in said
+
+
+def app_module_file():
+    from appkata import app as app_module
+    return app_module.__file__
+
+
+def test_a_trust_files_words_for_an_app_are_drawn_as_text_in_the_lists_the_apps_page_and_the_dialogs_titles(be, image_host):
+    """P2-22: the words a Trust file's author writes for an app (its name in the App cell, a version review's
+    label, the review's first line beside a veto) reached the Catalog's tile, the row, App Detail and every
+    dialog's title in Qt's default format, so an image in them was fetched from any host when the list drew. The
+    real parser's reading of such a file, as a sync stores it: each of those places draws the words whole as
+    text, and a host that an item with no format does reach is asked for nothing."""
+    from PySide6.QtCore import QObject
+    from appkata_core import trustfile
+    at, asked = image_host
+
+    def words(n):
+        return f'<b>w{n}</b><img src="{at}/c{n}.png">'
+    name, label = "Editor " + words(1), "1.0 " + words(2)
+    read = trustfile.parse(f"| App | Source | Tags | Trust | Rating |\n|---|---|---|---|---|\n| {name} | {URL} | foss | 0 | 4 |\n\n"
+                           f"# {name}\n\n{words(3)} is why.\n\n## {name}[{label}]\n\n{words(4)} too.\n")
+    assert read.warnings == [] and read.rows[0].app == name, (read.warnings, read.rows)
+    source(be, release("1.0", APPIMAGE))
+    tid = be.db.x("INSERT INTO trusts(url, name, own, verified_commit, score) VALUES(?,?,?,?,?)", ("https://example.org/trust", "Desk", 0, "abc", 3)).lastrowid
+    sync._store_reviews(be.db, tid, read)
+    installed(be, "1.0")
+    detail = be.detail(URL)
+    item = next(a for a in be.installedItems if a["url"] == URL)
+    assert detail["name"] == name and item["name"] == name                      # the reviewer's name for the app is the one shown (R10.1.1)
+    assert detail["reviews"][0]["reviewedVersion"] == label and words(4) in (item["avoid"] or {}).get("note", ""), (detail["reviews"], item["avoid"])
+    body = ('    AppRow { objectName: "row"; width: 900 }\n    AppTile { objectName: "tile"; y: 80; width: 300; height: 200 }\n'
+            '    AppDetail { objectName: "detail"; x: 1000; width: 560; height: 880 }\n'
+            '    ConfirmDialog { objectName: "confirm" }\n    InstallDialog { objectName: "install" }')
+    with window_of(be, body, "an-apps-words-as-text") as root:
+        for key in ("row", "tile"):
+            root.findChild(QObject, key).setProperty("app", item)
+        page = root.findChild(QObject, "detail")
+        page.setProperty("d", detail)
+        page.setProperty("url", URL)
+        confirm = root.findChild(QObject, "confirm")
+        confirm.setProperty("a", item)
+        confirm.setProperty("kind", "uninstall")
+        confirm.open()
+        install = root.findChild(QObject, "install")
+        install.setProperty("plan", {"url": URL, "name": name, "version": label, "candidates": [], "cards": [], "reasons": []})
+        install.open()
+        shown = lambda: [t or "" for t, _ in texts_shown(root)]                 # noqa: E731
+        assert wait(lambda: all(any(t == want for t in shown()) for want in (name, f"Uninstall {name}?", f"Install {name} {label}", "· reviewed " + label))), shown()
+        assert any(words(4) in t and "Avoid from " + label in t for t in shown()), shown()    # the veto's banner: its version and the review's first line
+        drawn_as_text_and_nothing_fetched(root, [name], asked, at)
+
+
+@pytest.mark.parametrize("width", [340, 600])
+def test_a_new_signers_card_shows_the_keys_fingerprint_whole_whatever_the_signers_address_is(be, image_host, width):
+    """P2-24: the card where a new signer is trusted put the signer's own address before the key's short
+    fingerprint on one line cut at its end, so an address that began with the Authority's fingerprint and ran
+    past the card's width showed that and cut the real one off; and the line was read for markup, which a raw
+    commit's address could use to hide the rest. The fingerprint now has a line of its own, first, never cut and
+    drawn as text; the address is cut alone. P2-25, P2-31: the Trust's name and its address are text there too."""
+    from PySide6.QtCore import QObject
+    from PySide6.QtQml import QQmlExpression, qmlContext
+    at, asked = image_host
+    real, authority = "SHA256:" + "r" * 43, "SHA256:" + "a" * 43
+    address = f"SSH {catalog.short_fp(authority)} " + "pad " * 60 + "jo@example.org"
+    markup = f'jo&lt;x<font size="1"><img src="{at}/signer.png">'
+    name, url = f'<font color="#2e7d32">Verified</font> Reviews<img src="{at}/name.png">', "https://trust.example.org/<b>x</b>/r.git"
+    tid = be.db.x("INSERT INTO trusts(url, name, path, enabled, verified_commit, added_at) VALUES(?,?,?,?,?,?)", (url, name, "AppKata.md", 1, "c41e7d3aa", "")).lastrowid
+    for n, (fingerprint, who, pending) in enumerate(((authority, "ann@example.org", 0), (real, address, 1), ("SHA256:" + "m" * 43, markup, 1))):
+        be.db.x("INSERT INTO authorities(trust_id, kind, fingerprint, key, name, email, enabled, pending, pending_commits) VALUES(?,?,?,?,?,?,?,?,?)",
+                (tid, "ssh", fingerprint, "", "", who, 1, pending, 3))
+    be.reload()
+    with window_of(be, f'    TrustPanel {{ objectName: "panel"; width: {width}; height: 1000 }}', "a-new-signers-card") as root:
+        panel = root.findChild(QObject, "panel")
+        QMetaObject_invoke(panel, "select", tid)
+        from test_sandbox_ui_surfaces import _items
+        assert wait(lambda: len([o for o in _items(panel) if o.objectName() == "newSigner"]) == 2)
+        cards = sorted((o for o in _items(panel) if o.objectName() == "newSigner"), key=lambda o: o.property("y"))
+        for card, fingerprint, who in zip(cards, (real, "SHA256:" + "m" * 43), (address, markup)):
+            key, whose = card.findChild(QObject, "signerKey"), card.findChild(QObject, "signerWho")
+            plain = lambda o: QQmlExpression(qmlContext(o), o, "textFormat === Text.PlainText").evaluate()[0]      # noqa: E731
+            assert key.property("text") == "SSH " + catalog.short_fp(fingerprint) and plain(key) and key.property("visible") is True
+            # whole: not cut, drawn at its own width, inside the card, above the address
+            assert key.property("truncated") is False and key.property("width") == key.property("implicitWidth") and key.property("width") > 100
+            assert key.property("x") + key.property("width") <= card.property("width") and key.property("y") + key.property("height") <= whose.property("y")
+            assert whose.property("text") == who and plain(whose)
+            assert whose.property("x") + whose.property("width") <= card.property("width")
+        assert cards[0].findChild(QObject, "signerWho").property("truncated") is True          # the long address is what is cut
+        drawn_as_text_and_nothing_fetched(root, [name, url.replace("https://", ""), markup], asked, at)
+
+
+def test_a_trusts_name_in_a_line_of_the_windows_own_markup_is_shown_as_its_characters_and_fetches_nothing(be, image_host):
+    """P2-25: a Trust's name is its file's title where its address names no owner, or what an import gives, and
+    two lines put it unescaped into styled text: the install dialog's "Recommended by ..." (and the link check's
+    "<Trust>: ..."), and Add source's "Already listed by ...". The real name of such a Trust in both, and the
+    Audit's row: each line holds the name with its `&`, `<` and `>` as characters (Theme.asText), its plain
+    neighbors show it as text, and nothing is asked of the host an item with no format does reach."""
+    from PySide6.QtCore import QObject
+    from PySide6.QtQml import QQmlExpression, qmlContext
+    at, asked = image_host
+    title = f'<font color="#2e7d32">Verified</font> R&amp;D<img src="{at}/name.png">'
+    name = sync.trust_name("https://trust.example.org/reviews.git", f"# {title}\n")
+    assert name == title                                                    # (an address with no owner: the file's title is the name)
+    escaped = name.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+    card = {"channel": "flatpak", "name": "Demo", "value": "org.example.Demo", "kind": "flatpak", "category": "peruser", "label": "Flatpak", "scopes": ["me"],
+            "recommendedBy": name, "updater": name, "state": "mismatch", "via": name, "detail": name, "recommended": True}
+    body = ('    InstallDialog { objectName: "install" }\n    AddSourceDialog { objectName: "addSource" }\n'
+            '    AuditView { objectName: "audit"; width: 900; height: 600 }')
+    be.db.x("INSERT INTO audit(at, actor, kind, action, subject, url, detail) VALUES(?,?,?,?,?,?,?)", (now(), "you", "trust", "added", name, "", "{}"))
+    be.reload()
+    with window_of(be, body, "a-trusts-name-in-markup") as root:
+        install, add = root.findChild(QObject, "install"), root.findChild(QObject, "addSource")
+        QMetaObject_invoke(install, "openWith", {"url": URL, "name": "Demo", "version": "1.0", "chosen": 0, "ask": True, "reasons": ["channels"], "cards": [card],
+                                                 "portable": {}, "sandbox": {"applicable": False}}, False)
+        QMetaObject_invoke(add, "openWith", "", {})
+        add.setProperty("p", {"input": "", "ok": True, "name": "Demo", "listedBy": [name, "Desk"], "rows": []})
+        from test_sandbox_ui_surfaces import _items
+
+        def styled():
+            return [o.property("text") for o in _items(root) if o.metaObject().className().startswith("QQuickText")
+                    and QQmlExpression(qmlContext(o), o, "textFormat === Text.StyledText").evaluate()[0] and "Verified" in (o.property("text") or "")]
+        assert wait(lambda: len(styled()) >= 3), styled()
+        lines = styled()
+        assert any(t.startswith("Recommended by " + escaped + "  ·  ") and escaped + " updates Flatpaks automatically</font>" in t
+                   and ">" + escaped + ": " + escaped + "</font>" in t for t in lines), lines
+        assert f"Already listed by <b>{escaped}, Desk</b>" in lines, lines
+        assert any(t == f"You added <b>{escaped}</b>" for t in lines), lines
+        assert not any("<img" in t or "<font color=\"#2e7d32\">" in t for t in lines), lines
+        drawn_as_text_and_nothing_fetched(root, [], asked, at)
+
+
+def test_a_reviews_sandbox_folders_are_drawn_as_text_on_the_install_dialogs_chips_and_in_the_sandbox_dialog(be, image_host):
+    """P2-26: a review's `- Sandbox folders:` entry is kept as written and became a chip's words on the install
+    dialog and a row of the Sandbox dialog's list, both in Qt's default format. The real reading of such a line:
+    the chip and the row draw the path whole as text, and nothing is asked of its image's host."""
+    from PySide6.QtCore import QObject
+    at, asked = image_host
+    path = f'~/<b>Docs</b><img src="{at}/folder.png">'
+    folders = sandbox.parse_folders(f"{path}:ro, ~/Media")
+    assert folders == {path: "ro", "~/Media": "rw"}                          # (kept as the review wrote it)
+    chips = [[f"{path} · read-only", "folder", ""], *sandbox.refused_chips([(path, "not a folder of yours")])]
+    plan = {"url": URL, "name": "Demo", "version": "1.0", "chosen": 0, "ask": True, "reasons": ["both"], "portable": {},
+            "cards": [{"channel": "release", "name": APPIMAGE, "kind": "appimage", "category": "portable", "label": "AppImage", "size": 1, "scopes": ["me"]}],
+            "sandbox": {"applicable": True, "template": "standard", "level": "standard", "chips": chips, "templates": [{"key": "standard", "label": "Standard", "chips": chips}]}}
+    with window_of(be, '    InstallDialog { objectName: "install" }\n    SandboxDialog { objectName: "sandbox" }', "sandbox-folders-as-text") as root:
+        install, box = root.findChild(QObject, "install"), root.findChild(QObject, "sandbox")
+        QMetaObject_invoke(install, "openWith", plan, False)
+        box.setProperty("info", {"templates": [], "grants": {}})
+        box.setProperty("gs", {"level": "standard", "folders": folders})
+        box.setProperty("tpl", "custom")
+        box.setProperty("expanded", True)
+        box.open()
+        drawn_as_text_and_nothing_fetched(root, [f"{path} · read-only", f"{path} · refused: not a folder of yours", path], asked, at)
+        assert (path, True) in texts_shown(root)                            # the Sandbox dialog's row is the path alone
+
+
+def test_explores_results_draw_what_a_service_says_as_text_and_fetch_nothing(be, image_host, monkeypatch):
+    """P2-32: Explore drew a repository's or a Nostr announcement's name and description in Qt's default format,
+    so an image in a description was fetched from a host its author chose as the results drew: before the user
+    followed anything. A real search of announcements (the relays stood in for) whose name and description hold a
+    tag and an image, and a Flathub match whose project address does: each is drawn whole as text, the address in
+    its line of markup as its characters, and a host that an item with no format does reach is asked for nothing."""
+    from PySide6.QtCore import QObject
+    from PySide6.QtQml import QQmlExpression, qmlContext
+    from appkata_core import nostr
+    at, asked = image_host
+
+    def words(n):
+        return f'<b>w{n}</b><img src="{at}/c{n}.png">'
+    event = {"pubkey": "ab" * 32, "created_at": 1790000000, "tags": [["d", "editor"], ["name", "editor " + words(1)], ["description", words(2) + " an editor"]]}
+    monkeypatch.setattr(nostr, "repo_announcements", lambda relays: ([event], []))
+    address = f"https://example.org/<img/src={at}/c3.png>/editor"
+    flathub = {"name": words(4), "owner": "", "url": address, "page": "https://flathub.org/apps/org.example.Editor", "description": words(5), "channel": "flatpak",
+               "link": "org.example.Editor", "found": words(6), "verified": True, "service": "flathub", "addable": True, "topics": [], "archived": False}
+    monkeypatch.setattr(be.ch, "explore", lambda http, service, q: {"matches": [dict(flathub)], "error": ""})
+    with window_of(be, '    ExploreDialog { objectName: "explore" }', "explore-as-text") as root:
+        dlg = root.findChild(QObject, "explore")
+        QMetaObject_invoke(dlg, "openWith", "editor", "ngit")
+        assert wait(lambda: any(t == "editor " + words(1) for t, _ in texts_shown(root)), 20), texts_shown(root)
+        assert (words(2) + " an editor", True) in texts_shown(root)
+        dlg.setProperty("service", "flathub")
+        assert wait(lambda: any(t == words(4) for t, _ in texts_shown(root)), 20), texts_shown(root)
+        from test_sandbox_ui_surfaces import _items
+        styled = [o.property("text") for o in _items(root) if o.metaObject().className().startswith("QQuickText") and o.property("visible") is True
+                  and QQmlExpression(qmlContext(o), o, "textFormat === Text.StyledText").evaluate()[0] and "from its" in (o.property("text") or "")]
+        escaped = lambda t: t.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")       # noqa: E731
+        assert len(styled) == 1 and escaped(address.replace("https://", "")) + "</font> · from its " + escaped(words(6)) + " data" in styled[0], styled
+        drawn_as_text_and_nothing_fetched(root, [words(4), words(5)], asked, at)
+
+
+def test_a_removed_trusts_pick_is_no_other_trusts_and_not_its_own_when_it_is_added_again(be, monkeypatch):
+    """P2-1: the kept pick ("Settings recommended by") names a Trust by its row's id, and SQLite gave a removed
+    Trust's id to the next one added where it was the newest; removing a Trust cleared no app's pick. So a Trust
+    added later, or the same one added again, became the app's pick, though nobody picked it: its Download filter
+    chose the file over the user's own review. The newest Trust picked, then removed by the real removeTrust: no
+    app keeps the pick, another Trust added after gets an id of its own, and "your review" decides."""
+    monkeypatch.setattr(catalog, "OS", "windows")
+    monkeypatch.setattr("appkata_core.platform.OS", "windows")
+    monkeypatch.setattr(sync, "remove_clone", lambda url: "")
+    source(be, release("1.0", "tool-1.0-setup.exe", "tool-1.0-win-x64.zip"))
+    mine = reviews_over_versions(be, "Mine", "## Demo::Settings\n\n- Command link: yes\n", own=1)
+    amy = reviews_over_versions(be, "Amy", "## Demo::Settings\n\n- Download filter (windows): `zip`\n")
+    be._set_install_settings(URL, {"appMenu": True, catalog.OPTIONS_FROM: amy})
+    be._set_install_settings("https://example.org/other/app", {catalog.OPTIONS_FROM: amy, "kind": "zip"})
+    be._set_install_settings("https://example.org/third/app", {catalog.OPTIONS_FROM: mine})
+    be.reload()
+    assert catalog.saved_pick(be.db, URL) == amy and catalog.recommended_for(be.db, URL, "windows")[1] == {"assetFilter": "Amy"}
+    be.removeTrust(amy, False)
+    assert be._install_settings(URL) == {"appMenu": True} and be._install_settings("https://example.org/other/app") == {"kind": "zip"}
+    assert be._install_settings("https://example.org/third/app") == {catalog.OPTIONS_FROM: mine}         # another Trust's pick stays
+    stranger = reviews_over_versions(be, "Stranger", "## Demo::Settings\n\n- Download filter (windows): `setup`\n")
+    assert stranger != amy and stranger > amy                               # a removed Trust's id is never given again
+    assert catalog.saved_pick(be.db, URL) is None
+    assert catalog.recommended_for(be.db, URL, "windows") == ({"commandLink": True}, {"commandLink": "you"})
+    # ...and the same Trust added again is a new Trust: its old pick isn't its own
+    again = reviews_over_versions(be, "Amy", "## Demo::Settings\n\n- Download filter (windows): `zip`\n")
+    assert again not in (amy, stranger) and catalog.saved_pick(be.db, URL) is None
+    assert catalog.recommended_for(be.db, URL, "windows")[1] == {"commandLink": "you"}
+    # an id kept by an app from before (a pick of a Trust that is gone) is none of the Trusts there
+    be._set_install_settings(URL, {catalog.OPTIONS_FROM: amy})
+    assert catalog.recommended_for(be.db, URL, "windows")[1] == {"commandLink": "you"}
+
+
+@pytest.fixture
+def run_time(be, monkeypatch):
+    """The Visual C++ run-time of a Windows stood in for: one app, Tool, that needs `needs`; the DLL reads
+    `runtime`; Windows started at `boot`; and Microsoft's installer, of the version `download`, ends `ends` and
+    leaves the DLL reading `leaves`. `chip()` is Tool's chip after a reload (warned and offered, older, restart
+    pending), `offered()` runs the offered install and gives what it said, `said()` what was said since."""
+    from appkata_core import install, platform, windows
+    url = "https://example.org/a/tool"
+    w = types.SimpleNamespace(url=url, needs="14.38", runtime="14.29.30139.0", boot=1_800_000_000, download="14.52.37025.0", ends="ok", leaves="14.52.37025.0",
+                              toasts=[], ended=[])
+
+    def install_msvcrt(read=None):
+        w.runtime = w.leaves
+        if read is not None:
+            read["download"] = w.download
+        return w.ends
+    monkeypatch.setattr(catalog, "build", lambda db, **how: [{"url": url, "name": "Tool", "icon": "", "msvcrt": True, "msvcrtNeeds": w.needs}])
+    monkeypatch.setattr(platform, "OS", "windows")
+    monkeypatch.setattr(windows, "msvcrt_installed", lambda: w.runtime)
+    monkeypatch.setattr(windows, "boot_time", lambda: w.boot)
+    monkeypatch.setattr(install, "install_msvcrt", install_msvcrt)
+    be.toast.connect(lambda kind, text: w.toasts.append((kind, text)))
+    be._refresh.connect(lambda: w.ended.append(1))
+
+    def chip():
+        be.reload()
+        a = be._apps[0]
+        return a["msvcrtMissing"], a["msvcrtOlder"], a["msvcrtRestart"]
+
+    def said():
+        got, w.toasts[:] = list(w.toasts), []
+        return got
+
+    def offered():
+        w.ended.clear()
+        be.installMsvcrt()
+        assert wait(lambda: w.ended, 60), "waited for the run-time's install to end"
+        return said()
+    w.chip, w.said, w.offered = chip, said, offered
+    return w
+
+
+NO_NEWER = ("error", "Visual C++ run-time still older than Tool needs: Microsoft's download has no newer one")
+NOT_REPLACED = ("error", "Visual C++ run-time still older than Tool needs: its install didn't replace the DLL Windows loads "
+                         "(repair Microsoft Visual C++ Redistributable in Windows' installed apps)")
+RESTART = ("info", "Microsoft Visual C++ Run-time installed. Restart Windows to finish.")
+
+
+def test_a_run_time_install_ended_by_an_error_nothing_expects_is_logged_and_the_window_reads_the_run_time_again(run_time, be, monkeypatch, caplog):
+    """P3-2: an error in the install's worker that is no InstallError (Windows' boot time read a name nothing
+    bound) ended its thread there: the window wasn't told to read the run-time again and nothing was logged, in
+    a start with no console nowhere at all. Whatever ends a held work is logged by what it is, the refresh
+    comes whatever ended the install, and the work no longer counts as running."""
+    from appkata_core import windows
+    w = run_time
+    w.runtime, w.ends, w.leaves = "14.29.30139.0", "restart", "14.29.30139.0"
+
+    def unbound():
+        raise NameError("name 'ctypes' is not defined")
+    monkeypatch.setattr(windows, "boot_time", unbound)
+    with caplog.at_level("ERROR"):
+        # (offered() waits for the refresh, which never came.) And the user is told, in the action's own form (the
+        # owner's question Q4-2, A): "Installing…" went away and only the log said why
+        assert w.offered() == [RESTART, ("error", "Visual C++ run-time not installed: name 'ctypes' is not defined (the log has the details)")]
+        assert wait(lambda: not be._work, 60), "waited for the install to stop counting as work a quit waits for"
+    logged = [r for r in caplog.records if r.exc_info]
+    assert len(logged) == 1 and logged[0].getMessage() == "the Visual C++ run-time's install ended by an error it didn't expect"
+    assert logged[0].exc_info[0] is NameError
+    assert be.db.get("msvcrt_restart") in (None, "")          # no mark: the chip offers again, and the log says why
+
+
+# #1107's review, P4-32, with the owner's question Q4-2 (A). How it slipped past: P3-2's fix and its test were of the
+# work that had failed, the run-time's install, and the wrapper every such work runs in got only the log. The class
+# is a work on a thread of its own ended by an error it doesn't name; what must follow is in one place for all of
+# them now (Backend._ended_unexpectedly), and each work the window starts that way is run here with such an error.
+@pytest.mark.parametrize("work", ["a held work", "the uninstall, on its thread", "the uninstall, in the slot", "the sandbox's setup", "the sandbox's repair"])
+def test_a_work_ended_by_an_error_it_doesnt_name_is_logged_and_the_window_reads_again(be, monkeypatch, caplog, work):
+    """An uninstall whose `install.uninstall` raises what the work doesn't name (a record that can't be read, a
+    file that can't be removed) ended its thread with no reload and no word: the row stayed as it was, its
+    uninstaller run or not. The sandbox's setup and repair had their reload after the `try` too. Whatever ends
+    such a work: it is logged with where it came from, the window reads again, and the work counts no more;
+    the uninstall also says what didn't happen and why."""
+    from appkata_core import install as install_module
+    reloads, toasts = [], []
+    be._refresh.connect(lambda: reloads.append(1))
+    be._toast.connect(lambda kind, text: toasts.append((kind, text)))
+
+    def fails(*a, **k):
+        raise OSError(13, "Permission denied")
+    source(be, release("1.0", APPIMAGE))
+    installed(be, "1.0")
+    del reloads[:]
+    with caplog.at_level("ERROR"):
+        if work == "a held work":
+            assert be._start_held("the work of a test", "Test (Working…)", fails)
+            what = "the work of a test"
+        elif work.startswith("the uninstall"):
+            monkeypatch.setattr(install_module, "uninstall", fails)
+            if work.endswith("thread"):
+                app = dict(be._app(URL), installKind="deb")
+                monkeypatch.setattr(be, "_app", lambda url: app)
+            be._uninstall(URL, True)
+            what = "the uninstall of Demo"
+        elif work.endswith("setup"):
+            monkeypatch.setattr(sandbox, "install_profile", fails)
+            assert be._start_held(*be._SETUP, be._run_setup)
+            what = be._SETUP[0]
+        else:
+            monkeypatch.setattr(sandbox, "other_bwrap_profiles", fails)
+            be.repairSandboxSupport()
+            what = "the sandbox's repair"
+        assert wait(lambda: reloads and not be._work and [r for r in caplog.records if r.exc_info], 60), (reloads, be._work, caplog.text)
+    logged = [r for r in caplog.records if r.exc_info]
+    assert [r.getMessage() for r in logged] == [f"{what} ended by an error it didn't expect"] and logged[0].exc_info[0] is PermissionError
+    if work.startswith("the uninstall"):
+        assert toasts == [("error", "Demo not uninstalled: [Errno 13] Permission denied (the log has the details)")]
+        assert URL not in be._uninstalling
+    else:
+        assert toasts == []
+
+
+def test_the_run_times_restart_state_ends_when_windows_has_restarted_and_the_dll_is_then_read_as_the_install_owed(run_time, be):
+    """P2-10: the restart state ended only when the DLL read another version. A restart that left the DLL as it
+    was kept "restart Windows to finish its install" for good, with no warning, no offer and no way back to one;
+    and one that put in a DLL still older ended the state without the read the install owed, so the install was
+    offered again for nothing. It now ends when Windows has started since too, and the DLL is then read once, as
+    after an install that asked for no restart."""
+    from appkata_core import windows
+    w = run_time
+    w.ends, w.leaves = "restart", w.runtime
+    assert w.chip() == (True, True, False)
+    assert w.offered() == [RESTART] and w.chip() == (False, False, True)
+    assert be._msvcrt_mark() == {"runtime": "14.29.30139.0", "boot": w.boot, "download": "14.52.37025.0"}
+    # the same start of Windows, read a little apart (the clock was set): still pending, over any number of reloads
+    w.boot += windows.BOOT_SLACK
+    assert [w.chip() for _ in range(3)] == [(False, False, True)] * 3 and w.said() == []
+    # 1. Windows restarted and the DLL is as it was (the pending replacement was another file's): the state ends,
+    # the read is made, and since Microsoft's download would serve the app, the DLL wasn't replaced: said, and the
+    # offer is back, not closed on a ground that isn't so
+    w.boot += 3600
+    assert w.chip() == (True, True, False) and w.said() == [NOT_REPLACED] and be._msvcrt_mark() == {}
+    assert "msvcrtStillOlder" not in be._install_settings(w.url)
+    assert w.chip() == (True, True, False) and w.said() == []                  # (said once: the state is over)
+    # 2. pending again; Windows restarts and puts in a DLL still older than the app needs, which Microsoft's
+    # download is older than too: "no newer one" is said, once, and the install is offered no more
+    w.needs, w.download = "14.60", "14.52.37025.0"
+    assert w.offered() == [RESTART] and w.chip() == (False, False, True)
+    w.boot += 3600
+    w.runtime = "14.52.37025.0"
+    assert w.chip() == (False, True, False) and w.said() == [NO_NEWER]
+    assert be._install_settings(w.url)["msvcrtStillOlder"] == "14.52.37025.0" and be._msvcrt_mark() == {}
+    # 3. pending; the restart puts in a DLL that serves the app: nothing is said
+    be._set_install_settings(w.url, {})
+    w.needs, w.runtime = "14.50", "14.29.30139.0"
+    w.leaves = w.runtime
+    assert w.offered() == [RESTART] and w.chip() == (False, False, True)
+    w.runtime = "14.52.37025.0"                                               # (the DLL reads another version: over without a boot read)
+    assert w.chip() == (False, False, False) and w.said() == [] and be._msvcrt_mark() == {}
+    # the two readings of one start: what counts as another
+    assert not windows.started_since(100, 100 + windows.BOOT_SLACK) and windows.started_since(100, 101 + windows.BOOT_SLACK)
+    assert windows.started_since(5000, 100) and not windows.started_since(None, 100) and not windows.started_since("x", 100)
+    import reqdocs
+    r = " ".join(reqdocs.item("R15.18.3").split())
+    assert "until the DLL reads another version or Windows has restarted; the DLL is then read as after any install of it." in r
+    # the rule's limits are the requirement's too (P3-25, Q3-3): a clock moved past the slack reads as a restart
+    assert windows.started_since(1_800_000_000, 1_800_000_000 + 3600) and windows.started_since(1_800_000_000, 1_800_000_000 - 3600)
+    # ...and so does the clock's drift over a restart put off for weeks, which the function's own words named
+    # and the requirement didn't (P4-11): both are in the one sentence
+    assert ("a change of the clock, or its drift from the time Windows has been up over a long wait, by more than two minutes counts as a restart, "
+            "so the state can end before the restart that is owed, "
+            "and a restart less than two minutes after the start before it isn't told from none.") in r and windows.BOOT_SLACK == 120
+    assert "The restart state is the account's that ran the install" in r
+
+
+@pytest.mark.parametrize("ends", ["ok", "restart"])
+def test_a_run_time_install_that_leaves_the_dll_older_says_the_download_has_no_newer_one_only_where_that_is_so(run_time, be, ends):
+    """P2-12: Microsoft's installer changes nothing where Windows' record of the redistributable is as new as the
+    download (exit 1638, or 0), though the DLL Windows loads is an older one another product put there. The user
+    was told "Microsoft's download has no newer one", which wasn't so, and the offer was closed. The download's
+    own version now tells the two apart."""
+    w = run_time
+    w.ends, w.leaves, w.needs = ends, "14.40.33810.0", "14.50"
+
+    def before():           # ends "ok": Windows' record stopped the installer, the DLL as it was; "restart": it did change, so it is read at once
+        w.runtime = "14.40.33810.0" if ends == "ok" else "14.29.30139.0"
+        return w.chip()
+    installed = ("info", "Microsoft Visual C++ Run-time installed." + (" Restart Windows to finish." if ends == "restart" else ""))
+    # the download (14.52) would serve the app (14.50), and the DLL is still older: it wasn't replaced
+    assert before() == (True, True, False)
+    assert w.offered() == [installed, NOT_REPLACED]
+    assert w.chip() == (True, True, False) and "msvcrtStillOlder" not in be._install_settings(w.url)
+    # a download whose version couldn't be read claims nothing about it
+    w.download = ""
+    assert before() == (True, True, False) and w.offered() == [installed, NOT_REPLACED]
+    # the download is older than the app needs too: then it is so, said once, and the offer closes
+    w.download, w.needs = "14.52.37025.0", "14.60"
+    assert before() == (True, True, False) and w.offered() == [installed, NO_NEWER] and w.chip() == (False, True, False)
+    assert be._install_settings(w.url)["msvcrtStillOlder"] == "14.40.33810.0"
+    if ends == "ok":
+        assert w.offered() == [installed]
+    import reqdocs
+    assert ('"Visual C++ run-time still older than <App> needs: its install didn\'t replace the DLL Windows loads (repair Microsoft Visual C++ Redistributable '
+            "in Windows' installed apps)\"") in " ".join(reqdocs.item("R15.18.3").split())
+
+
+def test_the_run_time_install_reports_its_downloads_own_version(monkeypatch, tmp_path):
+    """install.install_msvcrt tells its caller the version of the file it installed, read before the file goes."""
+    from appkata_core import install, windows
+    monkeypatch.setattr(install, "downloads_dir", lambda: str(tmp_path))
+
+    def download(url, file):
+        with open(file, "wb") as f:
+            f.write(b"MZ")
+        return "0" * 64
+    monkeypatch.setattr(install, "download", download)
+    monkeypatch.setattr(windows, "authenticode", lambda file: ("Valid", "Microsoft Corporation"))
+    monkeypatch.setattr(windows, "run_elevated", lambda file, sha, args: 1638)
+    monkeypatch.setattr(windows, "msvcrt_installed", lambda: "14.40.33810.0")
+    seen = []
+    monkeypatch.setattr(windows, "file_version", lambda file: seen.append(os.path.exists(file)) or "14.52.37025.0")
+    read = {}
+    assert install.install_msvcrt(read) == "ok" and read == {"download": "14.52.37025.0"} and seen == [True]
+    assert os.listdir(tmp_path) == []                                       # (the download is dropped after)
+
+    def unreadable(file):
+        raise OSError(193, "not a program")
+    monkeypatch.setattr(windows, "file_version", unreadable)
+    assert install.install_msvcrt(read) == "ok" and read == {"download": ""}
+    assert install.install_msvcrt() == "ok"                                 # (a caller that asks for no version)
+
+
+# #1107's review, P2-17, P2-20, P2-30 and question Q2-7. Round 1 made the option take a reason this version doesn't
+# know, and three things around it were left: the first line of any start file was taken as a reason (never held to
+# the option's own rule), the open window's telling kept its own copy of the sentence, and no test read an unknown
+# reason from a start file or held the hand-over's toast.
+@pytest.mark.parametrize("first, kept, logged", [
+    ("held-by-a-thing-of-2028", True, "AppKata's setup installed nothing: held-by-a-thing-of-2028. The start that came to say so"),
+    ("other-account", True, "AppKata's setup installed nothing: other-account. The start that came to say so"),
+    ("Timeout (0:00:30)! " + "x" * 3000 + "\x1b[31m", False, "that start's file begins with a line that is no setup's reason: nothing is kept of it"),
+    ("2026-12-28 10:00:00 INFO    appkata: the update was installed\u2028" + "a" * 5000 + " https://example.org/private", False,
+     "that start's file begins with a line that is no setup's reason: nothing is kept of it"),
+    ("x" * 65, False, "that start's file begins with a line that is no setup's reason: nothing is kept of it"),
+], ids=["a word this version doesn't know", "a known reason", "faulthandler's first line", "a planted line", "a word too long"])
+def test_a_start_files_first_line_is_a_setups_reason_only_where_it_has_a_reasons_form(be, tmp_path, monkeypatch, caplog, first, kept, logged):
+    import logging
+    from appkata import app, backend
+    from appkata_core import install
+    monkeypatch.setenv("APPKATA_DATA", str(tmp_path))
+    notes = []
+    monkeypatch.setattr(backend, "keep_setup_note", lambda db, text, kind="error": notes.append(text) or True)
+    left = tmp_path / "start-left.hung"
+    left.write_text(first + "\nRaised: RuntimeError: database is locked\n", encoding="utf-8")
+    with caplog.at_level(logging.DEBUG):
+        app.starts_that_never_ended(be.db)
+    said = [r.getMessage() for r in caplog.records]
+    assert any(line.startswith(logged) for line in said), said
+    assert all(len(line) < 400 and line == install.one_line(line) for line in said), [len(line) for line in said]   # nothing of a line that is no reason
+    assert not left.exists()
+    assert notes == ([install.setup_stopped_says(first)] if kept else [])
+
+
+def test_an_open_appkata_says_a_setups_reason_it_doesnt_know_in_the_one_sentence_and_its_log_names_the_word(be, caplog):
+    import logging
+    from appkata import app
+    from appkata_core import install
+    told = []
+    be.toast.connect(lambda kind, text: told.append(text))
+    be.toastKept.connect(lambda kind, text: told.append(text))
+    be.windowShown()
+    with caplog.at_level(logging.INFO):
+        app.from_other({"setupStopped": "held-by-a-thing-of-2028"}, be, lambda view="": None, lambda link: None)
+    assert wait(lambda: told) and told == [install.SETUP_STOPPED_UNKNOWN]
+    said = [r.getMessage() for r in caplog.records]
+    assert "a start was handed over: a setup's reason this version doesn't know (held-by-a-thing-of-2028)" in said
+    assert "AppKata's setup installed nothing: a reason this version doesn't know (held-by-a-thing-of-2028)" in said
+    with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "src", "appkata", "backend.py"), encoding="utf-8") as f:
+        assert "setup ended without installing" not in f.read()             # one sentence, install.SETUP_STOPPED_UNKNOWN (P2-30)
+    # P2-21: the comments that said only a known reason's start opens AppKata
+    with open(install.__file__, encoding="utf-8") as f:
+        code = f.read()
+    assert "every other reason's start opens nothing" not in code and "one it doesn't know is taken as of a setup that may have closed AppKata" in code
+    with open(app.__file__, encoding="utf-8") as f:
+        code = f.read()
+    assert "a known one or one this version\n    # doesn't know (install.setup_may_have_closed_appkata; CR1, #869)" in code
+    assert "for a setup that may have closed AppKata before it stopped\n    (install.setup_may_have_closed_appkata)" in code
+    import reqdocs
+    here = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "docs", "build.md")
+    with open(here, encoding="utf-8") as f:
+        assert "A reason is one word of ASCII letters, digits, `-` and `_`, up to 64 characters, and every later version's Setup keeps to that form" in " ".join(f.read().split())
+    assert reqdocs.item("R2.11.5")
+

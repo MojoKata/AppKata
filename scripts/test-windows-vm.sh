@@ -258,6 +258,8 @@ PY
     echo "$OUT"
     # the tour checks each screen's layout (src/appkata/layout.py) and lists what runs past its box
     run "if (Test-Path C:/shots/appkata/layout.txt) { Get-Content C:/shots/appkata/layout.txt }"
+    # ...and, before its first screen, the window's wall in this build (R5.2.3; tour.py's WallCheck)
+    run "if (Test-Path C:/shots/appkata/wall.txt) { Get-Content C:/shots/appkata/wall.txt } else { 'wall: no wall.txt' }"
     run "Remove-Item -Recurse -Force '$YOU' -ErrorAction SilentlyContinue"
     mkdir -p "$HERE/screenshots/windows"
     [ -n "$ONLY" ] || rm -rf "$HERE/screenshots/windows/dark" "$HERE/screenshots/windows/light"

@@ -35,11 +35,15 @@ Dialog {
     // (a message is text, whatever is in it: an address's faults, git's own lines)
     Text { objectName: "error"; visible: !!root.p && !!root.p.error; width: parent.width; wrapMode: Text.WordWrap; color: Theme.err; font.pixelSize: 13
            textFormat: Text.PlainText; text: root.p ? root.p.error : "" }
+    // What the file and its signer's key say of themselves (the file's title, where it is, the signer's name and
+    // address, the file's parse warnings, which quote its lines) is text too, each item naming its format: read
+    // for markup, a title or a name drew its own styled lines here, where the signer is confirmed, and an
+    // `<img>` in a quoted value was fetched from its author's host (PR #1107's review, P1-2)
     Column {
         visible: !!root.p && !root.p.error
         width: parent.width; spacing: 10
-        Text { text: root.p ? root.p.name : ""; color: Theme.text; font.bold: true; font.pixelSize: 16 }
-        Text { text: root.p ? root.p.path + " · " + root.p.apps + " apps · signed commit " + root.p.commit : ""; color: Theme.muted; font.pixelSize: 13 }
+        Text { textFormat: Text.PlainText; text: root.p ? root.p.name : ""; color: Theme.text; font.bold: true; font.pixelSize: 16 }
+        Text { textFormat: Text.PlainText; text: root.p ? root.p.path + " · " + root.p.apps + " apps · signed commit " + root.p.commit : ""; color: Theme.muted; font.pixelSize: 13 }
         Row { spacing: 12
             Text { text: "Score"; color: Theme.text; font.bold: true; font.pixelSize: 13; anchors.verticalCenter: parent.verticalCenter }
             StarPicker { noZero: true; value: root.score; onPicked: v => root.score = v }
@@ -52,12 +56,13 @@ Dialog {
                 width: parent.width; height: 64; radius: 12; color: Theme.input; border.color: Theme.border
                 Avatar { x: 12; anchors.verticalCenter: parent.verticalCenter; person: modelData; size: 34; ring: Theme.input }
                 Column { x: 60; anchors.verticalCenter: parent.verticalCenter; spacing: 4
-                    Text { text: (modelData.name || "") + (modelData.email ? "  <" + modelData.email + ">" : ""); color: Theme.text; font.bold: true; font.pixelSize: 13 }
-                    Text { text: (modelData.kind === "ssh" ? "SSH" : "GPG") + " · " + modelData.fingerprint; color: Theme.muted; font.pixelSize: 11; font.family: Theme.mono } }
+                    Text { textFormat: Text.PlainText; text: (modelData.name || "") + (modelData.email ? "  <" + modelData.email + ">" : ""); color: Theme.text; font.bold: true; font.pixelSize: 13 }
+                    Text { textFormat: Text.PlainText; text: (modelData.kind === "ssh" ? "SSH" : "GPG") + " · " + modelData.fingerprint; color: Theme.muted; font.pixelSize: 11; font.family: Theme.mono } }
             }
         }
-        Repeater { model: root.p ? root.p.warnings.slice(0, 3) : []
-            Text { width: parent.width; wrapMode: Text.WordWrap; color: Theme.warn; font.pixelSize: 12; text: "⚠ " + modelData } }
+        Repeater { model: root.p ? root.p.warnings : []           // (the first of them and "(+N more)": Backend.previewTrust)
+            Text { width: parent.width; wrapMode: Text.WordWrap; color: Theme.warn; font.pixelSize: 12
+                   textFormat: Text.PlainText; text: (/^\(\+\d+ more\)$/.test(modelData) ? "" : "⚠ ") + modelData } }
     }
     footer: [
         FButton { text: "Cancel"; onClicked: root.close() },

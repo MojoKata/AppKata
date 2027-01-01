@@ -27,7 +27,7 @@ Rectangle {
     AppIcon { x: 16; y: 15; size: 40; app: root.src }
     Row {
         x: 70; y: 13; spacing: 6
-        Text { text: root.src.name || ""; color: Theme.text; font.bold: true; font.pixelSize: 15; anchors.verticalCenter: parent.verticalCenter; rightPadding: 4 }
+        Text { textFormat: Text.PlainText; text: root.src.name || ""; color: Theme.text; font.bold: true; font.pixelSize: 15; anchors.verticalCenter: parent.verticalCenter; rightPadding: 4 }
         Repeater {
             model: root.chips
             Pill { text: modelData[0]; color: modelData[1]; fg: modelData[2]; icon: modelData[3]; u: 0.8; size: 13; anchors.verticalCenter: parent.verticalCenter }
@@ -43,7 +43,7 @@ Rectangle {
             Row {
                 id: tr; anchors.centerIn: parent; spacing: 5
                 AvatarStack { people: (root.src.trusts || []).map(t => t.avatars[0]); size: 13; ring: inTrusts.color; anchors.verticalCenter: parent.verticalCenter }
-                Text { text: "In " + inTrusts.n + " trust" + (inTrusts.n > 1 ? "s" : ""); color: Theme.accent; font.bold: true; font.pixelSize: 11; anchors.verticalCenter: parent.verticalCenter }
+                Text { textFormat: Text.PlainText; text: "In " + inTrusts.n + " trust" + (inTrusts.n > 1 ? "s" : ""); color: Theme.accent; font.bold: true; font.pixelSize: 11; anchors.verticalCenter: parent.verticalCenter }
             }
             MouseArea { id: itArea; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
                         onEntered: root.trustsRequested(inTrusts)
@@ -51,7 +51,7 @@ Rectangle {
                         onClicked: inTrusts.n === 1 ? root.openTrust(root.src.trusts[0].id) : root.trustsRequested(inTrusts) }
         }
     }
-    Text { x: 70; y: 40; text: root.src.inputUrl || root.src.url || ""; color: Theme.muted; font.pixelSize: 12; font.family: Theme.mono
+    Text { textFormat: Text.PlainText; x: 70; y: 40; text: root.src.inputUrl || root.src.url || ""; color: Theme.muted; font.pixelSize: 12; font.family: Theme.mono
            width: root.width - 70 - 200; elide: Text.ElideMiddle }
     Row {
         visible: !!root.src.errorText
@@ -65,14 +65,14 @@ Rectangle {
             visible: !!root.src.newUrl
             height: 20; width: uu.implicitWidth + 16; radius: 10; anchors.verticalCenter: parent.verticalCenter
             color: uuArea.containsMouse ? Theme.accent : Theme.accentSoft
-            Text { id: uu; anchors.centerIn: parent; text: "Update URL"; color: uuArea.containsMouse ? Theme.surface : Theme.accent; font.bold: true; font.pixelSize: 11 }
+            Text { id: uu; textFormat: Text.PlainText; anchors.centerIn: parent; text: "Update URL"; color: uuArea.containsMouse ? Theme.surface : Theme.accent; font.bold: true; font.pixelSize: 11 }
             MouseArea { id: uuArea; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: backend.updateSourceUrl(root.src.url) }
         }
     }
     Column {
         anchors.right: parent.right; anchors.rightMargin: 60; y: 15; spacing: 4
-        Text { anchors.right: parent.right; text: root.src.version ? "v" + root.src.version : "—"; color: Theme.text; font.bold: true; font.pixelSize: 13; font.family: Theme.mono }
-        Text { anchors.right: parent.right
+        Text { textFormat: Text.PlainText; anchors.right: parent.right; text: root.src.version ? "v" + root.src.version : "—"; color: Theme.text; font.bold: true; font.pixelSize: 13; font.family: Theme.mono }
+        Text { textFormat: Text.PlainText; anchors.right: parent.right
                text: (({ github: "GitHub", gitlab: "GitLab", forgejo: "Forgejo", gitea: "Gitea", ghe: "GitHub Enterprise" })[root.src.forge] || root.src.host || "")
                      + (root.src.date ? " · " + Theme.shortDate(root.src.date) : "")
                color: Theme.faint; font.pixelSize: 12 }

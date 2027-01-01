@@ -20,6 +20,7 @@ Item {
     // title row (R12.2)
     Text { id: title; x: 32; y: 30; text: "Catalog"; color: Theme.text; font.pixelSize: 28; font.bold: true }
     Text {
+        textFormat: Text.PlainText
         anchors.left: title.right; anchors.leftMargin: 14; anchors.baseline: title.baseline
         text: backend.search ? root.items.length + " match" + (root.items.length === 1 ? "" : "es") + " for “" + backend.search + "”"
               : backend.catalogCount + " apps · " + backend.sourceItems.length + " sources, " + backend.trustItems.filter(t => !t.own).length + " trusts"
@@ -45,7 +46,7 @@ Item {
                 height: 28; width: lbl.implicitWidth + 22; radius: 14
                 color: on ? Theme.accentSoft : Theme.surface
                 border.color: on ? Theme.accent : Theme.border
-                Text { id: lbl; anchors.centerIn: parent; text: modelData; color: parent.on ? Theme.accent : Theme.muted; font.bold: true; font.pixelSize: 12 }
+                Text { textFormat: Text.PlainText; id: lbl; anchors.centerIn: parent; text: modelData; color: parent.on ? Theme.accent : Theme.muted; font.bold: true; font.pixelSize: 12 }
                 MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: backend.setTag(modelData === "All" ? backend.tag : modelData) }
             }
         }
@@ -58,7 +59,7 @@ Item {
             color: on || allTags.visible ? Theme.accentSoft : Theme.surface
             border.color: on || allTags.visible ? Theme.accent : Theme.border
             Row { anchors.centerIn: parent; spacing: 4
-                Text { id: mlbl; text: parent.parent.on ? backend.tag : "More…"; color: parent.parent.on || allTags.visible ? Theme.accent : Theme.muted; font.bold: true; font.pixelSize: 12 }
+                Text { textFormat: Text.PlainText; id: mlbl; text: parent.parent.on ? backend.tag : "More…"; color: parent.parent.on || allTags.visible ? Theme.accent : Theme.muted; font.bold: true; font.pixelSize: 12 }
                 Icon { name: "chevDown"; size: 11; lineWidth: 1.8; color: mlbl.color; anchors.verticalCenter: parent.verticalCenter } }
             MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: allTags.open() }
             Popup {
@@ -68,7 +69,7 @@ Item {
                     Rectangle { z: -1; anchors.fill: parent; anchors.topMargin: 4; radius: 13; color: "#000000"; opacity: Theme.dark ? 0.35 : 0.08 } }
                 contentItem: Column {
                     spacing: 10
-                    Text { text: "All tags · " + backend.topTags.length; color: Theme.faint; font.bold: true; font.pixelSize: 12 }
+                    Text { textFormat: Text.PlainText; text: "All tags · " + backend.topTags.length; color: Theme.faint; font.bold: true; font.pixelSize: 12 }
                     Flow { width: 302; spacing: 6
                         Repeater { model: backend.topTags
                             Chip { text: modelData; size: 11.5; u: 1.08; on: backend.tag === modelData
@@ -119,6 +120,7 @@ Item {
             x: 32; anchors.top: flow.bottom; anchors.topMargin: 16; spacing: 8
             Icon { name: "info"; color: Theme.muted; anchors.verticalCenter: parent.verticalCenter }
             Text {   // R12.6.2
+                textFormat: Text.PlainText
                 text: backend.vetoedShown === 1 ? "1 app hidden by a trusted reviewer is shown because it matches your search."
                       : backend.vetoedShown + " apps hidden by trusted reviewers are shown because they match your search."
                 color: Theme.muted; font.pixelSize: 13
@@ -139,6 +141,7 @@ Item {
         }
     }
     Text {
+        textFormat: Text.PlainText
         visible: root.items.length === 0 && !!backend.search
         anchors.centerIn: parent; text: "No apps match “" + backend.search + "”"; color: Theme.muted; font.pixelSize: 15
     }
@@ -166,7 +169,7 @@ Item {
         }
         contentItem: Column {
             spacing: 10
-            Text { text: (tagsPop.app.tags || []).length + " tags"; color: Theme.faint; font.bold: true; font.pixelSize: 12 }
+            Text { textFormat: Text.PlainText; text: (tagsPop.app.tags || []).length + " tags"; color: Theme.faint; font.bold: true; font.pixelSize: 12 }
             Flow {
                 width: 222; spacing: 6
                 Repeater { model: tagsPop.app.tags || []; Chip { text: modelData; size: 11.5; u: 1.08; on: backend.tag === modelData

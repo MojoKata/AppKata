@@ -54,9 +54,42 @@ def microsoft_reachable() -> bool:
         return False
 
 
+def windows_reads(file: str) -> str:
+    """A file's version as Windows' own tools read it (PowerShell's VersionInfo, four numbers): what AppKata's
+    reading of the same file is held to, as tests/test_windows.py's test of real programs holds it. A PowerShell
+    that fails raises with what it said (windows.reading_said)."""
+    said = subprocess.run([os.path.join(windows.system_folder(), "WindowsPowerShell", "v1.0", "powershell.exe"), "-NoProfile", "-Command",
+                           "$v = (Get-Item -LiteralPath $env:READ).VersionInfo; "
+                           "'{0}.{1}.{2}.{3}' -f $v.FileMajorPart, $v.FileMinorPart, $v.FileBuildPart, $v.FilePrivatePart"],
+                          env={**os.environ, "READ": file}, capture_output=True, text=True, timeout=120)
+    return windows.reading_said(said.returncode, said.stdout, said.stderr)
+
+
+def redistributable_version() -> tuple[int, ...] | None:
+    """The version Microsoft's redistributable recorded of its own install (major, minor, build), or None
+    where it recorded none. Read here only to print beside AppKata's reading, and held to nothing (#1107's
+    review, P2-15): AppKata itself reads the DLL Windows loads, never this key (R15.18.2), and the two are
+    records of different things that need not agree."""
+    import winreg
+    try:
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\Microsoft\VisualStudio\14.0\VC\Runtimes\x64", 0,
+                            winreg.KEY_READ | winreg.KEY_WOW64_64KEY) as k:
+            if winreg.QueryValueEx(k, "Installed")[0] != 1:
+                return None
+            return tuple(int(winreg.QueryValueEx(k, n)[0]) for n in ("Major", "Minor", "Bld"))
+    except OSError:
+        return None
+
+
 def uninstall_after(db, url: str, rec: dict) -> None:
     install.uninstall(db, url)
     check(not os.path.exists(rec["target"]) and not os.path.exists(rec["shims"][0]), "uninstalled: folder and command link gone")
+
+
+def version_form(text) -> bool:
+    """Whether `text` is a file's version as windows.file_version gives one: four numbers."""
+    parts = text.split(".") if isinstance(text, str) else []
+    return len(parts) == 4 and all(p.isdigit() for p in parts)
 
 
 def check(ok: bool, what: str) -> None:
@@ -96,8 +129,15 @@ def main() -> int:
                     out = subprocess.run(["cmd", "/c", shim, "--version"], capture_output=True, text=True)
                     check(out.returncode != 0, f"doesn't start without it (exit {out.returncode:#x})")
                     if microsoft_reachable():
-                        meaning = install.install_msvcrt()
+                        took = {}
+                        meaning = install.install_msvcrt(took)
                         check(bool(windows.msvcrt_installed()), f"installed Microsoft's run-time ({windows.msvcrt_installed()}, {meaning})")
+                        # The download's own version decides between "no newer one" and "didn't replace" where the
+                        # DLL is still older (R15.18.3), and was read from Microsoft's real bundle on no run: only
+                        # from a stand-in (#1107's review, P3-34). Held to a version's form, and printed beside
+                        # the DLL's; never held equal to it (P2-15).
+                        check(version_form(took.get("download")),
+                              f"the download's own version is read from Microsoft's bundle ({took.get('download')!r}; the DLL reads {windows.msvcrt_installed()})")
                     else:
                         # this network can't reach Microsoft: check that only Microsoft's signature is accepted
                         print("      skip: Microsoft's download host isn't reachable from this network", flush=True)
@@ -113,6 +153,22 @@ def main() -> int:
                         check(not windows.msvcrt_installed(), "nothing was installed")
                         uninstall_after(db, repo.url, rec)
                         continue
+                # The version AppKata reads is the one of the DLL Windows loads, as Windows reads that file. It was held
+                # to the redistributable's own record, the equality item 26 says doesn't always hold: a DLL another
+                # product put there, one with no version, or a servicing build whose record differs, failed a correct
+                # AppKata, and a failed check ends the whole run (#1107's review, P1-9). The record is printed, and
+                # nothing is held to it (P2-15).
+                read, recorded = windows.msvcrt_installed(), redistributable_version()
+                said = windows_reads(os.path.join(windows.system_folder(), "vcruntime140.dll"))
+                check(read == windows.reading_expected(said),
+                      f"the run-time's version is read from the DLL Windows loads ({read}), as Windows reads that file ({said})")
+                # The redistributable's own record is printed beside it and held to nothing: the DLL is what R15.18.2
+                # reads, and a DLL of another release than the record (a product's own copy in System32) is a correct
+                # reading, which the two-number check failed, ending the run (P2-15)
+                if recorded is None:
+                    print("      note: the redistributable recorded no version of its own (no run-time key in the registry)", flush=True)
+                else:
+                    print(f"      note: the redistributable recorded {'.'.join(map(str, recorded))}; the DLL reads {read}", flush=True)
             else:
                 check(not rec.get("msvcrt"), "doesn't need the Visual C++ run-time")
             out = subprocess.run(["cmd", "/c", shim, "--version"], capture_output=True, text=True)
