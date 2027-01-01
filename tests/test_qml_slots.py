@@ -704,7 +704,7 @@ def test_update_urls_moved_review_follows_auto_commit_and_auto_push_as_a_save_do
         thread.run()
     subjects = git("log", "--format=%s").split("\n")[:-1]
     pushed = subprocess.run(["git", "--git-dir", str(bare), "log", "--format=%s", "main"], capture_output=True, text=True).stdout
-    moves = [json.loads(x["detail"]) for x in be.db.all("SELECT detail FROM audit WHERE kind='review' AND action='moved'")]
+    moves = [json.loads(x["detail"]) for x in be.db.all("SELECT detail FROM audit WHERE kind='review' AND action='committed the moved review of'")]
     if not auto_commit:                 # left written: no commit, whatever Auto-push says
         assert subjects == ["Reviews"] and asked == [] and toasts == [] and moves == [] and git("status", "--porcelain").strip() == "M AppKata.md"
     else:                               # the save's own step, with the user's Auto-push; an unsigned commit is never pushed (R8.5)
@@ -745,6 +745,40 @@ def test_update_url_commits_the_moved_review_only_where_a_save_would_a_file_in_a
     from appkata_core import gitsig
     monkeypatch.setattr(gitsig, "git", lambda *a, **k: (_ for _ in ()).throw(gitsig.GitError("git isn't installed")))
     assert be._review_file_in_a_repository(str(path)) is False
+
+
+MOVED_COMMIT_ENDS = {
+    "committed": dict(committed="c0ffee1234", signed=False),
+    "committed, signed and pushed": dict(committed="c0ffee1234", signed=True, pushed=True),
+    "failed": dict(error="Commit failed: gpg failed to sign the data"),
+    "nothing to commit": {},
+}
+
+
+@pytest.mark.parametrize("ends", sorted(MOVED_COMMIT_ENDS))
+def test_the_moved_reviews_audit_entry_is_of_a_commit_that_was_made(ui, be, threads, monkeypatch, tmp_path, ends):
+    """R13.3, R13.4 (pass 3 of #1096's review, P3-6): the entry was written whatever the commit step ended with,
+    as "You moved <App>"."""
+    from appkata_core import audit, review, sync
+    moved_source(be)
+    path = own_reviews(be, tmp_path)
+    be._prefs["autoCommit"] = True
+    monkeypatch.setattr(be, "_review_file_in_a_repository", lambda p: True)
+    monkeypatch.setattr(sync, "sync_app", lambda *a, **k: None)
+    monkeypatch.setattr(review, "commit_file", lambda p, message, push=False: review.SaveResult(True, **MOVED_COMMIT_ENDS[ends]))
+    be.updateSourceUrl(URL)
+    for thread in list(threads):
+        thread.run()
+    entries = [(a["action"], a["subject"], a["url"], json.loads(a["detail"])) for a in audit.page(be.db, kind="review")]
+    made = MOVED_COMMIT_ENDS[ends].get("committed")
+    assert entries == ([("committed the moved review of", "Demo Studio", MOVED,
+                         {"commit": "c0ffee1", "signed": "signed" in ends, "pushed": "pushed" in ends})] if made else [])
+    # the move itself is the Source's entry, whatever the commit ended with
+    last = be.db.one("SELECT * FROM audit WHERE kind='source' ORDER BY id DESC LIMIT 1")
+    assert (last["action"], json.loads(last["detail"])) == ("updated the URL of", {"from": URL, "to": MOVED, "review": "moved"})
+    import reqdocs
+    assert ("the commit of a review moved with its Source's URL (R2.10.1: commit, signed, pushed), where one was made"
+            in " ".join(reqdocs.item("R13.3").split()))
 
 
 def reqdocs_item(name):

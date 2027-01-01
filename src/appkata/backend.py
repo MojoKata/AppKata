@@ -2960,7 +2960,12 @@ class Backend(QObject):
         """Commit, and push, the review file after Update URL moved a review in it, as a review's save does with
         the user's Auto-commit and Auto-push settings (R2.10.1, R8.5): by the save's own step, on a thread of its
         own that a quit waits for, as a save's is (its git may ask the user, and is never run on the window's
-        thread). What it ends with is recorded in the Audit, and its error, a save's own words, is said."""
+        thread). A commit it made is recorded in the Audit, and its error, a save's own words, is said.
+
+        The Audit's entry is of the commit, and only of one that was made (R13.3, R13.4): the review's move is
+        the Source's entry already ("review": "moved"). It was written whatever the step ended with, a failure
+        and nothing to commit too, as "You moved <App>", which said neither that it was the review nor that it
+        was committed (pass 3 of #1096's review, P3-6)."""
         name = ", ".join(apps)
 
         def work():
@@ -2969,8 +2974,9 @@ class Backend(QObject):
             except Exception:       # noqa: BLE001
                 log.exception("the moved review of %s wasn't committed", name)
                 return
-            self._audit("you", "review", "moved", name, url, {"commit": res.committed[:7] or None,
-                                                              "signed": res.signed if res.committed else None, "pushed": res.pushed})
+            if res.committed:
+                self._audit("you", "review", "committed the moved review of", name, url,
+                            {"commit": res.committed[:7], "signed": res.signed, "pushed": res.pushed})
             if res.error:
                 log.warning("the moved review of %s: %s", name, res.error)
                 self._toast.emit("error", res.error)
