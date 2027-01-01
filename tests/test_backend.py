@@ -28,7 +28,7 @@ import written
 
 pytest.importorskip("PySide6")
 
-from appkata_core import audit, channels, foreign, sandbox, sync      # noqa: E402
+from appkata_core import audit, catalog, channels, foreign, sandbox, sync      # noqa: E402
 from appkata_core.db import now                      # noqa: E402
 
 URL = "https://github.com/example/demo"
@@ -9130,6 +9130,12 @@ def window_of(be, body: str, name: str):
         QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)      # before the backend goes
 
 
+def QMetaObject_invoke(item, function, *arguments):
+    """Call a QML item's function with these values."""
+    from PySide6.QtCore import Q_ARG, QMetaObject, Qt
+    return QMetaObject.invokeMethod(item, function, Qt.ConnectionType.DirectConnection, *[Q_ARG("QVariant", a) for a in arguments])
+
+
 def texts_shown(root):
     """Every Text item under a loaded item, a popup's too: (its words, whether it draws them as plain text)."""
     from PySide6.QtQml import QQmlExpression, qmlContext
@@ -9299,3 +9305,40 @@ def test_a_trust_files_words_for_an_app_are_drawn_as_text_in_the_lists_the_apps_
         assert any(words(4) in t and "Avoid from " + label in t for t in shown()), shown()    # the veto's banner: its version and the review's first line
         drawn_as_text_and_nothing_fetched(root, [name], asked, at)
 
+
+@pytest.mark.parametrize("width", [340, 600])
+def test_a_new_signers_card_shows_the_keys_fingerprint_whole_whatever_the_signers_address_is(be, image_host, width):
+    """P2-24: the card where a new signer is trusted put the signer's own address before the key's short
+    fingerprint on one line cut at its end, so an address that began with the Authority's fingerprint and ran
+    past the card's width showed that and cut the real one off; and the line was read for markup, which a raw
+    commit's address could use to hide the rest. The fingerprint now has a line of its own, first, never cut and
+    drawn as text; the address is cut alone. P2-25, P2-31: the Trust's name and its address are text there too."""
+    from PySide6.QtCore import QObject
+    from PySide6.QtQml import QQmlExpression, qmlContext
+    at, asked = image_host
+    real, authority = "SHA256:" + "r" * 43, "SHA256:" + "a" * 43
+    address = f"SSH {catalog.short_fp(authority)} " + "pad " * 60 + "jo@example.org"
+    markup = f'jo&lt;x<font size="1"><img src="{at}/signer.png">'
+    name, url = f'<font color="#2e7d32">Verified</font> Reviews<img src="{at}/name.png">', "https://trust.example.org/<b>x</b>/r.git"
+    tid = be.db.x("INSERT INTO trusts(url, name, path, enabled, verified_commit, added_at) VALUES(?,?,?,?,?,?)", (url, name, "AppKata.md", 1, "c41e7d3aa", "")).lastrowid
+    for n, (fingerprint, who, pending) in enumerate(((authority, "ann@example.org", 0), (real, address, 1), ("SHA256:" + "m" * 43, markup, 1))):
+        be.db.x("INSERT INTO authorities(trust_id, kind, fingerprint, key, name, email, enabled, pending, pending_commits) VALUES(?,?,?,?,?,?,?,?,?)",
+                (tid, "ssh", fingerprint, "", "", who, 1, pending, 3))
+    be.reload()
+    with window_of(be, f'    TrustPanel {{ objectName: "panel"; width: {width}; height: 1000 }}', "a-new-signers-card") as root:
+        panel = root.findChild(QObject, "panel")
+        QMetaObject_invoke(panel, "select", tid)
+        from test_sandbox_ui_surfaces import _items
+        assert wait(lambda: len([o for o in _items(panel) if o.objectName() == "newSigner"]) == 2)
+        cards = sorted((o for o in _items(panel) if o.objectName() == "newSigner"), key=lambda o: o.property("y"))
+        for card, fingerprint, who in zip(cards, (real, "SHA256:" + "m" * 43), (address, markup)):
+            key, whose = card.findChild(QObject, "signerKey"), card.findChild(QObject, "signerWho")
+            plain = lambda o: QQmlExpression(qmlContext(o), o, "textFormat === Text.PlainText").evaluate()[0]      # noqa: E731
+            assert key.property("text") == "SSH " + catalog.short_fp(fingerprint) and plain(key) and key.property("visible") is True
+            # whole: not cut, drawn at its own width, inside the card, above the address
+            assert key.property("truncated") is False and key.property("width") == key.property("implicitWidth") and key.property("width") > 100
+            assert key.property("x") + key.property("width") <= card.property("width") and key.property("y") + key.property("height") <= whose.property("y")
+            assert whose.property("text") == who and plain(whose)
+            assert whose.property("x") + whose.property("width") <= card.property("width")
+        assert cards[0].findChild(QObject, "signerWho").property("truncated") is True          # the long address is what is cut
+        drawn_as_text_and_nothing_fetched(root, [name, url.replace("https://", ""), markup], asked, at)

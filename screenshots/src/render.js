@@ -1302,14 +1302,16 @@ function trustDetail(T, x0, iw, idx) {
   s += para(x0, y0 + 148, iw, 'How much this Trust’s reviews count: a 5-star Trust weighs five times a 1-star one.', T, { size: 11, lh: 15, fill: T.faint }).s;
   // pending signer
   let y = y0 + 176;
-  s += rect(x0, y, iw, 100, 11, T.warnSoft, { stroke: T.warn });
+  s += rect(x0, y, iw, 116, 11, T.warnSoft, { stroke: T.warn });
   s += `<circle cx="${x0 + 26}" cy="${y + 24}" r="13" fill="${T.track}"/>` + text(x0 + 26, y + 28.5, '?', { size: 13, weight: 700, fill: T.muted, anchor: 'middle' });
   s += text(x0 + 48, y + 20, 'New signer · not trusted', { size: 12.5, weight: 700, fill: T.warn });
-  s += text(x0 + 48, y + 37, 'nadia@desk.coop · SSH SHA256:Lq9v…', { size: 11, fill: T.text, mono: true });
-  s += text(x0 + 48, y + 54, 'Signed 3 commits since c41e7d3 · not applied', { size: 11.5, fill: T.muted });
-  const tsb = button(x0 + iw - 10, y + 64, 'Trust signer', T, { anchor: 'end', h: 28, primary: true, size: 12 });
-  s += tsb.s + button(x0 + iw - 18 - tsb.w, y + 64, 'Ignore', T, { anchor: 'end', h: 28, size: 12 }).s;
-  y += 112;
+  // the key's fingerprint on a line of its own, first and whole; the signer's own address under it (R7.6.6)
+  s += text(x0 + 48, y + 37, 'SSH SHA256:Lq9v…x2Kd', { size: 11, fill: T.text, mono: true });
+  s += text(x0 + 48, y + 53, 'nadia@desk.coop', { size: 11, fill: T.text, mono: true });
+  s += text(x0 + 48, y + 72, 'Signed 3 changes since c41e7d3 · not applied', { size: 11.5, fill: T.muted });
+  const tsb = button(x0 + iw - 10, y + 80, 'Trust signer', T, { anchor: 'end', h: 28, primary: true, size: 12 });
+  s += tsb.s + button(x0 + iw - 18 - tsb.w, y + 80, 'Ignore', T, { anchor: 'end', h: 28, size: 12 }).s;
+  y += 128;
   s += text(x0, y + 8, 'AUTHORITIES · 6', { size: 10.5, weight: 700, fill: T.faint, ls: 1.1 });
   y += 18;
   const list = ['jo', 'rp', 'tk', 'ab'];
