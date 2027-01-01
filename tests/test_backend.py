@@ -9157,6 +9157,16 @@ def test_the_two_facts_this_computer_recorded_of_an_installer_are_kept_with_the_
     scope_installs.rec = {"scope": "me"}
     scope_installs.run(lambda: be.installWith(URL, answer(cards[setup])))
     assert be._install_for_here(URL) == {"me": True, "everyone": False}
+    # ...and with the record a real installer leaves (#1107's review, P4-30; PR #1085's P1-17): an Inno Setup asked for
+    # Just me, whose run left its Uninstall entry for everyone untouched, so the record names the installer and that
+    # entry's scope and reports nothing done. The merge put #1096's branch, which makes the scope of an installer that
+    # can't be asked the app's option, on this road, and the stand-in record above has no `installer`, so it never got
+    # there: an Inno Setup can be asked, and the app's option stays the one asked for
+    assert be._install_settings(URL)["scope"] == "me"
+    scope_installs.rec = {"installer": "inno", "scope": "everyone", "entry": {"key": "Demo_is1", "hive": "HKLM"}}
+    said = scope_installs.run(lambda: be.installWith(URL, answer(cards[setup])))
+    assert be._install_settings(URL)["scope"] == "me" and be._install_for_here(URL) == {"me": True, "everyone": False}
+    assert not [t for t in said if "installed for" in t]
     # the recorded facts are what a saved review says of the app, as Windows' two lines; nothing on another system, and
     # nothing of a fact that isn't recorded here
     me, everyone = trustfile_keys()
