@@ -438,7 +438,8 @@ class ReviewMove:
 
 def commit_moved_review(path: str, apps: list[str], push: bool = False) -> review.SaveResult:
     """Commit the review file after a move of these apps' review, by the save's own commit step
-    (review.commit_file): as `Review <App>`, pushed only if that commit is signed and `push` is asked (R8.5)."""
+    (review.commit_file): as `Review <App>`, or `Review <App>, <App>` where several reviews at the address moved
+    together (R2.10.1), pushed only if that commit is signed and `push` is asked (R8.5)."""
     return review.commit_file(path, "Review " + ", ".join(apps), push)
 
 

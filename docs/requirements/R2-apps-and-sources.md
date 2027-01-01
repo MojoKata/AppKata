@@ -292,7 +292,8 @@ Your own review of the app (R8.5) goes with the Source: its row in your review f
 address, so the app keeps the name, Trust, Rating and recommended settings you gave it, and the
 old address is no app of the catalog any more. The file is written as a review's save writes it,
 and then follows your Auto-commit and Auto-push settings exactly as a save does (R8.5): it is
-committed as `Review <App>` with auto-commit on, pushed only if that commit is signed and auto-push
+committed as `Review <App>` (`Review <App>, <App>` where your file has several reviews at the
+address, which all move) with auto-commit on, pushed only if that commit is signed and auto-push
 is on, and left written otherwise; nothing else of it changes, its line endings included, but that a file
 with no newline at its end gets one (R8.5). A commit step that doesn't end so says it: "Review
 moved, not committed: <cause> (commit <file> yourself)", as while AppKata is closing; "Review moved,

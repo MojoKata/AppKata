@@ -721,7 +721,8 @@ def test_update_urls_moved_review_follows_auto_commit_and_auto_push_as_a_save_do
             assert be.reviewData(MOVED)["result"] is None and be._unsigned_review == ""
         assert moves == [{"commit": sha, "signed": False, "pushed": False}] and git("status", "--porcelain").strip() == ""
     said = " ".join(reqdocs_item("R2.10.1").split())
-    assert ("and then follows your Auto-commit and Auto-push settings exactly as a save does (R8.5): it is committed as `Review <App>` with "
+    assert ("and then follows your Auto-commit and Auto-push settings exactly as a save does (R8.5): it is committed as `Review <App>` "
+            "(`Review <App>, <App>` where your file has several reviews at the address, which all move) with "
             "auto-commit on, pushed only if that commit is signed and auto-push is on, and left written otherwise") in said
 
 
@@ -848,6 +849,43 @@ def test_every_end_of_the_moved_reviews_commit_is_said_in_words_of_the_moves_own
             'closing; "Review moved, not pushed: <cause> (push <file>\'s commit yourself)"; and for a commit that isn\'t signed "Review moved, '
             'not pushed: commit <id> isn\'t signed (open the app\'s review for Amend with signing)", and the app\'s review dialog then opens on '
             "that commit, with **Amend with signing** and **How to set up signing**, as after a save (R8.5).") in said
+
+
+def test_two_reviews_at_one_address_move_together_and_are_committed_as_one_commit_that_names_both(ui, be, threads, monkeypatch, tmp_path):
+    """R2.10.1 (pass 3 of #1096's review, P3-11): the commit's message for a Source with two reviews was in no
+    requirement and no test."""
+    import subprocess
+    from appkata_core import audit, sync
+    moved_source(be)
+    path = own_reviews(be, tmp_path)
+    text = path.read_text(encoding="utf-8")
+    table_end = text.index("\n\n", text.index("|---"))
+    two = text[:table_end] + f"\n| Demo Two | {URL} | foss | 2 | 3 |" + text[table_end:] + "\n# Demo Two\n\nThe same project, as I knew it.\n"
+    path.write_text(two, encoding="utf-8")
+    repo = path.parent
+
+    def git(*args):
+        return subprocess.run(["git", "-C", str(repo), *args], check=True, capture_output=True, text=True).stdout
+    subprocess.run(["git", "init", "-q", "-b", "main", str(repo)], check=True)
+    for k, v in (("user.name", "You"), ("user.email", "you@example.com"), ("commit.gpgsign", "false")):
+        git("config", k, v)
+    git("add", "AppKata.md")
+    git("commit", "-q", "-m", "Reviews")
+    be._prefs["autoCommit"] = True
+    monkeypatch.setattr(sync, "sync_app", lambda *a, **k: None)
+    toasts = []
+    be.toast.connect(lambda kind, text: toasts.append((kind, text)))
+    be.updateSourceUrl(URL)
+    for thread in list(threads):
+        thread.run()
+    after = path.read_text(encoding="utf-8")
+    from appkata_core import trustfile
+    assert [(r.app, r.url) for r in trustfile.parse(after).rows if r.url in (URL, MOVED)] == [("Demo Studio", MOVED), ("Demo Two", MOVED)]
+    assert len([1 for a, b in zip(two.split("\n"), after.split("\n")) if a != b]) == 2 and len(two.split("\n")) == len(after.split("\n"))
+    assert git("log", "--format=%s").split("\n")[:2] == ["Review Demo Studio, Demo Two", "Reviews"] and toasts == []
+    sha = git("rev-parse", "HEAD").strip()[:7]
+    assert [(a["action"], a["subject"], json.loads(a["detail"])) for a in audit.page(be.db, kind="review")] == [
+        ("committed the moved review of", "Demo Studio, Demo Two", {"commit": sha, "signed": False, "pushed": False})]
 
 
 def reqdocs_item(name):
