@@ -15,6 +15,7 @@ pytest.importorskip("PySide6")
 from PySide6 import QtQuick                                         # noqa: E402,F401  (rootObjects() as a QQuickWindow)
 
 from appkata import layout                                          # noqa: E402
+from appkata_core.windows import install_for_notes                  # noqa: E402
 from test_dialog_contract import HARNESS, _call, qapp               # noqa: E402,F401
 from test_sandbox_backend import URL, be                            # noqa: E402,F401
 
@@ -35,14 +36,15 @@ def _plan(command="keepassxc", folder=PROGRAMS, command_dir=BIN, name="KeePassXC
                          "command": command, "keep": 2, "recommendedBy": ""},
             "autoUpdate": False, "autoUpdateBy": "", "sandbox": {"applicable": False}}
     if windows:
-        plan["windows"] = {"scope": "me", "motw": False, "folderEveryone": "C:\\Program Files", "folderMe": folder}
+        plan["windows"] = {"scope": "me", "motw": False, "folderEveryone": "C:\\Program Files", "folderMe": folder,
+                           "installedFor": "", "notes": install_for_notes()}
     return plan
 
 
 PLANS = {
     "Windows (W02, C11)": _plan(),
     "Windows, installed for everyone": dict(_plan(), windows={"scope": "everyone", "motw": True, "folderEveryone": "C:\\Program Files",
-                                                              "folderMe": PROGRAMS}),
+                                                              "folderMe": PROGRAMS, "installedFor": "", "notes": install_for_notes()}),
     "Linux, a long command and folder": _plan(command="org.example.a-rather-long-application-identifier",
                                               folder="/home/someone/an/unusually/deep/folder/for/portable/applications",
                                               command_dir="/home/someone/.local/share/bin/for/commands", windows=False),

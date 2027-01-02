@@ -1608,13 +1608,11 @@ function reviewFileScene(T) {        // first review: choose where AppKata.md go
 }
 function exeChoiceDialog(T) {        // Windows: an .exe AppKata couldn't classify (R4.2.1, R4.9.2)
   let s = catalogView(T, { detail: 'kdenlive' }) + scrim(T);
-  const dw = 680, dh = 360, dx = (W - dw) / 2, dy = (H - dh) / 2, x0 = dx + 30, iw = dw - 60, a = APPS.kdenlive;
+  const dw = 680, dh = 316, dx = (W - dw) / 2, dy = (H - dh) / 2, x0 = dx + 30, iw = dw - 60, a = APPS.kdenlive;
   s += rect(dx, dy, dw, dh, 20, T.surface, { filter: 'lift' });
   s += appIconArt(x0, dy + 28, 40, a, T) + text(x0 + 54, dy + 55, 'Install Kdenlive 25.08.1', { size: 20, weight: 700, fill: T.text });
   s += iconBtn(x0 + iw - 12, dy + 48, 'x', T);
   let y = dy + 92;
-  s += text(x0, y + 22, 'Whether this download is a portable program or an installer couldn’t be told.', { size: 14, fill: T.text });
-  y += 44;
   s += rect(x0, y, iw, 76, 12, T.accentSoft, { stroke: T.accent, sw: 2 });
   s += `<circle cx="${x0 + 26}" cy="${y + 38}" r="10" fill="${T.accent}"/><circle cx="${x0 + 26}" cy="${y + 38}" r="4" fill="#ffffff"/>`;
   s += text(x0 + 50, y + 24, '.exe', { size: 14, weight: 700, fill: T.text });
@@ -2167,7 +2165,7 @@ function recommendedByLine(T, x0, y, o = {}) {
 function installDialog(T, o = {}) {
   let s = catalogView(T, { detail: 'krita' });
   s += scrim(T);
-  const a = APPS.krita, dw = 680, dh = 602 + (o.sandbox ? 112 : 0), dx = (W - dw) / 2, dy = (H - dh) / 2, x0 = dx + 30, iw = dw - 60;
+  const a = APPS.krita, dw = 680, dh = 558 + (o.sandbox ? 112 : 0), dx = (W - dw) / 2, dy = (H - dh) / 2, x0 = dx + 30, iw = dw - 60;
   s += rect(dx, dy, dw, dh, 20, T.surface, { filter: 'lift' });
   s += appIconArt(x0, dy + 28, 40, a, T);
   s += text(x0 + 54, dy + 55, 'Install Krita 5.2.11', { size: 20, weight: 700, fill: T.text });
@@ -2177,8 +2175,7 @@ function installDialog(T, o = {}) {
   const byOpen = o.recommended && o.recommended.open ? recommendedByLine(T, x0, y, o.recommended) : '';     // (drawn last, over the cards)
   s += byLine;
   y += 40;
-  s += para(x0, y + 14, iw, 'This release can be installed two ways on Linux x86_64. Choose one; updates keep to it.', T, { size: 14, lh: 20, fill: T.text }).s;
-  y += 52;
+  y += 8;         // (no sentence says why the dialog asks: the cards are what there is to decide, R4.9.2)
   const cards = [
     ['AppImage', 'Portable', 'Runs from your install folder; no admin password. Updates replace the file.', 'krita-5.2.11-x86_64.AppImage', '312 MB', true],
     ['.deb package', 'System package', 'Installed for all users with apt; needs your admin password.', 'krita_5.2.11_amd64.deb', '201 MB', false]];
@@ -2211,11 +2208,11 @@ function installDialog(T, o = {}) {
     s += icon('shieldCheck', x0 + 16, y + 14, 16, T.ok) + text(x0 + 40, y + 27, 'Sandbox', { size: 13, weight: 700, fill: T.text });
     s += dropdown(right - 16 - 220, y + 8, 220, 'Offline editor', T, { ic: 'shieldCheck', icColor: T.accent, h: 30 });
     let px = x0 + 16;
-    [['Its own home folder', 'lock'], ['~/Pictures', 'folder'], ['No network', 'ban']].forEach(([l, ic]) => {
+    [['Its own home folder', 'lock'], ['~/Pictures', 'folder'], ['No network', 'ban'], ['X11 apps (XWayland)', 'panel']].forEach(([l, ic]) => {
       const p = pill(px, y + 48, l, { bg: T.track, fg: T.muted, ic, size: 11.5 }); s += p.s; px += p.w + 6;
     });
     s += icon('chevRight', px + 2, y + 52, 12, T.accent, 2) + text(px + 16, y + 63, 'Customize…', { size: 12, weight: 700, fill: T.accent });
-    // (the card names no Trust: what the Trust of "Settings recommended by" suggests is asked, C14 to C16)
+    // (the card names no Trust: what the Trust of "Settings recommended by" recommends is offered, C14 to C16)
     s += text(x0 + 16, y + 88, 'Unpacked to run sandboxed: 312 MB → about 870 MB', { size: 12, fill: T.muted });
     y += 112;
   }
@@ -2234,37 +2231,68 @@ function installDialog(T, o = {}) {
   return s + byOpen;
 }
 
-// A question of the install dialog about the sandbox (R4.9.2), one of a series, each in a dialog of its own over the
-// install dialog: its words, what the answer changes as lines, Cancel and its answers, and Back after a first one.
-function sandboxQuestion(T, o) {
+// The install dialog's "Sandbox settings" dialog (R4.9.2), over the install dialog: a card for each whole set of
+// sandbox settings, drawn as the install dialog's channel cards are, each with its title and its set as the Sandbox
+// card's own chips (o.cards: [title, [[chip, icon, tone]], picked]); under them, for a picked card that isn't the
+// first, "What changes" against the current settings in two groups ("Adds", "Removes"; o.changes: [label, chips]);
+// and its one button, OK (no Cancel: a choice inside the open dialog; its close button keeps the current settings).
+function sandboxSettings(T, o) {
   let s = installDialog(T, { sandbox: true, recommended: o.recommended }) + scrim(T);
-  const dw = 560, x0 = (W - dw) / 2 + 30, iw = dw - 60;
-  const words = wrap(o.text, iw, 14, 99, {}), lines = o.lines || [];
-  const dh = 88 + words.length * 20 + (lines.length ? 10 + lines.length * 22 : 0) + 84, dx = (W - dw) / 2, dy = (H - dh) / 2;
+  const dw = 620, x0 = (W - dw) / 2 + 30, iw = dw - 60, cw = iw - 50 - 16;
+  const chipRows = chips => {           // the chips of one card or group, in as many rows as its width takes
+    const rows = [[]];
+    let px = 0;
+    chips.forEach(c => {
+      const w = pill(0, 0, c[0], { bg: T.track, fg: T.muted, ic: c[1], size: 11.5 }).w;
+      if (px > 0 && px + w > cw) { rows.push([]); px = 0; }
+      rows[rows.length - 1].push([c, px]);
+      px += w + 6;
+    });
+    return rows;
+  };
+  const draw = (rows, x, y) => rows.map((row, r) => row.map(([[l, ic, tone], px]) => pill(x + px, y + r * 28, l, {
+    bg: tone === 'ok' ? T.okSoft : tone === 'warn' ? T.warnSoft : T.track, fg: tone === 'ok' ? T.ok : tone === 'warn' ? T.warn : T.muted, ic, size: 11.5 }).s).join('')).join('');
+  const cards = o.cards.map(([title, chips, on]) => { const rows = chipRows(chips); return { title, rows, on, h: Math.max(74, 26 + 24 + rows.length * 28 - 6) }; });
+  const groups = (o.changes || []).map(([label, chips]) => { const rows = chipRows(chips); return { label, rows, h: 20 + rows.length * 28 - 6 }; });
+  const cardsH = cards.reduce((h, c) => h + c.h + 8, -8);
+  const panelH = groups.length ? 14 + 18 + groups.reduce((h, g) => h + g.h + 10, 0) : 0;
+  const dh = 88 + cardsH + panelH + 18 + 34 + 30, dx = (W - dw) / 2, dy = (H - dh) / 2;
   s += rect(dx, dy, dw, dh, 20, T.surface, { filter: 'lift' });
   s += text(x0, dy + 55, 'Sandbox settings', { size: 20, weight: 700, fill: T.text });
   s += iconBtn(x0 + iw - 12, dy + 48, 'x', T);
-  let y = dy + 100;
-  s += para(x0, y, iw, o.text, T, { size: 14, lh: 20, fill: T.text }).s;
-  y += words.length * 20 + 10;
-  lines.forEach((l, i) => { s += text(x0, y + i * 22, '•', { size: 13, fill: T.muted }) + text(x0 + 16, y + i * 22, l, { size: 13, fill: T.muted }); });
-  const by = dy + dh - 58;
-  let bx = x0 + iw;
-  o.answers.slice().reverse().forEach(([label, primary]) => { const b = button(bx, by, label, T, { primary, anchor: 'end' }); s += b.s; bx -= b.w + 10; });
-  s += button(bx, by, 'Cancel', T, { anchor: 'end' }).s;
-  if (o.back) s += button(x0, by, 'Back', T).s;
+  let y = dy + 88;
+  cards.forEach(c => {
+    s += rect(x0, y, iw, c.h, 12, c.on ? T.accentSoft : T.input, { stroke: c.on ? T.accent : T.border, sw: c.on ? 2 : 1 });
+    s += `<circle cx="${x0 + 26}" cy="${y + c.h / 2}" r="10" fill="${c.on ? T.accent : 'none'}" stroke="${c.on ? 'none' : T.borderStrong}" stroke-width="1.6"/>`;
+    if (c.on) s += `<circle cx="${x0 + 26}" cy="${y + c.h / 2}" r="4" fill="#ffffff"/>`;
+    const top = y + (c.h - (24 + c.rows.length * 28 - 6)) / 2;
+    s += text(x0 + 50, top + 14, c.title, { size: 14, weight: 700, fill: T.text });
+    s += draw(c.rows, x0 + 50, top + 24);
+    y += c.h + 8;
+  });
+  if (groups.length) {
+    y += 6;
+    s += text(x0, y + 12, 'What changes', { size: 13, weight: 700, fill: T.text });
+    y += 28;
+    groups.forEach(g => {
+      s += text(x0, y + 10, g.label, { size: 12, weight: 700, fill: T.muted });
+      s += draw(g.rows, x0, y + 20);
+      y += g.h + 10;
+    });
+  }
+  s += button(x0 + iw, dy + dh - 64, 'OK', T, { primary: true, anchor: 'end' }).s;
   return s;
 }
 
 // ---------------------------------------------------------------- Install options on Windows (R4.9, R15.4, R15.11.1)
 // o.scopeWarning: a first install (the dialog is "Install <App> <version>", with Install), the installer's card chosen,
-// and a Trust's review saying its installer doesn't install for one account: the sentence on its own line, the icon on
-// Just me with these words as its tooltip, and the row on Everyone. An installed app's row starts on the scope it is
+// and a Trust's review saying its installer doesn't install for one account: the icon on Just me with these words as
+// its tooltip, and the row on Everyone (no line of the dialog says them a second time, R4.9.1). An installed app's row starts on the scope it is
 // installed for, so Install options… is never in that state (#1107's review, P2-7).
 function installDialogWindows(T, o = {}) {
   const first = !!o.scopeWarning;
   let s = (first ? catalogView(T, { detail: 'keepassxc' }) : appsView(T, { detail: 'keepassxc' })) + scrim(T);
-  const a = APPS.keepassxc, dw = 680, dh = first ? 622 : 790, dx = (W - dw) / 2, dy = (H - dh) / 2, x0 = dx + 30, iw = dw - 60;
+  const a = APPS.keepassxc, dw = 680, dh = first ? 558 : 748, dx = (W - dw) / 2, dy = (H - dh) / 2, x0 = dx + 30, iw = dw - 60;
   s += rect(dx, dy, dw, dh, 20, T.surface, { filter: 'lift' });
   s += appIconArt(x0, dy + 28, 40, a, T);
   s += text(x0 + 54, dy + 55, first ? 'Install KeePassXC 2.7.10' : 'Install options for KeePassXC', { size: 20, weight: 700, fill: T.text });
@@ -2272,12 +2300,7 @@ function installDialogWindows(T, o = {}) {
   let y = dy + 86;
   s += recommendedByLine(T, x0, y, o.recommended || {});      // ("You" in Install options…: the app's own saved options, R4.9.2)
   y += 40;
-  s += para(x0, y + 14, iw, 'This release can be installed two ways on Windows x86_64. Choose one; updates keep to it.', T, { size: 14, lh: 20, fill: T.text }).s;
-  y += 50;
-  if (first) {        // the review's sentence, on a line of its own whatever else the dialog asks (R4.9.1)
-    s += text(x0, y + 2, o.scopeWarning + '. Check who it is installed for.', { size: 14, fill: T.text });
-    y += 22;
-  }
+  y += 8;
   const cards = [
     ['zip archive', 'Portable', 'Runs from your install folder; no admin password. Updates replace the file.', 'KeePassXC-2.7.10-Win64.zip', '33 MB', true],
     ['.msi installer', 'System package', 'Installed by its own installer, which Windows lists in Settings → Apps.', 'KeePassXC-2.7.10-Win64.msi', '38 MB', false]];
@@ -2370,17 +2393,17 @@ function radio(x, cy, on, T) {
     (on ? `<circle cx="${x}" cy="${cy}" r="3.6" fill="#ffffff"/>` : '');
 }
 // Install options with channels: Flathub, the release's AppImage and the distro's package (R16.3)
-function installChannelsDialog(T) {
+// o.more: other Trusts link other channels, which wait behind a link under the last card (R4.9.2)
+function installChannelsDialog(T, o = {}) {
   let s = catalogView(T, { detail: 'localsend' });
   s += scrim(T);
-  const a = APPS.localsend, dw = 700, dh = 640, dx = (W - dw) / 2, dy = (H - dh) / 2, x0 = dx + 30, iw = dw - 60;
+  const a = APPS.localsend, dw = 700, dh = 596 + (o.more ? 26 : 0), dx = (W - dw) / 2, dy = (H - dh) / 2, x0 = dx + 30, iw = dw - 60;
   s += rect(dx, dy, dw, dh, 20, T.surface, { filter: 'lift' });
   s += appIconArt(x0, dy + 28, 40, a, T);
   s += text(x0 + 54, dy + 55, 'Install LocalSend 1.18.2', { size: 20, weight: 700, fill: T.text });
   s += iconBtn(x0 + iw - 12, dy + 48, 'x', T);
   let y = dy + 92;
-  s += para(x0, y + 14, iw, 'LocalSend can be installed three ways on Ubuntu 24.04 (x86_64). Choose one; updates keep to it.', T, { size: 14, lh: 20, fill: T.text }).s;
-  y += 52;
+  y += 8;
   const cards = [
     { kind: 'Flathub', pills: [['Flatpak', T.track, T.muted], ['Verified', T.okSoft, T.ok, 'shieldCheck'], ['Recommended', T.surface, T.accent]], size: '48 MB', on: true,
       mono: 'org.localsend.localsend_app · 1.18.2',
@@ -2410,6 +2433,7 @@ function installChannelsDialog(T) {
     }
     y += ch + 8;
   });
+  if (o.more) { s += text(x0 + 2, y + 12, 'Show additional channels…', { size: 13, fill: T.accent }); y += 26; }
   y += 4;
   // who updates it (R16.5): the system was detected updating Flatpaks, so it keeps doing that by default
   s += rect(x0, y, iw, 108, 12, T.input, { stroke: T.border });
@@ -2704,16 +2728,22 @@ const SCREENS = [
   ['C06-install-options', T => installDialog(T), ['dark', 'light']],
   ['C12-install-recommended-by', T => installDialog(T, { recommended: { by: 'Your review', open: ['Your review', 'mara-dev / foss-picks'] } }), ['dark', 'light']],
   ['C13-install-no-reviews', T => installDialog(T, { recommended: { none: true } }), ['dark', 'light']],
-  ['C14-sandbox-replace', T => sandboxQuestion(T, { recommended: { by: 'desk-collective / apps' },
-    text: 'Replace the sandbox settings? desk-collective / apps suggests Standard, without notifications, with ~/Pictures (read-write)',
-    answers: [['Yes', true], ['No', false]] }), ['dark', 'light']],
-  ['C15-sandbox-less-strict-one', T => sandboxQuestion(T, { recommended: { by: 'desk-collective / apps' }, back: true,
-    text: 'desk-collective / apps’s sandbox settings are not as strict as mara-dev / foss-picks’s. The difference:',
-    lines: ['Without the network'], answers: [['Use desk-collective / apps', false], ['Use mara-dev / foss-picks', true]] }), ['dark', 'light']],
-  ['C16-sandbox-less-strict-several', T => sandboxQuestion(T, { recommended: { by: 'desk-collective / apps' }, back: true,
-    text: 'desk-collective / apps’s sandbox settings are not as strict as those of mara-dev / foss-picks and Kenji’s app reviews together. The difference:',
-    lines: ['Without the network and sound', 'With ~/Pictures (read-only)'],
-    answers: [['Use desk-collective / apps', false], ['Use stricter settings', true]] }), ['dark', 'light']],
+  ['C14-sandbox-settings', T => sandboxSettings(T, { recommended: { by: 'desk-collective / apps' },
+    cards: [['Your current settings', [['Standard', 'shieldCheck', 'ok'], ['~/Pictures', 'folder'], ['No network', 'ban'], ['X11 apps (XWayland)', 'panel']]],
+      ['desk-collective / apps recommends', [['Standard', 'shieldCheck', 'ok'], ['~/Pictures', 'folder'], ['Network', 'globe'], ['X11 apps (XWayland)', 'panel']], true]],
+    changes: [['Adds', [['Network', 'globe']]]] }), ['dark', 'light']],
+  ['C15-sandbox-settings-stricter', T => sandboxSettings(T, { recommended: { by: 'desk-collective / apps' },
+    cards: [['Your current settings', [['Standard', 'shieldCheck', 'ok'], ['~/Pictures', 'folder'], ['Network', 'globe'], ['X11 apps (XWayland)', 'panel'], ['Notifications', 'info']]],
+      ['desk-collective / apps recommends', [['Standard', 'shieldCheck', 'ok'], ['~/Pictures', 'folder'], ['Network', 'globe'], ['X11 apps (XWayland)', 'panel']]],
+      ['mara-dev / foss-picks recommends stricter settings', [['Standard', 'shieldCheck', 'ok'], ['~/Pictures · read-only', 'folder'], ['No network', 'ban'], ['X11 apps (XWayland)', 'panel']], true]],
+    changes: [['Adds', [['~/Pictures · read-only', 'folder']]],
+      ['Removes', [['~/Pictures', 'folder'], ['Network', 'globe'], ['Notifications', 'info']]]] }), ['dark', 'light']],
+  ['C16-sandbox-settings-others', T => sandboxSettings(T, { recommended: { by: 'desk-collective / apps' },
+    cards: [['Your current settings', [['Standard', 'shieldCheck', 'ok'], ['~/Pictures', 'folder'], ['Network', 'globe'], ['Sound · can also record', 'play', 'warn'], ['X11 apps (XWayland)', 'panel']]],
+      ['desk-collective / apps recommends', [['Standard', 'shieldCheck', 'ok'], ['~/Pictures', 'folder'], ['Network', 'globe'], ['X11 apps (XWayland)', 'panel']]],
+      ['Other trusts recommend stricter settings', [['Standard', 'shieldCheck', 'ok'], ['~/Pictures · read-only', 'folder'], ['No network', 'ban'], ['No XWayland', 'ban']], true]],
+    changes: [['Adds', [['~/Pictures · read-only', 'folder']]],
+      ['Removes', [['~/Pictures', 'folder'], ['Network', 'globe'], ['Sound · can also record', 'play', 'warn'], ['X11 apps (XWayland)', 'panel']]]] }), ['dark', 'light']],
   ['C08-catalog-empty', T => emptyState(T, 'catalog'), ['dark', 'light']],
   ['C09-install-windows-exe', T => exeChoiceDialog(T), ['dark']],
   ['C07-catalog-all-tags', T => catalogView(T, { allTags: true, busyTile: 'krita' }), ['dark', 'light']],
@@ -2760,6 +2790,7 @@ const SCREENS = [
   ['X10-appkata-md-settings', T => settingsStanza(T), ['dark', 'light']],
   // Package channels and versioned reviews (R16, R10.3)
   ['C10-install-channels', withData({ APPS: { localsend: { ver: '1.18.2' } }, INSTALLED: { localsend: null }, STATE: { localsend: null } }, T => installChannelsDialog(T)), ['dark', 'light']],
+  ['C17-install-more-channels', withData({ APPS: { localsend: { ver: '1.18.2' } }, INSTALLED: { localsend: null }, STATE: { localsend: null } }, T => installChannelsDialog(T, { more: true })), ['dark', 'light']],
   ['A17-apps-detail-system-updated', systemUpdatedScene, ['dark']],
   ['A18-apps-version-avoided', versionAvoidedScene, ['dark']],
   ['A19-review-dialog-version', withData({ APPS: { localsend: { ver: '2.0.1' } }, INSTALLED: { localsend: { from: '2.0.1', type: 'Flatpak' } } },

@@ -1688,6 +1688,7 @@ def test_a_first_install_between_two_files_that_rank_the_same_asks_and_keeps_to_
     plan = be._plan(URL, "1.0")
     assert [(c["name"], c["close"]) for c in plan["cards"]] == [(APPIMAGE, True), (QT6, True), (TARBALL, False)]
     assert plan["ask"] and plan["reasons"] == ["close"] and plan["chosen"] == 0
+    assert plan["undecided"] is True            # no card is chosen as the dialog opens (R4.9.1, #1156)
     assert not any(c.get("recommended") for c in plan["cards"])
     handed.ends = True
     be.install(URL)                                     # the first Install: the dialog, and nothing installed meanwhile
@@ -1703,6 +1704,7 @@ def test_a_first_install_between_two_files_that_rank_the_same_asks_and_keeps_to_
         assert file_chosen(apps) == card["name"]
     for again in (be._plan(URL, "1.0"), be.planFor(URL)):                           # Install options… opens on that card
         assert again["chosen"] == picked and again["cards"][picked]["name"] == card["name"]
+        assert again["undecided"] is False      # (the user's own answer decides: its card is the one chosen)
     # the next release, its files in another order: the file most like the one picked, with no dialog
     synced(be.db, release("1.1", *(n.replace("1.0", "1.1") for n in reversed(files))), release("1.0", *files))
     be.reload()
@@ -1722,7 +1724,7 @@ def test_files_that_rank_the_same_and_arent_the_first_cards_ask_nothing(be, inst
     source(be, release("1.0", APPIMAGE, TARBALL, musl))
     plan = be._plan(URL, "1.0")                 # the AppImage is what an install takes, and nothing ranks the same as it
     assert [(c["name"], c["close"]) for c in plan["cards"]] == [(APPIMAGE, False), (TARBALL, False)]
-    assert not plan["ask"] and plan["reasons"] == [] and plan["chosen"] == 0
+    assert not plan["ask"] and plan["reasons"] == [] and plan["chosen"] == 0 and plan["undecided"] is False
     be.install(URL)
     assert wait(lambda: installs)
     assert installs == [(True, (URL, "", plan["candidates"][0]))]
@@ -1743,10 +1745,12 @@ def test_no_card_of_a_close_call_is_recommended(be, a_flatpak_link):
         be.db.x("INSERT OR REPLACE INTO sources(url, settings, added_at) VALUES(?,?,?)", (URL, json.dumps({"flatpak": "org.example.Demo"}), now()))
         be.reload()
         plan = be._plan(URL, "1.0")
-        return [(c.get("name") or c["channel"], bool(c.get("close")), c["recommended"]) for c in plan["cards"]], plan["reasons"], plan["chosen"]
+        return ([(c.get("name") or c["channel"], bool(c.get("close")), c["recommended"]) for c in plan["cards"]], plan["reasons"],
+                -1 if plan["undecided"] else plan["chosen"])
+    # (the Recommended card is the one chosen where there is one; in a close call none is, and none is chosen: #1156)
     assert cards(APPIMAGE, TARBALL) == ([(APPIMAGE, False, True), (TARBALL, False, False), ("flatpak", False, False)], ["channels"], 0)
     assert cards(APPIMAGE, QT6, TARBALL) == ([(APPIMAGE, True, False), (QT6, True, False), (TARBALL, False, False), ("flatpak", False, False)],
-                                             ["channels", "close"], 0)
+                                             ["channels", "close"], -1)
 
 
 @linux_files
@@ -4337,6 +4341,11 @@ def test_every_wait_of_a_hand_over_has_a_bound_whatever_the_other_end_does(be, p
                     "it is said at the next start") in logs
         finally:
             sends.kill()
+            # ...and the lock this test took as "the AppKata that is there" goes back with it. It stayed this
+            # process's: the next test that asked to be first gave it back for its own folder's, which the test of
+            # let_go below counted as an unlock of its own (CI's run 53210163947, tier1 7 of 8, once a split put
+            # the two in one part with no test between them that gives a lock back)
+            single.let_go()
 
 
 # CR1, #913 (the owner's decision B): a start of the user's that met an AppKata which didn't answer ended with nothing
@@ -4659,6 +4668,7 @@ def test_the_lock_a_start_gives_back_on_purpose_is_unlocked_before_its_file_is_c
     unlock first. What the unlock is on each system is tests/test_windows.py's; here, that let_go makes it."""
     from appkata import single
     monkeypatch.setenv("APPKATA_DATA", str(tmp_path))
+    single.let_go()                             # (whatever lock an earlier test left this process: its unlock isn't this test's)
     released, release = [], single.release_lock
     monkeypatch.setattr(single, "release_lock", lambda fd: (released.append(fd), release(fd)))
     assert single.be_first() is True
@@ -7253,8 +7263,9 @@ def test_r5_5_2_cites_the_shared_rules_for_a_message_and_keeps_only_what_is_appk
     # far: the rest is a gap, cited where the claim is made, so the requirement says no more than is built (the
     # owner's decision of Dec 30). When the gap closes, the sentence goes, and this line with it.
     assert ("Only the faults of a Trust's address (R7.6.1) and of a link (R1.3), the warnings of the install dialog's Install for row "
-            "(R15.7.2), what is said of a run-time still older after its install (R15.18.3), the install dialog's questions about the "
-            "sandbox with their answers, the lines of what differs and the settings they name among them, and its line of a pick whose "
+            "and the note under it (R15.7.2), what is said of a run-time still older after its install (R15.18.3), the titles of the cards of the "
+            "install dialog's Sandbox settings dialog and the labels of what a card changes, the chips that say a media player's name, "
+            "the settings a line names, and the install dialog's line of a pick whose "
             "values couldn't be shown (R4.9.2), the App log's line for its level (R14.6.3), "
             "why a Source didn't take its project's new URL (R2.10) or its review didn't follow it there (R2.10.1), why Add trust added none (R7.6.2), that an app has an "
             "install or an uninstall running, and what a move to the other of Just me and Everyone left (R15.4.1), are made from codes; "
@@ -7262,7 +7273,7 @@ def test_r5_5_2_cites_the_shared_rules_for_a_message_and_keeps_only_what_is_appk
             "[G#1071](https://github.com/MojoKata/AppKata/issues/1071).") in r
     from appkata_core import wording
     # (what the table holds is what the sentence names: a code's first word, or its family before the ".")
-    assert {re.split(r"[-.]", code)[0] for code in wording.TABLE} == {"address", "link", "label", "installer", "msvcrt", "app", "question", "answer", "pick",
+    assert {re.split(r"[-.]", code)[0] for code in wording.TABLE} == {"address", "link", "label", "installer", "note", "msvcrt", "app", "question", "pick",
                                                                       "source", "trust", "install", "review"}
     # what the section leaves to the app: contractions, the owner's answer of Dec 29, and where the name stays
     assert 'AppKata\'s text uses contractions ("can\'t", "isn\'t", "doesn\'t").' in r
@@ -8300,12 +8311,8 @@ _MOCKUP_TEXTS = {
         ["A regular expression for the file name. Leave it empty for the default choice. Other platforms keep their own filter."],
     "AppKata.md is looked for in the root or docs/ folder. The commit that last changed it must be signed (GPG or SSH).":
         ["AppKata.md is looked for in the root or docs/ folder. The commit that last changed it must be signed (GPG or SSH)."],
-    "Whether this download is a portable program or an installer couldn't be told.": ["Whether this download is a portable program or an installer couldn't be told."],
     "Keeps checking for updates; closing the window always leaves it in the tray.": ["Keeps checking for updates; closing the window always leaves it in the tray."],
     "A short command per app (e.g. localsend.cmd) in a folder that is added to your PATH.": ["A short command per app (e.g. localsend.cmd) in a folder that is added to your PATH."],
-    "This release can be installed two ways on Linux x86_64. Choose one; updates keep to it.": ["This release can be installed ", " ways on ", ". Choose one; updates keep to it."],
-    "This release can be installed two ways on Windows x86_64. Choose one; updates keep to it.": ["This release can be installed ", " ways on ", ". Choose one; updates keep to it."],
-    "LocalSend can be installed three ways on Ubuntu 24.04 (x86_64). Choose one; updates keep to it.": [" can be installed ", " ways on ", ". Choose one; updates keep to it."],
     "It is installed and its new releases are shown, but updating is left to the app. An app's own updater can't be turned off.":
         ["It is installed and its new releases are shown, but updating is left to the app. An app's own updater can't be turned off."],
     "Runs from your install folder; no admin password. Updates replace the file.": ["Runs from your install folder; no admin password. Updates replace the file."],
@@ -9093,6 +9100,28 @@ def test_an_installer_that_decides_its_scope_itself_sets_the_apps_option_to_what
     assert "installerScope" not in kept and "installFor" not in kept and be._install_for_here(URL) == {}
 
 
+# CR1 #1127: ...and Install options then says so. The plan names what the installed app's own installer installed
+# for (`installedFor`), which the dialog's Install for row shows as "Installed for everyone by its installer" where
+# it said "Only you can use it. No administrator rights are needed." of every such installer (test_dialog_contract.py
+# opens the dialog on each case). Only an installer that decides is named: one that was asked has the row's choice.
+@linux_files
+@pytest.mark.parametrize("record, says", [({"installer": "nsis", "scope": "everyone"}, "everyone"), ({"installer": "nsis", "scope": "me"}, "me"),
+                                          ({"installer": "inno", "scope": "everyone"}, ""), ({"installer": "msi", "scope": "everyone"}, "")],
+                         ids=["decides, for everyone", "decides, for you", "asked (Inno Setup)", "asked (.msi)"])
+def test_the_plan_of_an_installed_app_names_what_an_installer_that_decides_installed_for(be, windows, record, says):
+    from appkata_core import windows as win
+    setup = win_files("1.0")[0]
+    source(be, release("1.0", setup))
+    assert be._plan(URL, "1.0")["windows"]["installedFor"] == ""            # not installed: nothing is recorded
+    assert be._plan(URL, "1.0")["windows"]["notes"] == win.install_for_notes()
+    be.db.x("INSERT INTO installs(url, name, version, kind, record, installed_at) VALUES(?,?,?,?,?,?)",
+            (URL, "Demo", "1.0", "msi" if record["installer"] == "msi" else "exe", json.dumps(record), now()))
+    be.reload()
+    assert be._app(URL)["installed"] and be._install_record(URL)["scope"] == record["scope"]
+    for plan in (be._plan(URL, "1.0"), be.planFor(URL)):                    # (Install options… opens on planFor's)
+        assert plan["windows"]["installedFor"] == says
+
+
 def test_one_run_of_an_installer_sets_the_facts_it_showed_by_the_four_rules():
     from appkata_core.windows import install_facts
     assert install_facts("me", "me") == {"me": True}                                    # asked Just me, got just me
@@ -9224,7 +9253,7 @@ def test_a_reviews_install_for_lines_warn_of_a_choice_in_the_trusts_name_and_ope
         return p["ask"], p["reasons"], p["cards"][0]["scopeWhy"], (p["cards"][0]["scopes"], p["cards"][0]["scopeNotes"], p["cards"][0]["scopeStart"])
     assert plan() == (False, [], "", (both, {}, "me")) and me not in be.reviewData(URL)["installSettings"]
     # a Trust's review says the installer doesn't install for one account: Just me has the warning, in the Trust's name,
-    # the row starts on Everyone, and the dialog opens, with the reason on a line of its own
+    # the row starts on Everyone, and the dialog opens (the reason is the tooltip of the icon on the choice, #1160)
     desk = reviews_over_versions(be, "Desk", "## Demo::Settings\n\n- Install for me (windows): no\n")
     not_me = "Desk says this installer doesn't install only for you"
     assert plan() == (True, ["scope"], not_me, (both, {"me": not_me}, "everyone"))
@@ -9346,12 +9375,13 @@ def test_a_reviews_install_for_lines_warn_of_a_choice_in_the_trusts_name_and_ope
     assert read.warnings == [] and trustfile.resolve_settings(read.settings["Demo"], "windows")[me] is False
     assert trustfile.resolve_settings(read.settings["Demo"], "windows")[everyone] is True
     assert me not in trustfile.resolve_settings(read.settings["Demo"], "linux")
-    # the dialog: both choices always, the icon and its words as text, and the reason on a line of its own
+    # the dialog: both choices always, the icon and its words as text, and no line of its own for the reason (#1160)
     with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "src", "appkata", "qml", "InstallDialog.qml"), encoding="utf-8") as f:
         qml = f.read()
     assert 'model: root.scopes.length > 1 ? [["me", "Just me"], ["everyone", "Everyone on this computer"]] : []' in qml
     assert 'Icon { objectName: "scopeWarning"; visible: scopePill.note !== ""; name: "warn"' in qml
-    assert 'text: root.cur.scopeWhy ? root.cur.scopeWhy + ". Check who it is installed for." : ""' in qml
+    assert "scopeWhy" not in qml and "Check who it is installed for" not in qml
+    assert 'contentItem: Text { objectName: "scopeNote"; textFormat: Text.PlainText; text: scopePill.note' in qml
     rule = " ".join(reqdocs.item("R15.7.2").split())
     assert ("AppKata keeps two facts of such an installer with the app's options, also once the app has been uninstalled: **Install for "
             "me** and **Install for everyone**, each yes, no or not recorded.") in rule
@@ -9372,7 +9402,8 @@ def test_a_reviews_install_for_lines_warn_of_a_choice_in_the_trusts_name_and_ope
             in " ".join(reqdocs.item("R15.4.1").split()))
     assert ("And on Windows it asks where a review's Install for me or Install for everyone line moved who the file's installer is "
             "installed for (R15.7.2)" in " ".join(reqdocs.item("R4.9.1").split()))
-    assert "on a line of its own, whatever else it asks" in " ".join(reqdocs.item("R4.9.1").split())
+    r491 = " ".join(reqdocs.item("R4.9.1").split())
+    assert "has a warning icon whose tooltip says" in r491 and "No line elsewhere in the dialog repeats them." in r491 and "Check who it is installed for" not in r491
 
 
 # PR #1107's review, P2-3. Where the row starts and what an install with no dialog asks the installer for were two
@@ -9985,10 +10016,15 @@ def test_the_install_dialogs_values_are_one_trusts_recommendations_the_picked_on
         # recommended by" one Trust over another's Flatpak)
         assert [(t["name"], t["flatpak"]) for t in channels._trusts_for(be.db, URL)] == [("Mine", "")]
         assert "flatpak" not in channels.links(be.db, URL, None, "apt")
+        # ...they are the channels other Trusts link, which the dialog offers behind "Show additional channels…"
+        # (#1158), in the picker's order; the picked Trust's own is then the app's link and no longer one of them
+        others = lambda: [(link.kind, link.value, link.via) for link in channels.other_links(be.db, URL, channels.links(be.db, URL, None, "apt"), "apt")]     # noqa: E731
+        assert others() == [("flatpak", "org.example.Zed", "Zed"), ("flatpak", "org.example.Bob", "Bob")]
         with catalog.picking(URL, bob):
             assert [name for name, _ in be._review_sandbox_named(URL)] == ["Zed", "Bob"]
             assert [t["flatpak"] for t in channels._trusts_for(be.db, URL)] == ["org.example.Bob"]
             assert channels.links(be.db, URL, None, "apt")["flatpak"].via == "Bob"
+            assert others() == [("flatpak", "org.example.Zed", "Zed")]
         assert catalog.live_pick(URL) is None
         # ...and each Trust's lines are read from its review for the version being installed, the sandbox's and the
         # channel's too (P2-9: the sandbox read each Trust's newest review, the channels the installed version's)
@@ -10075,24 +10111,25 @@ def test_an_install_opens_the_dialog_where_the_trusts_sandbox_isnt_the_strictest
     be._planned.connect(quick.append)
     zed = reviews_over_versions(be, "Zed", "## Demo::Settings\n\n- Sandbox (linux): standard\n", score=5)
     plan = be._plan(URL, "1.0")
-    assert plan["reasons"] == [] and not plan["ask"] and plan["sandbox"]["ask"] == {"replace": None, "stricter": None}
+    asked = plan["sandbox"]["ask"]
+    assert plan["reasons"] == [] and not plan["ask"] and asked["stricter"] is None and asked["atOpening"] is False
+    assert asked["trust"]["title"] == "Zed recommends"
     reviews_over_versions(be, "Bob", "## Demo::Settings\n\n- Sandbox (linux): strict\n", score=4)
     plan = be._plan(URL, "1.0")
     asked = plan["sandbox"]["ask"]
     assert plan["reviewer"] == zed and plan["reasons"] == ["sandbox"] and plan["ask"] is True and plan["sandbox"]["level"] == "strict"
-    assert asked["replace"] is None and asked["stricter"]["atOpening"] is True
-    assert asked["stricter"]["text"] == "Zed's sandbox settings are not as strict as Bob's. The difference:"
+    assert asked["atOpening"] is True and asked["stricter"]["title"] == "Bob recommends stricter settings"
     be.install(URL)
     assert wait(lambda: plans or quick) and len(plans) == 1 and quick == [] and taken == []
     assert plans[0]["reasons"] == ["sandbox"]
-    # a pick made in the dialog asks the first question too
+    # a pick made in the dialog is given the same cards
     picked = be._plan_picked(URL, "1.0", str(zed))["sandbox"]["ask"]
-    assert picked["replace"]["text"] == "Replace the sandbox settings? Zed suggests Standard" and picked["stricter"]["of"] == asked["stricter"]["of"]
-    # answered: the plan asks nothing as it opens, and the install shows no dialog
-    be._set_install_settings(URL, {"sandboxAnswered": asked["stricter"]["of"]})
+    assert picked["trust"]["title"] == "Zed recommends" and picked["of"] == asked["of"]
+    # chosen from: the plan shows nothing as it opens, and the install shows no dialog
+    be._set_install_settings(URL, {"sandboxAnswered": asked["of"]})
     be.reload()
     plan = be._plan(URL, "1.0")
-    assert plan["reasons"] == [] and not plan["ask"] and plan["sandbox"]["ask"]["stricter"]["answered"] is True
+    assert plan["reasons"] == [] and not plan["ask"] and plan["sandbox"]["ask"]["answered"] is True
 
 
 @linux_files
@@ -10110,26 +10147,26 @@ def test_install_options_of_an_installed_app_asks_no_sandbox_question_as_it_open
     alice = reviews_over_versions(be, "Alice", "## Demo::Settings\n\n- Sandbox (linux): standard\n", score=5)
     reviews_over_versions(be, "Bob", "## Demo::Settings\n\n- Sandbox (linux): standard\n- Sandbox network (linux): no\n", score=4)
     first = be._plan(URL, "1.0")
-    assert first["sandbox"]["ask"]["stricter"]["atOpening"] is True and first["reasons"] == ["sandbox"]       # a first install: asked
+    assert first["sandbox"]["ask"]["atOpening"] is True and first["reasons"] == ["sandbox"]       # a first install: asked
     installed(be, "1.0")
     pin = {"grants": sandbox.to_json(sandbox.resolve_template("strict")), "template": "strict"}
     be._set_install_settings(URL, {"sandboxPinned": pin, "sandboxReviewSeen": ["seen at the install"]})
     be.reload()
     assert be._resolved_sandbox(URL)["source"] == "pinned"
     plan = be.planFor(URL)
-    q = plan["sandbox"]["ask"]["stricter"]
+    q = plan["sandbox"]["ask"]
     assert plan["sandbox"]["level"] == "strict" and q["atOpening"] is False and q["answered"] is False and "sandbox" not in plan["reasons"]
-    # (what its answers would have put on the card: each wider than the pin)
-    assert all(sandbox.level_of(sandbox.grants_from_config(q[which]["config"])) == "standard" for which in ("theirs", "strict"))
+    # (what its cards would have put on the card: each wider than the pin)
+    assert all(sandbox.level_of(sandbox.grants_from_config(q[which]["config"])) == "standard" for which in ("trust", "stricter"))
     be.installWith(URL, {"kind": "appimage", "file": APPIMAGE, "install": False})
     kept = be._install_settings(URL)
     assert kept["sandboxPinned"] == pin and kept["sandboxReviewSeen"] == ["seen at the install"] and "sandbox" not in kept and "sandboxAnswered" not in kept
     assert be._resolved_sandbox(URL)["source"] == "pinned" and sandbox.level_of(be._resolved_sandbox(URL)["grants"]) == "strict"
     picked = be._plan_picked(URL, "1.0", str(alice))["sandbox"]["ask"]
-    assert picked["replace"]["text"] == "Replace the sandbox settings? Alice suggests Standard" and picked["stricter"]["atOpening"] is False
+    assert picked["trust"]["title"] == "Alice recommends" and picked["atOpening"] is False
     # the user's own choice: not asked either, as before
     be._set_install_settings(URL, {"sandbox": {"template": "strict", "overrides": {}}})
-    assert be.planFor(URL)["sandbox"]["ask"]["stricter"]["atOpening"] is False
+    assert be.planFor(URL)["sandbox"]["ask"]["atOpening"] is False
 
 
 # #1107's review, P4-3 (latent Med), with the owner's question Q4-4 (A). How it slipped past: P3-3 closed the road
@@ -10163,6 +10200,9 @@ def test_correcting_an_installed_apps_kind_applies_only_what_the_kind_decides_an
     be.reload()
     assert be.planFor(URL)["sandbox"]["isCli"] is False
     assert card() == {"gui": ("strict", "pinned", False), "cli": ("cli-tool", "default", True)}
+    # (each entry has its grants, which the dialog's question about a picked Trust's sandbox is asked against, #1161)
+    by = be.planFor(URL)["sandbox"]["byKind"]
+    assert sandbox.level_of(by["gui"]["grants"]) == "strict" and not sandbox.differs(by["cli"]["grants"], sandbox.resolve_template("cli-tool"))
     be.installWith(URL, {**save, "cliKind": "cli"})
     now_runs = be._resolved_sandbox(URL)
     assert (now_runs["source"], now_runs["template"]) == ("pinned", "cli-tool") and written == ["cli-tool"]
@@ -10291,7 +10331,7 @@ def test_the_demo_datas_install_for_screen_has_a_trusts_fact_and_no_state_that_n
         assert (cards["zip"]["scopes"], cards["zip"]["scopeNotes"], cards["zip"]["scopeStart"], cards["zip"]["scopeWhy"]) \
             == (["me", "everyone"], {}, "me", "")
         # the card the step chooses, the installer: the Trust's fact warns of Just me, this computer's record
-        # has everyone as working, the row starts on Everyone, and the dialog says why on a line of its own
+        # has everyone as working, the row starts on Everyone, and the icon on Just me says why
         chosen = cards[step["installCard"]]
         assert (chosen["category"], chosen["scopes"]) == ("system", ["me", "everyone"])
         assert (chosen["scopeNotes"], chosen["scopeStart"], chosen["scopeWhy"]) == ({"me": not_me}, "everyone", not_me)
@@ -10315,7 +10355,7 @@ def test_the_demo_datas_install_for_screen_has_a_trusts_fact_and_no_state_that_n
 
 
 # ...and the dialog itself, in a real window, with the real plan: the picker's line, the icon on the choice a review
-# warns of, the row on the other choice, the reason on a line of its own, and a pick that changes every value.
+# warns of, the row on the other choice, the reason in its tooltip, and a pick that changes every value.
 # (The tests above read the plan and the dialog's text; nothing had opened the dialog on a plan with a warning.)
 # And its clicks (#1107's review, P2-5, P2-6): the step called "the warned choice can be picked" called the Trust
 # picker's function, so nothing clicked Just me or pressed Install, and what Install sends was held by no test; and the
@@ -10369,7 +10409,11 @@ def test_the_install_dialog_shows_whose_settings_they_are_warns_of_a_choice_and_
         assert named("scope-me").property("note") == not_me and named("scope-everyone").property("note") == ""
         icons = {o.parent().parent().objectName(): o.property("visible") for o in _items(dlg) if o.objectName() == "scopeWarning"}
         assert icons == {"scope-me": True, "scope-everyone": False}
-        assert named("why").property("text") == "" and named("scopeWhy").property("text") == not_me + ". Check who it is installed for."
+        assert not [o for o in _items(dlg) if o.objectName() == "why"]           # (no sentence says why it asks: #1156)
+        # The owner's decision of Jan 1 (#1160): the review's words were on a line at the dialog's top too,
+        # "<Trust> says this installer doesn't install only for you. Check who it is installed for.", the same
+        # words as the tooltip of the icon on the choice. The line is gone; the icon and its tooltip say it.
+        assert not [o for o in _items(dlg) if o.objectName() == "scopeWhy"] and not any("Check who it is installed for" in str(o.property("text") or "") for o in _items(root))
         root.grabWindow().save(str(tmp_path / "install-for-warning.png"))
         # the tour's Windows screen of this row (W07) shows the warning's tooltip with no pointer over it: the
         # tooltip of the choice the tour names, with the warning's words, and no other
@@ -10386,7 +10430,6 @@ def test_the_install_dialog_shows_whose_settings_they_are_warns_of_a_choice_and_
         assert _prop(dlg, "cur")["kind"] == "exe" and _prop(dlg, "sel") == 0 and tips() == (False, False)
         _call(dlg, "tourShow", "exe", "me")
         assert _prop(dlg, "cur")["kind"] == "exe" and _prop(dlg, "scopeTipFor") == "me"
-        assert named("scopeWhy").property("text") == not_me + ". Check who it is installed for."
         assert wait(lambda: tips() == (True, False), 30), "the warning's tooltip didn't show"
         _call(dlg, "tourShow", "", "me")                    # (no card named: the one chosen stays)
         assert _prop(dlg, "cur")["kind"] == "exe"
@@ -10405,7 +10448,7 @@ def test_the_install_dialog_shows_whose_settings_they_are_warns_of_a_choice_and_
         assert wait(lambda: says("plan.reviewer") == zed)
         assert named("reviewerSelect").property("label") == "<b>Zed</b>"           # (a Trust's name, as its characters)
         assert says("appMenu") is True and says("stableName") is False and says("scope") == "me" and says("keptPick") == zed
-        assert named("scope-me").property("note") == "" and named("scopeWhy").property("visible") is False
+        assert named("scope-me").property("note") == ""
 
         def click(item):
             at = item.mapToScene(QPointF(item.property("width") / 2, item.property("height") / 2)).toPoint()
@@ -10421,9 +10464,15 @@ def test_the_install_dialog_shows_whose_settings_they_are_warns_of_a_choice_and_
         plan = be._plan(URL, "1.0")
         assert plan["reasons"] == ["close", "scope"] and [c["name"] for c in plan["cards"]] == [one, two]
         opened(plan)
-        assert named("why").property("visible") is True and named("why").property("text").startswith("Their names don't tell which")
-        assert named("scopeWhy").property("visible") is True and named("scopeWhy").property("text") == not_me + ". Check who it is installed for."
-        assert named("scopeWhy").property("y") > named("why").property("y")
+        # (#1156: a close call opens with no card chosen and Install off; the row and the review's line are the
+        # chosen card's, so they come with the card clicked)
+        assert plan["undecided"] is True and says("sel") == -1 and named("save").property("enabledButton") is False
+        first = next(o for o in _items(dlg) if o.objectName() == "cardArea" and _prop(o.parentItem(), "c")["name"] == one)
+        click(first)
+        assert wait(lambda: says("sel") == 0) and named("save").property("enabledButton") is True
+        # (the chosen card's row has the icon, with the review's words; no line of the dialog says them)
+        assert named("scope-me").property("note") == not_me and says("scope") == "everyone"
+        assert not [o for o in _items(dlg) if o.objectName() == "scopeWhy"] and not any("Check who it is installed for" in str(o.property("text") or "") for o in _items(root))
         root.grabWindow().save(str(tmp_path / "install-for-close-call.png"))
         # Just me, the warned choice, is clicked: it is the choice, and stays it when another card is chosen and the
         # first again; Install sends it, with the Trust picked here, and the installer is asked for it (P2-6)

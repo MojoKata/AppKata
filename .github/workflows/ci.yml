@@ -52,10 +52,10 @@ jobs:
           if [ "$GITHUB_EVENT_NAME" != pull_request ]; then echo "tested=false" >> "$GITHUB_OUTPUT"; exit 0; fi
           python3 agents/skills/pr-stack/same_tree.py "$tree" "$HEAD_SHA" "$GITHUB_OUTPUT" --workflow .github/workflows/ci.yml
 
-  # tier 1 in five parts side by side, split by measured time (tests/parts.py), each measured by
+  # tier 1 in parts side by side, split by measured time (tests/parts.py), each measured by
   # coverage.py and timed test by test (docs/github-workflows.md, "Tier 1's parts", "Coverage")
   tier1:
-    name: tier1 ${{ matrix.part }} of 7
+    name: tier1 ${{ matrix.part }} of 8
     needs: [changes]
     if: needs.changes.outputs.tested != 'true'
     runs-on: ubuntu-24.04
@@ -63,9 +63,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [1, 2, 3, 4, 5, 6, 7]
+        part: [1, 2, 3, 4, 5, 6, 7, 8]
     env:
-      APPKATA_PART: ${{ matrix.part }}/7
+      APPKATA_PART: ${{ matrix.part }}/8
       APPKATA_COVERAGE: 1
       APPKATA_DURATIONS: 1
     steps:
@@ -244,9 +244,11 @@ jobs:
           cat ~/kata/AppKata/build/tour-summary.md >> "$GITHUB_STEP_SUMMARY"
           echo "[Open the tour](${PAGE}) (tour.html, every screen; changed ones beside master's)" >> "$GITHUB_STEP_SUMMARY"
 
-  # tier 1's parts against their budget, and against each other (scripts/ci_times.py)
+  # CI's time without waits against its budget, and tier 1's parts against theirs and each other
+  # (scripts/ci_times.py). It waits for every job `ci` waits for, so it sees the whole chain to `ci`,
+  # which runs beside it (--wait: until `ci` has ended)
   ci-times:
-    needs: [changes, tier1]
+    needs: [changes, tier1, coverage, channels, launcher, appimage, windows]     # ci's own needs (tests/test_workflows.py)
     if: ${{ !cancelled() && needs.changes.outputs.tested != 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -258,7 +260,7 @@ jobs:
           persist-credentials: false
       - env:
           GH_TOKEN: ${{ github.token }}
-        run: python3 scripts/ci_times.py "$GITHUB_RUN_ID" --attempt "$GITHUB_RUN_ATTEMPT"
+        run: python3 scripts/ci_times.py "$GITHUB_RUN_ID" --attempt "$GITHUB_RUN_ATTEMPT" --wait 180
 
   appimage:
     needs: [changes]

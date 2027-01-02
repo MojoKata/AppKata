@@ -324,3 +324,40 @@ def test_a_flatpak_on_another_remote_is_named_by_its_remote_and_shows_nothing_of
     assert (view["label"], view["verified"], view["check"], view["builtFrom"]) == (label, shown[0], "matches" if flathub else "", shown[2])
     assert "The remote's name alone (R16.1.2), for a Flatpak on a remote other than Flathub" in " ".join(reqdocs.item("R16.6.1").split())
     assert "has that remote's name in place of \"Flathub\"" in " ".join(reqdocs.item("R16.3.1").split())
+
+
+def test_the_channels_other_trusts_link_have_cards_of_their_own_apart_from_the_apps(db, tmp_path, vendor):
+    """The owner's decision of Jan 1 (#1158): the install dialog shows them once "Show additional channels…" is
+    clicked. Each is a channel's card as the app's own are, with the Trust whose line it is, and never Recommended."""
+    from appkata.channelui import Channels
+    vendor.remotes = {False: ["vendor"], True: ["flathub"]}
+    vendor.offer("org.example.Other", "3.0", "e" * 64)
+    ch = Channels(db, str(tmp_path))
+    assert ch.more_cards(KEEPASSXC, RELEASES) == []            # (Mara alone reviews it, and hers are the app's)
+    tid = db.x("INSERT INTO trusts(url, name, own, score, verified_commit) VALUES(?,?,?,?,?)", ("https://example.com/kenji/r", "Kenji", 0, 2, "abc")).lastrowid
+    db.x("INSERT INTO reviews(trust_id, url, app, settings) VALUES(?,?,?,?)", (tid, KEEPASSXC, "KeePassXC", json.dumps({"flatpak": "org.example.Other"})))
+    cards = ch.cards(KEEPASSXC, [APPIMAGE], RELEASES)
+    assert [(c["channel"], c.get("value", "")) for c in cards] == [("flatpak", VENDOR_APP), ("release", "")] and cards[0]["recommendedBy"] == "Mara"
+    [other] = ch.more_cards(KEEPASSXC, RELEASES)
+    assert (other["channel"], other["value"], other["remote"], other["label"], other["linkedBy"], other["via"]) == ("flatpak", "org.example.Other", "flathub", "Flathub", "Kenji", "Kenji")
+    assert other["linkedSays"] == "Recommended by Kenji"
+    # ...and one several Trusts link says how many, on its one card
+    lee = db.x("INSERT INTO trusts(url, name, own, score, verified_commit) VALUES(?,?,?,?,?)", ("https://example.com/lee/r", "Lee", 0, 1, "abc")).lastrowid
+    db.x("INSERT INTO reviews(trust_id, url, app, settings) VALUES(?,?,?,?)", (lee, KEEPASSXC, "KeePassXC", json.dumps({"flatpak": "org.example.Other"})))
+    [both] = ch.more_cards(KEEPASSXC, RELEASES)
+    assert (both["linkedBy"], both["linkedSays"], both["recommended"]) == ("Kenji", "Recommended by 2 other trusts", False)
+    db.x("DELETE FROM reviews WHERE trust_id=?", (lee,))
+    db.x("DELETE FROM trusts WHERE id=?", (lee,))
+    assert other["recommended"] is False and "recommendedBy" not in other and other["state"] == "unchecked" and other["version"] == "3.0"
+    assert "unavailable" not in other and "updater" in other
+    # one on a remote the user doesn't have says so, as the app's own card does (R16.3.4)
+    db.x("UPDATE reviews SET settings=? WHERE trust_id=?", (json.dumps({"flatpak": "elsewhere org.example.Other"}), tid))
+    [other] = ch.more_cards(KEEPASSXC, RELEASES)
+    assert (other["label"], other["remote"], other["unavailable"]) == ("elsewhere", "elsewhere", "The elsewhere Flatpak remote isn't set up on this computer")
+    # the channel the app is linked to already is no other one; and the tour, whose facts are made up, has none
+    db.x("UPDATE reviews SET settings=? WHERE trust_id=?", (json.dumps({"flatpak": f"vendor {VENDOR_APP}"}), tid))
+    assert ch.more_cards(KEEPASSXC, RELEASES) == []
+    db.x("UPDATE reviews SET settings=? WHERE trust_id=?", (json.dumps({"flatpak": "org.example.Other"}), tid))
+    ch.fake = {"links": {}}
+    assert ch.more_cards(KEEPASSXC, RELEASES) == []
+    assert not vendor.ran("remote-add") and not vendor.ran("install")

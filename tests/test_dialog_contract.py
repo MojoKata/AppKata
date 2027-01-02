@@ -419,7 +419,8 @@ def _plan(be):
                         "suggestsOff": info["suggestsOff"], "freshWarning": info["freshWarning"], "notYet": info.get("notYet", ""),
                         "byKind": {k: {key: (r := be._resolved_sandbox(URL, kind="appimage", is_cli=k == "cli"))[key] if key != "level"
                                        else sb.level_of(r["grants"]) for key in ("template", "source", "level")}
-                                   | {"chips": sb.summary_chips(be._resolved_sandbox(URL, kind="appimage", is_cli=k == "cli")["grants"])}
+                                   | {"chips": sb.summary_chips(be._resolved_sandbox(URL, kind="appimage", is_cli=k == "cli")["grants"]),
+                                      "grants": be._resolved_sandbox(URL, kind="appimage", is_cli=k == "cli")["grants"]}
                                    for k in ("gui", "cli")}},
             "kind": {"detected": "", "choice": be._install_settings(URL).get("cliKind") or ""}}
 
@@ -1146,7 +1147,7 @@ def test_the_card_of_a_flatpak_bundle_says_it_is_a_per_user_package_installed_fo
     assert not any("flatpak --user" in t for t in seen), seen
     assert {t for t in seen if t.startswith("Installed for all users")} \
         == ({"Installed for all users with apt; needs your admin password."} if "System package" in cards else set())
-    assert f"This release can be installed {ways} ways on Linux x86_64. Choose one; updates keep to it." in seen
+    assert ways and _says_why(seen) == [], seen                 # the cards say what there is to choose: no sentence (#1156)
     import reqdocs
     req = reqdocs.section(4)
     r492 = " ".join(req[req.index("R4.9.2. "):req.index("R4.9.3. ")].split())                # the dialog's words are R4.9.2's
@@ -1189,58 +1190,187 @@ def test_the_dialog_of_a_close_call_shows_a_card_for_each_file_and_installs_the_
     plan = _plan_with(be, monkeypatch, files)
     close = [c["name"] for c in plan["cards"] if c["close"]]
     assert len(close) == 2 and set(close) <= set(files) and plan["ask"] and "close" in plan["reasons"] and plan["chosen"] == 0
+    assert plan["undecided"] is True and heading in ("close", "kinds")
     sent = []
     monkeypatch.setattr(be, "installWith", lambda *a: sent.append(_plain(a[1])))
     dlg = _dialog(ui, "install")
     _call(dlg, "openWith", plan, False)
     seen = _seen(dlg)
-    says = (f"Their names don't tell which of this release's files for {plan['os']} is the one to install. "
-            "Choose one; updates keep to it.")
-    if heading == "close":
-        assert says in seen, seen
-    else:           # asked about R4.2.1's kinds too: that is what the dialog says, and the close files still have their cards
-        assert "This release can be installed three ways on Linux x86_64. Choose one; updates keep to it." in seen and says not in seen
+    # The owner's decision of Jan 1 (#1156): no sentence, in any case, and no card chosen where the names don't
+    # decide: the first of the tied cards was chosen as the dialog opened, so Install took a file nothing had
+    # decided on. Install waits for a card, as it waits for the answer to an unknown .exe's "This file is".
+    from PySide6.QtCore import QObject
+    assert _says_why(seen) == [], seen
+    save = dlg.findChild(QObject, "save")
+
+    def chosen():
+        return [_prop(a.parentItem(), "c")["name"] for a in _items(dlg) if a.objectName() == "cardArea" and a.parentItem().property("on")]
+    assert (_prop(dlg, "sel"), _prop(dlg, "hasCard"), chosen(), save.property("enabledButton")) == (-1, False, [], False)
+    assert not any(t in seen for t in ("Sandbox", "Add to the app menu", "Install for"))      # (a card's own rows wait for the card)
     shown = [_prop(a.parentItem(), "c")["name"] for a in _items(dlg) if a.objectName() == "cardArea"]
     assert sorted(shown) == sorted(c["name"] for c in plan["cards"]) and all(name in seen for name in files)        # a card each, by its file's name
     assert "Recommended" not in seen
     import reqdocs
     r4 = reqdocs.section(4)
-    assert '"' + says.replace(plan["os"], "<OS> <arch>") + '"' in " ".join(r4[r4.index("R4.9.2. "):r4.index("R4.9.3. ")].split())
-    for i, name in enumerate(close):            # the first of them is the one chosen as the dialog opens; either is sent as its own file
+    r492 = " ".join(r4[r4.index("R4.9.2. "):r4.index("R4.9.3. ")].split())
+    assert "no card is chosen as the dialog opens, and **Install** stays disabled until one is picked" in r492
+    assert "The dialog opens with no sentence saying why it asks" in r492 and not _says_why([r492])
+    for i, name in enumerate(close):            # none of them is chosen as the dialog opens; either, once chosen, is sent as its own file
+        assert (_prop(dlg, "sel"), save.property("enabledButton")) == (-1, False)
         dlg.setProperty("sel", plan["cards"].index(next(c for c in plan["cards"] if c["name"] == name)))
-        assert _prop(dlg, "cur")["name"] == name
+        assert _prop(dlg, "cur")["name"] == name and chosen() == [name] and save.property("enabledButton") is True
         _press(dlg, "save")
         assert len(sent) == i + 1 and (sent[-1]["file"], sent[-1]["kind"]) == (name, plan["cards"][0]["kind"])
         _call(dlg, "openWith", plan, False)
+    # a card chosen in a close call stays chosen when the plan is shown again in the same opening (a Trust picked):
+    # the pick's plan is undecided too, and the user's click is the answer it lacks
+    dlg.setProperty("sel", 1)
+    _call(dlg, "picked_", plan, None, None)
+    assert (_prop(dlg, "sel"), _prop(dlg, "cur")["name"], save.property("enabledButton")) == (1, plan["cards"][1]["name"], True)
+    _call(dlg, "openWith", plan, False)         # ...and a new opening starts with none again
+    assert _prop(dlg, "sel") == -1
+    # where the answer is the user's own, saved with the app, its card is the one chosen (R4.9.3), and a plan that
+    # is certain opens on its card
+    _call(dlg, "openWith", {**plan, "undecided": False, "chosen": 1}, True)
+    assert (_prop(dlg, "sel"), chosen(), save.property("enabledButton")) == (1, [plan["cards"][1]["name"]], True)
     _call(dlg, "close")
 
 
-CANT_TELL_WHICH = "Their names don't tell which of this release's files for Linux x86_64 is the one to install. Choose one; updates keep to it."
-CANT_TELL_WHAT = "Whether this download is a portable program or an installer couldn't be told."
-TWO_WAYS = "This release can be installed two ways on Linux x86_64. Choose one; updates keep to it."
+
+# The sentences the dialog opened with, each saying why it asks (R4.9's, until #1156): none is shown in any case
+SAID_WHY = ("Choose one; updates keep to it.", " ways on ", "Their names don't tell which",
+            "Whether this download is a portable program or an installer couldn't be told.")
 
 
-@pytest.mark.parametrize("reasons, says", [([], ""), (["exe"], CANT_TELL_WHAT), (["close"], CANT_TELL_WHICH), (["close", "exe"], CANT_TELL_WHICH),
-                                           (["both"], TWO_WAYS), (["both", "close"], TWO_WAYS), (["both", "exe", "close"], TWO_WAYS),
-                                           (["channels", "close"], "Demo can be installed two ways on Linux x86_64. Choose one; updates keep to it.")],
-                         ids=lambda v: "+".join(v) or "nothing to ask" if isinstance(v, list) else None)
-def test_the_install_dialog_says_why_it_asks_and_nothing_when_it_has_nothing_to_ask(ui, be, reasons, says):
+def _says_why(seen):
+    return [t for t in seen if any(part in t for part in SAID_WHY)]
+
+
+@pytest.mark.parametrize("reasons", [[], ["exe"], ["close"], ["close", "exe"], ["both"], ["both", "close"], ["both", "exe", "close"],
+                                     ["channels", "close"], ["scope"], ["sandbox"]],
+                         ids=lambda v: "+".join(v) or "nothing to ask")
+def test_the_install_dialog_opens_with_no_sentence_whatever_it_asks(ui, be, reasons):
     # With no reason to ask, which is how Install options… opens for most apps, the dialog's first
     # line was the unclassified .exe's: "AppKata couldn't tell whether this download is a portable
-    # program or an installer", of an AppImage. Found while a close call got its own line (R4.9.2).
-    # How it slipped past: no test read the line with nothing to ask.
+    # program or an installer", of an AppImage (CR1 #496, its first point). It then had a sentence
+    # for each reason and none with nothing to ask. The owner's decision of Jan 1 (#1156): the
+    # options shown make clear what there is to decide, so no sentence in any case, and the line
+    # itself is gone. Each reason the plan can give is opened here, a first install's and Install
+    # options…, and none of the sentences is on screen.
     from PySide6.QtCore import QObject
     from test_sandbox_ui_surfaces import _seen
     card = {"channel": "release", "category": "portable", "kind": "appimage", "label": "AppImage", "close": "close" in reasons}
-    plan = {**_plan(be), "reasons": reasons, "os": "Linux x86_64",
+    plan = {**_plan(be), "reasons": reasons, "os": "Linux x86_64", "undecided": "close" in reasons,
             "cards": [{**card, "name": "Demo-1.0-x86_64.AppImage"}, {**card, "name": "Demo-1.0-x86_64-qt6.AppImage"}]}
     dlg = _dialog(ui, "install")
     for changing in (False, True):              # a first install's dialog, and Install options…
         _call(dlg, "openWith", plan, changing)
-        why = dlg.findChild(QObject, "why")
-        assert (why.property("visible"), why.property("text")) == (bool(says), says)
-        assert [t for t in _seen(dlg) if t in (CANT_TELL_WHICH, CANT_TELL_WHAT, TWO_WAYS) or " ways on " in t] == [says] * bool(says)
+        assert dlg.findChild(QObject, "why") is None and _says_why(_seen(dlg)) == []
+        assert "Demo-1.0-x86_64.AppImage" in _seen(dlg)                 # (the dialog is up, with its cards)
+        assert _prop(dlg, "sel") == (-1 if "close" in reasons else 0)
         _call(dlg, "close")
+    with open(os.path.join(os.path.dirname(__file__), "..", "src", "appkata", "qml", "InstallDialog.qml"), encoding="utf-8") as f:
+        assert not _says_why([f.read()])
+
+
+# ---------------------------------------------------------------- the Install for row's note, in every scope case (CR1 #1127, #496)
+
+ME = "Only you can use it. No administrator rights are needed."
+ME_ASKED = ME + " An installer that installs only for everyone still asks for them."
+EVERYONE = "Every account on this computer can use it. Windows asks for administrator rights once, for the Start-menu shortcut."
+EVERYONE_ASKED = "Every account on this computer can use it. Windows asks for administrator rights when it installs."
+BY_INSTALLER_EVERYONE = "Installed for everyone by its installer"
+BY_INSTALLER_ME = "Installed for you alone by its installer"
+DECIDES = "The installer decides who can use it; it may ask for administrator rights"
+BOTH = ["me", "everyone"]
+# each case the row can be in: (the card's kind, category and scopes, what the installed app's record says its
+# installer installed for, the choice clicked, the answer to "This file is") and the one note it shows, "" for no row
+FOR_CASES = {
+    "a portable program, Just me": (("zip", "portable", BOTH), "", "", "", ME),
+    "a portable program, Everyone": (("zip", "portable", BOTH), "", "everyone", "", EVERYONE),
+    "an installer to ask, Just me": (("msi", "system", BOTH), "", "", "", ME_ASKED),
+    "an installer to ask, Everyone": (("msi", "system", BOTH), "", "everyone", "", EVERYONE_ASKED),
+    "only for you": (("msix", "system", ["me"]), "", "", "", ME),
+    "only for everyone": (("exe", "system", ["everyone"]), "", "", "", EVERYONE_ASKED),
+    "the installer decides, installed for everyone": (("exe", "system", []), "everyone", "", "", BY_INSTALLER_EVERYONE),
+    "the installer decides, installed for you": (("exe", "system", []), "me", "", "", BY_INSTALLER_ME),
+    "the installer decides, nothing recorded": (("exe", "system", []), "", "", "", DECIDES),
+    "an .exe not answered for": (("exe", "unknown", []), "", "", "", ""),
+    "an .exe answered An installer": (("exe", "unknown", []), "", "", "installer", DECIDES),
+    "an .exe answered A portable program": (("exe", "unknown", []), "", "", "portable", ME),
+}
+
+
+@pytest.mark.parametrize("case", list(FOR_CASES))
+@pytest.mark.parametrize("changing", [False, True], ids=["a first install", "Install options"])
+def test_the_install_for_rows_note_is_the_one_of_its_scope_case(ui, be, case, changing):
+    # CR1 #1127 and #496's second point. For an installer that decides its own scope (no scope to ask it for:
+    # other NSIS, WiX Burn, InstallShield) the row said "This installer decides who it's for" and the note under it
+    # "Only you can use it. No administrator rights are needed.", which such an installer may contradict on both
+    # counts; and after #1104 an NSIS app installed for everyone has that recorded, and Install options still said
+    # "Only you can use it". How it slipped past: the note was a ternary beside the row's own, with the installer
+    # that decides as its fall-through, and no test opened the dialog on a card with no scope to choose. The class
+    # is one fact (the row's case) worked out in two places. So the case is worked out once (`scopeCase`), its
+    # words come from wording.py by the plan, and each case is opened here and shows its one note and no other.
+    from PySide6.QtCore import QObject
+    from appkata_core import windows
+    from test_sandbox_ui_surfaces import _seen
+    (kind, category, scopes), installed_for, click, answer, says = FOR_CASES[case]
+    card = {"channel": "release", "name": "tool-1.0." + kind, "kind": kind, "exeKind": "nsis" if kind == "exe" and category == "system" else "",
+            "category": category, "label": "." + kind, "size": 1, "scopes": scopes, "admin": False, "manager": "its installer",
+            **({"scopesAs": {"portable": BOTH, "installer": []}} if category == "unknown" else {})}
+    plan = {"url": URL, "name": "Demo", "version": "1.0", "chosen": 0, "ask": True, "reasons": [], "cards": [card], "reviewers": [],
+            "portable": {"appMenu": True, "commandLink": True, "stableName": True}, "sandbox": {"applicable": False},
+            "windows": {"scope": installed_for or "me", "motw": False, "folderMe": "C:\\Users\\me\\Programs", "folderEveryone": "C:\\Program Files",
+                        "installedFor": installed_for, "notes": windows.install_for_notes()}}
+    notes = set(windows.install_for_notes().values())
+    assert notes == {ME, ME_ASKED, EVERYONE, EVERYONE_ASKED, BY_INSTALLER_EVERYONE, BY_INSTALLER_ME, DECIDES}
+    dlg = _dialog(ui, "install")
+    _call(dlg, "openWith", plan, changing)
+    if answer:
+        _call(dlg, "pickExe", answer)
+    if click:
+        dlg.setProperty("scopeTouched", True)
+        dlg.setProperty("scope", click)
+    seen = _seen(dlg)
+    assert [t for t in seen if t in notes] == [says] * bool(says), (case, seen)
+    assert ("Install for" in seen) is bool(says) and dlg.findChild(QObject, "installFor").property("visible") is bool(says)
+    if says in (DECIDES, BY_INSTALLER_EVERYONE, BY_INSTALLER_ME):           # an installer that decides: never a word of who alone can use it, or of no rights needed
+        assert "This installer decides who it's for" in seen and not any("No administrator rights" in t or "Only you" in t for t in seen)
+    _call(dlg, "close")
+
+
+def test_the_install_for_row_waits_for_a_card_and_its_note_is_in_the_requirements(ui, be):
+    # (a close call, #1156: no card is chosen, so there is no row yet; and R15.7.2 and R4.9.5 say the notes)
+    from PySide6.QtCore import QObject
+    from appkata_core import windows
+    card = {"channel": "release", "kind": "exe", "exeKind": "nsis", "category": "system", "label": ".exe", "size": 1, "scopes": [], "close": True}
+    plan = {"url": URL, "name": "Demo", "version": "1.0", "chosen": 0, "undecided": True, "ask": True, "reasons": ["close"], "reviewers": [],
+            "cards": [{**card, "name": "tool-1.0-setup.exe"}, {**card, "name": "tool-1.0-PDBs-setup.exe"}],
+            "portable": {"appMenu": True, "commandLink": True, "stableName": True}, "sandbox": {"applicable": False},
+            "windows": {"scope": "me", "motw": False, "folderMe": "C:\\P", "folderEveryone": "C:\\E", "installedFor": "", "notes": windows.install_for_notes()}}
+    dlg = _dialog(ui, "install")
+    _call(dlg, "openWith", plan, False)
+    row = dlg.findChild(QObject, "installFor")
+    assert _prop(dlg, "scopeCase") == "" and row.property("visible") is False
+    dlg.setProperty("sel", 1)
+    assert _prop(dlg, "scopeCase") == "installer-decides" and row.property("visible") is True
+    assert dlg.findChild(QObject, "scopeSays").property("text") == DECIDES
+    _call(dlg, "close")
+    import reqdocs
+    rule = " ".join(reqdocs.item("R15.7.2").split())
+    for words in (BY_INSTALLER_EVERYONE, BY_INSTALLER_ME, DECIDES, "This installer decides who it's for"):
+        assert '"' + words + '"' in rule, words
+    assert "never that no administrator rights are needed" in rule
+    assert "says what it is installed for (R15.7.2)" in " ".join(reqdocs.item("R4.9.5").split())
+    # the record that counts: an installer's own that decides its scope, with the scope it installed for
+    for record, says in (({"installer": "nsis", "scope": "everyone"}, "everyone"), ({"installer": "wix", "scope": "me"}, "me"),
+                         ({"installer": "installshield", "scope": "everyone"}, "everyone"), ({"installer": "unknown", "scope": "me"}, "me"),
+                         ({"installer": "nsis"}, ""), ({"installer": "nsis", "scope": "all"}, ""),
+                         ({"installer": "msi", "scope": "everyone"}, ""), ({"installer": "inno", "scope": "everyone"}, ""),
+                         ({"installer": "electron", "scope": "me"}, ""), ({"installer": "squirrel", "scope": "me"}, ""),
+                         ({"current": {"version": "1.0"}, "scope": "everyone"}, ""), ({}, ""), (None, "")):
+        assert windows.installer_installed_for(record) == says, record
 
 
 def _plain(v):
@@ -1697,7 +1827,8 @@ def test_add_flathub_closed_and_asked_again_says_each_refusal_once(confirm, be, 
 # an app". How it slipped past: the pick was built as "every recommended value follows it", and the sandbox's merge is
 # no recommended value but a security rule. The class is a wider access taken without the user's own click. So the
 # merge stays whatever is picked, and what the picked Trust suggests is asked: "Replace the sandbox settings?", then,
-# where that Trust's isn't the strictest, which to use. Here the questions as the backend makes them, by their codes.
+# where that Trust's isn't the strictest, which to use. Since the owner's walk thru of Jan 1 (item 5) the two are one
+# dialog of cards, each a whole set. Here what the backend gives that dialog, by its codes.
 def _trust(be, name, score, lines):
     """A Trust with a review of Demo whose Settings are `lines`: its id."""
     if not be.db.one("SELECT id FROM trusts WHERE name=?", (name,)):
@@ -1717,23 +1848,67 @@ def _pick_trust(dlg, trust):
 
 
 def _asked(be, trust, picked_now=False):
-    return be._sandbox_questions(URL, trust, be._resolved_sandbox(URL, kind="appimage"), picked_now)
+    """What the plan gives the Sandbox settings dialog to offer for `trust` (the same for a pick and an opening;
+    `picked_now` is the callers' own word for which plan they make)."""
+    return be._sandbox_choice(URL, trust, be._resolved_sandbox(URL, kind="appimage"))
 
 
-def test_what_a_picked_trust_suggests_for_the_sandbox_is_asked_and_the_merge_stays_whatever_is_picked(be, monkeypatch):
+def _offered(ask):
+    """The Sandbox settings dialog as it is drawn: None while it isn't open, else its cards' titles, in order."""
+    if not ask.property("opened"):
+        return None
+    return [c["title"] for c in _prop(ask, "cards")]
+
+
+def _choice_card(ask, key):
+    from test_sandbox_ui_surfaces import _items
+    found = [o for o in _items(ask) if o.objectName() == "sandboxCard-" + key]
+    assert len(found) == 1, (key, len(found))
+    return found[0]
+
+
+def _choose(ask, key):
+    """A click on the card of that key, then OK."""
+    from PySide6.QtCore import QObject
+    _choice_card(ask, key).clicked.emit()
+    ok = ask.findChild(QObject, "sandboxOk")
+    assert ok.property("enabledButton") is True
+    ok.clicked.emit()
+
+
+CURRENT = "Your current settings"
+
+
+def test_what_a_picked_trust_recommends_for_the_sandbox_is_offered_and_the_merge_stays_whatever_is_picked(be, monkeypatch):
     import reqdocs
     from appkata_core import catalog
     monkeypatch.setattr(be, "_app", lambda url: {"url": URL, "name": "Demo", "installed": ""})
     alice = be.db.one("SELECT id FROM trusts WHERE name='Alice'")["id"]
     _trust(be, "Alice", 3, "- Sandbox (linux): standard\n")
-    # one Trust: nothing to ask as the dialog opens; its pick asks whether its suggestion replaces the card's
-    assert _asked(be, alice) == {"replace": None, "stricter": None}
-    asked = _asked(be, alice, picked_now=True)
-    assert asked["stricter"] is None and asked["replace"]["code"] == sb.ASK_REPLACE
-    assert asked["replace"]["text"] == "Replace the sandbox settings? Alice suggests Standard" and asked["replace"]["lines"] == []
-    assert [(a["code"], a["text"], a["primary"]) for a in asked["replace"]["answers"]] == [(sb.YES, "Yes", True), (sb.NO, "No", False)]
-    assert asked["replace"]["config"] == {"template": "standard", "overrides": {}} and asked["replace"]["template"] == "standard"
-    assert asked["replace"]["chips"] == sb.summary_chips(sb.resolve_template("standard"), be._app_options(URL).root, "standard", be._app_options(URL).own)
+    root, own = be._app_options(URL).root, be._app_options(URL).own
+    standard, strict = sb.to_json(sb.resolve_template("standard")), sb.to_json(sb.resolve_template("strict"))
+
+    def cards(choice, current):         # what the dialog shows after "Your current settings", against the card as it stands
+        return [(c["key"], c["title"]) for c in be.sandboxChoices(URL, choice, current)["cards"]]
+    # one Trust: her card, no stricter one, and nothing as the dialog opens
+    asked = _asked(be, alice)
+    assert asked["stricter"] is None and asked["of"] is None and asked["atOpening"] is False
+    theirs = asked["trust"]
+    assert (theirs["key"], theirs["code"], theirs["title"]) == ("trust", sb.CARD_TRUST, "Alice recommends")
+    assert theirs["config"] == {"template": "standard", "overrides": {}} and theirs["template"] == "standard" and theirs["grants"] == standard
+    # (a card shows its whole set, as the Sandbox card would)
+    assert theirs["chips"] == sb.summary_chips(sb.resolve_template("standard"), root, "standard", own)
+    # ...left out where the card as it stands is her settings already, and then there is no dialog
+    assert cards(asked, strict) == [("trust", "Alice recommends")] and cards(asked, standard) == [] and cards(asked, {"level": "off"}) == [("trust", "Alice recommends")]
+    found = be.sandboxChoices(URL, asked, strict)
+    assert found["current"] == {"key": "current", "code": sb.CARD_CURRENT, "title": CURRENT}
+    assert found["labels"] == {"changes": "What changes", "adds": "Adds", "removes": "Removes"}
+    # what choosing it changes against the card: the card's own chips, under Adds and Removes (#1161)
+    assert (found["cards"][0]["adds"], found["cards"][0]["removes"]) == sb.difference_chips(sb.resolve_template("strict"), sb.resolve_template("standard"), root, own)
+    assert found["cards"][0]["adds"] == [["Standard", "shieldCheck", "ok"], ["Network", "globe", "track"], ["Notifications", "info", "track"]]
+    assert found["cards"][0]["removes"] == [["Strict · private home", "lock", "ok"]]
+    off = be.sandboxChoices(URL, asked, {"level": "off"})["cards"][0]
+    assert (off["adds"], off["removes"]) == ([["Standard", "shieldCheck", "ok"]], [["No sandbox", "ban", "warn"]])
     # a second Trust, stricter: the merge is the strictest of the two, whatever Trust is picked (it read the picked
     # Trust alone, and the careless one picked gave its wider set)
     bob = _trust(be, "Bob", 2, "- Sandbox (linux): strict\n")
@@ -1745,60 +1920,65 @@ def test_what_a_picked_trust_suggests_for_the_sandbox_is_asked_and_the_merge_sta
     be._set_install_settings(URL, {catalog.OPTIONS_FROM: alice})
     assert be._resolved_sandbox(URL, kind="appimage") == merged
     be._set_install_settings(URL, {})
-    # Alice's isn't the strictest, and Bob's accounts for all the difference: asked as the dialog opens, and after a Yes
+    # Alice's isn't the strictest, and Bob's accounts for all the difference: a third card, named after Bob, and the
+    # dialog is shown as the install dialog opens
     asked = _asked(be, alice)
-    q = asked["stricter"]
-    assert asked["replace"] is None and q["code"] == sb.ASK_LESS_STRICT_THAN_ONE
-    assert q["text"] == "Alice's sandbox settings are not as strict as Bob's. The difference:"
-    assert q["lines"] == sb.stricter_lines(sb.resolve_template("standard"), sb.normalize(merged["grants"])) and q["lines"][0] == "Strict instead of Standard"
-    assert [(a["code"], a["text"], a["primary"]) for a in q["answers"]] == [(sb.USE_TRUST, "Use Alice", False), (sb.USE_TRUST, "Use Bob", True)]
-    assert q["atOpening"] is True and q["answered"] is False and q["strictIsShown"] is True
-    assert q["theirs"]["config"] == {"template": "standard", "overrides": {}}
-    assert sb.level_of(sb.grants_from_config(q["strict"]["config"])) == "strict" and q["strict"]["template"] == "custom"
-    assert not sb.differs(sb.grants_from_config(q["strict"]["config"]), merged["grants"])
-    assert q["of"] == {"trust": alice, "theirs": sb.grant_terms(sb.resolve_template("standard")), "strictest": sb.grant_terms(merged["grants"])}
-    assert _asked(be, alice, picked_now=True)["stricter"] == q
-    # Bob's is the strictest: nothing more to ask of Bob
-    assert _asked(be, bob) == {"replace": None, "stricter": None}
-    assert _asked(be, bob, picked_now=True)["replace"]["text"] == "Replace the sandbox settings? Bob suggests Strict"
-    # the answer is kept with the app's options: not asked again as the dialog opens, until a suggestion changes
-    be.installWith(URL, {"kind": "appimage", "file": "demo.AppImage", "sandboxAnswered": q["of"], "install": False})
-    assert be._install_settings(URL)["sandboxAnswered"] == q["of"]
-    kept = _asked(be, alice)["stricter"]
+    stricter = asked["stricter"]
+    assert (stricter["key"], stricter["code"], stricter["title"]) == ("stricter", sb.CARD_OTHER_STRICTER, "Bob recommends stricter settings")
+    assert sb.level_of(sb.grants_from_config(stricter["config"])) == "strict" and stricter["template"] == "custom"
+    assert not sb.differs(sb.grants_from_config(stricter["config"]), merged["grants"])
+    assert asked["atOpening"] is True and asked["answered"] is False and asked["trust"]["config"] == {"template": "standard", "overrides": {}}
+    assert asked["of"] == {"trust": alice, "theirs": sb.grant_terms(sb.resolve_template("standard")), "strictest": sb.grant_terms(merged["grants"])}
+    # ...with each card that isn't the current settings: the strictest is on a first install's card already
+    assert cards(asked, merged["grants"]) == [("trust", "Alice recommends")]
+    assert cards(asked, sb.to_json(sb.resolve_template("online-app"))) == [("trust", "Alice recommends"), ("stricter", "Bob recommends stricter settings")]
+    assert cards(asked, standard) == [("stricter", "Bob recommends stricter settings")]
+    # Bob's is the strictest: his card alone, and nothing as the dialog opens
+    of_bob = _asked(be, bob)
+    assert of_bob["trust"]["title"] == "Bob recommends" and of_bob["stricter"] is None and of_bob["atOpening"] is False
+    assert cards(of_bob, merged["grants"]) == []
+    # the choice is kept with the app's options: not shown again as the dialog opens, until a suggestion changes
+    be.installWith(URL, {"kind": "appimage", "file": "demo.AppImage", "sandboxAnswered": asked["of"], "install": False})
+    assert be._install_settings(URL)["sandboxAnswered"] == asked["of"]
+    kept = _asked(be, alice)
     assert kept["answered"] is True and kept["atOpening"] is False
     be.installWith(URL, {"kind": "appimage", "file": "demo.AppImage", "install": False})     # (an answer without it keeps the one before)
-    assert be._install_settings(URL)["sandboxAnswered"] == q["of"]
+    assert be._install_settings(URL)["sandboxAnswered"] == asked["of"]
     _trust(be, "Bob", 2, "- Sandbox (linux): strict\n- Sandbox devices (linux): -x11\n")
-    again = _asked(be, alice)["stricter"]
-    assert again["of"] != q["of"] and again["answered"] is False and again["atOpening"] is True
+    again = _asked(be, alice)
+    assert again["of"] != asked["of"] and again["answered"] is False and again["atOpening"] is True
     _trust(be, "Bob", 2, "- Sandbox (linux): strict\n")
     be._set_install_settings(URL, {})
-    # ...and not as it opens where the sandbox is the user's own choice already; a pick still asks
+    # ...and not as it opens where the sandbox is the user's own choice already; a pick still shows it
     be._set_install_settings(URL, {"sandbox": {"template": "online-app", "overrides": {}}})
-    own = _asked(be, alice, picked_now=True)
-    assert own["stricter"]["atOpening"] is False and own["stricter"]["strictIsShown"] is False and own["replace"] is not None
+    mine = _asked(be, alice)
+    assert mine["atOpening"] is False and mine["stricter"] is not None and len(cards(mine, sb.to_json(sb.resolve_template("online-app")))) == 2
     be._set_install_settings(URL, {})
-    # several Trusts account for the difference together: named, and the answer is "Use stricter settings"
+    # several Trusts account for the difference together: "Other trusts recommend stricter settings"
     _trust(be, "Alice", 3, "- Sandbox (linux): online-app\n")
     _trust(be, "Bob", 2, "- Sandbox (linux): online-app\n- Sandbox network (linux): no\n")
     _trust(be, "Cy", 1, "- Sandbox (linux): online-app\n- Sandbox devices (linux): -x11\n")
-    q = _asked(be, alice)["stricter"]
+    asked = _asked(be, alice)
     merged = be._resolved_sandbox(URL, kind="appimage")["grants"]
     assert all(sb.differs(sb.intersect(sb.resolve_template("online-app"), sb.grants_from_config(c)), merged) for _, c in be._review_sandbox_named(URL)[1:])
-    assert q["code"] == sb.ASK_LESS_STRICT_THAN_SEVERAL
-    assert q["text"] == "Alice's sandbox settings are not as strict as those of Bob and Cy together. The difference:"
-    assert [(a["code"], a["text"], a["primary"]) for a in q["answers"]] == [(sb.USE_TRUST, "Use Alice", False), (sb.USE_STRICTER, "Use stricter settings", True)]
-    assert q["lines"] == sb.stricter_lines(sb.resolve_template("online-app"), be._suggestion(URL)[0]) == ["Without the network and X11 apps"]
-    assert q["strictIsShown"] is True and not sb.differs(sb.normalize(merged), be._suggestion(URL)[0])
-    # the user's own review is "Your review", and "your review" after the first word
+    assert (asked["stricter"]["code"], asked["stricter"]["title"]) == (sb.CARD_OTHERS_STRICTER, "Other trusts recommend stricter settings")
+    assert not sb.differs(sb.normalize(merged), be._suggestion(URL)[0]) and asked["atOpening"] is True
+    # (X11 apps has a chip on every card that has it, so the two sets never show the same chips)
+    theirs_chips, strict_chips = ([c[0] for c in asked[k]["chips"]] for k in ("trust", "stricter"))
+    assert "X11 apps (XWayland)" in theirs_chips and "Network" in theirs_chips
+    assert "X11 apps (XWayland)" not in strict_chips and "No XWayland" in strict_chips and "No network" in strict_chips
+    [mine] = be.sandboxChoices(URL, asked, merged)["cards"]
+    assert mine["key"] == "trust" and mine["adds"] == [["Network", "globe", "track"], ["X11 apps (XWayland)", "panel", "track"]] and mine["removes"] == []
+    # the user's own review is "Your review", at the start of a title
     be.db.x("UPDATE trusts SET own=1 WHERE name='Cy'")
     cy = be.db.one("SELECT id FROM trusts WHERE name='Cy'")["id"]
-    assert _asked(be, cy, picked_now=True)["replace"]["text"] == "Replace the sandbox settings? Your review suggests Online app, without X11 apps"
-    assert _asked(be, alice)["stricter"]["text"] == "Alice's sandbox settings are not as strict as those of your review and Bob together. The difference:"
+    assert _asked(be, cy)["trust"]["title"] == "Your review recommends"
+    _trust(be, "Bob", 2, "- Sandbox (linux): online-app\n")
+    assert _asked(be, alice)["stricter"]["title"] == "Your review recommends stricter settings"
     be.db.x("UPDATE trusts SET own=0 WHERE name='Cy'")
     # a review grants no secret folder: the Trust's suggestion is put on the card without it
     _trust(be, "Alice", 3, "- Sandbox (linux): standard\n- Sandbox folders (linux): +~/.ssh, +~/Notes\n")
-    assert set(sb.normalize(sb.grants_from_config(_asked(be, alice, picked_now=True)["replace"]["config"]))["folders"]) >= {"~/.ssh", "~/Notes"} \
+    assert set(sb.normalize(sb.grants_from_config(_asked(be, alice)["trust"]["config"]))["folders"]) >= {"~/.ssh", "~/Notes"} \
         or sb.strip_secrets(sb.grants_from_config(be._review_sandbox_named(URL)[0][1]))[1]
 
     def without_ssh(gs):                # (what strip_secrets does where ~/.ssh is a secret folder, whatever this home holds)
@@ -1806,40 +1986,111 @@ def test_what_a_picked_trust_suggests_for_the_sandbox_is_asked_and_the_merge_sta
         return {**kept, "folders": {p: m for p, m in kept["folders"].items() if p != "~/.ssh"}}, [("~/.ssh", "secret")]
     with monkeypatch.context() as secret:
         secret.setattr(sb, "strip_secrets", without_ssh)
-        put = _asked(be, alice, picked_now=True)["replace"]
+        put = _asked(be, alice)["trust"]
     assert set(sb.normalize(sb.grants_from_config(put["config"]))["folders"]) == set(sb.normalize(sb.resolve_template("standard"))["folders"]) | {"~/Notes"}
-    # a Trust with no Sandbox line, no Trust, or "Follow reviewers' suggestions" off: nothing is asked
+    # a Trust with no Sandbox line, no Trust, or "Follow reviewers' suggestions" off: nothing is offered
     dee = _trust(be, "Dee", 1, "- App menu: no\n")
-    assert _asked(be, dee, picked_now=True) == {"replace": None, "stricter": None} == _asked(be, None, picked_now=True)
+    assert _asked(be, dee) is None and _asked(be, None) is None
     be._prefs["followReviewerSandbox"] = False
-    assert _asked(be, alice, picked_now=True) == {"replace": None, "stricter": None}
+    assert _asked(be, alice) is None
     be._prefs["followReviewerSandbox"] = True
-    # what is stricter, in lines
-    assert sb.stricter_lines(sb.resolve_template("standard"), sb.resolve_template("standard")) == []
-    wide = sb.apply_overrides(sb.resolve_template("standard"), {"folders": sb.parse_folders("+~/Notes")})
-    tight = sb.apply_overrides(sb.resolve_template("standard"), {"folders": sb.parse_folders("+~/Notes:ro"), "network": False})
-    assert sb.stricter_lines(wide, tight) == ["Without the network", "With ~/Notes (read-only)"]
+    assert be.sandboxChoices(URL, None, strict)["cards"] == []
+
     rule = " ".join(reqdocs.item("R4.9.2").split())
     assert ("The card names no Trust but in a suggested Off's line, which says who suggests it (R17.3.2). It starts on what R17.11 gives: "
             "across Trusts, R17.3.2's least-privilege combination, whatever Trust is picked.") in rule
-    assert ("\"Replace the sandbox settings? <Trust> suggests <its template, with what the review adds and removes>\", answered **Yes** "
-            "or **No**. No keeps the Sandbox card as it was, and every other value still follows the pick.") in rule
-    assert ("\"<Trust>'s sandbox settings are not as strict as <Other>'s. The difference:\" with what is stricter about <Other>'s, "
-            "answered **Use <Trust>** or **Use <Other>**") in rule
-    assert ("\"<Trust>'s sandbox settings are not as strict as those of <A> and <B> together. The difference:\" with what the "
-            "combination removes, answered **Use <Trust>** or **Use stricter settings**") in rule
-    assert ("so the dialog doesn't ask again as it opens until what the Trusts suggest for the sandbox changes (the picked Trust's own "
-            "suggestion, or the combination). An update never asks, and neither does an install of an app that was installed before, which "
+    assert ("What the Trust in \"Settings recommended by\" recommends for the sandbox is offered, never applied by a pick, in one dialog, "
+            "**Sandbox settings**, of cards drawn as the dialog's channel cards are, each a whole set of settings shown as the Sandbox "
+            "card's own chips, with one button, **OK**:") in rule
+    assert "**Your current settings**, the Sandbox card as it stands in the dialog" in rule
+    assert "**<Trust> recommends**, what that Trust's review has in its Sandbox lines; left out where that is the current settings already" in rule
+    assert ("**<Other> recommends stricter settings** where one other Trust accounts for all the difference, and **Other trusts recommend "
+            "stricter settings** where several do together") in rule
+    assert ("Picking a card other than the first opens a panel under the cards, **What changes**: what the card's settings add to the current "
+            "settings, under **Adds**, and what they take from them, under **Removes**, as chips again; a group with nothing in it isn't shown. "
+            "So more access is always shown, under **Adds**, before it is chosen.") in rule
+    assert ("No card is chosen as it opens, and **OK** is off until one is. Its close button and Escape mean **Your current settings**: "
+            "closing declines, and the pick of the Trust stays.") in rule
+    assert "With no card but the first, nothing would change, and the dialog isn't shown." in rule
+    assert ('A chip by which a card says something is absent ("No network") is in no group') in rule
+    assert ("so the dialog isn't shown again as it opens until what the Trusts suggest for the sandbox changes (the picked Trust's own "
+            "suggestion, or the combination). An update never shows it, and neither does an install of an app that was installed before, which "
             "takes its saved options (R4.9.3). For an installed app a changed combination raises the review badge (R17.11).") in rule
     assert ("A Trust picked in the install dialog's \"Settings recommended by\" (R4.9.2) doesn't change which reviews are merged"
             in " ".join(reqdocs.item("R17.11").split()))
-    assert "a sandbox that isn't the strictest of the user's Trusts, which hasn't been answered yet (R4.9.2)" in " ".join(reqdocs.item("R4.9.1").split())
+    assert "a sandbox that isn't the strictest of the user's Trusts, which hasn't been chosen from yet (R4.9.2)" in " ".join(reqdocs.item("R4.9.1").split())
 
 
-# ...and the dialog: the question as it opens, the series after a pick, each answer's effect on the card and on what
-# Install sends, Back and Cancel. The Sandbox card names no Trust.
-def test_the_install_dialog_asks_about_a_trusts_sandbox_as_it_opens_and_after_a_pick_and_sends_what_was_answered(ui, be, monkeypatch):
+# What a card changes, as the Sandbox card's chips (#1161): every grant has a chip wherever a set is shown (the owner's
+# walk thru of Jan 1, item 5: X11 apps and the media player's name too), so every grant that differs has a chip in a
+# group, a widening is always under "Adds", and no difference is invisible.
+def test_what_changes_is_the_cards_chips_and_every_grant_has_one_wherever_a_set_is_shown(be):
+    import itertools
+    from appkata_core import wording
+    root, own = be._app_options(URL).root, be._app_options(URL).own
+    tpl = sb.resolve_template
+    same = sb.difference_chips(tpl("standard"), tpl("standard"))
+    assert same == ([], [])
+    wide = sb.apply_overrides(tpl("standard"), {"folders": sb.parse_folders("+~/Notes")})
+    tight = sb.apply_overrides(tpl("standard"), {"folders": sb.parse_folders("+~/Notes:ro"), "network": False})
+    # a folder given with another mode is each side's own chip of it; the network is under Adds, and "No network" nowhere
+    assert sb.difference_chips(tight, wide) == ([["~/Notes", "folder", "track"], ["Network", "globe", "track"]], [["~/Notes · read-only", "folder", "track"]])
+    assert sb.difference_chips(wide, tight) == ([["~/Notes · read-only", "folder", "track"]], [["~/Notes", "folder", "track"], ["Network", "globe", "track"]])
+    # the level: the answer's under Adds, the other's under Removes; with no sandbox on a side, the level alone
+    assert sb.difference_chips(tpl("strict"), tpl("standard"))[1] == [["Strict · private home", "lock", "ok"]]
+    assert sb.difference_chips(tpl("messenger"), {"level": "off"}) == ([["No sandbox", "ban", "warn"]], [["Standard", "shieldCheck", "ok"]])
+    assert sb.difference_chips({"level": "off"}, tpl("messenger")) == ([["Standard", "shieldCheck", "ok"]], [["No sandbox", "ban", "warn"]])
+    # X11 apps: a chip of every set that has it, by the Sandbox dialog's name for it, and "No XWayland" of one without
+    x11 = ["X11 apps (XWayland)", "panel", "track"]
+    no_x11 = sb.apply_overrides(tpl("standard"), {"devices": sb.parse_set("devices", "-x11")})
+    assert all(x11 in sb.summary_chips(tpl(n)) and "No XWayland" not in sb.summary(tpl(n)) for n in sb.TEMPLATE_ORDER)
+    assert x11 not in sb.summary_chips(no_x11) and "No XWayland" in sb.summary(no_x11) and x11[0] == sb.DEVICE_LABELS["x11"]
+    assert sb.difference_chips(no_x11, tpl("standard")) == ([x11], [])
+    assert sb.difference_chips(tpl("standard"), no_x11) == ([], [x11])
+    # the media player's name: a chip after "Media keys" of every set with them, the name or "every name"
+    player, named = tpl("media-player"), {**tpl("media-player"), "mpris_name": "org.mpris.MediaPlayer2.vlc"}
+    other = {**named, "mpris_name": "org.mpris.MediaPlayer2.mpv"}
+    every, vlc, mpv = (["Every media-player name", "play", "track"], ["Media-player name org.mpris.MediaPlayer2.vlc", "play", "track"],
+                       ["Media-player name org.mpris.MediaPlayer2.mpv", "play", "track"])
+    keys = sb.summary(player).index("Media keys")
+    assert sb.summary_chips(player)[keys + 1] == every and sb.summary_chips(named)[keys + 1] == vlc and sb.summary(player) != sb.summary(named)
+    assert not [c for c in sb.summary(tpl("standard")) if "edia-player name" in c]           # (none without Media keys)
+    assert sb.difference_chips(named, player) == ([every], [vlc]) and sb.difference_chips(player, named) == ([vlc], [every])
+    assert sb.difference_chips(other, named) == ([vlc], [mpv])
+    assert sb.difference_chips(tpl("standard"), named)[0][-2:] == [["Media keys", "play", "track"], vlc]
+    assert wording.say(sb.CHIP_PLAYER, name="<b>{x}") == "Media-player name <b>{x}" and wording.say(sb.GROUP_ADDS) == "Adds" and wording.say(sb.GROUP_REMOVES) == "Removes"
+    # a sound grant that changes under a chip that stays is that chip
+    record, both = {**tpl("standard"), "sound": {"record"}}, {**tpl("standard"), "sound": {"play", "record"}}
+    assert sb.summary(record)[2] == sb.summary(both)[2] == "Sound and microphone"
+    assert sb.difference_chips(record, both) == ([["Sound and microphone", "play", "track"]], [])
+    # every pair of these sets: chips in a group exactly where the two run differently, what `changes` calls added
+    # has a chip under Adds, no chip says an absence, and every chip of a group is the set's own chip on its card
+    writes = {**tpl("developer"), "write_app": True}
+    sets = [tpl(n) for n in sb.TEMPLATE_ORDER] + [wide, tight, no_x11, record, both, named, other, writes, {"level": "off"}]
+    for a, b in itertools.product(sets, sets):
+        adds, removes = sb.difference_chips(a, b, root, own)
+        assert bool(adds or removes) == sb.differs(a, b), (a, b)
+        assert not [c for c in adds + removes if c[0] in sb.ABSENT_CHIPS]
+        assert [c for c in adds if c not in sb.summary_chips(b, root, None, own)] == [], (a, b)
+        assert [c for c in removes if c not in sb.summary_chips(a, root, None, own)] == [], (a, b)
+        if "off" not in (sb.level_of(a), sb.level_of(b)):
+            assert bool(sb.changes(a, b)[0]) <= bool(adds) and bool(sb.changes(a, b)[1]) <= bool(removes), (a, b)
+            # two sets that run differently never show the same chips, save for a sound grant under one chip
+            if sb.differs(a, b) and sb.normalize(a)["sound"] == sb.normalize(b)["sound"]:
+                assert sb.summary_chips(a, root, None, own) != sb.summary_chips(b, root, None, own), (a, b)
+
+
+# ...and the dialog. The owner's walk thru of Jan 1, item 5: one "Sandbox settings" dialog of cards in place of the
+# two questions (#1157, #1161). How the questions came to be rebuilt: they were built to the issues' words (two
+# questions, their answers, the difference against the other answer), and only the mockups, seen by the owner, showed
+# that a difference against "the other answer" can't be read without knowing what one has now. The class is a choice
+# shown as a difference with no whole to read it against; here every card shows its whole set, and "What changes" is
+# always against the current settings. Every case: which cards show, the panel for each pick, the close button and
+# Escape, OK off until a pick, no dialog when nothing changes, and the chips every grant has.
+def test_the_sandbox_settings_dialog_offers_whole_sets_as_cards_and_puts_the_one_chosen_on_the_card(ui, be, monkeypatch):
     from PySide6.QtCore import QObject
+    from PySide6.QtQuick import QQuickItem
+    from test_sandbox_ui_surfaces import _items, _seen
     monkeypatch.setattr(be, "_app", lambda url: {"url": URL, "name": "Demo", "installed": ""})
     installs = []
     monkeypatch.setattr(be, "_install", lambda *a, **k: installs.append(a))
@@ -1847,6 +2098,7 @@ def test_the_install_dialog_asks_about_a_trusts_sandbox_as_it_opens_and_after_a_
     _trust(be, "Alice", 3, "- Sandbox (linux): standard\n")
     bob = _trust(be, "Bob", 2, "- Sandbox (linux): strict\n")
     dee = _trust(be, "Dee", 1, "- App menu: no\n")
+    root, own = be._app_options(URL).root, be._app_options(URL).own
 
     def plan(trust, picked_now=False):
         p = _plan(be)
@@ -1855,110 +2107,215 @@ def test_the_install_dialog_asks_about_a_trusts_sandbox_as_it_opens_and_after_a_
         p["sandbox"]["ask"] = _asked(be, trust, picked_now)
         return p
     monkeypatch.setattr(be, "_plan", lambda url, version, pick=None: plan(pick, True))
-    from test_sandbox_ui_surfaces import _items
     dlg = _dialog(ui, "install")
-    ask = dlg.findChild(QObject, "sandboxQuestion")
+    ask = dlg.findChild(QObject, "sandboxChoice")
+    ok = ask.findChild(QObject, "sandboxOk")
     strict_chips = _plan(be)["sandbox"]["chips"]
+    standard_chips = sb.summary_chips(sb.resolve_template("standard"), root, "standard", own)
+    online_chips = sb.summary_chips(sb.resolve_template("online-app"), root, "online-app", own)
+    of = plan(alice)["sandbox"]["ask"]["of"]
 
-    def button(name):                   # (an answer's button is a Repeater's item: found in the visual tree)
-        found = [o for o in _items(ask) if o.objectName() == name]
-        assert len(found) == 1, (name, len(found))
-        return found[0]
+    def as_drawn(chips):
+        return sorted((c[0], c[1]) for c in chips)
 
-    def answer(name):
-        button(name).clicked.emit()
+    def drawn():                        # each card as it is drawn: its title, its chips' words and icons, and whether it is the one picked
+        out = []
+        for c in _prop(ask, "cards"):
+            card = _choice_card(ask, c["key"])
+            [title] = [o for o in _items(card) if o.objectName() == "sandboxCardTitle"]
+            chips = sorted((o.property("text"), o.property("icon")) for o in _items(card) if o.objectName() == "grantChip")
+            out.append((title.property("text"), chips, card.property("on")))
+        return out
 
-    def shown():
-        return _prop(ask, "question")["text"] if ask.property("opened") else None
+    def panel():                        # "What changes" as it is drawn: None while it isn't shown, else each group's chips
+        box = ask.findChild(QObject, "whatChanges")
+        if not box.property("visible"):
+            return None
+        [label] = [o for o in _items(box) if o.objectName() == "whatChangesLabel"]
+        assert label.property("text") == "What changes"
+        out = {}
+        for g in (o for o in _items(box) if o.objectName() == "changesGroup" and isinstance(o, QQuickItem) and o.isVisible()):
+            [label] = [o for o in _items(g) if o.objectName() == "changesGroupLabel"]
+            out[label.property("text")] = sorted((c.property("text"), c.property("icon")) for c in _items(g) if c.objectName() == "grantChip")
+        return out
+
+    def changes(current, chosen):       # what the panel shows of a card with `chosen` over the card as it stands, `current`
+        adds, removes = sb.difference_chips(current, chosen, root, own)
+        return {label: as_drawn(chips) for label, chips in (("Adds", adds), ("Removes", removes)) if chips}
+
+    def pick_card(key):
+        _choice_card(ask, key).clicked.emit()
 
     def card():
         put = _prop(dlg, "sandboxPut")
         return (_prop(dlg, "sandboxTpl"), bool(_prop(dlg, "sandboxTouched")), put["config"] if put else None, [list(c) for c in _prop(dlg, "sbxChips")])
-    less = "Alice's sandbox settings are not as strict as Bob's. The difference:"
-    # as it opens on Alice, whose sandbox isn't the strictest: the second question alone, with no Back
+
+    def close_button():
+        [x] = [o for o in _items(ask) if o.objectName() == "dialogClose"]
+        return x
+    strict, standard, online = (sb.resolve_template(n) for n in ("strict", "standard", "online-app"))
+    as_opened = ("custom", False, None, strict_chips)
+    # As the install dialog opens on Alice, whose sandbox isn't the strictest: two cards. Bob's stricter settings are
+    # the card's already (a first install's card is the strictest of the Trusts'), so they are "Your current settings"
     _call(dlg, "openWith", plan(alice), False)
-    assert dlg.property("opened") and shown() == less and ask.property("hasBack") is False
-    lines = ask.findChild(QObject, "questionLines")
-    assert lines.property("visible") is True and _prop(ask, "question")["lines"][0] == "Strict instead of Standard"
-    assert sorted(o.property("text") for o in _items(ask) if o.objectName() == "questionLine") == sorted(_prop(ask, "question")["lines"])
-    assert [button(f"answer-{i}").property("text") for i in (0, 1)] == ["Use Alice", "Use Bob"]
-    # "Use Bob": the card shows the strictest already, so nothing becomes the user's own; the answer is kept
-    answer("answer-1")
-    assert not ask.property("opened") and dlg.property("opened") and card() == ("custom", False, None, strict_chips)
+    assert dlg.property("opened") and _offered(ask) == [CURRENT, "Alice recommends"] and ask.property("title") == "Sandbox settings"
+    # each card shows its whole set, as the Sandbox card's own chips ("No network" and the rest included), drawn by
+    # the component that draws the Sandbox card's; no card is chosen, and OK is off until one is
+    assert drawn() == [(CURRENT, as_drawn(strict_chips), False), ("Alice recommends", as_drawn(standard_chips), False)]
+    assert ("No network", "ban") in as_drawn(strict_chips) and ("X11 apps (XWayland)", "panel") in as_drawn(strict_chips)
+    on_card = [o for o in _items(dlg.findChild(QObject, "sandboxChips")) if o.objectName() == "grantChip"]
+    assert as_drawn(strict_chips) == sorted((c.property("text"), c.property("icon")) for c in on_card)
+    in_dialog = [o for o in _items(ask) if o.objectName() == "grantChip"]
+    assert {o.metaObject().className() for o in in_dialog} == {o.metaObject().className() for o in on_card}
+    assert _prop(ask, "sel") == -1 and ok.property("enabledButton") is False and panel() is None
+    ok.clicked.emit()                   # (a click on it while it is off does nothing)
+    assert ask.property("opened") and _prop(dlg, "asking") is not None
+    # its one button is OK: no Cancel, no Back, no Yes or No; it has its close button, and Escape closes it
+    buttons = [o for o in _items(ask) if isinstance(o, QQuickItem) and o.isVisible() and o.metaObject().indexOfSignal("clicked()") >= 0
+               and o.property("text") is not None and o.objectName() != "grantChip"]
+    assert [o.property("text") for o in buttons] == ["OK"]
+    assert not any(t in ("Cancel", "Back", "Next", "Yes", "No") for t in _seen(ask))
+    assert close_button().property("visible") is True
+    from PySide6.QtQml import QQmlExpression, qmlContext
+    assert all(bool(QQmlExpression(qmlContext(d), d, "(closePolicy & Popup.CloseOnEscape) !== 0").evaluate()[0]) for d in (ask, dlg))
+    # picking Alice's card opens "What changes", against the current settings: a widening is shown, under Adds, before
+    # it is chosen, and the chips that say an absence are in no group; OK is on
+    pick_card("trust")
+    assert [c[2] for c in drawn()] == [False, True] and ok.property("enabledButton") is True
+    assert panel() == changes(strict, standard) == {"Adds": [("Network", "globe"), ("Notifications", "info"), ("Standard", "shieldCheck")],
+                                                    "Removes": [("Strict · private home", "lock")]}
+    # ...and picking "Your current settings" shows no panel
+    pick_card("current")
+    assert [c[2] for c in drawn()] == [True, False] and panel() is None and ok.property("enabledButton") is True
+    assert _prop(dlg, "plan")["reviewer"] == alice and card() == as_opened          # (nothing is put on the card before OK)
+    # OK on it: the card stays as it was, nothing becomes the user's own, and the choice is kept
+    ok.clicked.emit()
+    assert not ask.property("opened") and dlg.property("opened") and card() == as_opened and _prop(dlg, "sandboxAnswered") == of
     _press(dlg, "save")
     sent = installs[-1][2]
-    assert sent.get("sandbox") is None and sent["sandboxAnswered"] == plan(alice)["sandbox"]["ask"]["stricter"]["of"]
-    assert be._install_settings(URL)["sandboxAnswered"] == sent["sandboxAnswered"] and "sandbox" not in be._install_settings(URL)
-    # ...and it isn't asked again as the dialog opens
+    assert sent.get("sandbox") is None and sent["sandboxAnswered"] == of
+    assert be._install_settings(URL)["sandboxAnswered"] == of and "sandbox" not in be._install_settings(URL)
+    # ...so it isn't shown again as the dialog opens
     _call(dlg, "openWith", plan(alice), False)
-    assert dlg.property("opened") and shown() is None
+    assert dlg.property("opened") and _offered(ask) is None
     dlg.close()
     be._set_install_settings(URL, {})
-    # "Use Alice": Alice's settings go on the card as the user's own choice, and Install sends them
+    # "Alice recommends", OK: her settings go on the card as the user's own choice, and Install sends them
     _call(dlg, "openWith", plan(alice), False)
-    answer("answer-0")
-    standard = sb.summary_chips(sb.resolve_template("standard"), be._app_options(URL).root, "standard", be._app_options(URL).own)
-    assert card() == ("standard", True, {"template": "standard", "overrides": {}}, [list(c) for c in standard])
+    _choose(ask, "trust")
+    assert not ask.property("opened") and card() == ("standard", True, {"template": "standard", "overrides": {}}, [list(c) for c in standard_chips])
+    assert _prop(dlg, "sandboxAnswered") == of
     _press(dlg, "save")
     assert installs[-1][2]["sandbox"] == {"template": "standard", "overrides": {}} and be._install_settings(URL)["sandbox"]["template"] == "standard"
     assert be._resolved_sandbox(URL, kind="appimage")["source"] == "user"
     be._set_install_settings(URL, {})
-    # Cancel as it opens: the dialog closes with it, and nothing is sent
+    # the close button means "Your current settings", whatever card was picked: the card stays, the choice is kept,
+    # and the install dialog stays open; its own Cancel then sends nothing
     sends = len(installs)
     _call(dlg, "openWith", plan(alice), False)
-    answer("questionCancel")
-    assert not ask.property("opened") and not dlg.property("opened") and len(installs) == sends
-    # a pick: opened on Bob, whose sandbox is the strictest, so nothing is asked as it opens
+    pick_card("trust")
+    close_button().clicked.emit()
+    assert running(lambda: not ask.property("opened"), 5)[0] and dlg.property("opened")
+    assert card() == as_opened and _prop(dlg, "sandboxAnswered") == of and _prop(dlg, "asking") is None
+    dlg.close()
+    assert not dlg.property("opened") and len(installs) == sends and "sandboxAnswered" not in be._install_settings(URL)
+    # ...and so does Escape, which closes it as the button does (Popup's close())
+    _call(dlg, "openWith", plan(alice), False)
+    _call(ask, "close")
+    assert running(lambda: not ask.property("opened"), 5)[0] and card() == as_opened and _prop(dlg, "sandboxAnswered") == of
+    dlg.close()
+    # A pick. Opened on Bob, whose sandbox is the strictest: nothing as it opens
     _call(dlg, "openWith", plan(bob), False)
-    assert shown() is None and card() == ("custom", False, None, strict_chips)
-    # Alice picked: "Replace the sandbox settings?" first; No keeps the card, and the pick is made
+    assert _offered(ask) is None and card() == as_opened
+    # Alice picked: the dialog, and the pick isn't made until it is answered
     _pick_trust(dlg, str(alice))
-    assert shown() == "Replace the sandbox settings? Alice suggests Standard" and ask.property("hasBack") is False
-    assert [button(f"answer-{i}").property("text") for i in (0, 1)] == ["Yes", "No"]
-    assert _prop(dlg, "plan")["reviewer"] == bob                 # (not made until the series is answered)
-    answer("answer-1")
-    assert shown() is None and _prop(dlg, "plan")["reviewer"] == alice and _prop(dlg, "picked") is True
-    assert card() == ("custom", False, None, strict_chips) and _prop(dlg, "sandboxAnswered") is None
-    # Bob picked back: Yes puts Bob's on the card, and there is no second question, Bob's being the strictest
+    assert _offered(ask) == [CURRENT, "Alice recommends"] and _prop(dlg, "plan")["reviewer"] == bob
+    assert _prop(ask, "sel") == -1 and ok.property("enabledButton") is False           # (no card is chosen at each opening)
+    # closed: the current settings stay, and the pick of the Trust is made all the same
+    close_button().clicked.emit()
+    assert running(lambda: not ask.property("opened"), 5)[0]
+    assert _prop(dlg, "plan")["reviewer"] == alice and _prop(dlg, "picked") is True and card() == as_opened and _prop(dlg, "sandboxAnswered") == of
+    # Bob picked back: what he recommends is the current settings, and there is no stricter set, so no card would
+    # change anything: no dialog, and the pick is made
     _pick_trust(dlg, str(bob))
-    assert shown() == "Replace the sandbox settings? Bob suggests Strict"
-    answer("answer-0")
-    assert shown() is None and _prop(dlg, "plan")["reviewer"] == bob and card()[:3] == ("strict", True, {"template": "strict", "overrides": {}})
-    # Alice again, Yes: the second question, with Back, which returns to the first
+    assert _offered(ask) is None and _prop(dlg, "plan")["reviewer"] == bob and card() == as_opened
+    # Three cards: a template picked on the card (Online app) is the current settings, Alice recommends Standard, and
+    # Bob's Strict is stricter than hers
+    dlg.findChild(QObject, "sandboxSelect").picked.emit("online-app")
     _pick_trust(dlg, str(alice))
-    answer("answer-0")
-    assert shown() == less and ask.property("hasBack") is True and _prop(dlg, "plan")["reviewer"] == bob
-    answer("questionBack")
-    assert shown() == "Replace the sandbox settings? Alice suggests Standard" and ask.property("hasBack") is False
-    answer("answer-0")
-    assert shown() == less
-    # Cancel there: the pick isn't made, and the card is as it was
-    answer("questionCancel")
-    assert shown() is None and dlg.property("opened") and _prop(dlg, "plan")["reviewer"] == bob and card()[0] == "strict"
-    # ...answered "Use Bob": the strictest settings on the card, as the user's own, and the answer with them
-    _pick_trust(dlg, str(alice))
-    answer("answer-0")
-    answer("answer-1")
-    of = plan(alice)["sandbox"]["ask"]["stricter"]["of"]
-    assert shown() is None and _prop(dlg, "plan")["reviewer"] == alice and _prop(dlg, "sandboxAnswered") == of
+    assert _offered(ask) == [CURRENT, "Alice recommends", "Bob recommends stricter settings"]
+    assert drawn() == [(CURRENT, as_drawn(online_chips), False), ("Alice recommends", as_drawn(standard_chips), False),
+                       ("Bob recommends stricter settings", as_drawn(strict_chips), False)]
+    pick_card("stricter")
+    assert panel() == changes(online, strict) and panel()["Adds"] == [("Strict · private home", "lock")] and len(panel()["Removes"]) >= 4
+    pick_card("trust")
+    assert panel() == changes(online, standard) and "Adds" not in panel()              # (Standard gives nothing Online app doesn't)
+    pick_card("current")
+    assert panel() is None
+    # ...the stricter one chosen: the strictest settings on the card, as the user's own, and the choice with them
+    _choose(ask, "stricter")
     tpl, touched, put, chips = card()
+    assert _offered(ask) is None and _prop(dlg, "plan")["reviewer"] == alice and _prop(dlg, "sandboxAnswered") == of
     assert (tpl, touched) == ("custom", True) and sb.level_of(sb.grants_from_config(put)) == "strict" and chips == strict_chips
-    # ...and "Use Alice": Alice's
+    # no sandbox on the card ("Off"): her Standard is the level's chip alone, over "No sandbox"
+    dlg.findChild(QObject, "sandboxSelect").picked.emit("off")
     _pick_trust(dlg, str(alice))
-    answer("answer-0")
-    answer("answer-0")
-    assert card()[:3] == ("standard", True, {"template": "standard", "overrides": {}}) and _prop(dlg, "sandboxAnswered") == of
-    # a Trust with no Sandbox line picked: nothing is asked, the pick is made, and the card stays
+    assert drawn()[0] == (CURRENT, [("No sandbox", "ban")], False) and len(drawn()) == 3
+    pick_card("trust")
+    assert panel() == {"Adds": [("Standard", "shieldCheck")], "Removes": [("No sandbox", "ban")]}
+    _choose(ask, "current")
+    assert card()[:2] == ("off", True) and _prop(dlg, "plan")["reviewer"] == alice
+    # the card on Standard, which is what Alice recommends: her card is left out, and Bob's stricter one stays
+    dlg.findChild(QObject, "sandboxSelect").picked.emit("standard")
+    _pick_trust(dlg, str(alice))
+    assert _offered(ask) == [CURRENT, "Bob recommends stricter settings"]
+    _choose(ask, "current")
+    # a Trust with no Sandbox line picked: no dialog, the pick is made, and the card stays
     _pick_trust(dlg, str(dee))
-    assert shown() is None and _prop(dlg, "plan")["reviewer"] == dee and card()[:3] == ("standard", True, {"template": "standard", "overrides": {}})
-    # another template chosen on the card takes the answer's settings off it
+    assert _offered(ask) is None and _prop(dlg, "plan")["reviewer"] == dee and card()[:3] == ("standard", True, None)
+    # a set on the card by a choice here is taken off by another template chosen on the card
+    _pick_trust(dlg, str(bob))
+    _choose(ask, "trust")
+    assert card()[:3] == ("strict", True, {"template": "strict", "overrides": {}})
     _pick(dlg, "sandboxSelect", "media-player")
     assert card()[:3] == ("media-player", True, None)
+    # ...whose chips say X11 apps and the media player's name, on the install dialog's own Sandbox card too
+    on_card = sorted(o.property("text") for o in _items(dlg.findChild(QObject, "sandboxChips")) if o.objectName() == "grantChip" and o.property("visible"))
+    assert {"X11 apps (XWayland)", "Media keys", "Every media-player name"} <= set(on_card) == {c[0] for c in card()[3]}
     _press(dlg, "save")
-    assert installs[-1][2]["sandbox"] == {"template": "media-player", "overrides": {}} and installs[-1][2]["optionsFrom"] == dee
+    assert installs[-1][2]["sandbox"] == {"template": "media-player", "overrides": {}} and installs[-1][2]["optionsFrom"] == bob
+    be._set_install_settings(URL, {})
+    # the plan shown again under it (another Install click's): the dialog goes with the plan it was of, and the pick
+    # isn't made; and it never outlives the install dialog
+    _call(dlg, "openWith", plan(bob), False)
+    _pick_trust(dlg, str(alice))
+    assert _offered(ask) is not None
+    _call(dlg, "openWith", plan(bob), False)
+    assert running(lambda: _offered(ask) is None, 5)[0] and dlg.property("opened") and _prop(dlg, "plan")["reviewer"] == bob
+    assert _prop(dlg, "asking") is None and card() == as_opened and _prop(dlg, "sandboxAnswered") is None
+    _pick_trust(dlg, str(alice))
+    assert _offered(ask) is not None
     dlg.close()
+    assert running(lambda: _offered(ask) is None and not ask.property("visible"), 5)[0] and _prop(dlg, "asking") is None
+    # several other Trusts stricter together: the third card is "Other trusts recommend stricter settings"
+    be._set_install_settings(URL, {})
+    _trust(be, "Alice", 3, "- Sandbox (linux): online-app\n")
+    _trust(be, "Bob", 2, "- Sandbox (linux): online-app\n- Sandbox network (linux): no\n")
+    _trust(be, "Dee", 1, "- Sandbox (linux): online-app\n- Sandbox devices (linux): -x11\n")
+    _call(dlg, "openWith", plan(alice), False)
+    assert _offered(ask) == [CURRENT, "Alice recommends"]
+    pick_card("trust")
+    assert panel() == {"Adds": [("Network", "globe"), ("X11 apps (XWayland)", "panel")]}         # (a group with nothing in it isn't shown)
+    _choose(ask, "current")
+    dlg.findChild(QObject, "sandboxSelect").picked.emit("standard")
+    _pick_trust(dlg, str(alice))
+    assert _offered(ask) == [CURRENT, "Alice recommends", "Other trusts recommend stricter settings"]
+    _choose(ask, "current")
+    dlg.close()
+    _trust(be, "Alice", 3, "- Sandbox (linux): standard\n")
+    _trust(be, "Dee", 1, "- App menu: no\n")
     # Install options… of an installed app, pinned Strict while its Trusts' merge is wider now (P3-3): nothing is
-    # asked as it opens, the card shows the pin, and Save sends no sandbox and no answer
+    # shown as it opens, the card shows the pin, and Save sends no sandbox and no answer
     be._set_install_settings(URL, {})
     _trust(be, "Bob", 2, "- Sandbox (linux): standard\n- Sandbox network (linux): no\n")
     be.db.x("INSERT INTO installs(url, name, version, date, asset, kind, record, installed_at) VALUES(?,?,?,?,?,?,?,?)",
@@ -1966,22 +2323,30 @@ def test_the_install_dialog_asks_about_a_trusts_sandbox_as_it_opens_and_after_a_
     pin = {"grants": sb.to_json(sb.resolve_template("strict")), "template": "strict"}
     be._set_install_settings(URL, {"sandboxPinned": pin})
     pinned = plan(alice)
-    assert pinned["sandbox"]["source"] == "pinned" and pinned["sandbox"]["ask"]["stricter"]["atOpening"] is False
+    assert pinned["sandbox"]["source"] == "pinned" and pinned["sandbox"]["ask"]["atOpening"] is False and pinned["sandbox"]["ask"]["stricter"]
     sends = len(installs)
     _call(dlg, "openWith", pinned, True)
-    assert dlg.property("opened") and shown() is None and card()[1:3] == (False, None) and card()[3] == pinned["sandbox"]["chips"]
+    assert dlg.property("opened") and _offered(ask) is None and card()[1:3] == (False, None) and card()[3] == pinned["sandbox"]["chips"]
     _press(dlg, "save")
     assert len(installs) == sends and be._install_settings(URL)["sandboxPinned"] == pin
     assert "sandbox" not in be._install_settings(URL) and "sandboxAnswered" not in be._install_settings(URL)
     be.db.x("DELETE FROM installs WHERE url=?", (URL,))
-    # the card names no Trust but in a suggested Off's line (R17.3.2; P3-17: R4.9.2 said it names none)
-    with open(os.path.join(os.path.dirname(__file__), "..", "src", "appkata", "qml", "InstallDialog.qml"), encoding="utf-8") as f:
+    # the cards are drawn as the install dialog's channel cards are, by the one component; the chips by the Sandbox
+    # card's; and the questions' dialog is gone
+    qml = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "src", "appkata", "qml")
+    with open(os.path.join(qml, "InstallDialog.qml"), encoding="utf-8") as f:
         code = f.read()
+    with open(os.path.join(qml, "SandboxChoiceDialog.qml"), encoding="utf-8") as f:
+        chooser = f.read()
+    assert 'GrantChips { objectName: "sandboxChips"' in code and code.count("ChoiceCard {") == 1 and "model: root.cands\n            ChoiceCard {" in code
+    assert chooser.count("ChoiceCard {") == 1 and chooser.count("GrantChips {") == 2 and 'text: "Cancel"' not in chooser
+    assert not os.path.exists(os.path.join(qml, "QuestionDialog.qml")) and "QuestionDialog" not in code
+    # the card names no Trust but in a suggested Off's line (R17.3.2; P3-17: R4.9.2 said it names none)
     assert "suggested by" not in code and '(root.sbx && root.sbx.recommendedBy ? root.sbx.recommendedBy : "A reviewer") + " suggests running it with no sandbox.' in code
 
 
 # #1107's review, P2-8, the window's side: the picked Trust's plan comes by a signal, from a worker. The dialog
-# names the pick and holds Install while it waits, starts the sandbox's questions when the plan comes, and uses
+# names the pick and holds Install while it waits, shows the Sandbox settings dialog when the plan comes, and uses
 # only the plan of its last pick, while it is open on the plan the pick was made on.
 def test_the_install_dialog_takes_a_picked_trusts_plan_when_it_comes_and_only_its_last_picks(ui, be, monkeypatch):
     import threading
@@ -2009,12 +2374,12 @@ def test_the_install_dialog_takes_a_picked_trusts_plan_when_it_comes_and_only_it
     monkeypatch.setattr(be, "_plan", slow)
     be.pickedPlan.connect(lambda res: came.append(res["request"]))
     dlg = _dialog(ui, "install")
-    ask, select, save = (dlg.findChild(QObject, n) for n in ("sandboxQuestion", "reviewerSelect", "save"))
+    ask, select, save = (dlg.findChild(QObject, n) for n in ("sandboxChoice", "reviewerSelect", "save"))
 
     def state():
         picking = _prop(dlg, "picking")
         return (picking["trust"] if picking else None, _prop(dlg, "plan")["reviewer"], select.property("label"),
-                save.property("enabledButton"), _prop(ask, "question")["text"] if ask.property("opened") else None)
+                save.property("enabledButton"), _offered(ask))
     _call(dlg, "openWith", plan(bob), False)
     assert state() == (None, bob, "Bob", True, None)
     # a pick: the call is back at once, the picker names the pick and Install waits, the values still Bob's
@@ -2026,18 +2391,16 @@ def test_the_install_dialog_takes_a_picked_trusts_plan_when_it_comes_and_only_it
     assert state() == (str(alice), bob, "Alice", False, None)
     gate.set()
     assert wait(lambda: len(came) == 2, 60) and len(set(came)) == 2          # (in either order)
-    # both plans came: Dee's is left unused, and Alice's arrival starts her sandbox's questions
-    # (the picker names the pick while its questions are asked, as mockups C14 to C16 draw it: Q3-7, B, P3-15)
-    assert state() == (None, bob, "Alice", True, "Replace the sandbox settings? Alice suggests Standard")
-    [cancel] = [o for o in __import__("test_sandbox_ui_surfaces")._items(ask) if o.objectName() == "questionCancel"]
-    cancel.clicked.emit()               # Cancel: the pick unmade, and the Trust before is back
-    assert state() == (None, bob, "Bob", True, None)
+    # both plans came: Dee's is left unused, and Alice's arrival shows the Sandbox settings dialog
+    # (the picker names the pick while its sandbox is chosen, as mockups C14 to C16 draw it: Q3-7, B, P3-15)
+    assert state() == (None, bob, "Alice", True, [CURRENT, "Alice recommends"])
+    _call(dlg, "openWith", plan(bob), False)        # the plan shown again: the pick unmade, and the Trust before is back
+    assert running(lambda: state() == (None, bob, "Bob", True, None), 5)[0]
     gate.clear()
     _call(dlg, "pick", str(alice))
     gate.set()
-    assert wait(lambda: len(came) == 3, 60) and state() == (None, bob, "Alice", True, "Replace the sandbox settings? Alice suggests Standard")
-    [no] = [o for o in __import__("test_sandbox_ui_surfaces")._items(ask) if o.objectName() == "answer-1"]
-    no.clicked.emit()
+    assert wait(lambda: len(came) == 3, 60) and state() == (None, bob, "Alice", True, [CURRENT, "Alice recommends"])
+    _choose(ask, "current")
     assert state() == (None, alice, "Alice", True, None) and _prop(dlg, "picked") is True
     # the dialog closed while a pick's plan is being made: the plan is left unused
     gate.clear()
@@ -2080,33 +2443,27 @@ def _trusts_of_demo(be, monkeypatch, alice_says="- Sandbox (linux): standard\n",
     return alice, bob, dee, plan
 
 
-def _answer(ask, name):
-    from test_sandbox_ui_surfaces import _items
-    [button] = [o for o in _items(ask) if o.objectName() == name]
-    button.clicked.emit()
-
-
 def test_a_plan_opened_over_an_open_sandbox_question_takes_the_question_away_with_the_plan_it_was_of(ui, be, monkeypatch):
     """P3-13: a second Install click's plan, arriving while the first app's sandbox question was up, became the
     dialog's, and the first app's question stayed on screen over it, its answers and Cancel doing nothing. The
-    question goes with the plan it was of, as no answer and no Cancel (the dialog stays open on the new plan),
-    and the new plan's own question is asked."""
+    question goes with the plan it was of, as no answer (the dialog stays open on the new plan), and the new
+    plan's own is asked. The same holds of the Sandbox settings dialog that took the questions' place."""
     from PySide6.QtCore import QObject
     alice, bob, dee, plan = _trusts_of_demo(be, monkeypatch)
     dlg = _dialog(ui, "install")
-    ask = dlg.findChild(QObject, "sandboxQuestion")
-    less = "Alice's sandbox settings are not as strict as Bob's. The difference:"
+    ask = dlg.findChild(QObject, "sandboxChoice")
+    less = [CURRENT, "Alice recommends"]
     other = dict(plan(bob), url="https://example.org/a/other", name="Other")
     # the opening question of Demo is up, and Other's plan comes
     _call(dlg, "openWith", plan(alice), False)
-    assert ask.property("opened") and _prop(ask, "question")["text"] == less and _prop(dlg, "asking")["opening"] is True
+    assert _offered(ask) == less and _prop(dlg, "asking")["opening"] is True
     _call(dlg, "openWith", other, False)
     assert running(lambda: not ask.property("opened") and not ask.property("visible"), 5)[0], "Demo's question stayed over Other's dialog"
     assert dlg.property("opened") and _prop(dlg, "plan")["url"] == other["url"] and _prop(dlg, "asking") is None
     # a pick's question is up, and Other's plan comes
     _call(dlg, "openWith", plan(bob), False)
     _pick_trust(dlg, str(alice))
-    assert ask.property("opened") and _prop(ask, "question")["text"] == "Replace the sandbox settings? Alice suggests Standard"
+    assert _offered(ask) == less and _prop(dlg, "asking")["opening"] is False
     _call(dlg, "openWith", other, False)
     assert running(lambda: not ask.property("opened") and not ask.property("visible"), 5)[0]
     assert dlg.property("opened") and _prop(dlg, "plan")["url"] == other["url"] and _prop(dlg, "asking") is None
@@ -2114,8 +2471,8 @@ def test_a_plan_opened_over_an_open_sandbox_question_takes_the_question_away_wit
     _call(dlg, "openWith", plan(bob), False)
     _pick_trust(dlg, str(alice))
     _call(dlg, "openWith", plan(alice), False)
-    assert running(lambda: ask.property("opened") and _prop(ask, "question")["text"] == less, 5)[0] and _prop(dlg, "asking")["opening"] is True
-    _answer(ask, "answer-0")
+    assert running(lambda: _offered(ask) == less, 5)[0] and _prop(dlg, "asking")["opening"] is True
+    _choose(ask, "trust")
     assert running(lambda: not ask.property("opened"), 5)[0] and dlg.property("opened") and _prop(dlg, "sandboxPut")["template"] == "standard"
     dlg.close()
 
@@ -2130,7 +2487,7 @@ def test_a_pick_after_the_kind_was_changed_leaves_an_untouched_sandbox_card_on_t
     installs = []
     monkeypatch.setattr(be, "_install", lambda *a, **k: installs.append(a))
     dlg = _dialog(ui, "install")
-    ask = dlg.findChild(QObject, "sandboxQuestion")
+    ask = dlg.findChild(QObject, "sandboxChoice")
 
     def card():
         return _prop(dlg, "appKindChoice"), _prop(dlg, "sandboxTpl"), bool(_prop(dlg, "sandboxTouched")), [list(c) for c in _prop(dlg, "sbxChips")]
@@ -2172,7 +2529,7 @@ def test_a_picked_trust_whose_plan_cant_be_made_is_said_under_the_picker_and_the
         return plan(pick, True)
     monkeypatch.setattr(be, "_plan", made)
     dlg = _dialog(ui, "install")
-    ask, select, save, line = (dlg.findChild(QObject, n) for n in ("sandboxQuestion", "reviewerSelect", "save", "pickFailed"))
+    ask, select, save, line = (dlg.findChild(QObject, n) for n in ("sandboxChoice", "reviewerSelect", "save", "pickFailed"))
 
     def state():
         return (select.property("label"), _prop(dlg, "plan")["reviewer"], save.property("enabledButton"), line.property("visible"), line.property("text"))
@@ -2188,7 +2545,7 @@ def test_a_picked_trust_whose_plan_cant_be_made_is_said_under_the_picker_and_the
     # the next pick takes the line away, and a plan that can be made is shown
     _pick_trust(dlg, str(alice))
     assert state()[3:] == (False, "") and ask.property("opened")
-    _answer(ask, "answer-1")
+    _choose(ask, "current")
     assert state() == ("Alice", alice, True, False, "")
     # ...and so does the dialog opened again
     how["dee"] = "error"
@@ -2208,90 +2565,89 @@ def test_a_picked_trust_whose_plan_cant_be_made_is_said_under_the_picker_and_the
             "that line: \"Settings recommended by <Trust> not shown: <cause> (pick it again)\".") in " ".join(reqdocs.item("R4.9.2").split())
 
 
-def test_the_question_dialogs_buttons_lie_inside_it_and_apart_whatever_the_length_of_the_trusts_names(ui, be):
-    """P3-11: the answers were one row of buttons as wide as their words, with no limit: with mockup C15's own
-    names ("Use desk-collective / apps", "Use mara-dev / foss-picks") the row left Back 7 px and Back lay under
-    Cancel; with two 40-character names it ran out of the dialog's left edge. Short answers stand in the footer
-    as before; where the row doesn't fit they are stacked under the words, each inside the dialog, a name longer
-    than the dialog cut with its tip the whole. Measured where each is drawn."""
+def test_the_sandbox_settings_dialogs_cards_chips_and_ok_lie_inside_it_whatever_the_length_of_a_name_or_a_path(ui, be):
+    """P3-11 and P4-12, of the dialog that took the questions' place: a Trust's name and a folder's path are as long
+    as their authors made them, and maybe one word. The questions' answers ran out of the dialog's left edge with
+    two long names, and their words past its right edge. Here a card's title is broken inside a word where it must
+    be, a chip keeps to its card, cut in the middle with the whole as its tip, and OK stays at the dialog's bottom,
+    inside it, as "What changes" opens. Measured where each is drawn."""
     from PySide6.QtCore import QObject, QPointF
     from PySide6.QtQuick import QQuickItem
     from test_sandbox_ui_surfaces import _items
     dlg = _dialog(ui, "install")
-    ask = dlg.findChild(QObject, "sandboxQuestion")
-    _call(dlg, "openWith", _plan(be), False)        # (the question is the install dialog's own, and is asked over it)
+    ask = dlg.findChild(QObject, "sandboxChoice")
+    ok = ask.findChild(QObject, "sandboxOk")
+    _call(dlg, "openWith", _plan(be), False)        # (the dialog is the install dialog's own, and is shown over it)
+    name, folder = "Desk" + "k" * 146, "/home/jo/" + "deep" * 48
+    chips = [["Standard", "shieldCheck", "ok"], [folder + " · read-only", "folder", "track"], ["Network", "globe", "track"]]
+    cards = [{"key": "current", "title": "Your current settings", "chips": [["Strict · private home", "lock", "ok"], ["No network", "ban", "track"]]},
+             {"key": "trust", "title": f"{name} recommends", "chips": chips, "adds": chips, "removes": [["Strict · private home", "lock", "ok"]]},
+             {"key": "stricter", "title": f"{name} recommends stricter settings", "chips": chips[:1], "adds": [], "removes": chips[1:]}]
+    _call(ask, "ask", cards, {"changes": "What changes", "adds": "Adds", "removes": "Removes"})
+    assert running(lambda: ask.property("opened"), 5)[0]
 
-    def drawn(with_back, *answers):
-        q = {"code": "question.test", "text": "A question of several words?", "lines": ["One line"],
-             "answers": [{"code": "answer.test", "text": a, "primary": n == 1} for n, a in enumerate(answers)]}
-        _call(ask, "ask", q, with_back)
-        assert running(lambda: ask.property("opened"), 5)[0]
+    def shown(name):
+        return [o for o in _items(ask) if isinstance(o, QQuickItem) and o.objectName() == name and o.isVisible()]
 
-        def laid_out():
-            # what the measure needs: each answer drawn with a width, in the row or under the words as the
-            # row's own width says. It was a wait of 0.2 s, a guess at how long a layout takes (P4-14)
-            shown = [o for o in _items(ask) if isinstance(o, QQuickItem) and o.objectName().startswith("answer-") and o.property("visible") and o.isVisible()]
-            return (len(shown) == len(answers) and all(o.width() > 0 for o in shown) and ask.property("room") > 0
-                    and ask.property("stacked") == (ask.property("footerNeeds") > ask.property("room")))
-        assert running(laid_out, 60)[0], "the question's answers were never laid out: each with a width, and stacked as the row's width says"
-        found = {}
-        for o in _items(ask):
-            if isinstance(o, QQuickItem) and (o.objectName() in ("questionBack", "questionCancel", "questionText") or o.objectName().startswith("answer-")) \
-                    and o.property("visible") and o.isVisible():
-                at = o.mapToScene(QPointF(0, 0))
-                found[o.objectName()] = (round(at.x()), round(at.y()), round(at.x() + o.width()), round(at.y() + o.height()), o)
-        return found
+    def box(o):                         # where an item is drawn, in the window
+        at = o.mapToScene(QPointF(0, 0))
+        return (at.x(), at.y(), at.x() + o.width(), at.y() + o.height())
+    titles = lambda: shown("sandboxCardTitle")      # noqa: E731
+    assert running(lambda: len(titles()) == 3 and all(o.width() > 0 for o in titles()) and titles()[1].property("lineCount") > 1, 60)[0], \
+        "the cards' titles were never laid out"
+    frame = box(ask.property("contentItem"))
 
-    def apart(found):
-        buttons = [v for k, v in found.items() if k != "questionText"]
-        left, _, right, _, _ = found["questionText"]
-        for n, a in enumerate(buttons):
-            assert left <= a[0] and a[2] <= right, (a[4].objectName(), a[:4], left, right)           # inside the dialog's body
-            for b in buttons[n + 1:]:
-                assert a[2] <= b[0] or b[2] <= a[0] or a[3] <= b[1] or b[3] <= a[1], (a[4].objectName(), a[:4], b[4].objectName(), b[:4])
-    # short answers: in the footer's row, as the mockups draw them
-    short = drawn(True, "Yes", "No")
-    assert ask.property("stacked") is False and set(short) == {"questionText", "questionBack", "questionCancel", "answer-0", "answer-1"}
-    assert short["answer-0"][1] == short["questionCancel"][1] == short["answer-1"][1] and short["questionCancel"][0] < short["answer-0"][0] < short["answer-1"][0]
-    apart(short)
-    # mockup C15's own names, with Back: the row would leave Back no room
-    c15 = drawn(True, "Use desk-collective / apps", "Use mara-dev / foss-picks")
-    assert ask.property("stacked") is True and set(c15) == set(short)
-    assert c15["answer-0"][3] <= c15["answer-1"][1] < c15["questionCancel"][1] and c15["questionBack"][2] < c15["questionCancel"][0]
-    apart(c15)
-    # ...two names of 40 characters, and one longer than the dialog is wide, which is cut and whole in its tip
-    apart(drawn(True, "Use " + "a" * 40, "Use " + "b" * 40))
-    long = drawn(True, "Use " + "wide name " * 30, "Use stricter settings")
-    apart(long)
-    assert long["answer-0"][4].property("cut") is True and long["answer-1"][4].property("cut") is False
-    assert long["answer-0"][2] - long["answer-0"][0] == round(ask.property("room"))
-    # ...which R4.9.2 says, so the requirement, the mockups' table and the dialog agree on where the answers stand (P4-16)
+    def inside(o, outer=None):
+        a, b = box(o), outer or frame
+        return b[0] - 1 <= a[0] and a[2] <= b[2] + 1 and b[1] - 1 <= a[1] and a[3] <= b[3] + 1
+    card_items = [o for k in ("current", "trust", "stricter") for o in shown("sandboxCard-" + k)]
+    assert len(card_items) == 3 and all(inside(c) for c in card_items)
+    assert all(box(a)[3] <= box(b)[1] for a, b in zip(card_items, card_items[1:]))          # one under the other, apart
+    for o in titles():
+        assert o.property("contentWidth") <= o.width() + 1, (o.property("text")[:20], o.property("contentWidth"), o.width())
+    # a chip that names the folder keeps to its card: cut in the middle, the whole path its tip; a short chip is as
+    # wide as its words, with no tip
+    pills = lambda: [o for o in shown("grantChip")]     # noqa: E731
+    assert running(lambda: len(pills()) == 6 and all(o.width() > 0 for o in pills()), 60)[0], "the cards' chips were never laid out"
+    [long_chip] = [o for o in pills() if o.property("text") == folder + " · read-only"]
+    short_chip = next(o for o in pills() if o.property("text") == "Network")
+    assert running(lambda: long_chip.property("cut") is True, 60)[0], long_chip.width()
+    assert inside(long_chip, box(card_items[1])) and long_chip.property("tip") == folder + " · read-only"
+    assert short_chip.property("cut") is False and short_chip.property("tip") == "" and short_chip.width() < card_items[1].width() / 2
+    # OK is the dialog's one button, at its bottom, under the cards; off, since no card is picked
+    assert inside(ok) and box(ok)[1] >= box(card_items[-1])[3] and ok.property("enabledButton") is False
+    ok_before = box(ok)
+    # "What changes" opens under the cards as a card is picked, and OK stays at the bottom, under the panel, in the dialog
+    card_items[1].clicked.emit()
+    panel = ask.findChild(QObject, "whatChanges")
+    assert running(lambda: panel.property("visible") and panel.height() > 0 and len(pills()) == 10 and all(o.width() > 0 for o in pills()), 60)[0], \
+        "the panel was never laid out"
+    frame = box(ask.property("contentItem"))
+    assert running(lambda: box(ok)[1] >= box(panel)[3], 60)[0], (box(ok), box(panel))
+    assert inside(ok) and inside(panel) and box(panel)[1] >= box(card_items[-1])[3] and ok.property("enabledButton") is True
+    assert box(ok)[1] > ok_before[1]                                                    # (it moved down with the dialog's bottom)
+    in_panel = [o for o in _items(panel) if isinstance(o, QQuickItem) and o.objectName() == "grantChip" and o.isVisible()]
+    assert len(in_panel) == 4 and all(inside(o, box(panel)) for o in in_panel)
+    [cut] = [o for o in in_panel if o.property("text") == folder + " · read-only"]
+    assert running(lambda: cut.property("cut") is True, 60)[0] and cut.property("tip") == folder + " · read-only"
+    # a card with nothing under one of the groups shows the other alone
+    card_items[2].clicked.emit()
+    assert running(lambda: [o.property("text") for o in shown("changesGroupLabel")] == ["Removes"], 60)[0]
+    # OK says the card picked, from where it stands now
+    said = []
+    ask.chose.connect(said.append)
+    ok.clicked.emit()
+    assert said == ["stricter"] and running(lambda: not ask.property("opened"), 5)[0]
+    # ...which the mockups' table says as the requirement does
     import reqdocs
-    assert ("Where the answers' row doesn't fit the dialog they stand under the words, one to a line; a name longer than the dialog is cut "
-            "with \"…\" and shown whole as the button's tip.") in " ".join(reqdocs.item("R4.9.2").split())
+    rule = " ".join(reqdocs.item("R4.9.2").split())
+    assert "**OK** stays at the dialog's bottom as the panel opens" in rule and "a chip longer than its card is cut in the middle, and shown whole as its tip" in rule
     with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "screenshots", "README.md"), encoding="utf-8") as f:
         rows = {line.split("|")[1].strip(" `"): line for line in f if line.startswith("| `C1")}
-    assert "they stand under the words, one to a line (R4.9.2); the mockup draws the row" in rows["C15-sandbox-less-strict-one"]
-    assert "which stand under the words where their row doesn't fit" in rows["C16-sandbox-less-strict-several"]
-    # an answer still answers from where it stands now
-    said = []
-    ask.answered.connect(said.append)
-    long["answer-1"][4].clicked.emit()
-    assert said == [1] and running(lambda: not ask.property("opened"), 5)[0]
-    # P4-12: the words that name the same Trusts, and a line that names a folder, keep to the dialog too. They
-    # wrapped only at spaces: a name of one 150-character word gave the text a content 1122 wide in a box of 500,
-    # and the line under the picker that says a pick failed was the same.
-    name, folder = "Desk" + "k" * 146, "/home/jo/" + "deep" * 48
-    q = {"code": "question.test", "text": f"{name}'s sandbox settings are not as strict as {name}'s. The difference:",
-         "lines": ["With " + folder + " (read-only)", "Without the network"], "answers": [{"code": "answer.test", "text": "Use it", "primary": True}]}
-    _call(ask, "ask", q, False)
-    assert running(lambda: ask.property("opened"), 5)[0]
-    words = lambda: [o for o in _items(ask) if isinstance(o, QQuickItem) and o.objectName() in ("questionText", "questionLine") and o.isVisible()]     # noqa: E731
-    assert running(lambda: len(words()) == 3 and all(o.width() > 0 and o.property("lineCount") >= 1 for o in words()), 60)[0], "the question's words were never laid out"
-    for o in words():
-        assert o.property("contentWidth") <= o.width() + 1, (o.objectName(), o.property("contentWidth"), o.width())
-    assert sorted(o.property("lineCount") > 1 for o in words()) == [False, True, True]       # (the two long ones on several lines, every character drawn)
-    ask.close()
+    for row in ("C14-sandbox-settings", "C15-sandbox-settings-stricter", "C16-sandbox-settings-others"):
+        assert "**What changes**" in rows[row] and "**OK**" in rows[row] and "**Cancel**" not in rows[row] and "**Yes**" not in rows[row], row
+    assert "**Other trusts recommend stricter settings**" in rows["C16-sandbox-settings-others"]
+    # P4-12, the line under the picker that says a pick failed: it keeps to the dialog too
     dlg.setProperty("pickFailed", f"Settings recommended by {name} not shown: no download in {folder} (pick it again)")
     failed = dlg.findChild(QObject, "pickFailed")
     assert running(lambda: failed.property("visible") and failed.width() > 0 and failed.property("lineCount") > 1, 60)[0], "the pick-failed line was never laid out"
@@ -2377,12 +2733,12 @@ def test_the_install_dialog_names_who_says_the_app_updates_itself_only_where_a_t
         dlg.close()
 
 
-# "Customize…" after an answered question (found by #1107's round 2): the Sandbox dialog opened from the card's
+# "Customize…" after a card chosen in the Sandbox settings dialog (an answered question, when #1107's round 2 found it): the Sandbox dialog opened from the card's
 # template alone, so a suggestion of "Standard, without the network, with ~/Notes" opened as plain Standard, and
 # its Save replaced the card's settings with that. It opens on what the card shows.
-def test_customize_after_an_answered_sandbox_question_opens_the_sandbox_dialog_on_what_the_card_shows(ui, be, monkeypatch):
+def test_customize_after_a_chosen_sandbox_card_opens_the_sandbox_dialog_on_what_the_card_shows(ui, be, monkeypatch):
     from PySide6.QtCore import QObject
-    from test_sandbox_ui_surfaces import _items, _seen
+    from test_sandbox_ui_surfaces import _seen
     monkeypatch.setattr(be, "_app", lambda url: {"url": URL, "name": "Demo", "installed": ""})
     installs = []
     monkeypatch.setattr(be, "_install", lambda *a, **k: installs.append(a))
@@ -2399,7 +2755,7 @@ def test_customize_after_an_answered_sandbox_question_opens_the_sandbox_dialog_o
         return p
     monkeypatch.setattr(be, "_plan", lambda url, version, pick=None: plan(pick, True))
     dlg, sandbox_dlg = _dialog(ui, "install"), _dialog(ui, "sandbox")
-    ask = dlg.findChild(QObject, "sandboxQuestion")
+    ask = dlg.findChild(QObject, "sandboxChoice")
     # the harness's two dialogs, joined as Main.qml joins them
     with open(os.path.join(os.path.dirname(__file__), "..", "src", "appkata", "qml", "Main.qml"), encoding="utf-8") as f:
         assert "InstallDialog { id: installDialog; onOpenSandbox: (url, tpl, put) => sandboxDialog.openWith(url, tpl, put) }" in f.read()
@@ -2412,18 +2768,13 @@ def test_customize_after_an_answered_sandbox_question_opens_the_sandbox_dialog_o
     dlg.openSandbox.connect(open_sandbox)
     sandbox_dlg.saved.connect(lambda url: _call(dlg, "sandboxSaved", url))
 
-    def answer(name):
-        found = [o for o in _items(ask) if o.objectName() == name]
-        assert len(found) == 1, (name, len(found))
-        found[0].clicked.emit()
-    theirs = sb.grants_from_config(_asked(be, alice, picked_now=True)["replace"]["config"])
+    theirs = sb.grants_from_config(_asked(be, alice, picked_now=True)["trust"]["config"])
     assert sb.normalize(theirs)["network"] is False and "~/Notes" in sb.normalize(theirs)["folders"]
     assert sb.normalize(sb.resolve_template("standard"))["network"] is True
-    # opened on Bob, whose sandbox is the strictest; Alice picked, Yes, "Use Alice": her suggestion is on the card
+    # opened on Bob, whose sandbox is the strictest; Alice picked, "Alice recommends": her suggestion is on the card
     _call(dlg, "openWith", plan(bob), False)
     _pick_trust(dlg, str(alice))
-    answer("answer-0")
-    answer("answer-0")
+    _choose(ask, "trust")
     put = _prop(dlg, "sandboxPut")
     assert put["template"] == "standard" and put["customized"] is True and sb.normalize(put["grants"]) == sb.normalize(theirs)
     card_chips = [c[0] for c in _prop(dlg, "sbxChips")]
@@ -2441,23 +2792,23 @@ def test_customize_after_an_answered_sandbox_question_opens_the_sandbox_dialog_o
     assert be._user_sandbox_config(URL) == want and want["overrides"]
     assert _prop(dlg, "sandboxPut") is None and "~/Notes" in [c[0] for c in _prop(dlg, "sbxChips")]
     _press(dlg, "save")
-    assert installs[-1][2].get("sandbox") is None and installs[-1][2]["sandboxAnswered"] == plan(alice)["sandbox"]["ask"]["stricter"]["of"]
+    assert installs[-1][2].get("sandbox") is None and installs[-1][2]["sandboxAnswered"] == plan(alice)["sandbox"]["ask"]["of"]
     assert be._user_sandbox_config(URL) == want
     be._set_install_settings(URL, {})
-    # the strictest of the Trusts' on the card ("Use Bob" after a Yes to Alice): opened as those settings too
+    # the strictest of the Trusts' on the card ("Bob recommends stricter settings", over a card on another
+    # template): opened as those settings too
     _call(dlg, "openWith", plan(bob), False)
+    _pick(dlg, "sandboxSelect", "online-app")
     _pick_trust(dlg, str(alice))
-    answer("answer-0")
-    answer("answer-1")
+    _choose(ask, "stricter")
     _call(dlg, "customize")
     assert _prop(sandbox_dlg, "tpl") == "custom" and sb.level_of(_prop(sandbox_dlg, "gs")) == "strict"
     _call(sandbox_dlg, "close")
-    # a Trust that suggests no sandbox, answered Yes: the dialog opens on Off
+    # a Trust that suggests no sandbox, its card chosen: the dialog opens on Off
     _trust(be, "Alice", 3, "- Sandbox (linux): off\n")
     _call(dlg, "openWith", plan(bob), False)
     _pick_trust(dlg, str(alice))
-    answer("answer-0")
-    answer("answer-0")
+    _choose(ask, "trust")
     assert _prop(dlg, "sandboxTpl") == "off"
     _call(dlg, "customize")
     assert _prop(sandbox_dlg, "tpl") == "off" and sb.level_of(_prop(sandbox_dlg, "gs")) == "off"
@@ -2469,3 +2820,91 @@ def test_customize_after_an_answered_sandbox_question_opens_the_sandbox_dialog_o
     assert opened[-1] == (URL, "media-player", None) and _prop(sandbox_dlg, "tpl") == "media-player" and not _prop(sandbox_dlg, "customized")
     _call(sandbox_dlg, "close")
 
+
+
+# The owner's decision of Jan 1 (#1158): with a Trust picked (or the default), the dialog's channel cards are that
+# Trust's. Where other Trusts link other channels, a link under the last card, "Show additional channels…"; clicked,
+# the withheld cards take its place; and they are withheld again when the Trust changes.
+def test_the_channels_other_trusts_link_wait_behind_a_link_and_are_withheld_again_at_a_pick(ui, be, monkeypatch):
+    import reqdocs
+    from PySide6.QtCore import QObject
+    from PySide6.QtQuick import QQuickItem
+    from test_sandbox_ui_surfaces import _click, _items, _seen
+    monkeypatch.setattr(be, "_app", lambda url: {"url": URL, "name": "Demo", "installed": ""})
+    sent = []
+    monkeypatch.setattr(be, "installWith", lambda *a: sent.append(a))
+    alice = be.db.one("SELECT id FROM trusts WHERE name='Alice'")["id"]
+    _trust(be, "Alice", 3, "- App menu: no\n")
+    bob = _trust(be, "Bob", 2, "- App menu: no\n")
+    flathub = {"channel": "flatpak", "value": "org.example.Demo", "remote": "flathub", "label": "Flathub", "recommended": True, "recommendedBy": "Alice",
+               "state": "matches", "verified": True, "updater": ""}
+    appimage = {"channel": "release", "category": "portable", "kind": "appimage", "label": "AppImage", "name": "demo.AppImage", "recommended": False}
+    other = {"channel": "flatpak", "value": "org.example.Other", "remote": "flathub", "label": "Flathub", "recommended": False, "linkedBy": "Bob",
+             "linkedSays": "Recommended by Bob", "state": "unchecked", "verified": None, "updater": ""}
+    package = {"channel": "package", "value": "demo", "label": "Ubuntu package", "managerName": "apt", "distro": "Ubuntu", "recommended": False,
+               "linkedBy": "Cy", "linkedSays": "Recommended by 2 other trusts", "state": "unchecked", "updater": ""}
+
+    def plan(trust, more):
+        return {"url": URL, "name": "Demo", "version": "1.0", "chosen": 0, "ask": True, "reasons": ["channels"], "cards": [flathub, appimage],
+                "moreCards": more, "reviewers": [{"id": alice, "label": "Alice"}, {"id": bob, "label": "Bob"}], "reviewer": trust, "reviewerKept": None,
+                "portable": {"appMenu": True, "commandLink": True, "stableName": True}, "sandbox": {"applicable": False}}
+    monkeypatch.setattr(be, "_plan", lambda url, version, pick=None: plan(pick, [package]))        # (Bob picked: his own is no other channel)
+    dlg = _dialog(ui, "install")
+    link = dlg.findChild(QObject, "moreChannels")
+
+    def cards():
+        drawn = [a.parentItem() for a in _items(dlg) if a.objectName() == "cardArea" and isinstance(a, QQuickItem) and a.parentItem().isVisible()]
+        return [(_prop(c, "c")["channel"], _prop(c, "c").get("value", "")) for c in sorted(drawn, key=lambda c: c.mapToScene(c.boundingRect().topLeft()).y())]
+
+    def last_card_ends():
+        drawn = [a.parentItem() for a in _items(dlg) if a.objectName() == "cardArea" and a.parentItem().isVisible()]
+        return max(c.mapToScene(c.boundingRect().bottomLeft()).y() for c in drawn)
+    own, withheld = [("flatpak", "org.example.Demo"), ("release", "")], [("flatpak", "org.example.Other"), ("package", "demo")]
+    # no other Trust links another channel: no link
+    _call(dlg, "openWith", plan(alice, []), False)
+    assert running(lambda: cards() == own, 10)[0] and link.property("visible") is False and "Show additional channels…" not in _seen(dlg)
+    dlg.close()
+    # two do: the link, under the last card, and none of their cards
+    _call(dlg, "openWith", plan(alice, [other, package]), False)
+    assert running(lambda: cards() == own and link.property("visible") is True, 10)[0], cards()
+    assert link.property("text") == "Show additional channels…" and "Recommended by Bob" not in _seen(dlg)
+    assert running(lambda: link.mapToScene(link.boundingRect().topLeft()).y() >= last_card_ends(), 10)[0]
+    assert _prop(dlg, "moreShown") is False and [c["value"] for c in _prop(dlg, "more")] == ["org.example.Other", "demo"]
+    recommended = _seen(dlg).count("Recommended")         # (the one pill, of the Trust's own card)
+    # clicked: the withheld cards in its place, after the Trust's own, each saying whose link it is; none is Recommended
+    _click(ui, link)
+    assert running(lambda: cards() == own + withheld, 10)[0], (cards(), _prop(dlg, "moreShown"))
+    # (the owner's walk thru of Jan 1, item 6: "Recommended by <Trust>", or by how many; it said "Linked by <Trust>")
+    assert link.property("visible") is False and {"Recommended by Bob", "Recommended by 2 other trusts"} <= set(_seen(dlg))
+    assert not [t for t in _seen(dlg) if "Linked by" in t] and _seen(dlg).count("Recommended") == recommended > 0       # (and no badge of it)
+    assert _prop(dlg, "sel") == 0                     # (the card chosen stays chosen)
+    # ...and one of them can be chosen and installed, as the card it is
+    dlg.setProperty("sel", 2)
+    _press(dlg, "save")
+    choice = sent[-1][1].toVariant()
+    assert choice["channel"] == "flatpak" and choice["option"]["value"] == "org.example.Other" and choice["option"]["linkedBy"] == "Bob"
+    # opened again: withheld again
+    _call(dlg, "openWith", plan(alice, [other, package]), False)
+    assert running(lambda: cards() == own and link.property("visible") is True, 10)[0]
+    # shown, then another Trust picked: the link again, with that Trust's other channels behind it
+    _click(ui, link)
+    assert running(lambda: cards() == own + withheld, 10)[0]
+    dlg.setProperty("sel", 3)
+    _pick_trust(dlg, str(bob))
+    assert running(lambda: _prop(dlg, "plan")["reviewer"] == bob and cards() == own and link.property("visible") is True, 10)[0], cards()
+    assert _prop(dlg, "moreShown") is False and _prop(dlg, "sel") == 0
+    _click(ui, link)
+    assert running(lambda: cards() == own + withheld[1:], 10)[0]
+    dlg.close()
+    rule = " ".join(reqdocs.item("R4.9.2").split())
+    assert ("a link under the last card: **Show additional channels…**. Clicked, it is replaced by a card for each such channel, which says "
+            "\"Recommended by <Trust>\", or \"Recommended by 2 other trusts\" (their number) where several Trusts link it, and never has "
+            "the **Recommended** badge; a channel several Trusts link has one card.") in rule
+    with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "src", "appkata", "qml", "InstallDialog.qml"), encoding="utf-8") as f:
+        code = f.read()
+    assert "Linked by" not in code and 'text: "Show additional channels…"' in code       # (the link's words are the component's own label)
+    with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "screenshots", "README.md"), encoding="utf-8") as f:
+        [row] = [line for line in f if line.startswith("| `C17-install-more-channels`")]
+    assert '"Recommended by <Trust>"' in row and "Linked by" not in row
+    assert 'The cards are withheld again, behind the link, when another Trust is picked in "Settings recommended by".' in rule
+    assert "a channel only another Trust links waits behind **Show additional channels…** (R4.9.2)" in " ".join(reqdocs.item("R16.3.1").split())

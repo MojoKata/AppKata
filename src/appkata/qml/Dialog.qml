@@ -39,7 +39,8 @@ Popup {
                     Text { textFormat: Text.PlainText; text: root.title; color: Theme.text; font.bold: true; font.pixelSize: 20 }
                 }
             }
-            IconButton { anchors.right: parent.right; anchors.verticalCenter: parent.verticalCenter; round: true; icon: "x"; onClicked: root.close() }
+            IconButton { objectName: "dialogClose"
+                         anchors.right: parent.right; anchors.verticalCenter: parent.verticalCenter; round: true; icon: "x"; onClicked: root.close() }
         }
         Flickable {
             id: bodyFlick

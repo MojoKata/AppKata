@@ -1500,16 +1500,19 @@ def check_links(db: DB, http: Http, progress: Progress | None = None) -> None:
             return
         found = channels.links(db, url, cat, mgr)
         meta = db.one("SELECT appstream_id FROM app_meta WHERE url=?", (url,)) or {}
-        fl, pk = found.get("flatpak"), found.get("package")
-        if fl and channels.checkable("flatpak", fl.remote):      # Flathub's checks, for a link on Flathub alone (R16.1.4; CR1.6-8)
-            where = flatpak.remote_scope(fl.remote) if has_fp else None     # the installation that has the remote
-            commit = flatpak.remote_info(fl.value, fl.remote, where).get("commit", "") if where is not None else ""
-            try:
-                channels.check_flatpak(db, http, url, fl.value, commit, meta.get("appstream_id", ""))
-            except Exception:
-                log.exception("checking %s's Flatpak", url)
-        if pk:
-            try:
-                channels.check_package(db, http, url, pk.value, pkgbackend.package_version_available(pk.value, mgr), cat, mgr)
-            except Exception:
-                log.exception("checking %s's package", url)
+        # ...and the channels other Trusts link, which the install dialog offers behind "Show additional channels…"
+        # (R4.9.2): a card there says what its link's check found, as the app's own cards do
+        for links in [found] + [{link.kind: link} for link in channels.other_links(db, url, found, mgr)]:
+            fl, pk = links.get("flatpak"), links.get("package")
+            if fl and channels.checkable("flatpak", fl.remote):      # Flathub's checks, for a link on Flathub alone (R16.1.4; CR1.6-8)
+                where = flatpak.remote_scope(fl.remote) if has_fp else None     # the installation that has the remote
+                commit = flatpak.remote_info(fl.value, fl.remote, where).get("commit", "") if where is not None else ""
+                try:
+                    channels.check_flatpak(db, http, url, fl.value, commit, meta.get("appstream_id", ""))
+                except Exception:
+                    log.exception("checking %s's Flatpak", url)
+            if pk:
+                try:
+                    channels.check_package(db, http, url, pk.value, pkgbackend.package_version_available(pk.value, mgr), cat, mgr)
+                except Exception:
+                    log.exception("checking %s's package", url)

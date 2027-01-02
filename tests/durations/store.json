@@ -1,4 +1,6 @@
 {
- "short": 0.072,
- "tests": {}
+ "short": 0.093,
+ "tests": {
+  "tests/test_app_log_level.py::test_a_start_at_debug_with_qsg_info_writes_what_its_window_is_drawn_with_to_the_app_log": 1.0
+ }
 }

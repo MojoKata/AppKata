@@ -2174,6 +2174,8 @@ class Backend(QObject):
         releases = json.loads((self.db.one("SELECT releases FROM apps WHERE url=?", (url,)) or {}).get("releases") or "[]")
         out["cards"] = self.ch.cards(url, out["candidates"], releases) if self.ch.enabled and OS == "linux" \
             else [{"channel": "release", **c} for c in out["candidates"]]
+        # ...and the channels other Trusts link, which the dialog shows behind "Show additional channels…" (R4.9.2, #1158)
+        out["moreCards"] = self.ch.more_cards(url, releases) if self.ch.enabled and OS == "linux" else []
         if self.ch.fake:
             out["os"] = self.ch.fake.get("os", out["os"])
         if not out["cards"]:
@@ -2201,6 +2203,7 @@ class Backend(QObject):
         # since: the dialog then opens as a first install's does (R16.3.3; P1-3)
         of_choice = self._saved_card(saved, out["cards"], bool(a.get("installed")))
         out["chosen"] = next((i for i, c in enumerate(out["cards"]) if c is of_choice), None)
+        answered_for = out["chosen"] is not None        # the card is the one of the user's own saved answer
         if out["chosen"] is None:
             # the card of the saved answer's file, which is the file an install takes (R4.9.3). By
             # its kind alone, Install options… of an app installed from the installer .exe opened
@@ -2209,13 +2212,20 @@ class Backend(QObject):
             # card, or in a later release the card whose file is most like it (assets.best)
             takes = catalog.choose_with(source, assets, OS, arch(), linux_family(), "", file).asset if file else None
             mine = (lambda c: same_card(file, c.get("name") or "")) if file else (lambda c: want and c.get("kind") == want)
-            out["chosen"] = next((i for i, c in enumerate(out["cards"]) if takes and mine(c) and c.get("name") == takes.name),
-                                 next((i for i, c in enumerate(out["cards"]) if mine(c)), 0))
+            kept = next((i for i, c in enumerate(out["cards"]) if takes and mine(c) and c.get("name") == takes.name),
+                        next((i for i, c in enumerate(out["cards"]) if mine(c)), None))
+            answered_for = kept is not None
+            out["chosen"] = 0 if kept is None else kept
+        # No card is chosen as the dialog opens where the call is close and no answer of the user's says which
+        # (R4.9.1: "AppKata picks none of them by itself"): `undecided`, and Install waits for a card to be picked.
+        # `chosen` stays the card the rest of the plan is made for (its Sandbox card, who updates it). The first of
+        # the tied cards was chosen, so Install took a file nothing had decided on (the owner's decision, #1156)
+        out["undecided"] = not answered_for and bool(out["cards"][out["chosen"]].get("close"))
         # An install that would show no dialog opens it where a review's line moved who the chosen file is
         # installed for (R4.9.1): the row's warning, with the Trust's name, is then seen before any prompt of
         # Windows for administrator rights. Only a review's line: what this computer recorded is its own. The
-        # card says the words (its "scopeWhy"), which the dialog shows on a line of their own while that card
-        # is the chosen one, whatever else it asks (#1107's review, P2-5)
+        # card's "scopeWhy" holds the words, which the dialog shows as the tooltip of the warning icon on that
+        # choice of the Install for row (its "scopeNotes"), and on no line of their own (#1160)
         picked = out["cards"][out["chosen"]] if out["cards"] else {}
         if OS == "windows" and picked.get("channel") == "release" and picked.get("scopeWhy"):
             out["reasons"].append("scope")
@@ -2263,13 +2273,13 @@ class Backend(QObject):
                     rk = corrected
                 gk = rk.get("grants") or gs
                 by_kind[k] = {"template": rk.get("template", "strict"), "level": sandbox.level_of(gk), "source": rk.get("source", "default"),
-                              "applies": bool(rk.get("moves")),
+                              "applies": bool(rk.get("moves")), "grants": gk,
                               "chips": sandbox.summary_chips(gk, eff.root, own=eff.own) + sandbox.refused_chips(rk.get("refused"))}
             out["sandbox"]["byKind"] = by_kind
-            # what the Trust whose recommendations these are suggests for the sandbox is asked, never applied by
+            # what the Trust whose recommendations these are suggests for the sandbox is offered, never applied by
             # a pick (R4.9.2): after a pick, and as the dialog opens, which an install with no dialog then does
-            out["sandbox"]["ask"] = self._sandbox_questions(url, out["reviewer"], r, catalog.live_pick(url) is not None)
-            if (out["sandbox"]["ask"]["stricter"] or {}).get("atOpening"):
+            out["sandbox"]["ask"] = self._sandbox_choice(url, out["reviewer"], r)
+            if (out["sandbox"]["ask"] or {}).get("atOpening"):
                 out["reasons"].append("sandbox")
                 out["ask"] = True
             out["kind"] = {"detected": self._detected_kind(url), "choice": self._install_settings(url).get("cliKind") or ""}
@@ -2278,7 +2288,12 @@ class Backend(QObject):
         if OS == "windows":
             # "Installs to" for each scope the dialog offers: an installed app's own folder for its
             # scope, Settings' for a new install or a move to the other (R4.3.1, R15.4.1; CR1.8-36)
+            # `installedFor`: what the installed app's own installer installed for, where it is one that decides
+            # its scope itself; `notes`: the row's note for each case (R15.7.2; CR1 #1127, #496)
+            from appkata_core import windows as _win
             out["windows"] = {"scope": eff.scope, "motw": eff.motw,
+                              "installedFor": _win.installer_installed_for(self._install_record(url)) if a.get("installed") else "",
+                              "notes": _win.install_for_notes(),
                               "folderEveryone": dataclasses.replace(eff, scope="everyone").root,
                               "folderMe": dataclasses.replace(eff, scope="me").root}
         return out
@@ -2382,8 +2397,8 @@ class Backend(QObject):
                 saved["sandboxReviewSeen"] = self._review_suggestion_summary(url)
                 saved["sandboxReviewSeenAt"] = {"version": shown, "terms": seen_shown}
         if isinstance(c.get("sandboxAnswered"), dict):
-            # the dialog's question about a Trust whose sandbox isn't the strictest was answered, for what the
-            # Trusts suggest now: kept with the pick, so it isn't asked again until a suggestion changes (R4.9.2)
+            # the dialog's Sandbox settings dialog, of a Trust whose sandbox isn't the strictest, was chosen from, for
+            # what the Trusts suggest now: kept with the pick, so it isn't shown again until a suggestion changes (R4.9.2)
             saved["sandboxAnswered"] = dict(c["sandboxAnswered"])
         self._answer_install_dialog(url, saved)
         a = self._app(url)
@@ -4055,108 +4070,111 @@ class Backend(QObject):
         picked in "Settings recommended by": the merge across Trusts is the sandbox's rule (R17.3.2), and a pick
         is made for the file and the options. Round 1 read the picked Trust alone here, so a pick of a careless
         Trust, or of one with no Sandbox line, dropped a careful Trust's strict line (#1107's review, question
-        Q2-1). What a picked Trust suggests is asked instead (_sandbox_questions)."""
+        Q2-1). What a picked Trust suggests is offered instead (_sandbox_choice)."""
         from appkata_core.platform import OS
         # each Trust's lines from its review for the version being installed (catalog.at_version), else the installed
         # version, else its newest: the one rule of every reader of a Trust's options (R10.3.1; #1107's review, P2-9)
         return [{"id": r["id"], "name": r["name"], "own": r["own"], "config": cfg}
                 for r in catalog.reviewers_of(self.db, url, OS) if (cfg := sandbox.config_from_review(r["options"]))]
 
-    def _sandbox_questions(self, url: str, trust, resolved: dict, picked_now: bool) -> dict:
-        """The install dialog's two questions about the sandbox of the Trust whose recommendations its values are
-        (R4.9.2), as {"replace", "stricter"}, each with no question (its value None) while it isn't asked. trust: that Trust's id; resolved: the
-        sandbox the plan's card shows (_resolved_sandbox); picked_now: the plan is made for a Trust picked in the
-        dialog just now.
+    def _sandbox_choice(self, url: str, trust, resolved: dict) -> dict | None:
+        """What the install dialog's "Sandbox settings" dialog offers beside the Sandbox card as it stands (R4.9.2):
+        the sandbox settings of the Trust whose recommendations the dialog's values are, and a stricter set where
+        the user's other Trusts have one. None while there is nothing to offer. trust: that Trust's id; resolved:
+        the sandbox the plan's card shows (_resolved_sandbox).
 
-        "replace", only for a pick made just now, of a Trust whose review has a Sandbox line: "Replace the
-        sandbox settings? <Trust> suggests <its template, with what it adds and removes>", answered Yes or No.
-        Yes puts the Trust's suggestion on the Sandbox card, as the user's own choice; No leaves the card.
+        One dialog of cards, each a whole set (the owner's walk thru of Jan 1, item 5; it was two questions, "Replace
+        the sandbox settings?" and then which of two to use): "Your current settings", which is the card as it
+        stands in the open dialog and so the dialog's own to draw; "trust", "<Trust> recommends", what that Trust's
+        review has in its Sandbox lines; and "stricter", only where that Trust's isn't the strictest of the user's
+        Trusts, which is R17.3.2's merge of them all: "<Other> recommends stricter settings" where one other
+        Trust's, merged with it, is that merge, else "Other trusts recommend stricter settings". A card that is
+        the current settings already is left out, and with no card left there is no dialog: which are left, and
+        what each changes, is told against the card as it stands, which only the dialog knows (a template picked on
+        it, an earlier choice's settings), so the dialog asks for them as it opens (sandboxChoices).
 
-        "stricter", where that Trust's suggestion isn't the strictest of the user's Trusts, which is R17.3.2's
-        merge of them all: "<Trust>'s sandbox settings are not as strict as <Other>'s. The difference:" where
-        one other Trust's, merged with it, is that merge, answered "Use <Trust>" or "Use <Other>"; else "...as
-        those of <A> and <B> together", answered "Use <Trust>" or "Use stricter settings". After a pick it
-        follows a Yes. As the dialog opens it is asked alone ("atOpening"): where it wasn't answered yet for
-        what the Trusts suggest now ("of", kept as the app's `sandboxAnswered` by the dialog's answer) and the
-        sandbox is neither the user's own choice already nor the grants an installed app is pinned to. Then an
-        install that would show no dialog opens it (_plan_of). A suggestion that changes later is another "of":
-        asked again at the next first install, as the review badge is raised again (R17.11).
+        It is shown after a pick of a Trust whose review has a Sandbox line. As the install dialog opens it is
+        shown ("atOpening") only where there is a stricter set, it wasn't chosen from yet for what the Trusts
+        suggest now ("of", kept as the app's `sandboxAnswered` by the choice), the sandbox is neither the user's
+        own choice already nor the grants an installed app is pinned to, and a card would change what the plan's
+        card shows. Then an install that would show no dialog opens it (_plan_of). A suggestion that changes later
+        is another "of": shown again at the next first install, as the review badge is raised again (R17.11).
 
         Over pinned grants it was asked too, at every Install options… of an installed app: its answers put the
         Trust's suggestion or today's merge on the card, either of which can be wider than the pin (a review
         loosened since the install), Save applied it at once and cleared the review badge, and Cancel closed the
         dialog, so nothing else could be changed there without an answer. Running access was widened by the
         answer to a question that named only what it removed (#1107's review, P3-3; the owner's question Q3-5, B).
-        What the Trusts suggest since an install is the review badge's to say; a pick still asks both questions,
-        whose first names what the Trust suggests.
+        What the Trusts suggest since an install is the review badge's to say; a pick still shows the dialog.
 
-        Each has "code", "text", "answers" [{"code", "text", "primary"}], and what its answer puts on the card:
-        "config" (a sandbox choice as installWith takes it), "template" (the card's select), "chips", and for
-        the Sandbox dialog that "Customize…" opens from the card, "grants" and "customized" as sandboxInfo has them. A
-        review grants no secret folder (R17.3.1): the Trust's suggestion is given without them. Nothing is asked while
-        "Follow reviewers' suggestions" is off (R17.15)."""
+        "trust" and "stricter" each have "key", "code", "title", and what choosing the card puts on the Sandbox
+        card: "config" (a sandbox choice as installWith takes it), "template" (the card's select), "chips" (the
+        whole set, as the Sandbox card draws one), and for the Sandbox dialog that "Customize…" opens from the
+        card, "grants" and "customized" as sandboxInfo has them. A review grants no secret folder (R17.3.1): the
+        Trust's suggestion is given without them. Nothing is offered while "Follow reviewers' suggestions" is off
+        (R17.15)."""
         from appkata_core import wording
-        none = {"replace": None, "stricter": None}
         if trust is None or not self._prefs.get("followReviewerSandbox", True):
-            return none
+            return None
         found = self._review_sandboxes(url)
         mine = next((s for s in found if s["id"] == trust), None)
         if not mine:
-            return none
+            return None
         eff = self._app_options(url)
 
         def grants(s: dict) -> dict:
             gs = sandbox.grants_from_config(s["config"])
             return gs if sandbox.level_of(gs) == "off" else sandbox.strip_secrets(gs)[0]
 
-        def card(gs: dict, template: str) -> dict:
+        def card(key: str, code: str, gs: dict, template: str, **values) -> dict:
+            said = {"key": key, "code": code, "title": wording.say(code, **values)}
             if sandbox.level_of(gs) == "off":
-                return {"config": {"template": "off"}, "template": "off", "chips": [["No sandbox", "ban", "warn"]],
+                return {**said, "config": {"template": "off"}, "template": "off", "chips": [["No sandbox", "ban", "warn"]],
                         "grants": sandbox.to_json(gs), "customized": False}
             named = template in sandbox.TEMPLATES
-            return {"config": {"template": template, "overrides": sandbox.as_overrides(template, gs)} if named
+            return {**said, "config": {"template": template, "overrides": sandbox.as_overrides(template, gs)} if named
                     else {"custom": sandbox.to_json(gs)},
                     "template": template if named else "custom",
                     "chips": sandbox.summary_chips(gs, eff.root, template if named else None, eff.own),
                     # for the Sandbox dialog, which "Customize…" opens on what the card shows (sandboxInfo's words)
                     "grants": sandbox.to_json(gs), "customized": sandbox.customized(template, gs)}
 
-        def name(s: dict, first: bool = False) -> str:
-            return ("Your review" if first else "your review") if s["own"] else s["name"]
-
-        def answer(code: str, primary: bool = False, **values) -> dict:
-            return {"code": code, "text": wording.say(code, **values), "primary": primary}
+        def name(s: dict) -> str:
+            return "Your review" if s["own"] else s["name"]
         theirs, template = grants(mine), mine["config"].get("template", "custom")
-        out = dict(none)
-        if picked_now:
-            code = sandbox.ASK_REPLACE
-            out["replace"] = {"code": code, "text": wording.say(code, trust=name(mine, True), settings=sandbox.describe(template, theirs)),
-                              "lines": [], "answers": [answer(sandbox.YES, True), answer(sandbox.NO)], **card(theirs, template)}
+        out = {"trust": card("trust", sandbox.CARD_TRUST, theirs, template, trust=name(mine)), "stricter": None,
+               "of": None, "answered": False, "atOpening": False}
         merged, _ = self._suggestion(url)
         if merged is None or not sandbox.differs(theirs, merged):
             return out
-        others = [s for s in found if s is not mine]
-        one = next((s for s in others if not sandbox.differs(sandbox.intersect(theirs, grants(s)), merged)), None)
-        adding = [s for s in others if sandbox.differs(theirs, sandbox.intersect(theirs, grants(s)))]
-        if one:
-            code = sandbox.ASK_LESS_STRICT_THAN_ONE
-            text = wording.say(code, trust=name(mine, True), other=name(one))
-            answers = [answer(sandbox.USE_TRUST, trust=name(mine)), answer(sandbox.USE_TRUST, True, trust=name(one))]
-        else:
-            code = sandbox.ASK_LESS_STRICT_THAN_SEVERAL
-            names = [name(s) for s in adding]
-            text = wording.say(code, trust=name(mine, True), others=", ".join(names[:-1]) + " and " + names[-1] if len(names) > 1 else names[0])
-            answers = [answer(sandbox.USE_TRUST, trust=name(mine)), answer(sandbox.USE_STRICTER, True)]
-        of = {"trust": trust, "theirs": sandbox.grant_terms(theirs), "strictest": sandbox.grant_terms(merged)}
-        answered = self._install_settings(url).get("sandboxAnswered") == of
-        strict = card(merged, "custom")
-        out["stricter"] = {"code": code, "text": text, "lines": sandbox.stricter_lines(theirs, merged), "answers": answers, "of": of,
-                           "answered": answered, "atOpening": not answered and resolved.get("source") not in ("user", "pinned"),
-                           "theirs": card(theirs, template), "strict": strict,
-                           # the card shows the strictest already (a first install's, from the reviews): "Use stricter
-                           # settings" as the dialog opens then leaves it as it is, and nothing becomes the user's own
-                           "strictIsShown": not sandbox.differs(sandbox.normalize(resolved["grants"]), merged) if resolved.get("grants") else False}
+        one = next((s for s in found if s is not mine and not sandbox.differs(sandbox.intersect(theirs, grants(s)), merged)), None)
+        out["stricter"] = (card("stricter", sandbox.CARD_OTHER_STRICTER, merged, "custom", other=name(one)) if one
+                           else card("stricter", sandbox.CARD_OTHERS_STRICTER, merged, "custom"))
+        out["of"] = {"trust": trust, "theirs": sandbox.grant_terms(theirs), "strictest": sandbox.grant_terms(merged)}
+        out["answered"] = self._install_settings(url).get("sandboxAnswered") == out["of"]
+        shown = sandbox.normalize(resolved["grants"]) if resolved.get("grants") else None
+        out["atOpening"] = (not out["answered"] and resolved.get("source") not in ("user", "pinned")
+                            and (shown is None or sandbox.differs(shown, theirs) or sandbox.differs(shown, merged)))
         return out
+
+    @Slot(str, "QVariant", "QVariant", result="QVariant")
+    def sandboxChoices(self, url: str, choice, current):
+        """The cards the install dialog's Sandbox settings dialog shows after "Your current settings" (R4.9.2), for
+        `choice` (a plan's `sandbox.ask`, _sandbox_choice) against `current`, the grants of the Sandbox card as it
+        stands in the dialog: each of the choice's cards that isn't the current settings already, with what
+        choosing it changes, "adds" and "removes", as the card's own chips (sandbox.difference_chips). None left:
+        nothing would change, and the dialog isn't shown. With them the dialog's own words, from their codes."""
+        from appkata_core import wording
+        eff = self._app_options(url)
+        choice, now = _plain(choice) or {}, dict(_plain(current) or {})
+        cards = []
+        for c in (choice.get("trust"), choice.get("stricter")):
+            if c and sandbox.differs(now, dict(c["grants"])):
+                adds, removes = sandbox.difference_chips(now, dict(c["grants"]), eff.root, eff.own)
+                cards.append({**c, "adds": adds, "removes": removes})
+        return {"cards": cards, "current": {"key": "current", "code": sandbox.CARD_CURRENT, "title": wording.say(sandbox.CARD_CURRENT)},
+                "labels": {"changes": wording.say(sandbox.WHAT_CHANGES), "adds": wording.say(sandbox.GROUP_ADDS),
+                           "removes": wording.say(sandbox.GROUP_REMOVES)}}
 
     def _auto_update_said(self, url: str, saved: dict, version: str, squirrel: bool = False) -> tuple[bool, str]:
         """Whether the app updates itself, and who said so (R4.10.3), for the install of `version`: the app's own
@@ -4574,7 +4592,7 @@ class Backend(QObject):
                 # raises it again. Without that, a user who deliberately chose otherwise had it forever.
                 # With "Follow reviewers' suggestions" off there is nothing to act on, so no badge; the
                 # dialog still shows what they suggest, and "Use theirs" stays an explicit choice (R17.15).
-                # Both are decided on what runs, not on the chips: no chip shows the MPRIS name, and a
+                # Both are decided on what runs, not on the chips: no chip showed the MPRIS name then, and a
                 # review that named only that was never offered (the review of PR #694, P1-1).
                 "reviewBadge": bool(self._prefs.get("sandboxReviewBadge", True)
                                     and self._prefs.get("followReviewerSandbox", True) and suggested is not None

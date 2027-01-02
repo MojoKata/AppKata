@@ -1,9 +1,7 @@
 {
- "short": 0.187,
+ "short": 0.2,
  "tests": {
-  "tests/test_windows.py::test_a_refused_portable_install_leaves_everything_as_it_was[the shortcut-a first install]": 1.0,
-  "tests/test_windows.py::test_a_signature_check_that_gives_no_answer_is_no_changed_setup[NotSigned-Valid-run]": 1.1,
-  "tests/test_windows.py::test_appkatas_own_setup_is_held_from_its_check_until_it_has_ended": 1.1,
-  "tests/test_windows.py::test_no_setting_for_appkata_alone_is_written_to_the_environment_its_started_apps_are_given": 1.6
+  "tests/test_windows.py::test_no_script_with_administrator_rights_asks_the_shell_for_a_folder_or_reads_the_environment": 1.2,
+  "tests/test_windows.py::test_no_setting_for_appkata_alone_is_written_to_the_environment_its_started_apps_are_given": 1.4
  }
 }

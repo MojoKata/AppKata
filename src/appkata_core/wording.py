@@ -11,8 +11,8 @@ What a template makes is text, never markup: a QML `Text` that shows it sets `te
 
 Here are the messages that have codes: each fault of a Trust's address (R7.6.1, `gitsig.address_faults`) and of a
 link's text (R1.3, `desktop.link_faults`), the labels they are told after, the warnings of the install dialog's
-Install for row (R15.7.2), what is said of a run-time still older after its install (R15.18.3), the dialog's questions
-about the sandbox and their answers and the line of a pick that couldn't be shown (R4.9.2), the App log's line of the
+Install for row and the note under it (R15.7.2), what is said of a run-time still older after its install (R15.18.3), the titles and labels
+of the dialog's Sandbox settings dialog and the line of a pick that couldn't be shown (R4.9.2), the App log's line of the
 level it keeps (R14.6, `applog.set_level`), why a Source didn't take its project's new URL (R2.10.1), that the user's own
 review didn't follow one that did (`sync.REVIEW_NOT_MOVED`), and why Add trust added
 none (R7.6.2), that an app is taken by an install or an uninstall (`Backend._taken`), and what a move to the other
@@ -95,6 +95,17 @@ TABLE = {
     "installer-own-not-me": "Your review says this installer doesn't install only for you",
     "installer-did-everyone": "This installer installed for everyone when asked for just you",
     "installer-did-me": "This installer installed for just you when asked for everyone",
+    # ...and the note under the row, which says who can use the app and whether Windows asks for administrator
+    # rights, for each case the row can be in (`windows.install_for_notes`, R15.7.2): a choice or the one scope an
+    # installer has, and, for an installer that decides its scope itself, what it installed for where that is
+    # recorded of the installed app, else that it decides. Never "no administrator rights" of such an installer.
+    "note.install-for-me": ("Only you can use it. No administrator rights are needed."
+                            "{asked, select, yes { An installer that installs only for everyone still asks for them.} other {}}"),
+    "note.install-for-everyone": ("Every account on this computer can use it. Windows asks for administrator rights"
+                                  "{portable, select, yes { once, for the Start-menu shortcut.} other { when it installs.}}"),
+    "note.install-for-installer-everyone": "Installed for everyone by its installer",
+    "note.install-for-installer-me": "Installed for you alone by its installer",
+    "note.install-for-installer-decides": "The installer decides who can use it; it may ask for administrator rights",
 
     # After the offered install of the Visual C++ run-time, where the DLL Windows loads is still older than an
     # app needs (R15.18.3): Microsoft's download is older than the app needs too, or the install didn't replace
@@ -103,27 +114,32 @@ TABLE = {
     "msvcrt-not-replaced": "Visual C++ run-time still older than {apps} {many, select, yes {need} other {needs}}: "
                            "its install didn't replace the DLL Windows loads (repair Microsoft Visual C++ Redistributable in Windows' installed apps)",
 
-    # The install dialog's questions about the sandbox when the Trust in "Settings recommended by" changes, or as it
-    # opens (R4.9.2, R17.3.2), a series of questions, one a dialog: what will change, then what it means. {trust}, {other},
-    # {others}: a Trust's name, or "your review"; {settings}: a template with what the review adds to it and removes.
-    # Each question's answers are codes of the `answer.` set below; Cancel is no answer, and every question has it.
-    "question.sandbox-replace": "Replace the sandbox settings? {trust} suggests {settings}",
-    "question.sandbox-less-strict-than-one": "{trust}'s sandbox settings are not as strict as {other}'s. The difference:",
-    "question.sandbox-less-strict-than-several": "{trust}'s sandbox settings are not as strict as those of {others} together. The difference:",
-    # ...the lines of a question's difference (sandbox.stricter_lines), and the settings a question names, a template
-    # with what is taken from it and added to it (sandbox.describe): {level}, {before}, {template} are the window's own
-    # names for a level and a template; {things}, {removed}, {added} lists of what a set gives, a folder among them.
-    "question.sandbox-line-level": "{level} instead of {before}",
-    "question.sandbox-line-without": "Without {things}",
-    "question.sandbox-line-with": "With {things}",
+    # The settings a line names, a template with what is taken from it and added to it (sandbox.describe):
+    # {template} is the window's own name for a template; {removed}, {added} lists of what a set gives, a folder among them.
     "question.sandbox-settings": "{template}",
     "question.sandbox-settings-without": "{template}, without {removed}",
     "question.sandbox-settings-with": "{template}, with {added}",
     "question.sandbox-settings-without-with": "{template}, without {removed}, with {added}",
-    "answer.yes": "Yes",
-    "answer.no": "No",
-    "answer.use-trust": "Use {trust}",
-    "answer.use-stricter": "Use stricter settings",
+    # The install dialog's "Sandbox settings" dialog, shown when the Trust in "Settings recommended by" changes, or as
+    # the install dialog opens (R4.9.2, R17.3.2): one dialog of cards, each a whole set of sandbox settings. Its cards'
+    # titles: {trust}, {other}: a Trust's name, or "Your review".
+    "label.sandbox-current": "Your current settings",
+    "label.sandbox-trust-recommends": "{trust} recommends",
+    "label.sandbox-other-recommends-stricter": "{other} recommends stricter settings",
+    "label.sandbox-others-recommend-stricter": "Other trusts recommend stricter settings",
+    # ...its panel of what the card picked changes against the current settings, and the panel's two groups, each
+    # the Sandbox card's own chips (sandbox.difference_chips)
+    "label.sandbox-what-changes": "What changes",
+    "label.sandbox-adds": "Adds",
+    "label.sandbox-removes": "Removes",
+    # ...and the chips that say which media players' names a set with Media keys can take ({name}), wherever a set's
+    # chips are shown (sandbox.summary_chips)
+    "label.sandbox-every-media-player-name": "Every media-player name",
+    "label.sandbox-media-player-name": "Media-player name {name}",
+    # What the install dialog's card of a channel that only other Trusts link says of them, once "Show additional
+    # channels…" is clicked (R4.9.2, channels.recommended_by): {trust} the one Trust's name, {n} how many link it.
+    "label.channel-recommended-by": "Recommended by {trust}",
+    "label.channel-recommended-by-others": "Recommended by {n, plural, one {# other trust} other {# other trusts}}",
 
     # The install dialog's line where a Trust picked in "Settings recommended by" couldn't be shown (R4.9.2): {trust} as
     # the picker names it ("You", "Your review", a Trust's name), {cause} what kept its plan from being made.

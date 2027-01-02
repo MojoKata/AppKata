@@ -10,7 +10,7 @@ the release checklist, in [`RELEASE.md`](RELEASE.md); what users can check a dow
 
 | Event | Jobs | What it leaves |
 |---|---|---|
-| A pull request, a push to `master` | `changes`, then `tier1` in 7 parts, `channels` in 3 runs, `launcher` in 2, `tour`, `appimage`, `windows`, then `coverage` and `ci-times`, then `site` and `ci` | the AppImage and `setup.exe`, each with its `.sha256`, unsigned, as the run's artifacts (`appimage`, `windows`; GitHub keeps them 90 days); the Linux screenshots (`tour`, 90 days); the coverage report (`coverage`, 30 days); each part's tests' times (`durations-1` to `-7`, 30 days); the Pages site as this commit would publish it (`site`, 30 days) |
+| A pull request, a push to `master` | `changes`, then `tier1` in 8 parts, `channels` in 3 runs, `launcher` in 2, `tour`, `appimage`, `windows`, then `coverage`, then `site`, `ci` and `ci-times` | the AppImage and `setup.exe`, each with its `.sha256`, unsigned, as the run's artifacts (`appimage`, `windows`; GitHub keeps them 90 days); the Linux screenshots (`tour`, 90 days); the coverage report (`coverage`, 30 days); each part's tests' times (`durations-1` to `-8`, 30 days); the Pages site as this commit would publish it (`site`, 30 days) |
 | A pull request whose tree a passing run tested already ("The CI shortcut", below) | `changes`, then `ci`, which passes at once | the tree it tested (`tested-tree`, 30 days), as every pull request's passing run keeps |
 | A push to `master` | the same, then `pages` | the site, published at the repository's GitHub Pages ("The Pages site", below), with this push's tour |
 | A `v*` tag | the same, built without the caches (but the tour's demo data), and `version`; then, once the owner approves, `sign` and `release` | a **draft** release: the AppImage, its `.sha256` and `.asc`, `setup.exe` and its `.sha256`; the release's tour (`tour`), which the site keeps once the release is published |
@@ -23,12 +23,12 @@ the script it would run on a development machine, so a CI failure reproduces loc
 | Job | Runs | About |
 |---|---|---|
 | `changes` | `agents/skills/pr-stack/same_tree.py` on a pull request: whether a passing run tested this tree already ("The CI shortcut", below) | |
-| `tier1 1 of 7` to `7 of 7` | `scripts/test-tier1.sh`, a part each, measured ("Tier 1's parts", below) | 4 min each, est. |
+| `tier1 1 of 8` to `8 of 8` | `scripts/test-tier1.sh`, a part each, measured ("Tier 1's parts", below) | 4 min each, est. |
 | `coverage` | `scripts/coverage_report.py report --check` on the parts' data ("Coverage", below) | ½ min |
 | `channels ubuntu`, `ubuntu-pk`, `mint` | `scripts/test-channels.sh`, a run each ("The container runs", below) | 3 min each, est. |
 | `launcher`, `launcher-lmde7` | `scripts/test-sandbox.sh`, a run each ("The container runs", below) | 6 min each, est. |
 | `tour` | `scripts/tour-data.sh`, `scripts/test-layout.sh`, then `scripts/test-screenshot-text.sh` on its screens ("The tour", below) | |
-| `ci-times` | `scripts/ci_times.py` on its own run: each part within 5 minutes; the parts more than 1.4:1 apart are a warning | |
+| `ci-times` | `scripts/ci_times.py` on its own run: CI's time without waits within 7 minutes ("CI's time", below); a part past 5 minutes, or the parts more than 1.4:1 apart, is a warning | |
 | `site` | `scripts/coverage_site.py release-tours` and `build` on the coverage report and the tour ("The Pages site", below) | |
 | `appimage` | `scripts/build-appimage.sh` | 1 min |
 | `windows` | `scripts/build-windows.sh`: PyInstaller and Inno Setup under Wine, in Docker, as the Windows VM tests it (`build.md`, "Windows") | 3 min |
@@ -85,9 +85,33 @@ is. Where the chain leads to no run that measured (an artifact past its 30 days,
 saying so. `tests/test_workflows.py` holds every job but those that run only on a push or a tag
 to the condition, and `ci` to needing `changes`, passing on it and keeping the tree.
 
+## CI's time
+
+The time that matters is the wall time from a run's start to `ci`'s end: that is how long a pull
+request waits for its check. Part of it isn't this repository's to change. The organization's plan
+runs 20 jobs at once, across all its repositories, and a run here starts 16 jobs as `changes` ends, so
+a job waits for a runner whenever other repositories' runs are going, and how long varies from run to
+run. A check on the wall time itself would fail on someone else's run.
+
+So `ci-times` ([`scripts/ci_times.py`](../scripts/ci_times.py)) measures **CI's time without
+waits**: what the run would take to `ci`'s end if every job started the moment the jobs it needs had
+ended. It takes each job's own run time (GitHub's start and end of it, which leave out its wait for a
+runner) and the workflow's `needs`, read from [`ci.yml`](../.github/workflows/ci.yml) itself: a job's
+finish is the latest finish of the jobs it needs plus its own time, and a matrix's jobs (tier 1's
+parts) count as their longest. The figure is `ci`'s finish. Past **7 minutes** the check fails, and it
+prints the chain of jobs that sets the figure (`changes`, the slowest tier 1 part, `coverage`, `ci`,
+as the workflow stands), which is what to shorten. On run 53220145145 the figure was 5m42s, where the
+measured time to `ci`'s end was 9m46s.
+
+Beside the figure it reports what it left out, the time lost to waits (the measured time from the
+run's start to `ci`'s end, less the figure), and the most jobs that ran at once. `ci-times` needs
+every job `ci` needs (`tests/test_workflows.py` holds it to that), so every job of the chain has
+ended when it runs; `ci` itself runs beside it, and the script waits for its end. It reports beside
+`ci` and doesn't hold a merge.
+
 ## Tier 1's parts
 
-Tier 1 runs as 7 jobs side by side, each `scripts/test-tier1.sh` with `APPKATA_PART=k/7`, which keeps
+Tier 1 runs as 8 jobs side by side, each `scripts/test-tier1.sh` with `APPKATA_PART=k/8`, which keeps
 part k of the tests collected ([`tests/parts.py`](../tests/parts.py)). The parts are split by measured
 time: each test weighs what it took in CI, from [`tests/durations/`](../tests/durations/), a file per
 area ([`scripts/areas.py`](../scripts/areas.py)), or what a short test of its area takes; the
@@ -99,8 +123,9 @@ Each part keeps what its tests took (`APPKATA_DURATIONS=1`, the `durations-k` ar
 `scripts/ci_times.py durations RUN` gathers a run's into `tests/durations/`, to refresh the split
 after tests are added or moved, or when the parts come apart.
 
-`ci-times` ([`scripts/ci_times.py`](../scripts/ci_times.py)) checks the run's times: a part past
-**5 minutes** fails it, and the parts are split again, by fresh times or into more parts. The slowest
+`ci-times` also warns of a part past **5 minutes** (since #1163 a warning, where it was the
+failure: the check that fails is "CI's time", above): the parts are then split again, by fresh times
+or into more parts. The slowest
 part more than **1.4 times** the quickest is a warning: one GitHub runner can be half again as slow as
 another at setup and tests alike, so one run can't tell an uneven split from a slow runner, and a
 warning that keeps coming back is the sign to refresh the times. Making a test itself quicker is the
@@ -109,14 +134,17 @@ name, its matrix and `APPKATA_PART`), which `tests/test_workflows.py` holds to o
 of four over `k/5` would leave a fifth of the tests in no job, with every job green. It went from 4 to 5 when the four parts, at about 16 minutes of tests between them
 and some 45 seconds of setup each, sat at the budget and failed it on a slow runner alone (CR1, #900). It went from 5 to 6
 when U55's tests brought the five parts to an even 4m46s on average, and two of them past the budget on
-slower runners (CR1, #956).
+slower runners (CR1, #956), from 6 to 7 when six parts each ran a few seconds past it (#1028), and from 7 to 8
+when seven came to 4m27s to 5m29s, about 35 minutes between them, so that fresh times alone would have left
+each part at the budget (CR1, #1163).
 The script runs by hand too, on a run or a pull request (`scripts/ci_times.py --pr N`).
 
-Within a part the tests run one at a time, without pytest-xdist. Measured on GitHub's runners, two
-or four workers took about a third off a part's tests, which is now some 7 seconds of a job's
-70: a part's tests take about 22 seconds, and its setup about 40. Two tests of
+Within a part the tests run one at a time, without pytest-xdist. Measured on GitHub's runners when
+a part's tests took about 22 seconds of a job's 70, two or four workers took about a third off the
+tests. It hasn't been measured since, and the tests are now nearly all of a part: on run
+53220145145 the parts took 3m58s to 4m56s, all but some 20 seconds of each in its test step. Two tests of
 `test_sandbox_user_shaped.py` also fail under xdist: the launch their recording bwrap should see
-isn't in its log. The parts meet the budget without it.
+isn't in its log. The parts keep to their 5 minutes without it.
 
 ## Coverage
 

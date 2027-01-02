@@ -457,15 +457,15 @@ def test_tier_1s_parts_are_one_number_wherever_the_workflow_and_the_documents_wr
     # fact written in several places, so each place is read here, the documents' too.
     ci = workflows()["ci.yml"]
     name, matrix, env = _parts_named(jobs(ci)["tier1"])
-    assert name == env == len(matrix) == 7 and matrix == list(range(1, env + 1))
-    for wrong in ("        part: [1, 2, 3, 4, 5, 6]", "        part: [1, 2, 3, 4, 5, 6, 7, 8]", "        part: [0, 1, 2, 3, 4, 5, 6]"):
-        name, matrix, env = _parts_named(jobs(_changed(ci, "        part: [1, 2, 3, 4, 5, 6, 7]", wrong))["tier1"])
+    assert name == env == len(matrix) == 8 and matrix == list(range(1, env + 1))
+    for wrong in ("        part: [1, 2, 3, 4, 5, 6, 7]", "        part: [1, 2, 3, 4, 5, 6, 7, 8, 9]", "        part: [0, 1, 2, 3, 4, 5, 6, 7]"):
+        name, matrix, env = _parts_named(jobs(_changed(ci, "        part: [1, 2, 3, 4, 5, 6, 7, 8]", wrong))["tier1"])
         assert not (name == env == len(matrix) and matrix == list(range(1, env + 1))), wrong
     doc = " ".join(_read("docs/github-workflows.md").split())
-    assert "`changes`, then `tier1` in 7 parts," in doc and "| `tier1 1 of 7` to `7 of 7` |" in doc
-    assert "Tier 1 runs as 7 jobs side by side, each `scripts/test-tier1.sh` with `APPKATA_PART=k/7`" in doc
-    assert "runs tier 1 (in 7 parts, measured by coverage.py)" in " ".join(_read("docs/testing.md").split())
-    assert "of 4" not in doc and "k/4" not in doc and "7 of 7" in doc and "`tier1` in 6" not in doc
+    assert "`changes`, then `tier1` in 8 parts," in doc and "| `tier1 1 of 8` to `8 of 8` |" in doc
+    assert "Tier 1 runs as 8 jobs side by side, each `scripts/test-tier1.sh` with `APPKATA_PART=k/8`" in doc
+    assert "runs tier 1 (in 8 parts, measured by coverage.py)" in " ".join(_read("docs/testing.md").split())
+    assert "of 4" not in doc and "k/4" not in doc and "8 of 8" in doc and "`tier1` in 7" not in doc and "7 of 7" not in doc
     # #845's review, P4-2: the row for a pull request kept the four parts' artifacts, `durations-1` to `-4`, beside
     # "in 5 parts". The lines above ask for the phrases that were known to hold the count and that two old ones are
     # gone, so a place nobody listed passed. Each part uploads one such artifact, named by its number, so the range
@@ -473,7 +473,7 @@ def test_tier_1s_parts_are_one_number_wherever_the_workflow_and_the_documents_wr
     assert "          name: durations-${{ matrix.part }}" in jobs(ci)["tier1"]
     ranges = re.findall(r"`durations-(\d+)` to `-(\d+)`", doc + " " + " ".join(_read("docs/testing.md").split()))
     parts = _parts_named(jobs(ci)["tier1"])[1]
-    assert ranges and set(ranges) == {(str(parts[0]), str(parts[-1]))} == {("1", "7")}, ranges
+    assert ranges and set(ranges) == {(str(parts[0]), str(parts[-1]))} == {("1", "8")}, ranges
 
 
 def test_the_reader_reads_every_job_and_every_artifact_step():
@@ -532,6 +532,36 @@ def test_ci_holds_a_merge_for_every_job_it_needs_and_each_log_has_its_tail():
     tail = '        run: sh scripts/ci-tail.sh build/ci-channels.log "test-channels.sh ${{ matrix.run }}"\n'
     assert untailed_logs(_changed(ci, tail, tail.replace("ci-channels", "ci-other"))) == ["channels: build/ci-channels.log"]
     assert untailed_logs(_changed(ci, "      - if: failure()\n" + tail, "")) == ["channels: build/ci-channels.log"]
+
+
+def times_faults(text):
+    """What is wrong with ci.yml's `ci-times` job: nothing, when it needs every job `ci` needs (so
+    each job of the chain to `ci` has ended when it measures it: docs/github-workflows.md, "CI's
+    time"), `ci` doesn't need it (it reports beside `ci`, and holds no merge), and it waits for
+    `ci`'s end."""
+    found, faults = jobs(text), []
+    missing = [n for n in needs(found["ci"]) if n not in needs(found["ci-times"])]
+    if missing:
+        faults.append(f"ci-times doesn't wait for {', '.join(missing)}")
+    if "ci-times" in needs(found["ci"]):
+        faults.append("ci waits for ci-times")
+    if not any(re.search(r"scripts/ci_times\.py .* --wait \d+", st.get("run", "")) for st in steps(found["ci-times"])):
+        faults.append("ci-times doesn't wait for ci's end")
+    return faults
+
+
+def test_ci_times_sees_the_whole_chain_to_ci_and_holds_no_merge():
+    ci = workflows()["ci.yml"]
+    assert times_faults(ci) == []
+    line = "    needs: [changes, tier1, coverage, channels, launcher, appimage, windows]     # ci's own needs (tests/test_workflows.py)\n"
+    assert times_faults(_changed(ci, line, "    needs: [changes, tier1]\n")) == [
+        "ci-times doesn't wait for coverage, channels, launcher, appimage, windows"]
+    gate = "    needs: [changes, tier1, coverage, channels, launcher, appimage, windows]\n"
+    assert times_faults(_changed(ci, gate, gate.replace("windows]", "windows, ci-times]"))) == [
+        "ci-times doesn't wait for ci-times", "ci waits for ci-times"]
+    assert times_faults(_changed(ci, ' --attempt "$GITHUB_RUN_ATTEMPT" --wait 180', ' --attempt "$GITHUB_RUN_ATTEMPT"')) == [
+        "ci-times doesn't wait for ci's end"]
+    assert "`ci-times` needs\nevery job `ci` needs" in _read("docs/github-workflows.md")
 
 
 def test_every_job_a_pull_request_runs_is_skipped_when_its_tree_was_tested():
