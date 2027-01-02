@@ -244,9 +244,11 @@ jobs:
           cat ~/kata/AppKata/build/tour-summary.md >> "$GITHUB_STEP_SUMMARY"
           echo "[Open the tour](${PAGE}) (tour.html, every screen; changed ones beside master's)" >> "$GITHUB_STEP_SUMMARY"
 
-  # tier 1's parts against their budget, and against each other (scripts/ci_times.py)
+  # CI's time without waits against its budget, and tier 1's parts against theirs and each other
+  # (scripts/ci_times.py). It waits for every job `ci` waits for, so it sees the whole chain to `ci`,
+  # which runs beside it (--wait: until `ci` has ended)
   ci-times:
-    needs: [changes, tier1]
+    needs: [changes, tier1, coverage, channels, launcher, appimage, windows]     # ci's own needs (tests/test_workflows.py)
     if: ${{ !cancelled() && needs.changes.outputs.tested != 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -258,7 +260,7 @@ jobs:
           persist-credentials: false
       - env:
           GH_TOKEN: ${{ github.token }}
-        run: python3 scripts/ci_times.py "$GITHUB_RUN_ID" --attempt "$GITHUB_RUN_ATTEMPT"
+        run: python3 scripts/ci_times.py "$GITHUB_RUN_ID" --attempt "$GITHUB_RUN_ATTEMPT" --wait 180
 
   appimage:
     needs: [changes]

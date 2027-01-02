@@ -534,6 +534,36 @@ def test_ci_holds_a_merge_for_every_job_it_needs_and_each_log_has_its_tail():
     assert untailed_logs(_changed(ci, "      - if: failure()\n" + tail, "")) == ["channels: build/ci-channels.log"]
 
 
+def times_faults(text):
+    """What is wrong with ci.yml's `ci-times` job: nothing, when it needs every job `ci` needs (so
+    each job of the chain to `ci` has ended when it measures it: docs/github-workflows.md, "CI's
+    time"), `ci` doesn't need it (it reports beside `ci`, and holds no merge), and it waits for
+    `ci`'s end."""
+    found, faults = jobs(text), []
+    missing = [n for n in needs(found["ci"]) if n not in needs(found["ci-times"])]
+    if missing:
+        faults.append(f"ci-times doesn't wait for {', '.join(missing)}")
+    if "ci-times" in needs(found["ci"]):
+        faults.append("ci waits for ci-times")
+    if not any(re.search(r"scripts/ci_times\.py .* --wait \d+", st.get("run", "")) for st in steps(found["ci-times"])):
+        faults.append("ci-times doesn't wait for ci's end")
+    return faults
+
+
+def test_ci_times_sees_the_whole_chain_to_ci_and_holds_no_merge():
+    ci = workflows()["ci.yml"]
+    assert times_faults(ci) == []
+    line = "    needs: [changes, tier1, coverage, channels, launcher, appimage, windows]     # ci's own needs (tests/test_workflows.py)\n"
+    assert times_faults(_changed(ci, line, "    needs: [changes, tier1]\n")) == [
+        "ci-times doesn't wait for coverage, channels, launcher, appimage, windows"]
+    gate = "    needs: [changes, tier1, coverage, channels, launcher, appimage, windows]\n"
+    assert times_faults(_changed(ci, gate, gate.replace("windows]", "windows, ci-times]"))) == [
+        "ci-times doesn't wait for ci-times", "ci waits for ci-times"]
+    assert times_faults(_changed(ci, ' --attempt "$GITHUB_RUN_ATTEMPT" --wait 180', ' --attempt "$GITHUB_RUN_ATTEMPT"')) == [
+        "ci-times doesn't wait for ci's end"]
+    assert "`ci-times` needs\nevery job `ci` needs" in _read("docs/github-workflows.md")
+
+
 def test_every_job_a_pull_request_runs_is_skipped_when_its_tree_was_tested():
     ci = workflows()["ci.yml"]
     assert shortcut_faults(ci) == []
