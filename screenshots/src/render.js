@@ -2208,11 +2208,11 @@ function installDialog(T, o = {}) {
     s += icon('shieldCheck', x0 + 16, y + 14, 16, T.ok) + text(x0 + 40, y + 27, 'Sandbox', { size: 13, weight: 700, fill: T.text });
     s += dropdown(right - 16 - 220, y + 8, 220, 'Offline editor', T, { ic: 'shieldCheck', icColor: T.accent, h: 30 });
     let px = x0 + 16;
-    [['Its own home folder', 'lock'], ['~/Pictures', 'folder'], ['No network', 'ban']].forEach(([l, ic]) => {
+    [['Its own home folder', 'lock'], ['~/Pictures', 'folder'], ['No network', 'ban'], ['X11 apps (XWayland)', 'panel']].forEach(([l, ic]) => {
       const p = pill(px, y + 48, l, { bg: T.track, fg: T.muted, ic, size: 11.5 }); s += p.s; px += p.w + 6;
     });
     s += icon('chevRight', px + 2, y + 52, 12, T.accent, 2) + text(px + 16, y + 63, 'Customize…', { size: 12, weight: 700, fill: T.accent });
-    // (the card names no Trust: what the Trust of "Settings recommended by" suggests is asked, C14 to C16)
+    // (the card names no Trust: what the Trust of "Settings recommended by" recommends is offered, C14 to C16)
     s += text(x0 + 16, y + 88, 'Unpacked to run sandboxed: 312 MB → about 870 MB', { size: 12, fill: T.muted });
     y += 112;
   }
@@ -2231,32 +2231,56 @@ function installDialog(T, o = {}) {
   return s + byOpen;
 }
 
-// A question of the install dialog about the sandbox (R4.9.2), one of a series, each in a dialog of its own over the
-// install dialog: its words, what its first answer changes as the Sandbox card's own chips in two groups ("Adds",
-// "Removes"; o.groups: [label, [[chip, icon, tone]]]), and its answers alone (no Cancel, no Back, no close button: a
-// choice inside the open dialog).
-function sandboxQuestion(T, o) {
+// The install dialog's "Sandbox settings" dialog (R4.9.2), over the install dialog: a card for each whole set of
+// sandbox settings, drawn as the install dialog's channel cards are, each with its title and its set as the Sandbox
+// card's own chips (o.cards: [title, [[chip, icon, tone]], picked]); under them, for a picked card that isn't the
+// first, "What changes" against the current settings in two groups ("Adds", "Removes"; o.changes: [label, chips]);
+// and its one button, OK (no Cancel: a choice inside the open dialog; its close button keeps the current settings).
+function sandboxSettings(T, o) {
   let s = installDialog(T, { sandbox: true, recommended: o.recommended }) + scrim(T);
-  const dw = 560, x0 = (W - dw) / 2 + 30, iw = dw - 60;
-  const words = wrap(o.text, iw, 14, 99, {}), groups = o.groups || [];
-  const dh = 88 + words.length * 20 + (groups.length ? 6 + groups.length * 56 : 0) + 84, dx = (W - dw) / 2, dy = (H - dh) / 2;
+  const dw = 620, x0 = (W - dw) / 2 + 30, iw = dw - 60, cw = iw - 50 - 16;
+  const chipRows = chips => {           // the chips of one card or group, in as many rows as its width takes
+    const rows = [[]];
+    let px = 0;
+    chips.forEach(c => {
+      const w = pill(0, 0, c[0], { bg: T.track, fg: T.muted, ic: c[1], size: 11.5 }).w;
+      if (px > 0 && px + w > cw) { rows.push([]); px = 0; }
+      rows[rows.length - 1].push([c, px]);
+      px += w + 6;
+    });
+    return rows;
+  };
+  const draw = (rows, x, y) => rows.map((row, r) => row.map(([[l, ic, tone], px]) => pill(x + px, y + r * 28, l, {
+    bg: tone === 'ok' ? T.okSoft : tone === 'warn' ? T.warnSoft : T.track, fg: tone === 'ok' ? T.ok : tone === 'warn' ? T.warn : T.muted, ic, size: 11.5 }).s).join('')).join('');
+  const cards = o.cards.map(([title, chips, on]) => { const rows = chipRows(chips); return { title, rows, on, h: Math.max(74, 26 + 24 + rows.length * 28 - 6) }; });
+  const groups = (o.changes || []).map(([label, chips]) => { const rows = chipRows(chips); return { label, rows, h: 20 + rows.length * 28 - 6 }; });
+  const cardsH = cards.reduce((h, c) => h + c.h + 8, -8);
+  const panelH = groups.length ? 14 + 18 + groups.reduce((h, g) => h + g.h + 10, 0) : 0;
+  const dh = 88 + cardsH + panelH + 18 + 34 + 30, dx = (W - dw) / 2, dy = (H - dh) / 2;
   s += rect(dx, dy, dw, dh, 20, T.surface, { filter: 'lift' });
   s += text(x0, dy + 55, 'Sandbox settings', { size: 20, weight: 700, fill: T.text });
-  let y = dy + 100;
-  s += para(x0, y, iw, o.text, T, { size: 14, lh: 20, fill: T.text }).s;
-  y += words.length * 20 + 10;
-  groups.forEach(([label, chips], i) => {
-    const gy = y + i * 56;
-    s += text(x0, gy + 4, label, { size: 12, weight: 700, fill: T.muted });
-    let px = x0;
-    chips.forEach(([l, ic, tone]) => {
-      const p = pill(px, gy + 14, l, { bg: tone === 'ok' ? T.okSoft : tone === 'warn' ? T.warnSoft : T.track, fg: tone === 'ok' ? T.ok : tone === 'warn' ? T.warn : T.muted, ic, size: 11.5 });
-      s += p.s; px += p.w + 6;
-    });
+  s += iconBtn(x0 + iw - 12, dy + 48, 'x', T);
+  let y = dy + 88;
+  cards.forEach(c => {
+    s += rect(x0, y, iw, c.h, 12, c.on ? T.accentSoft : T.input, { stroke: c.on ? T.accent : T.border, sw: c.on ? 2 : 1 });
+    s += `<circle cx="${x0 + 26}" cy="${y + c.h / 2}" r="10" fill="${c.on ? T.accent : 'none'}" stroke="${c.on ? 'none' : T.borderStrong}" stroke-width="1.6"/>`;
+    if (c.on) s += `<circle cx="${x0 + 26}" cy="${y + c.h / 2}" r="4" fill="#ffffff"/>`;
+    const top = y + (c.h - (24 + c.rows.length * 28 - 6)) / 2;
+    s += text(x0 + 50, top + 14, c.title, { size: 14, weight: 700, fill: T.text });
+    s += draw(c.rows, x0 + 50, top + 24);
+    y += c.h + 8;
   });
-  const by = dy + dh - 58;
-  let bx = x0 + iw;
-  o.answers.slice().reverse().forEach(([label, primary]) => { const b = button(bx, by, label, T, { primary, anchor: 'end' }); s += b.s; bx -= b.w + 10; });
+  if (groups.length) {
+    y += 6;
+    s += text(x0, y + 12, 'What changes', { size: 13, weight: 700, fill: T.text });
+    y += 28;
+    groups.forEach(g => {
+      s += text(x0, y + 10, g.label, { size: 12, weight: 700, fill: T.muted });
+      s += draw(g.rows, x0, y + 20);
+      y += g.h + 10;
+    });
+  }
+  s += button(x0 + iw, dy + dh - 64, 'OK', T, { primary: true, anchor: 'end' }).s;
   return s;
 }
 
@@ -2704,18 +2728,22 @@ const SCREENS = [
   ['C06-install-options', T => installDialog(T), ['dark', 'light']],
   ['C12-install-recommended-by', T => installDialog(T, { recommended: { by: 'Your review', open: ['Your review', 'mara-dev / foss-picks'] } }), ['dark', 'light']],
   ['C13-install-no-reviews', T => installDialog(T, { recommended: { none: true } }), ['dark', 'light']],
-  ['C14-sandbox-replace', T => sandboxQuestion(T, { recommended: { by: 'desk-collective / apps' },
-    text: 'Replace the sandbox settings? desk-collective / apps suggests Standard, without notifications, with ~/Pictures (read-write)',
-    groups: [['Adds', [['Network', 'globe']]]],
-    answers: [['Yes', true], ['No', false]] }), ['dark', 'light']],
-  ['C15-sandbox-less-strict-one', T => sandboxQuestion(T, { recommended: { by: 'desk-collective / apps' },
-    text: 'desk-collective / apps’s sandbox settings are not as strict as mara-dev / foss-picks’s. The difference:',
-    groups: [['Adds', [['Network', 'globe']]]], answers: [['Use desk-collective / apps', false], ['Use mara-dev / foss-picks', true]] }), ['dark', 'light']],
-  ['C16-sandbox-less-strict-several', T => sandboxQuestion(T, { recommended: { by: 'desk-collective / apps' },
-    text: 'desk-collective / apps’s sandbox settings are not as strict as those of mara-dev / foss-picks and Kenji’s app reviews together. The difference:',
-    groups: [['Adds', [['~/Pictures', 'folder'], ['Network', 'globe'], ['Sound · can also record', 'play', 'warn']]],
-      ['Removes', [['~/Pictures · read-only', 'folder']]]],
-    answers: [['Use desk-collective / apps', false], ['Use stricter settings', true]] }), ['dark', 'light']],
+  ['C14-sandbox-settings', T => sandboxSettings(T, { recommended: { by: 'desk-collective / apps' },
+    cards: [['Your current settings', [['Standard', 'shieldCheck', 'ok'], ['~/Pictures', 'folder'], ['No network', 'ban'], ['X11 apps (XWayland)', 'panel']]],
+      ['desk-collective / apps recommends', [['Standard', 'shieldCheck', 'ok'], ['~/Pictures', 'folder'], ['Network', 'globe'], ['X11 apps (XWayland)', 'panel']], true]],
+    changes: [['Adds', [['Network', 'globe']]]] }), ['dark', 'light']],
+  ['C15-sandbox-settings-stricter', T => sandboxSettings(T, { recommended: { by: 'desk-collective / apps' },
+    cards: [['Your current settings', [['Standard', 'shieldCheck', 'ok'], ['~/Pictures', 'folder'], ['Network', 'globe'], ['X11 apps (XWayland)', 'panel'], ['Notifications', 'info']]],
+      ['desk-collective / apps recommends', [['Standard', 'shieldCheck', 'ok'], ['~/Pictures', 'folder'], ['Network', 'globe'], ['X11 apps (XWayland)', 'panel']]],
+      ['mara-dev / foss-picks recommends stricter settings', [['Standard', 'shieldCheck', 'ok'], ['~/Pictures · read-only', 'folder'], ['No network', 'ban'], ['X11 apps (XWayland)', 'panel']], true]],
+    changes: [['Adds', [['~/Pictures · read-only', 'folder']]],
+      ['Removes', [['~/Pictures', 'folder'], ['Network', 'globe'], ['Notifications', 'info']]]] }), ['dark', 'light']],
+  ['C16-sandbox-settings-others', T => sandboxSettings(T, { recommended: { by: 'desk-collective / apps' },
+    cards: [['Your current settings', [['Standard', 'shieldCheck', 'ok'], ['~/Pictures', 'folder'], ['Network', 'globe'], ['Sound · can also record', 'play', 'warn'], ['X11 apps (XWayland)', 'panel']]],
+      ['desk-collective / apps recommends', [['Standard', 'shieldCheck', 'ok'], ['~/Pictures', 'folder'], ['Network', 'globe'], ['X11 apps (XWayland)', 'panel']]],
+      ['Other trusts recommend stricter settings', [['Standard', 'shieldCheck', 'ok'], ['~/Pictures · read-only', 'folder'], ['No network', 'ban'], ['No XWayland', 'ban']], true]],
+    changes: [['Adds', [['~/Pictures · read-only', 'folder']]],
+      ['Removes', [['~/Pictures', 'folder'], ['Network', 'globe'], ['Sound · can also record', 'play', 'warn'], ['X11 apps (XWayland)', 'panel']]]] }), ['dark', 'light']],
   ['C08-catalog-empty', T => emptyState(T, 'catalog'), ['dark', 'light']],
   ['C09-install-windows-exe', T => exeChoiceDialog(T), ['dark']],
   ['C07-catalog-all-tags', T => catalogView(T, { allTags: true, busyTile: 'krita' }), ['dark', 'light']],

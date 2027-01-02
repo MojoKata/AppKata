@@ -124,28 +124,33 @@ def test_every_code_has_its_words_in_the_one_table_and_the_table_holds_nothing_n
     assert picks == {"PICK_FAILED": "pick-failed"} and wording.MESSAGES.names("pick-failed") == {"trust", "cause"}
     assert wording.say(catalog.PICK_FAILED, trust="<b>Desk</b>", cause="no download for Linux x86_64 in 1.0") == (
         "Settings recommended by <b>Desk</b> not shown: no download for Linux x86_64 in 1.0 (pick it again)")
-    # (the install dialog's questions about the sandbox and their answers, R4.9.2: a question is `question.<subject>`,
-    # and its answers are codes of one small set; each names the Trusts it speaks of)
+    # (the settings a line names are from codes, Q3-8, B; the install dialog's two questions about the sandbox, and
+    # their answers, went with the Sandbox settings dialog that took their place: the owner's walk thru of Jan 1, item 5)
     asked, answers = _constants(sandbox, "question."), _constants(sandbox, "answer.")
     assert {code: wording.MESSAGES.names(code) for code in asked.values()} == {
-        "question.sandbox-replace": {"trust", "settings"}, "question.sandbox-less-strict-than-one": {"trust", "other"},
-        "question.sandbox-less-strict-than-several": {"trust", "others"},
-        # (Q3-8, B: the settings a question names are from codes too)
         "question.sandbox-settings": {"template"}, "question.sandbox-settings-without": {"template", "removed"},
         "question.sandbox-settings-with": {"template", "added"}, "question.sandbox-settings-without-with": {"template", "removed", "added"}}
+    assert answers == {} and not [code for code in wording.TABLE if code.startswith("answer.")]
+    assert not [code for code in wording.TABLE if code.startswith(("question.sandbox-replace", "question.sandbox-less-strict"))]
     wide = sandbox.apply_overrides(sandbox.resolve_template("standard"), {"folders": sandbox.parse_folders("+~/Notes")})
     tight = sandbox.apply_overrides(sandbox.resolve_template("standard"), {"folders": sandbox.parse_folders("+~/Notes:ro"), "network": False})
-    # (#1161: a question's difference is the Sandbox card's chips in two groups, whose labels are from codes, as are
-    # the chips made for the one change the card has no chip of, the media player's name; no line of text is made)
-    groups = _constants(sandbox, "label.sandbox-")
-    assert {code: wording.MESSAGES.names(code) for code in groups.values()} == {
+    # (the Sandbox settings dialog's words are from codes: its cards' titles, which name a Trust, its "What changes"
+    # panel and the panel's two groups, #1161; and so are the chips that say a media player's name)
+    chooser = _constants(sandbox, "label.sandbox-")
+    assert {code: wording.MESSAGES.names(code) for code in chooser.values()} == {
+        "label.sandbox-current": set(), "label.sandbox-trust-recommends": {"trust"}, "label.sandbox-other-recommends-stricter": {"other"},
+        "label.sandbox-others-recommend-stricter": set(), "label.sandbox-what-changes": set(),
         "label.sandbox-adds": set(), "label.sandbox-removes": set(), "label.sandbox-every-media-player-name": set(),
-        "label.sandbox-media-player-name": {"name"}, "label.sandbox-other-media-player-names": {"name"}}
+        "label.sandbox-media-player-name": {"name"}}
+    assert [code for code in wording.TABLE if code.startswith("label.sandbox-")] == sorted(chooser.values(), key=list(wording.TABLE).index)
+    assert [wording.say(sandbox.CARD_CURRENT), wording.say(sandbox.CARD_TRUST, trust="<b>Desk</b>"), wording.say(sandbox.CARD_OTHER_STRICTER, other="Careful"),
+            wording.say(sandbox.CARD_OTHERS_STRICTER), wording.say(sandbox.WHAT_CHANGES)] == [
+        "Your current settings", "<b>Desk</b> recommends", "Careful recommends stricter settings", "Other trusts recommend stricter settings", "What changes"]
     assert not [code for code in wording.TABLE if code.startswith("question.sandbox-line")] and not hasattr(sandbox, "stricter_lines")
     assert sandbox.difference_chips(tight, wide) == ([["~/Notes", "folder", "track"], ["Network", "globe", "track"]], [["~/Notes · read-only", "folder", "track"]])
     named = {**sandbox.resolve_template("media-player"), "mpris_name": "org.mpris.MediaPlayer2.vlc"}
-    assert sandbox.difference_chips(sandbox.resolve_template("media-player"), named)[1] \
-        == [[wording.say(sandbox.CHIP_OTHER_PLAYERS, name="org.mpris.MediaPlayer2.vlc"), "play", "track"]]
+    assert sandbox.difference_chips(sandbox.resolve_template("media-player"), named) \
+        == ([[wording.say(sandbox.CHIP_PLAYER, name="org.mpris.MediaPlayer2.vlc"), "play", "track"]], [[wording.say(sandbox.CHIP_EVERY_PLAYER), "play", "track"]])
     assert sandbox.describe("standard", sandbox.resolve_template("standard")) == wording.say(sandbox.SETTINGS, template="Standard") == "Standard"
     assert sandbox.describe("standard", wide) == wording.say(sandbox.SETTINGS_WITH, template="Standard", added="~/Notes (read-write)")
     gone = sandbox.apply_overrides(sandbox.resolve_template("standard"), {"network": False})
@@ -159,16 +164,6 @@ def test_every_code_has_its_words_in_the_one_table_and_the_table_holds_nothing_n
     for made in (sandbox.describe,):
         code = inspect.getsource(made).split('"""')[2]
         assert not re.findall(r"""f?["'][^"']*[A-Za-z]{3,}[^"']*["']""", code.replace('"level"', "").replace('"off"', "")), made.__name__
-    assert {code: wording.MESSAGES.names(code) for code in answers.values()} == {
-        "answer.yes": set(), "answer.no": set(), "answer.use-trust": {"trust"}, "answer.use-stricter": set()}
-    assert wording.say(sandbox.ASK_REPLACE, trust="<b>Desk</b>", settings="Standard, without the network") == (
-        "Replace the sandbox settings? <b>Desk</b> suggests Standard, without the network")
-    assert wording.say(sandbox.ASK_LESS_STRICT_THAN_ONE, trust="Desk", other="Careful") == (
-        "Desk's sandbox settings are not as strict as Careful's. The difference:")
-    assert wording.say(sandbox.ASK_LESS_STRICT_THAN_SEVERAL, trust="Desk", others="Amy and Bob") == (
-        "Desk's sandbox settings are not as strict as those of Amy and Bob together. The difference:")
-    assert [wording.say(sandbox.YES), wording.say(sandbox.NO), wording.say(sandbox.USE_TRUST, trust="Desk"), wording.say(sandbox.USE_STRICTER)] == [
-        "Yes", "No", "Use Desk", "Use stricter settings"]
     # (why a Source didn't take its project's new URL, R2.10.1: an action's message, whole, with the address it names)
     # (and why Add trust added none, R7.6.2)
     moves = {**_constants(sync, "source-url-"), **_constants(sync, "trust-add-")}
@@ -247,7 +242,7 @@ def test_every_code_has_its_words_in_the_one_table_and_the_table_holds_nothing_n
     scope_moves = {**scope_moves, **reviews, **saves}
     # each code a module names has its template, and the table has no other but the labels
     assert sorted(table) == sorted([*said.values(), *labels, *lines.values(), *warns.values(), *notes.values(), *runtime.values(), *asked.values(),
-                                    *answers.values(), *groups.values(), *picks.values(), *moves.values(), *taken.values(),
+                                    *answers.values(), *chooser.values(), *picks.values(), *moves.values(), *taken.values(),
                                     *scope_moves.values()]) and wording.MESSAGES.codes() == sorted(table)
     assert all(re.fullmatch(r"(address|link|label|app-log|installer|msvcrt|pick|app-taken|source-url|trust-add|install|review)(-[a-z]+)+"
                             r"|(question|answer|note|label)\.[a-z]+(-[a-z]+)*", code) for code in table)

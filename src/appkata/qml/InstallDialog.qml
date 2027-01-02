@@ -64,7 +64,7 @@ Dialog {
         if (!sandboxTouched && e) sandboxTpl = e.level === "off" ? "off" : e.template
     }
     // "Customize…": the Sandbox dialog opens on what the card shows: the template picked here and not yet saved,
-    // or what an answered question put on it (`put`, else null)
+    // or what a card chosen in the Sandbox settings dialog put on it (`put`, else null)
     signal openSandbox(string url, string template, var put)
     function customize() { openSandbox(plan.url, sandboxTouched ? sandboxTpl : "", sandboxPut) }
     // what the Sandbox dialog saved while this card was open: the card follows it (review 2, F10: the card
@@ -78,9 +78,10 @@ Dialog {
     }
     readonly property var sbx: plan.sandbox && plan.sandbox.applicable ? plan.sandbox : null
     readonly property var sbxTplEntry: sbx ? (sbx.templates || []).find(t => t.key === root.sandboxTpl) : null
-    // What an answered question put on the card (R4.9.2): a Trust's suggestion, or the strictest of the Trusts',
-    // as {config, template, chips}. It is the user's own choice from then on, sent as the card's; another template
-    // picked on the card replaces it. And the question answered, which the answer keeps (sandboxAnswered).
+    // What a card chosen in the Sandbox settings dialog put on the card (R4.9.2): a Trust's suggestion, or the
+    // strictest of the Trusts', as {config, template, chips}. It is the user's own choice from then on, sent as the
+    // card's; another template picked on the card replaces it. And what was chosen from, which the answer keeps
+    // (sandboxAnswered).
     property var sandboxPut: null
     property var sandboxAnswered: null
     readonly property var sbxChips: !sbx ? [] : root.sandboxPut ? root.sandboxPut.chips
@@ -88,8 +89,8 @@ Dialog {
                                    : !root.sandboxTouched && root.savedSbx ? root.savedSbx.chips
                                    : !root.sandboxTouched && root.kindEntry ? root.kindEntry.chips
                                    : root.sbxTplEntry ? root.sbxTplEntry.chips : sbx.chips
-    // ...and the grants those chips are of, which a question about a picked Trust's suggestion is asked against
-    // (its "Adds" and "Removes", R4.9.2): the same case by case as the chips above
+    // ...and the grants those chips are of, which the Sandbox settings dialog's cards are told against ("What
+    // changes", R4.9.2): the same case by case as the chips above
     readonly property var sbxGrants: !sbx ? null : root.sandboxPut ? root.sandboxPut.grants
                                     : root.sandboxTpl === "off" ? ({ level: "off" })
                                     : !root.sandboxTouched && root.savedSbx ? root.savedSbx.grants
@@ -149,9 +150,9 @@ Dialog {
         ownFirst = !!p.valuesOwn
         open()
         // as it opens: the Trust whose recommendations these are suggests a sandbox that isn't the strictest of
-        // the user's Trusts, and that wasn't answered yet (R4.9.2)
-        const ask = p.sandbox && p.sandbox.applicable && p.sandbox.ask ? p.sandbox.ask.stricter : null
-        if (ask && ask.atOpening) { asking = { plan: null, opening: true, stricter: ask }; question.ask(ask) }
+        // the user's Trusts, and that wasn't chosen from yet (R4.9.2)
+        const ask = p.sandbox && p.sandbox.applicable ? p.sandbox.ask : null
+        if (ask && ask.atOpening) offerSandbox(ask, null)
     }
     function show(p, changing) {
         moreShown = false
@@ -159,10 +160,10 @@ Dialog {
         sel = !p.undecided ? p.chosen || 0 : keepCard === "" ? -1 : cands.findIndex(c => c.name === keepCard)
         exeAs = exeAnswer(cur); picked = false; picking = null
         sandboxPut = null; sandboxAnswered = null; asking = null; pickFailed = ""
-        // a question still up is of the plan before: it goes with it, as no answer and no Cancel. Another app's plan
-        // arriving over an open question (a second Install click's) left the first app's question on screen over
-        // the second's dialog, its answers and Cancel doing nothing (#1107's review, P3-13)
-        question.leave()
+        // a Sandbox settings dialog still up is of the plan before: it goes with it, as no choice. Another app's
+        // plan arriving over an open question (a second Install click's) left the first app's question on screen
+        // over the second's dialog, its answers doing nothing (#1107's review, P3-13)
+        chooser.leave()
         appMenu = p.portable ? p.portable.appMenu : true
         commandLink = p.portable ? p.portable.commandLink : true
         stableName = p.portable ? p.portable.stableName : true
@@ -182,12 +183,12 @@ Dialog {
     }
     // another Trust picked in "Settings recommended by": the plan with that Trust's recommendations, shown
     // as a first opening shows one; Install then keeps the pick with the app's options. Every value follows the
-    // pick but the Sandbox card, which is asked about first (R4.9.2): "Replace the sandbox settings?", and after
-    // a Yes, where that Trust's sandbox isn't the strictest of the user's Trusts, which of the two to use. The
-    // pick is made when the series is answered, and each question ends by one of its answers alone (#1157).
+    // pick but the Sandbox card, which is chosen first (R4.9.2): the Sandbox settings dialog, whose cards are the
+    // card as it stands, what that Trust recommends, and a stricter set where the user's other Trusts have one.
+    // The pick is made when a card is chosen, or the dialog closed, which keeps the card as it stands.
     // The plan is made off the window's thread (it reads each .exe's first bytes from its host again, which
     // on a slow host froze the window at every pick; #1107's review, P2-8) and comes back by backend.pickedPlan:
-    // its arrival is where the questions start. Until then the picker names the Trust picked and Install waits,
+    // its arrival is where the Sandbox settings dialog opens. Until then the picker names the Trust picked and Install waits,
     // since the values shown are still the Trust's before. A later pick, or the dialog opened again, leaves an
     // earlier pick's plan unused.
     property var picking: null          // the pick whose plan is being made: {request, trust}
@@ -211,13 +212,18 @@ Dialog {
     }
     function pickPlanned(p) {
         if (!p || !p.url || p.error) return
-        const ask = p.sandbox && p.sandbox.applicable && p.sandbox.ask ? p.sandbox.ask : null
-        if (ask && ask.replace) {
-            asking = { plan: p, opening: false, replace: ask.replace, stricter: ask.stricter }
-            // (what a Yes adds to the card as it stands here, and removes from it: the card's own chips, in two groups)
-            question.ask(Object.assign({}, ask.replace, backend.sandboxDifference(p.url, ask.replace.grants, sbxGrants)))
-        }
-        else picked_(p, null, null)
+        const ask = p.sandbox && p.sandbox.applicable ? p.sandbox.ask : null
+        if (!(ask && offerSandbox(ask, p))) picked_(p, null, null)
+    }
+    // The Sandbox settings dialog, shown for `ask` (a plan's `sandbox.ask`): "Your current settings", which is the
+    // Sandbox card as it stands here, then the cards of `ask` that would change it, each with what it changes
+    // against the card (backend.sandboxChoices). False, and no dialog, where none would change anything.
+    function offerSandbox(ask, p) {
+        const found = backend.sandboxChoices(plan.url, ask, sbxGrants)
+        if (!found.cards.length) return false
+        asking = { plan: p, opening: !p, ask: ask, cards: found.cards }
+        chooser.ask([Object.assign({ chips: sbxChips }, found.current)].concat(found.cards), found.labels)
+        return true
     }
     // the pick made: the plan shown, with the card as it was (`put` null) or as an answer put it
     function picked_(p, put, answered) {
@@ -235,28 +241,26 @@ Dialog {
         if (answered) sandboxAnswered = answered
     }
     function putOnCard(put) { sandboxPut = put; sandboxTpl = put.template; sandboxTouched = true; savedSbx = null }
-    property var asking: null           // the series being asked: {plan (of a pick), opening, replace, stricter, at}
-    function answeredQuestion(index) {
+    property var asking: null           // what the Sandbox settings dialog is shown for: {plan (of a pick), opening, ask, cards}
+    // a card chosen there (its key), or the dialog closed, which is "current": the card's settings go on the Sandbox
+    // card, "current" leaves it, and the choice is kept for what the Trusts suggest now (`of`), so the dialog isn't
+    // shown again as this one opens; then the pick is made, where it was one
+    function choseSandbox(key) {
         const a = asking
         if (!a) return
-        if (a.opening) {                // "Use <Trust>", or the stricter settings, which a first install's card shows already
-            if (index === 0) putOnCard(a.stricter.theirs)
-            else if (!a.stricter.strictIsShown) putOnCard(a.stricter.strict)
-            sandboxAnswered = a.stricter.of; asking = null
-        } else if (!a.second) {         // "Replace the sandbox settings?"
-            if (index !== 0) { asking = null; picked_(a.plan, null, null) }
-            else if (a.stricter) { asking = Object.assign({}, a, { second: true }); question.ask(a.stricter) }
-            else { asking = null; picked_(a.plan, a.replace, null) }
-        } else {                        // after its Yes: that Trust's, or the stricter settings
-            asking = null
-            picked_(a.plan, index === 0 ? a.stricter.theirs : a.stricter.strict, a.stricter.of)
+        asking = null
+        const put = a.cards.find(c => c.key === key) || null
+        if (a.plan) picked_(a.plan, put, a.ask.of || null)
+        else {
+            if (put) putOnCard(put)
+            if (a.ask.of) sandboxAnswered = a.ask.of
         }
     }
-    QuestionDialog {
-        id: question; objectName: "sandboxQuestion"
-        onAnswered: index => root.answeredQuestion(index)
+    SandboxChoiceDialog {
+        id: chooser; objectName: "sandboxChoice"
+        onChose: key => root.choseSandbox(key)
     }
-    onClosed: { asking = null; question.leave() }       // (a question never outlives the dialog it is a control of)
+    onClosed: { asking = null; chooser.leave() }        // (it never outlives the dialog it is a control of)
     property bool picked: false         // a Trust was picked here: the answer says which
     property bool ownFirst: false       // the dialog opened on the app's own values ("You"), which a pick can come back to
     // the Trust the app's options keep: the one picked here, else the one they kept before (none: the default order)
@@ -275,7 +279,7 @@ Dialog {
             objectName: "reviewerSelect"; visible: parent.found.length > 0; anchors.verticalCenter: parent.verticalCenter
             // "You" where the values are the app's own saved options (Install options…, before any pick): the Trusts
             // stay in the list to switch to, and "You" to come back to
-            // ...and the pick while its plan is made and while its questions are asked (the owner's question Q3-7,
+            // ...and the pick while its plan is made and while its sandbox is chosen (the owner's question Q3-7,
             // B; it named the Trust before under the pick's own questions, then the pick: one pick read Alice, Bob,
             // Alice)
             readonly property var asked: root.asking && root.asking.plan ? root.asking.plan : null
@@ -302,9 +306,9 @@ Dialog {
         width: parent.width; spacing: 8
         Repeater {
             model: root.cands
-            Rectangle {
+            ChoiceCard {
                 id: card
-                readonly property bool on: index === root.sel
+                on: index === root.sel
                 readonly property var c: modelData
                 // (the chosen card of an .exe answered before says what the answer picked now makes of it)
                 readonly property string cat: on && root.asksExe && !!c.answered ? root.curCategory : (c.category || "")
@@ -312,22 +316,10 @@ Dialog {
                 // A card that can't be installed here is still shown, and says why (R16.3.4: a Flatpak
                 // whose remote isn't Flathub and isn't the user's). It is dimmed and can't be chosen,
                 // and Install is off while it is the one chosen (CR1.3-38).
-                readonly property string off: c.unavailable || ""
-                readonly property real dim: off ? 0.5 : 1
-                width: parent.width; height: Math.max(74, cardCol.height + 26); radius: 12
-                color: on ? Theme.accentSoft : area.containsMouse ? Theme.hover : Theme.input
-                border.width: on ? 2 : 1; border.color: on ? Theme.accent : Theme.border
-                MouseArea { id: area; objectName: "cardArea"; anchors.fill: parent; enabled: card.off === ""; hoverEnabled: true
-                            cursorShape: Qt.PointingHandCursor; onClicked: root.sel = index }
-                Rectangle {     // radio
-                    opacity: card.dim
-                    x: 16; anchors.verticalCenter: parent.verticalCenter; width: 20; height: 20; radius: 10
-                    color: parent.on ? Theme.accent : "transparent"; border.width: parent.on ? 0 : 1.6; border.color: Theme.borderStrong
-                    Rectangle { anchors.centerIn: parent; visible: parent.parent.on; width: 8; height: 8; radius: 4; color: "#ffffff" }
-                }
-                Column {
-                    id: cardCol
-                    x: 50; anchors.verticalCenter: parent.verticalCenter; width: parent.width - 50 - 80; spacing: 4
+                off: c.unavailable || ""
+                width: parent.width
+                corner: c.size ? Math.round(c.size / 1e6) + " MB" : (c.sizeText || "")
+                onClicked: root.sel = index
                     Row {
                         spacing: 8; opacity: card.dim
                         Text { textFormat: Text.PlainText; text: card.c.label || ""; color: Theme.text; font.bold: true; font.pixelSize: 14 }
@@ -380,9 +372,6 @@ Dialog {
                     }
                     Text { objectName: "unavailable"; visible: card.off !== ""; text: card.off; textFormat: Text.PlainText
                            width: parent.width; wrapMode: Text.WordWrap; color: Theme.warn; font.pixelSize: 12 }
-                }
-                Text { textFormat: Text.PlainText; anchors.right: parent.right; anchors.rightMargin: 16; y: 14; opacity: card.dim
-                       text: card.c.size ? Math.round(card.c.size / 1e6) + " MB" : (card.c.sizeText || ""); color: Theme.faint; font.pixelSize: 12 }
             }
         }
         // Under the last card, where other Trusts link channels the cards above don't have: a link, which the

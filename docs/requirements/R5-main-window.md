@@ -118,7 +118,7 @@ an app shows" in the shared [`agents/CLAUDE.md`](../../agents/CLAUDE.md), which 
 here: the form a message takes, on a value's field or of an action; every error found and shown;
 a stable code for each problem, from which its words are made; words that are text, never
 markup; and the app never named as the speaker. Only the faults of a Trust's address (R7.6.1)
-and of a link (R1.3), the warnings of the install dialog's Install for row and the note under it (R15.7.2), what is said of a run-time still older after its install (R15.18.3), the install dialog's questions about the sandbox with their answers, the lines of what differs and the settings they name among them, and its line of a pick whose values couldn't be shown (R4.9.2), the App log's line for its level (R14.6.3), why a Source didn't take its
+and of a link (R1.3), the warnings of the install dialog's Install for row and the note under it (R15.7.2), what is said of a run-time still older after its install (R15.18.3), the titles of the cards of the install dialog's Sandbox settings dialog and the labels of what a card changes, the chips that say a media player's name, the settings a line names, and the install dialog's line of a pick whose values couldn't be shown (R4.9.2), the App log's line for its level (R14.6.3), why a Source didn't take its
 project's new URL (R2.10) or its review didn't follow it there (R2.10.1), why Add trust added none (R7.6.2), that an app has an install or
 an uninstall running, and what a move to the other of Just me and Everyone left (R15.4.1), are made from codes; every other message is a gap,
 [G#1071](https://github.com/MojoKata/AppKata/issues/1071). What those rules leave to the app is

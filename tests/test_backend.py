@@ -7263,8 +7263,9 @@ def test_r5_5_2_cites_the_shared_rules_for_a_message_and_keeps_only_what_is_appk
     # far: the rest is a gap, cited where the claim is made, so the requirement says no more than is built (the
     # owner's decision of Dec 30). When the gap closes, the sentence goes, and this line with it.
     assert ("Only the faults of a Trust's address (R7.6.1) and of a link (R1.3), the warnings of the install dialog's Install for row "
-            "and the note under it (R15.7.2), what is said of a run-time still older after its install (R15.18.3), the install dialog's questions about the "
-            "sandbox with their answers, the lines of what differs and the settings they name among them, and its line of a pick whose "
+            "and the note under it (R15.7.2), what is said of a run-time still older after its install (R15.18.3), the titles of the cards of the "
+            "install dialog's Sandbox settings dialog and the labels of what a card changes, the chips that say a media player's name, "
+            "the settings a line names, and the install dialog's line of a pick whose "
             "values couldn't be shown (R4.9.2), the App log's line for its level (R14.6.3), "
             "why a Source didn't take its project's new URL (R2.10) or its review didn't follow it there (R2.10.1), why Add trust added none (R7.6.2), that an app has an "
             "install or an uninstall running, and what a move to the other of Just me and Everyone left (R15.4.1), are made from codes; "
@@ -7272,7 +7273,7 @@ def test_r5_5_2_cites_the_shared_rules_for_a_message_and_keeps_only_what_is_appk
             "[G#1071](https://github.com/MojoKata/AppKata/issues/1071).") in r
     from appkata_core import wording
     # (what the table holds is what the sentence names: a code's first word, or its family before the ".")
-    assert {re.split(r"[-.]", code)[0] for code in wording.TABLE} == {"address", "link", "label", "installer", "note", "msvcrt", "app", "question", "answer", "pick",
+    assert {re.split(r"[-.]", code)[0] for code in wording.TABLE} == {"address", "link", "label", "installer", "note", "msvcrt", "app", "question", "pick",
                                                                       "source", "trust", "install", "review"}
     # what the section leaves to the app: contractions, the owner's answer of Dec 29, and where the name stays
     assert 'AppKata\'s text uses contractions ("can\'t", "isn\'t", "doesn\'t").' in r
@@ -10110,24 +10111,25 @@ def test_an_install_opens_the_dialog_where_the_trusts_sandbox_isnt_the_strictest
     be._planned.connect(quick.append)
     zed = reviews_over_versions(be, "Zed", "## Demo::Settings\n\n- Sandbox (linux): standard\n", score=5)
     plan = be._plan(URL, "1.0")
-    assert plan["reasons"] == [] and not plan["ask"] and plan["sandbox"]["ask"] == {"replace": None, "stricter": None}
+    asked = plan["sandbox"]["ask"]
+    assert plan["reasons"] == [] and not plan["ask"] and asked["stricter"] is None and asked["atOpening"] is False
+    assert asked["trust"]["title"] == "Zed recommends"
     reviews_over_versions(be, "Bob", "## Demo::Settings\n\n- Sandbox (linux): strict\n", score=4)
     plan = be._plan(URL, "1.0")
     asked = plan["sandbox"]["ask"]
     assert plan["reviewer"] == zed and plan["reasons"] == ["sandbox"] and plan["ask"] is True and plan["sandbox"]["level"] == "strict"
-    assert asked["replace"] is None and asked["stricter"]["atOpening"] is True
-    assert asked["stricter"]["text"] == "Zed's sandbox settings are not as strict as Bob's. The difference:"
+    assert asked["atOpening"] is True and asked["stricter"]["title"] == "Bob recommends stricter settings"
     be.install(URL)
     assert wait(lambda: plans or quick) and len(plans) == 1 and quick == [] and taken == []
     assert plans[0]["reasons"] == ["sandbox"]
-    # a pick made in the dialog asks the first question too
+    # a pick made in the dialog is given the same cards
     picked = be._plan_picked(URL, "1.0", str(zed))["sandbox"]["ask"]
-    assert picked["replace"]["text"] == "Replace the sandbox settings? Zed suggests Standard" and picked["stricter"]["of"] == asked["stricter"]["of"]
-    # answered: the plan asks nothing as it opens, and the install shows no dialog
-    be._set_install_settings(URL, {"sandboxAnswered": asked["stricter"]["of"]})
+    assert picked["trust"]["title"] == "Zed recommends" and picked["of"] == asked["of"]
+    # chosen from: the plan shows nothing as it opens, and the install shows no dialog
+    be._set_install_settings(URL, {"sandboxAnswered": asked["of"]})
     be.reload()
     plan = be._plan(URL, "1.0")
-    assert plan["reasons"] == [] and not plan["ask"] and plan["sandbox"]["ask"]["stricter"]["answered"] is True
+    assert plan["reasons"] == [] and not plan["ask"] and plan["sandbox"]["ask"]["answered"] is True
 
 
 @linux_files
@@ -10145,26 +10147,26 @@ def test_install_options_of_an_installed_app_asks_no_sandbox_question_as_it_open
     alice = reviews_over_versions(be, "Alice", "## Demo::Settings\n\n- Sandbox (linux): standard\n", score=5)
     reviews_over_versions(be, "Bob", "## Demo::Settings\n\n- Sandbox (linux): standard\n- Sandbox network (linux): no\n", score=4)
     first = be._plan(URL, "1.0")
-    assert first["sandbox"]["ask"]["stricter"]["atOpening"] is True and first["reasons"] == ["sandbox"]       # a first install: asked
+    assert first["sandbox"]["ask"]["atOpening"] is True and first["reasons"] == ["sandbox"]       # a first install: asked
     installed(be, "1.0")
     pin = {"grants": sandbox.to_json(sandbox.resolve_template("strict")), "template": "strict"}
     be._set_install_settings(URL, {"sandboxPinned": pin, "sandboxReviewSeen": ["seen at the install"]})
     be.reload()
     assert be._resolved_sandbox(URL)["source"] == "pinned"
     plan = be.planFor(URL)
-    q = plan["sandbox"]["ask"]["stricter"]
+    q = plan["sandbox"]["ask"]
     assert plan["sandbox"]["level"] == "strict" and q["atOpening"] is False and q["answered"] is False and "sandbox" not in plan["reasons"]
-    # (what its answers would have put on the card: each wider than the pin)
-    assert all(sandbox.level_of(sandbox.grants_from_config(q[which]["config"])) == "standard" for which in ("theirs", "strict"))
+    # (what its cards would have put on the card: each wider than the pin)
+    assert all(sandbox.level_of(sandbox.grants_from_config(q[which]["config"])) == "standard" for which in ("trust", "stricter"))
     be.installWith(URL, {"kind": "appimage", "file": APPIMAGE, "install": False})
     kept = be._install_settings(URL)
     assert kept["sandboxPinned"] == pin and kept["sandboxReviewSeen"] == ["seen at the install"] and "sandbox" not in kept and "sandboxAnswered" not in kept
     assert be._resolved_sandbox(URL)["source"] == "pinned" and sandbox.level_of(be._resolved_sandbox(URL)["grants"]) == "strict"
     picked = be._plan_picked(URL, "1.0", str(alice))["sandbox"]["ask"]
-    assert picked["replace"]["text"] == "Replace the sandbox settings? Alice suggests Standard" and picked["stricter"]["atOpening"] is False
+    assert picked["trust"]["title"] == "Alice recommends" and picked["atOpening"] is False
     # the user's own choice: not asked either, as before
     be._set_install_settings(URL, {"sandbox": {"template": "strict", "overrides": {}}})
-    assert be.planFor(URL)["sandbox"]["ask"]["stricter"]["atOpening"] is False
+    assert be.planFor(URL)["sandbox"]["ask"]["atOpening"] is False
 
 
 # #1107's review, P4-3 (latent Med), with the owner's question Q4-4 (A). How it slipped past: P3-3 closed the road

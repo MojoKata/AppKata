@@ -299,7 +299,7 @@ def test_strict_drops_every_grant_that_would_widen_it():
     n = sb.normalize(gs)
     assert n["folders"] == {} and n["network"] is False and n["sound"] == set() and n["caps"] == set()
     assert n["devices"] == {"x11"} and n["write_app"] is False
-    assert sb.summary(gs) == ["Strict · private home", "No network"]          # the chips say what runs
+    assert sb.summary(gs) == ["Strict · private home", "No network", "X11 apps (XWayland)"]          # the chips say what runs
     text = sb.build_launcher("vault", "Vault", "/apps/vault/1", "bin/vault", gs)
     for absent in ("Documents", "pipewire-0", "pulse/native", "--share-net", "xdg-dbus-proxy", "/dev/video"):
         assert absent not in text, absent
@@ -1872,7 +1872,9 @@ def test_a_named_mpris_name_shows_as_the_narrowing_it_is():
     assert wider == "Ana suggests adding every media-player name. Until you review it, the app may not work fully."
     # Media keys itself coming or going is said as that, once
     assert sb.changes(sb.resolve_template("online-app"), sb.apply_overrides(sb.resolve_template("online-app"), {"caps": ["notifications", "mpris"], "mpris_name": VLC})) == (["media keys"], [])
-    assert sb.summary(named) == sb.summary(any_)                                  # the chip is the capability's; its hint says which names
+    # a chip after "Media keys" says which names, wherever a set is shown (the owner, Jan 1: it was the hint's alone to say)
+    assert [c for c in sb.summary(named) if c not in sb.summary(any_)] == [f"Media-player name {VLC}"]
+    assert [c for c in sb.summary(any_) if c not in sb.summary(named)] == ["Every media-player name"]
 
 
 # ---------------------------------------------------------------- the review lines (R10.3.1)
@@ -2012,9 +2014,14 @@ def test_a_chip_names_a_capability_as_its_switch_in_the_sandbox_dialog_does():
             r'SbxToggle \{ label: "([^"]+)"; ic: "[a-z]+";(?: warn: true;)? on: root\.has\(root\.gs\.(?:caps|devices), "([a-z0-9-]+)"\)', f.read())}
     assert set(switch) == set(sb.CAP_LABELS) | set(sb.DEVICE_LABELS), switch          # each has its switch
     bare = sb.apply_overrides(sb.resolve_template("standard"), {"caps": [], "devices": ["x11"]})
-    for field, key in [("caps", c) for c in sb.CAP_LABELS] + [("devices", "camera")]:   # x11, the default, has no chip
+    for field, key in [("caps", c) for c in sb.CAP_LABELS] + [("devices", "camera")]:
         granted = sb.apply_overrides(bare, {field: sorted({*bare[field], key})})
-        assert [c for c in sb.summary(granted) if c not in sb.summary(bare)] == [switch[key]], key
+        # (Media keys brings the chip that says which players' names with it)
+        assert [c for c in sb.summary(granted) if c not in sb.summary(bare)] == [switch[key]] + (["Every media-player name"] if key == "mpris" else []), key
+    # ...and X11 apps, the default, which a set has a chip of as it has of any grant, and "No XWayland" without it
+    assert switch["x11"] in sb.summary(bare) and "No XWayland" not in sb.summary(bare)
+    without = sb.summary(sb.apply_overrides(bare, {"devices": []}))
+    assert switch["x11"] not in without and "No XWayland" in without
     assert {c: name for c, (name, _) in sb.SECRET_CAPS.items()} == {c: switch[c] for c in sb.SECRET_CAPS}
 
 

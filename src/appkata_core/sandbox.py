@@ -311,7 +311,7 @@ def changes(before: dict, after: dict) -> tuple[list[str], list[str]]:
 def differs(a: dict, b: dict) -> bool:
     """Whether grant set `b` runs differently from `a`: another level, or anything :func:`changes`
     says, the MPRIS name included. What the review badge and "Use theirs" are offered on (R17.11):
-    they compared the chips, and no chip shows the MPRIS name (it is the capability's, CR1.9-32), so a
+    they compared the chips, and no chip showed the MPRIS name then (it has one since Jan 1), so a
     review that named or changed only that was never offered (the review of PR #694, P1-1)."""
     return level_of(a) != level_of(b) or changes(a, b) != ([], [])
 
@@ -346,35 +346,34 @@ def describe(template: str, gs: dict) -> str:
     return say(SETTINGS_WITH, template=name, added=_and(added)) if added else say(SETTINGS, template=name)
 
 
-# The codes of the install dialog's questions about the sandbox, and of their answers (R4.9.2; their words are
-# wording.TABLE's): whether a picked Trust's suggestion replaces the card's settings, and which to use where that
-# Trust's isn't the strictest of the user's Trusts, by one other Trust's or by several together.
-ASK_REPLACE = "question.sandbox-replace"
-ASK_LESS_STRICT_THAN_ONE, ASK_LESS_STRICT_THAN_SEVERAL = "question.sandbox-less-strict-than-one", "question.sandbox-less-strict-than-several"
-YES, NO, USE_TRUST, USE_STRICTER = "answer.yes", "answer.no", "answer.use-trust", "answer.use-stricter"
-# ...of the two groups a question shows its difference in (difference_chips), of the chips made there for a change the
-# card has no chip of, and of the settings a question names (describe)
-GROUP_ADDS, GROUP_REMOVES = "label.sandbox-adds", "label.sandbox-removes"
-CHIP_EVERY_PLAYER, CHIP_PLAYER, CHIP_OTHER_PLAYERS = ("label.sandbox-every-media-player-name", "label.sandbox-media-player-name",
-                                                      "label.sandbox-other-media-player-names")
+# The codes of the install dialog's "Sandbox settings" dialog (R4.9.2; their words are wording.TABLE's): its cards'
+# titles (the card as it stands, what the Trust in "Settings recommended by" recommends, and a stricter set among the
+# user's other Trusts, one Trust's or several together), and its "What changes" panel with its two groups
+# (difference_chips).
+CARD_CURRENT, CARD_TRUST = "label.sandbox-current", "label.sandbox-trust-recommends"
+CARD_OTHER_STRICTER, CARD_OTHERS_STRICTER = "label.sandbox-other-recommends-stricter", "label.sandbox-others-recommend-stricter"
+WHAT_CHANGES, GROUP_ADDS, GROUP_REMOVES = "label.sandbox-what-changes", "label.sandbox-adds", "label.sandbox-removes"
+# ...of the chips that say which media players' names a set with Media keys can take (summary_chips), and of the
+# settings a line names (describe)
+CHIP_EVERY_PLAYER, CHIP_PLAYER = "label.sandbox-every-media-player-name", "label.sandbox-media-player-name"
 SETTINGS, SETTINGS_WITHOUT, SETTINGS_WITH = "question.sandbox-settings", "question.sandbox-settings-without", "question.sandbox-settings-with"
 SETTINGS_WITHOUT_WITH = "question.sandbox-settings-without-with"
 
 
 def difference_chips(other: dict, answer: dict, apps_root: str | None = None, own: Own | None = None) -> tuple[list[list], list[list]]:
     """What `answer` adds to and removes from `other`, as the Sandbox card's own chips (:func:`summary_chips`' words,
-    icons and tones): (adds, removes), for the two groups of the install dialog's questions about the sandbox
-    (R4.9.2; the owner's decision, #1161). "Adds" is what the answer gives that the other set doesn't, so a widening
-    is always there; "Removes" what the other gives that the answer doesn't. A level that differs is the answer's
-    level chip under Adds and the other's under Removes, and with no sandbox on either side that is all there is to
-    say. A folder given with another mode is the answer's chip of it under Adds and the other's under Removes.
+    icons and tones): (adds, removes), for the two groups of "What changes" in the install dialog's Sandbox settings
+    dialog, where `other` is the card as it stands (R4.9.2; the owner's decisions, #1161). "Adds" is what the answer
+    gives that the other set doesn't, so a widening is always there; "Removes" what the other gives that the answer
+    doesn't. A level that differs is the answer's level chip under Adds and the other's under Removes, and with no
+    sandbox on either side that is all there is to say. A folder given with another mode is the answer's chip of it
+    under Adds and the other's under Removes, and so is a media player's name that differs.
 
     The chips are of what a set gives: the card's chips that say something is absent ("No network", "No XWayland",
-    "No folder yet") are never in a group, where "Adds: No network" would read as a grant. A change the card has no
-    chip of is still shown, as a chip of the same form: X11 apps under its name in the Sandbox dialog (the card says
-    only its absence), a sound grant by the set's sound chip, and the media player's name by a chip of its own
-    (CHIP_…). Both lists are empty exactly where :func:`differs` says the two run alike."""
-    from .wording import say
+    "No folder yet") are never in a group, where "Adds: No network" would read as a grant. Every grant has a chip on
+    the card (X11 apps and the media player's name too), so every change is one of the card's own chips; a sound
+    grant that changes under a chip that stays is that chip. Both lists are empty exactly where :func:`differs`
+    says the two run alike."""
     a, b = normalize(other), normalize(answer)
     adds, removes = [], []
     if a["level"] != b["level"]:
@@ -390,24 +389,25 @@ def difference_chips(other: dict, answer: dict, apps_root: str | None = None, ow
         only["sound"] = set(n["sound"]) if n["sound"] - m["sound"] else set()
         only["devices"] = n["devices"] - m["devices"]
         only["caps"] = n["caps"] - m["caps"]
+        only["mpris_name"] = n["mpris_name"]
         only["write_app"] = n["write_app"] and not m["write_app"]
         chips = [c for c in summary_chips(only, apps_root, None, own)[1:] if c[0] not in ABSENT_CHIPS]
-        return chips + ([[DEVICE_LABELS["x11"], "panel", "track"]] if "x11" in only["devices"] else [])
+        # the media player's name, where both have Media keys: each side's own chip of it
+        if "mpris" in n["caps"] & m["caps"] and n["mpris_name"] != m["mpris_name"]:
+            chips.append(_player_chip(n["mpris_name"]))
+        return chips
     adds += given(b, a)
     removes += given(a, b)
-    # the media player's name, where both have Media keys (as `changes` has it): a name takes every other name away
-    if "mpris" in a["caps"] & b["caps"] and a["mpris_name"] != b["mpris_name"]:
-        if a["mpris_name"] is None:
-            removes.append([say(CHIP_OTHER_PLAYERS, name=b["mpris_name"]), "play", "track"])
-        elif b["mpris_name"] is None:
-            adds.append([say(CHIP_EVERY_PLAYER), "play", "track"])
-        else:
-            adds.append([say(CHIP_PLAYER, name=b["mpris_name"]), "play", "track"])
-            removes.append([say(CHIP_PLAYER, name=a["mpris_name"]), "play", "track"])
     return adds, removes
 
 
-# the card's chips that say what a set doesn't give (summary_chips), which a question's groups leave out
+def _player_chip(name: str | None) -> list:
+    """The chip that says which media players' names a set with Media keys can take: the one named, or every name."""
+    from .wording import say
+    return [say(CHIP_PLAYER, name=name) if name else say(CHIP_EVERY_PLAYER), "play", "track"]
+
+
+# the card's chips that say what a set doesn't give (summary_chips), which the groups of "What changes" leave out
 ABSENT_CHIPS = ("No network", "No XWayland", "No folder yet")
 
 
@@ -1285,7 +1285,11 @@ def summary_chips(gs: dict, apps_root: str | None = None, template: str | None =
     chips checked the default root while the launcher checked the app's, and disagreed under a custom
     install folder), and `own` AppKata's other folders, as the launcher is told them (CR1.5-37).
     `template`: the template the set is named after; one made for a folder the user
-    picks says "No folder yet" until it has one (review 2, F10)."""
+    picks says "No folder yet" until it has one (review 2, F10).
+
+    Every grant has a chip, so two sets that run differently never show the same chips (the owner's decision, Jan 1:
+    X11 apps, which the card said only by its absence, and the media player's name, which it didn't say, have chips
+    wherever a set is shown)."""
     gs = normalize(gs)
     if gs["level"] == "off":
         return [["No sandbox", "ban", "warn"]]
@@ -1309,14 +1313,16 @@ def summary_chips(gs: dict, apps_root: str | None = None, template: str | None =
         out.append(["Sound and microphone", "play", "track"])
     elif gs["sound"]:
         out.append(["Sound · can also record", "play", "warn"])
-    for d in sorted(gs["devices"] - {"x11"}):      # the X11 fallback is the default, not worth a chip...
+    for d in sorted(gs["devices"]):                 # (X11 apps by the Sandbox dialog's name for it)
         lab, ic = _DEVICE_CHIP.get(d, (DEVICE_LABELS.get(d, d.title()), "panel"))
         out.append([lab, ic, "track"])
-    if "x11" not in gs["devices"]:                  # ...but turning it off changes what runs (review 3, R3-15)
+    if "x11" not in gs["devices"]:                  # turning it off changes what runs (review 3, R3-15)
         out.append(["No XWayland", "ban", "track"])
     for c in sorted(gs["caps"]):
         lab, ic = _CAP_CHIP.get(c, (CAP_LABELS.get(c, c.title()), "gear"))
         out.append([lab, ic, "track"])
+        if c == "mpris":
+            out.append(_player_chip(gs["mpris_name"]))
     if gs["write_app"]:
         out.append(["Can change its own files", "warn", "warn"])
     return out

@@ -11,8 +11,8 @@ What a template makes is text, never markup: a QML `Text` that shows it sets `te
 
 Here are the messages that have codes: each fault of a Trust's address (R7.6.1, `gitsig.address_faults`) and of a
 link's text (R1.3, `desktop.link_faults`), the labels they are told after, the warnings of the install dialog's
-Install for row and the note under it (R15.7.2), what is said of a run-time still older after its install (R15.18.3), the dialog's questions
-about the sandbox and their answers and the line of a pick that couldn't be shown (R4.9.2), the App log's line of the
+Install for row and the note under it (R15.7.2), what is said of a run-time still older after its install (R15.18.3), the titles and labels
+of the dialog's Sandbox settings dialog and the line of a pick that couldn't be shown (R4.9.2), the App log's line of the
 level it keeps (R14.6, `applog.set_level`), why a Source didn't take its project's new URL (R2.10.1), that the user's own
 review didn't follow one that did (`sync.REVIEW_NOT_MOVED`), and why Add trust added
 none (R7.6.2), that an app is taken by an install or an uninstall (`Backend._taken`), and what a move to the other
@@ -114,31 +114,28 @@ TABLE = {
     "msvcrt-not-replaced": "Visual C++ run-time still older than {apps} {many, select, yes {need} other {needs}}: "
                            "its install didn't replace the DLL Windows loads (repair Microsoft Visual C++ Redistributable in Windows' installed apps)",
 
-    # The install dialog's questions about the sandbox when the Trust in "Settings recommended by" changes, or as it
-    # opens (R4.9.2, R17.3.2), a series of questions, one a dialog: what will change, then what it means. {trust}, {other},
-    # {others}: a Trust's name, or "your review"; {settings}: a template with what the review adds to it and removes.
-    # Each question's answers are codes of the `answer.` set below, and a question has its answers alone (#1157).
-    "question.sandbox-replace": "Replace the sandbox settings? {trust} suggests {settings}",
-    "question.sandbox-less-strict-than-one": "{trust}'s sandbox settings are not as strict as {other}'s. The difference:",
-    "question.sandbox-less-strict-than-several": "{trust}'s sandbox settings are not as strict as those of {others} together. The difference:",
-    # ...the settings a question names, a template with what is taken from it and added to it (sandbox.describe):
+    # The settings a line names, a template with what is taken from it and added to it (sandbox.describe):
     # {template} is the window's own name for a template; {removed}, {added} lists of what a set gives, a folder among them.
     "question.sandbox-settings": "{template}",
     "question.sandbox-settings-without": "{template}, without {removed}",
     "question.sandbox-settings-with": "{template}, with {added}",
     "question.sandbox-settings-without-with": "{template}, without {removed}, with {added}",
-    "answer.yes": "Yes",
-    "answer.no": "No",
-    "answer.use-trust": "Use {trust}",
-    "answer.use-stricter": "Use stricter settings",
-    # ...and the two groups a question shows its difference in, as the Sandbox card's own chips
-    # (sandbox.difference_chips), with the chips made there for the one change the card has no chip of, the media
-    # player's name ({name})
+    # The install dialog's "Sandbox settings" dialog, shown when the Trust in "Settings recommended by" changes, or as
+    # the install dialog opens (R4.9.2, R17.3.2): one dialog of cards, each a whole set of sandbox settings. Its cards'
+    # titles: {trust}, {other}: a Trust's name, or "Your review".
+    "label.sandbox-current": "Your current settings",
+    "label.sandbox-trust-recommends": "{trust} recommends",
+    "label.sandbox-other-recommends-stricter": "{other} recommends stricter settings",
+    "label.sandbox-others-recommend-stricter": "Other trusts recommend stricter settings",
+    # ...its panel of what the card picked changes against the current settings, and the panel's two groups, each
+    # the Sandbox card's own chips (sandbox.difference_chips)
+    "label.sandbox-what-changes": "What changes",
     "label.sandbox-adds": "Adds",
     "label.sandbox-removes": "Removes",
+    # ...and the chips that say which media players' names a set with Media keys can take ({name}), wherever a set's
+    # chips are shown (sandbox.summary_chips)
     "label.sandbox-every-media-player-name": "Every media-player name",
     "label.sandbox-media-player-name": "Media-player name {name}",
-    "label.sandbox-other-media-player-names": "Media-player names other than {name}",
 
     # The install dialog's line where a Trust picked in "Settings recommended by" couldn't be shown (R4.9.2): {trust} as
     # the picker names it ("You", "Your review", a Trust's name), {cause} what kept its plan from being made.
