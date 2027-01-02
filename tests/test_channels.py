@@ -3972,6 +3972,11 @@ def test_the_channels_other_trusts_link_are_apart_from_the_apps_own_and_are_chec
     assert others() == [("flatpak", aid, "Kenji", "trust"), ("package", "localsend", "Kenji", "trust"), ("package", "localsend-nightly", "Lee", "trust")]
     assert others("dnf") == [("flatpak", aid, "Kenji", "trust"), ("package", "localsend-rpm", "Kenji", "trust")]
     assert others("") == [("flatpak", aid, "Kenji", "trust")]
+    # ...and each names every Trust that links it, for its card's words: "Recommended by <Trust>", or by how many
+    by = {link.value: link.extra["by"] for link in channels.other_links(db, url, channels.links(db, url, None, "apt"), "apt")}
+    assert by == {aid: ["Kenji", "Lee"], "localsend": ["Kenji"], "localsend-nightly": ["Lee"]}
+    assert [channels.recommended_by(names) for names in by.values()] == ["Recommended by 2 other trusts", "Recommended by Kenji", "Recommended by Lee"]
+    assert channels.recommended_by(["<b>A</b>", "B", "C"]) == "Recommended by 3 other trusts" and channels.recommended_by(["<b>A</b>"]) == "Recommended by <b>A</b>"
     # the app's own link is none of them: the user's, and the picked Trust's
     db.x("UPDATE sources SET settings=?", (json.dumps({"flatpak": aid}),))
     assert others() == [("package", "localsend", "Kenji", "trust"), ("package", "localsend-nightly", "Lee", "trust")]

@@ -150,7 +150,8 @@ def other_links(db: DB, url: str, found: dict[str, Link], mgr: str | None = None
     offers them behind "Show additional channels…" (R4.9.2; the owner's decision, #1158). Each Trust but that one,
     in the order the dialog lists them (yours, then by Score, then name), as its review has the lines for the
     version being installed; only a Trust that is yours or whose file was verified, as for every line read. A
-    channel two Trusts link is the first one's."""
+    channel two Trusts link is the first one's, and `extra["by"]` names each Trust that links it, in that order,
+    for the words of its card (:func:`recommended_by`)."""
     from .catalog import recommender, reviewers_of
     mgr = manager() if mgr is None else mgr
     one = recommender(db, url, "linux")
@@ -159,6 +160,7 @@ def other_links(db: DB, url: str, found: dict[str, Link], mgr: str | None = None
         return (link.kind, link.value, link.remote if link.kind == "flatpak" else "")
     have = {key(link) for link in found.values()}
     out: list[Link] = []
+    theirs_by_key: dict[tuple, Link] = {}
     for r in reviewers_of(db, url, "linux"):
         if one and r["id"] == one["id"]:
             continue
@@ -173,10 +175,27 @@ def other_links(db: DB, url: str, found: dict[str, Link], mgr: str | None = None
         if pkg:
             theirs.append(Link("package", pkg, manager=mgr, source="trust", via=t["name"]))
         for link in theirs:
-            if link.value and key(link) not in have:
+            if link.value and key(link) in theirs_by_key:
+                theirs_by_key[key(link)].extra["by"].append(t["name"])
+            elif link.value and key(link) not in have:
                 have.add(key(link))
+                link.extra["by"] = [t["name"]]
+                theirs_by_key[key(link)] = link
                 out.append(link)
     return out
+
+
+# The codes of what a card of such a channel says of who links it (R4.9.2; their words are wording.TABLE's): the one
+# Trust, or how many where several do.
+RECOMMENDED_BY, RECOMMENDED_BY_OTHERS = "label.channel-recommended-by", "label.channel-recommended-by-others"
+
+
+def recommended_by(names: list[str]) -> str:
+    """What the card of a channel other Trusts link says of them (:func:`other_links`' `extra["by"]`): "Recommended
+    by <Trust>", or "Recommended by 2 other trusts" where several link it (the owner's walk thru of Jan 1, item 6;
+    it said "Linked by <Trust>", the first one's name)."""
+    from .wording import say
+    return say(RECOMMENDED_BY, trust=names[0]) if len(names) == 1 else say(RECOMMENDED_BY_OTHERS, n=len(names))
 
 
 def recommended_channel(db: DB, url: str) -> tuple[str, str]:

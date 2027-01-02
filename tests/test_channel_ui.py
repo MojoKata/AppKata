@@ -340,6 +340,14 @@ def test_the_channels_other_trusts_link_have_cards_of_their_own_apart_from_the_a
     assert [(c["channel"], c.get("value", "")) for c in cards] == [("flatpak", VENDOR_APP), ("release", "")] and cards[0]["recommendedBy"] == "Mara"
     [other] = ch.more_cards(KEEPASSXC, RELEASES)
     assert (other["channel"], other["value"], other["remote"], other["label"], other["linkedBy"], other["via"]) == ("flatpak", "org.example.Other", "flathub", "Flathub", "Kenji", "Kenji")
+    assert other["linkedSays"] == "Recommended by Kenji"
+    # ...and one several Trusts link says how many, on its one card
+    lee = db.x("INSERT INTO trusts(url, name, own, score, verified_commit) VALUES(?,?,?,?,?)", ("https://example.com/lee/r", "Lee", 0, 1, "abc")).lastrowid
+    db.x("INSERT INTO reviews(trust_id, url, app, settings) VALUES(?,?,?,?)", (lee, KEEPASSXC, "KeePassXC", json.dumps({"flatpak": "org.example.Other"})))
+    [both] = ch.more_cards(KEEPASSXC, RELEASES)
+    assert (both["linkedBy"], both["linkedSays"], both["recommended"]) == ("Kenji", "Recommended by 2 other trusts", False)
+    db.x("DELETE FROM reviews WHERE trust_id=?", (lee,))
+    db.x("DELETE FROM trusts WHERE id=?", (lee,))
     assert other["recommended"] is False and "recommendedBy" not in other and other["state"] == "unchecked" and other["version"] == "3.0"
     assert "unavailable" not in other and "updater" in other
     # one on a remote the user doesn't have says so, as the app's own card does (R16.3.4)

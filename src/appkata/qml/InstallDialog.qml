@@ -365,7 +365,7 @@ Dialog {
                     Text {      // who recommends it, who updates it, the link check (R16.1.4, R16.3.2, R16.5.2)
                         visible: text !== ""; width: parent.width; wrapMode: Text.WordWrap; textFormat: Text.StyledText; font.pixelSize: 12; color: Theme.accent
                         text: [card.c.recommendedBy ? "Recommended by " + Theme.asText(card.c.recommendedBy) : "",
-                               card.c.linkedBy ? "Linked by " + Theme.asText(card.c.linkedBy) : "",
+                               card.c.linkedSays ? Theme.asText(card.c.linkedSays) : "",       // (a channel other Trusts link: the backend's words)
                                card.c.channel === "flatpak" && card.c.updater ? "<font color='" + Theme.warn + "'>" + Theme.asText(card.c.updater) + " updates Flatpaks automatically</font>" : "",
                                card.c.state === "mismatch" ? "<font color='" + Theme.warn + "'>" + (card.c.via ? Theme.asText(card.c.via) : card.c.source === "installed" ? "The installed copy's link" : "The link") + ": " + Theme.asText(card.c.detail || "doesn't match the project") + "</font>" : ""]
                               .filter(x => x).join("  ·  ")

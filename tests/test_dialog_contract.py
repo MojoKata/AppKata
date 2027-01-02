@@ -2840,9 +2840,9 @@ def test_the_channels_other_trusts_link_wait_behind_a_link_and_are_withheld_agai
                "state": "matches", "verified": True, "updater": ""}
     appimage = {"channel": "release", "category": "portable", "kind": "appimage", "label": "AppImage", "name": "demo.AppImage", "recommended": False}
     other = {"channel": "flatpak", "value": "org.example.Other", "remote": "flathub", "label": "Flathub", "recommended": False, "linkedBy": "Bob",
-             "state": "unchecked", "verified": None, "updater": ""}
+             "linkedSays": "Recommended by Bob", "state": "unchecked", "verified": None, "updater": ""}
     package = {"channel": "package", "value": "demo", "label": "Ubuntu package", "managerName": "apt", "distro": "Ubuntu", "recommended": False,
-               "linkedBy": "Cy", "state": "unchecked", "updater": ""}
+               "linkedBy": "Cy", "linkedSays": "Recommended by 2 other trusts", "state": "unchecked", "updater": ""}
 
     def plan(trust, more):
         return {"url": URL, "name": "Demo", "version": "1.0", "chosen": 0, "ask": True, "reasons": ["channels"], "cards": [flathub, appimage],
@@ -2867,14 +2867,16 @@ def test_the_channels_other_trusts_link_wait_behind_a_link_and_are_withheld_agai
     # two do: the link, under the last card, and none of their cards
     _call(dlg, "openWith", plan(alice, [other, package]), False)
     assert running(lambda: cards() == own and link.property("visible") is True, 10)[0], cards()
-    assert link.property("text") == "Show additional channels…" and "Linked by Bob" not in _seen(dlg)
+    assert link.property("text") == "Show additional channels…" and "Recommended by Bob" not in _seen(dlg)
     assert running(lambda: link.mapToScene(link.boundingRect().topLeft()).y() >= last_card_ends(), 10)[0]
     assert _prop(dlg, "moreShown") is False and [c["value"] for c in _prop(dlg, "more")] == ["org.example.Other", "demo"]
     recommended = _seen(dlg).count("Recommended")         # (the one pill, of the Trust's own card)
     # clicked: the withheld cards in its place, after the Trust's own, each saying whose link it is; none is Recommended
     _click(ui, link)
     assert running(lambda: cards() == own + withheld, 10)[0], (cards(), _prop(dlg, "moreShown"))
-    assert link.property("visible") is False and {"Linked by Bob", "Linked by Cy"} <= set(_seen(dlg)) and _seen(dlg).count("Recommended") == recommended > 0
+    # (the owner's walk thru of Jan 1, item 6: "Recommended by <Trust>", or by how many; it said "Linked by <Trust>")
+    assert link.property("visible") is False and {"Recommended by Bob", "Recommended by 2 other trusts"} <= set(_seen(dlg))
+    assert not [t for t in _seen(dlg) if "Linked by" in t] and _seen(dlg).count("Recommended") == recommended > 0       # (and no badge of it)
     assert _prop(dlg, "sel") == 0                     # (the card chosen stays chosen)
     # ...and one of them can be chosen and installed, as the card it is
     dlg.setProperty("sel", 2)
@@ -2896,6 +2898,13 @@ def test_the_channels_other_trusts_link_wait_behind_a_link_and_are_withheld_agai
     dlg.close()
     rule = " ".join(reqdocs.item("R4.9.2").split())
     assert ("a link under the last card: **Show additional channels…**. Clicked, it is replaced by a card for each such channel, which says "
-            "\"Linked by <Trust>\" and is never **Recommended**") in rule
+            "\"Recommended by <Trust>\", or \"Recommended by 2 other trusts\" (their number) where several Trusts link it, and never has "
+            "the **Recommended** badge; a channel several Trusts link has one card.") in rule
+    with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "src", "appkata", "qml", "InstallDialog.qml"), encoding="utf-8") as f:
+        code = f.read()
+    assert "Linked by" not in code and 'text: "Show additional channels…"' in code       # (the link's words are the component's own label)
+    with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "screenshots", "README.md"), encoding="utf-8") as f:
+        [row] = [line for line in f if line.startswith("| `C17-install-more-channels`")]
+    assert '"Recommended by <Trust>"' in row and "Linked by" not in row
     assert 'The cards are withheld again, behind the link, when another Trust is picked in "Settings recommended by".' in rule
     assert "a channel only another Trust links waits behind **Show additional channels…** (R4.9.2)" in " ".join(reqdocs.item("R16.3.1").split())

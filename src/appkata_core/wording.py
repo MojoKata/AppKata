@@ -136,6 +136,10 @@ TABLE = {
     # chips are shown (sandbox.summary_chips)
     "label.sandbox-every-media-player-name": "Every media-player name",
     "label.sandbox-media-player-name": "Media-player name {name}",
+    # What the install dialog's card of a channel that only other Trusts link says of them, once "Show additional
+    # channels…" is clicked (R4.9.2, channels.recommended_by): {trust} the one Trust's name, {n} how many link it.
+    "label.channel-recommended-by": "Recommended by {trust}",
+    "label.channel-recommended-by-others": "Recommended by {n, plural, one {# other trust} other {# other trusts}}",
 
     # The install dialog's line where a Trust picked in "Settings recommended by" couldn't be shown (R4.9.2): {trust} as
     # the picker names it ("You", "Your review", a Trust's name), {cause} what kept its plan from being made.
